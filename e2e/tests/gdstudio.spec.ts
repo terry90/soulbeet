@@ -6,6 +6,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  downloadTrackRow,
   freshSession,
   openDownloadsPanel,
   openServiceStatus,
@@ -51,7 +52,7 @@ async function soulseekDownload(
   const { folder } = await freshSession(context, page, folderName);
   await performSearch(page, 'Northern Line', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
   await expectFileAppears(
     importedTrackPath(folder.name, glassAtlas.artist, glassAtlas.title, 'Northern Line', 'flac'),
     150_000,
@@ -111,7 +112,7 @@ test('a file that does not match the MD5 it is named by fails and is not kept', 
     await freshSession(context, page, 'gdstudio-md5');
     await performSearch(page, morseBloom.tracks[0]!.title, 'TRACK');
     const row = page.locator('li').filter({ hasText: track.name }).first();
-    await row.getByRole('button', { name: 'Download' }).click();
+    await downloadTrackRow(row);
 
     await openDownloadsPanel(page);
     const item = transferRow(page, `${track.id}/${track.name} [${track.id}].${track.format}`);

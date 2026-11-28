@@ -170,8 +170,27 @@ static REGISTER_LIMITER: std::sync::LazyLock<std::sync::Mutex<std::collections::
 
 #[cfg(feature = "server")]
 const REGISTER_WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+
 #[cfg(feature = "server")]
-const REGISTER_MAX_PER_WINDOW: usize = 10;
+fn check_register_rate_limit_in(
+    attempts: &mut std::collections::VecDeque<std::time::Instant>,
+    now: std::time::Instant,
+    max_per_window: usize,
+) -> Result<(), ServerFnError> {
+    while attempts
+        .front()
+        .is_some_and(|t| now.saturating_duration_since(*t) >= REGISTER_WINDOW)
+    {
+        attempts.pop_front();
+    }
+    if attempts.len() >= max_per_window {
+        return Err(rate_limited_error(
+            "Too many registration attempts. Please try again later.",
+        ));
+    }
+    attempts.push_back(now);
+    Ok(())
+}
 
 #[cfg(feature = "server")]
 fn check_register_rate_limit() -> Result<(), ServerFnError> {
@@ -179,19 +198,7 @@ fn check_register_rate_limit() -> Result<(), ServerFnError> {
     let mut attempts = REGISTER_LIMITER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while attempts
-        .front()
-        .is_some_and(|t| now.saturating_duration_since(*t) >= REGISTER_WINDOW)
-    {
-        attempts.pop_front();
-    }
-    if attempts.len() >= REGISTER_MAX_PER_WINDOW {
-        return Err(rate_limited_error(
-            "Too many registration attempts. Please try again later.",
-        ));
-    }
-    attempts.push_back(now);
-    Ok(())
+    check_register_rate_limit_in(&mut attempts, now, CONFIG.registration_rate_limit())
 }
 
 #[post("/api/auth/register")]
@@ -1470,6 +1477,22 @@ mod tests {
         assert!(registration_refusal(RegistrationMode::Open).is_none());
         assert!(registration_refusal(RegistrationMode::Admin).is_some());
         assert!(registration_refusal(RegistrationMode::Navidrome).is_some());
+    }
+
+    #[test]
+    fn register_rate_limit_enforces_cap_and_recovers_after_window() {
+        let mut attempts = std::collections::VecDeque::new();
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            assert!(check_register_rate_limit_in(&mut attempts, start, 3).is_ok());
+        }
+        let err = check_register_rate_limit_in(&mut attempts, start, 3).unwrap_err();
+        assert!(
+            err.to_string().contains("Too many registration attempts"),
+            "{err}"
+        );
+        let after_window = start + REGISTER_WINDOW;
+        assert!(check_register_rate_limit_in(&mut attempts, after_window, 3).is_ok());
     }
 
     async fn row(db: &sqlx::SqlitePool, name: &str) -> Option<User> {

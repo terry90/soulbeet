@@ -42,7 +42,7 @@ test('the shipped admin password signs in only to choose a new one', async ({ br
     await page.goto('/login');
     await page.getByPlaceholder('Enter username').fill(shippedAdmin.username);
     await page.getByPlaceholder('Enter password').fill(shippedAdmin.password);
-    await page.getByRole('button', { name: 'AUTHENTICATE' }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
     await expect(page.getByRole('heading', { name: 'Choose a new password' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0);

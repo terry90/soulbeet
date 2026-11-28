@@ -6,6 +6,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  downloadTrackRow,
   freshSession,
   openDownloadsPanel,
   openServiceStatus,
@@ -123,7 +124,7 @@ test('a file archive.org refuses fails with its words', async ({ context, page }
 
   await performSearch(page, track.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: track.title }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const file = pylonSongItem.files[0]!;

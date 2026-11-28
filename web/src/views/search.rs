@@ -23,12 +23,12 @@ use shared::search_norm::{
 };
 use ui::{
     format_mix_title, friendly_error, run_multi_backend_source_search,
-    submit_multi_backend_download, use_player, AcquireStageBadge, ArtFallbackKind,
-    AutoDownloadSignal, CoverImage, DirectSearchEscape, DownloadIcon, DownloadResults,
-    DownloadRowState, FallbackToast, FallbackToastData, IconChevronLeft, IconDisc3, IconDownload,
-    IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconRefreshCw, IconSearch,
-    IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PlayerTrack, SearchPrefill,
-    SearchReset, SourceChoices, TrackRow, TrackRowState,
+    submit_multi_backend_download, use_player, use_system_health, AcquireStageBadge,
+    ArtFallbackKind, AutoDownloadSignal, CoverImage, DirectSearchEscape, DownloadIcon,
+    DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconChevronLeft,
+    IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconRefreshCw,
+    IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PlayerTrack,
+    SearchPrefill, SearchReset, SourceChoices, SystemStatus, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -276,6 +276,7 @@ pub fn SearchPage() -> Element {
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
+    let system_health = use_system_health();
     let nav = use_navigator();
     let search_reset = try_use_context::<SearchReset>();
     let search_prefill = try_use_context::<SearchPrefill>();
@@ -1295,6 +1296,11 @@ pub fn SearchPage() -> Element {
                                 "Open Settings"
                             }
                         }
+                    }
+
+                    SystemStatus {
+                        health: system_health.get(),
+                        navidrome_status: auth.navidrome_status(),
                     }
                 }
 

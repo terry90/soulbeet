@@ -10,7 +10,13 @@
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import { basename } from 'node:path';
-import { freshSession, openDownloadsPanel, performSearch, transferRow } from '../helpers/app.js';
+import {
+  downloadTrackRow,
+  freshSession,
+  openDownloadsPanel,
+  performSearch,
+  transferRow,
+} from '../helpers/app.js';
 import { mbRequests, resetStubs, setMbMode, stubState } from '../helpers/control.js';
 import { downloadsDirOnHost } from '../helpers/env.js';
 import {
@@ -64,8 +70,15 @@ function downloadButton(page: Page, title: string) {
     .getByRole('button', { name: 'Download' });
 }
 
+function trackRow(page: Page, title: string) {
+  return page
+    .locator('li')
+    .filter({ has: page.getByText(title, { exact: true }) })
+    .first();
+}
+
 function drawer(page: Page) {
-  return page.locator('div.bg-beet-panel').filter({ hasText: 'Active Transfers' });
+  return page.getByTestId('downloads-drawer-panel');
 }
 
 async function expectAllInLibrary(page: Page, release: FixtureRelease, folderName: string) {
@@ -97,7 +110,7 @@ async function skippedRow(
   const { folder } = await freshSession(context, page, folderName);
 
   await performSearch(page, release.title, 'TRACK');
-  await downloadButton(page, release.tracks[0]!.title).click();
+  await downloadTrackRow(trackRow(page, release.tracks[0]!.title));
   await openDownloadsPanel(page);
 
   const [share] = sharesOf(release);
@@ -334,7 +347,7 @@ test('a lookup outage is reported as a failure, not a skip', async ({ context, p
   await freshSession(context, page, 'imports-outage');
 
   await performSearch(page, quietRelay.title, 'TRACK');
-  await downloadButton(page, quietRelay.title).click();
+  await downloadTrackRow(trackRow(page, quietRelay.title));
   await openDownloadsPanel(page);
 
   const [share] = sharesOf(quietRelay);

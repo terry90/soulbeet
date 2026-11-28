@@ -4,6 +4,7 @@
 
 import { expect, test } from '@playwright/test';
 import {
+  downloadTrackRow,
   freshSession,
   openDownloadsPanel,
   openServiceStatus,
@@ -50,10 +51,10 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
-  const drawer = page.locator('div.bg-beet-panel').filter({ hasText: 'Active Transfers' });
+  const drawer = page.getByTestId('downloads-drawer-panel');
 
   // A row is keyed by remote path, and failover rebinds it to the peer it
   // retries from (DownloadEvent::Replaced) instead of adding a new one, so
@@ -84,7 +85,7 @@ test('surfaces a mid-transfer error and recovers on retry', async ({ context, pa
 
   await performSearch(page, 'Northern Line', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(
@@ -97,7 +98,7 @@ test('surfaces a mid-transfer error and recovers on retry', async ({ context, pa
   // overlays the results, so close it before reaching for the row again.
   await page.getByRole('button', { name: 'Close downloads' }).click();
   await setPeerBehavior('collector_01', 'happy');
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   const imported = importedTrackPath(
     folder.name,
@@ -121,7 +122,7 @@ test('rides out slskd auto-retry of a failed transfer', async ({ context, page }
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   const imported = importedTrackPath(
     folder.name,
@@ -143,7 +144,7 @@ test('falls over to the next peer when the best source errors', async ({ context
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   // The mp3 extension is the assertion that matters: the file can only exist
   // if the fallback peer served it.
@@ -159,7 +160,7 @@ test('falls over to the next peer when the best source errors', async ({ context
   // Failover rebinds one download rather than starting a second, so the dead
   // peer's row is replaced by the retry's instead of sitting beside it.
   await openDownloadsPanel(page);
-  const drawer = page.locator('div.bg-beet-panel').filter({ hasText: 'Active Transfers' });
+  const drawer = page.getByTestId('downloads-drawer-panel');
   await expect(drawer.locator('div.group')).toHaveCount(1);
 });
 
@@ -175,7 +176,7 @@ test('fails fast when the peer goes offline before enqueue', async ({ context, p
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(
@@ -196,7 +197,7 @@ test('surfaces a per-file enqueue rejection with its real reason', async ({ cont
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(
@@ -221,7 +222,7 @@ test('reports a failed search when slskd is unreachable', async ({ context, page
 
   await performSearch(page, 'Undertow', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Undertow' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   // The row's download icon flips to the failed state, with the reason as
   // its tooltip.
@@ -234,7 +235,7 @@ test('cancels a transfer stuck in the remote queue', async ({ context, page }) =
 
   await performSearch(page, 'Undertow', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Undertow' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(page, 'Music\\FLAC\\Static Harbor\\Glass Atlas\\03 - Undertow.flac');

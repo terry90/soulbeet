@@ -3,7 +3,13 @@
 // autotags against the MusicBrainz stub -> files land in the library tree.
 
 import { expect, test } from '@playwright/test';
-import { freshSession, openDownloadsPanel, performSearch, transferRow } from '../helpers/app.js';
+import {
+  downloadTrackRow,
+  freshSession,
+  openDownloadsPanel,
+  performSearch,
+  transferRow,
+} from '../helpers/app.js';
 import { expectFileAppears, importedTrackPath, listFilesRecursive } from '../helpers/files.js';
 import { glassAtlas, senders } from '../fixtures/dataset.js';
 import { basename } from 'node:path';
@@ -17,7 +23,7 @@ test('downloads and imports a single track', async ({ context, page }) => {
   await performSearch(page, 'Northern Line', 'TRACK');
 
   const row = page.locator('li').filter({ hasText: 'Northern Line' }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await openDownloadsPanel(page);
   const item = transferRow(

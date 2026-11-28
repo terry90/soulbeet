@@ -6,7 +6,13 @@
 import { expect, test } from '@playwright/test';
 import { copyFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { freshSession, openServiceStatus, performSearch } from '../helpers/app.js';
+import {
+  downloadTrackRow,
+  freshSession,
+  openServiceStatus,
+  performSearch,
+  searchTrackSources,
+} from '../helpers/app.js';
 import { e2eRoot, user90BrokenConfig, user90ConfigDirOnHost } from '../helpers/env.js';
 import { maritime } from '../fixtures/dataset.js';
 
@@ -42,12 +48,11 @@ test('a broken config is visible and refuses downloads', async ({ context, page 
   // One tap: the download icon fails with the reason as its tooltip.
   await performSearch(page, maritime.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: maritime.title }).first();
-  const download = row.getByRole('button', { name: 'Download' });
-  await download.click();
-  await expect(download).toHaveAttribute('title', BROKEN);
+  await downloadTrackRow(row);
+  await expect(row.getByRole('button', { name: 'Download' })).toHaveAttribute('title', BROKEN);
 
   // A hand-picked source: the queue request is refused and the reason shown.
-  await row.getByRole('button', { name: 'Search sources' }).click();
+  await searchTrackSources(row);
   await expect(page.getByText('Best match')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: 'Select All' }).first().click();
   await page.getByRole('button', { name: 'Start download' }).click();

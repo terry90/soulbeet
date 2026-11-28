@@ -198,7 +198,7 @@ export async function connectAs(page: Page, user: TestUser): Promise<McpSession>
   expect(new URL(page.url()).searchParams.get('return_to')).toMatch(/^\/oauth\/authorize\?/);
   await page.getByPlaceholder('Enter username').fill(user.username);
   await page.getByPlaceholder('Enter password').fill(user.password);
-  await page.getByRole('button', { name: 'AUTHENTICATE' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connect 127.0.0.1 to Soulbeet' })).toBeVisible();
   await expect(page.getByText(`127.0.0.1 wants to use Soulbeet as ${user.username}.`)).toBeVisible();
   await expect(page.getByText('It calls itself "Soulful acceptance".')).toBeVisible();

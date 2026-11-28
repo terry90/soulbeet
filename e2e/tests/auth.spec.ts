@@ -4,7 +4,7 @@ import { loginViaApi, loginViaUi, registerUser, uniqueUser } from '../helpers/ap
 test('unauthenticated visitors are redirected to login', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByRole('button', { name: 'AUTHENTICATE' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
 
   await page.goto('/settings');
   await expect(page).toHaveURL(/\/login$/);
@@ -14,7 +14,7 @@ test('rejects wrong credentials with a visible error', async ({ page }) => {
   await page.goto('/login');
   await page.getByPlaceholder('Enter username').fill('admin');
   await page.getByPlaceholder('Enter password').fill('definitely-wrong');
-  await page.getByRole('button', { name: 'AUTHENTICATE' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
   await expect(page.getByText('Invalid username or password')).toBeVisible();
   await expect(page).toHaveURL(/\/login$/);
