@@ -2,6 +2,10 @@
 
 This page lists what changes on the first start after an upgrade, and what to do where something needs doing.
 
+## Upgrading to automatic album import mode
+
+-   **`BEETS_ALBUM_MODE` now defaults to `auto`.** Album downloads from the UI now import in beets album mode (using `paths.default`, such as `$track $title`, and matching MusicBrainz releases), while individual track downloads continue to import as singletons (`-s`, using `paths.singleton`). If you previously set `BEETS_ALBUM_MODE=true` solely to get album imports for albums, you can remove it to let single tracks import as singletons (leaving it set to `true` keeps album mode for every UI download). If you want the previous singleton-only behavior for album downloads too, set `BEETS_ALBUM_MODE=false`. See [Album mode](beets.md#album-mode-beets_album_mode).
+
 ## Upgrading to single-folder libraries and hardlink sharing
 
 -   **Single-folder-per-user library model.** Each user now has a single personal library folder (`/music/<username>`), backed by a dedicated per-user Navidrome library. Users can share individual tracks or full albums with other household users in one click via filesystem hardlinks (zero extra disk space and independent 1-star deletion).

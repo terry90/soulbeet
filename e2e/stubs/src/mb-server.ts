@@ -147,7 +147,7 @@ function parseLucene(query: string): {
     };
   }
 
-  const fieldPattern = /([a-z]+):(?:"((?:[^"\\]|\\.)*)"|\(([^)]*)\)|([^\s()]+))/gi;
+  const fieldPattern = /([a-z]+):(?:"((?:[^"\\]|\\.)*)"|\(((?:[^)\\]|\\.)*)\)|([^\s()]+))/gi;
   let match: RegExpExecArray | null;
   const consumed: string[] = [];
   while ((match = fieldPattern.exec(clauses)) !== null) {
@@ -374,6 +374,7 @@ function releaseJson(release: FixtureRelease): Record<string, unknown> {
     country: 'XW',
     disambiguation: '',
     quality: 'normal',
+    asin: null,
     barcode: null,
     packaging: null,
     'status-id': status === null ? null : STATUS_IDS[status],
@@ -587,11 +588,27 @@ export function createMusicBrainzServer(control: MbControl): Server {
       {
         method: 'GET',
         pattern: '/ws/2/release',
-        handler: served(control, ({ res, url }) => {
+        handler: served(control, ({ res, url }, weak) => {
+          const query = url.searchParams.get('query');
+          const { limit, offset } = requestedPage(url);
+          if (query !== null) {
+            // A release search (GET /ws/2/release?query=...), used by beets album imports.
+            const matched = searchReleaseGroups(query).sort((a, b) => b.rating - a.rating);
+            const page = matched
+              .slice(offset, offset + limit)
+              .map((release) => (weak ? weakened(release) : release));
+            console.log(`[mb] release search "${query}" -> ${matched.length}`);
+            sendJson(res, 200, {
+              created: new Date().toISOString(),
+              count: matched.length,
+              offset,
+              releases: page.map((release) => ({ ...releaseJson(release), score: 100 })),
+            });
+            return;
+          }
           // A release browse by recording (GET /ws/2/release?recording=...&inc=release-groups):
           // {release-count, release-offset, releases}, each release with its release group.
           const recording = url.searchParams.get('recording') ?? '';
-          const { limit, offset } = requestedPage(url);
           const found = releasesOfRecording(recording);
           console.log(`[mb] releases of recording ${recording} -> ${found.length}`);
           sendJson(res, 200, {

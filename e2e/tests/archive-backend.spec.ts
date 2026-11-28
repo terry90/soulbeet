@@ -14,7 +14,7 @@ import {
   transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
-import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
+import { expectFileAppears, importedAlbumTrackPath } from '../helpers/files.js';
 import {
   driftwoodCodesItem,
   pylonSongItem,
@@ -62,10 +62,11 @@ test('auto-download fetches an album only the archive has and imports it', async
     timeout: 60_000,
   });
   for (const track of wirelessOrchards.tracks) {
-    const imported = importedTrackPath(
+    const imported = importedAlbumTrackPath(
       folder.name,
       wirelessOrchards.artist,
       wirelessOrchards.title,
+      track.position,
       track.title,
       'flac',
     );

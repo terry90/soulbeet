@@ -21,6 +21,7 @@ import { mbRequests, resetStubs, setMbMode, stubState } from '../helpers/control
 import { downloadsDirOnHost } from '../helpers/env.js';
 import {
   expectFileAppears,
+  importedAlbumTrackPath,
   importedTrackPath,
   libraryItems,
   listFilesRecursive,
@@ -89,7 +90,14 @@ async function expectAllInLibrary(page: Page, release: FixtureRelease, folderNam
   }
   for (const track of release.tracks) {
     await expectFileAppears(
-      importedTrackPath(folderName, release.artist, release.title, track.title, 'flac'),
+      importedAlbumTrackPath(
+        folderName,
+        release.artist,
+        release.title,
+        track.position,
+        track.title,
+        'flac',
+      ),
       30_000,
     );
   }
@@ -133,8 +141,8 @@ async function mbPathsSince(from: number): Promise<string[]> {
   return (await mbRequests()).slice(from);
 }
 
-test('every row of a singleton batch ends at LIB', async ({ context, page }) => {
-  const { folder } = await freshSession(context, page, 'imports-singleton');
+test('every row of an album batch ends at LIB', async ({ context, page }) => {
+  const { folder } = await freshSession(context, page, 'imports-album');
 
   await performSearch(page, copperSeason.title, 'ALBUM');
   await downloadButton(page, copperSeason.title).click();

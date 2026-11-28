@@ -20,7 +20,11 @@ import {
   setGdStudioMode,
   setNetEaseTrack,
 } from '../helpers/control.js';
-import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
+import {
+  expectFileAppears,
+  importedAlbumTrackPath,
+  importedTrackPath,
+} from '../helpers/files.js';
 import { glassAtlas, morseBloom, semaphoreGardens } from '../fixtures/dataset.js';
 import {
   landingName,
@@ -91,10 +95,11 @@ test('auto-download fetches an album only NetEase has and imports it', async ({
     });
   }
   for (const track of semaphoreGardens.tracks) {
-    const imported = importedTrackPath(
+    const imported = importedAlbumTrackPath(
       folder.name,
       semaphoreGardens.artist,
       semaphoreGardens.title,
+      track.position,
       track.title,
       'flac',
     );

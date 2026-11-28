@@ -22,7 +22,11 @@ import {
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
 import { airdcppState, resetAirdcpp } from '../helpers/control.js';
 import { airdcppUrlForApp, downloadsDirOnHost } from '../helpers/env.js';
-import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
+import {
+  expectFileAppears,
+  importedAlbumTrackPath,
+  importedTrackPath,
+} from '../helpers/files.js';
 import {
   airdcppPassword,
   airdcppUser,
@@ -103,10 +107,11 @@ test('auto-download fetches an album only Direct Connect peers have and imports 
   await openDownloadsPanel(page);
   await expect(transferRow(page, lighthousePeer.files[0]!.path)).toBeVisible({ timeout: 90_000 });
   for (const track of semaphoreGardens.tracks) {
-    const imported = importedTrackPath(
+    const imported = importedAlbumTrackPath(
       folder.name,
       semaphoreGardens.artist,
       semaphoreGardens.title,
+      track.position,
       track.title,
       'flac',
     );
@@ -213,10 +218,11 @@ test('cancelling a Direct Connect download removes its bundle and keeps the fini
   expect(after.removals.find((r) => r.id === running.id)!.finished).toBe(false);
   expect(existsSync(`${onHost(running.target, after.root)}.dctmp`)).toBe(false);
   // The finished file is in its batch folder, or already imported from it.
-  const imported = importedTrackPath(
+  const imported = importedAlbumTrackPath(
     folder.name,
     atticSignals.artist,
     atticSignals.title,
+    done.position,
     done.title,
     'flac',
   );

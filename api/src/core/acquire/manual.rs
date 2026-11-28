@@ -1,7 +1,7 @@
 //! The hand-picked download.
 
 use crate::auth::UserCtx;
-use crate::config::CONFIG;
+use crate::config::{BeetsAlbumMode, CONFIG};
 use crate::core::sources;
 use crate::core::{backend_unavailable, database_failure};
 use crate::ledger::store::StoredSearch;
@@ -47,6 +47,7 @@ pub async fn download(
         ctx,
         folder,
         items,
+        CONFIG.beets_album_mode(),
         crate::importer_health::blocking_failure(),
         sources::owned_search(&crate::db::DB, ctx, search_id),
         &Registry,
@@ -54,18 +55,20 @@ pub async fn download(
     .await
 }
 
-/// `download`, given the ledger, the importer's gate, the search lookup and
+/// `download`, given the ledger, album-mode policy, the importer's gate, the search lookup and
 /// where backends are looked up. Each step runs only once the steps before it
 /// passed: the gate, then the search, then the target folder, then the
 /// backend the items name. A file named twice is one slot, a request naming
 /// none makes no job, and files of more than one backend are refused. From
 /// the job on it runs as its own task, so a client that disconnects cannot
 /// leave a job its enqueue never ran for.
+#[allow(clippy::too_many_arguments)]
 async fn download_with(
     ledger: &Ledger,
     ctx: &UserCtx,
     folder: &Folder,
     items: Vec<DownloadableItem>,
+    album_mode: BeetsAlbumMode,
     gate: impl Future<Output = Option<Failure>>,
     search: impl Future<Output = Result<StoredSearch, Failure>>,
     backends: &dyn Backends,
@@ -92,6 +95,7 @@ async fn download_with(
         target,
         (routed, backend),
         items,
+        album_mode,
     ))
     .await
     .map_err(|e| request_stopped(&e))?
@@ -101,6 +105,7 @@ async fn download_with(
 /// with its slots: the one waiting for a source from `search`, else a new
 /// one. Then its files are enqueued and watched on the backend `routed`
 /// gives with the id it is registered under.
+#[allow(clippy::too_many_arguments)]
 async fn start_manual(
     ledger: Ledger,
     ctx: UserCtx,
@@ -109,6 +114,7 @@ async fn start_manual(
     target: PathBuf,
     routed: (String, Arc<dyn DownloadBackend>),
     items: Vec<DownloadableItem>,
+    album_mode: BeetsAlbumMode,
 ) -> Result<Vec<QueuedDownload>, Failure> {
     let (routed, backend) = routed;
     let picked = numbered(items.clone());
@@ -119,14 +125,25 @@ async fn start_manual(
     let (job, import_mode) = match claimed {
         Some(claimed) => (claimed.id, claimed.import_mode),
         None => {
-            let (id, import_mode) = (uuid::Uuid::new_v4().to_string(), CONFIG.import_mode());
+            let kind = JobKind::of(&search.query);
+            // Cherry-picking a single track from a multi-track album search imports as a
+            // singleton in auto mode so beets does not skip it for missing tracks.
+            let import_kind = if items.len() == 1 && search.query.tracks.len() > 1 {
+                JobKind::Track
+            } else {
+                kind
+            };
+            let (id, import_mode) = (
+                uuid::Uuid::new_v4().to_string(),
+                album_mode.import_mode_for(import_kind),
+            );
             ledger
                 .create(
                     NewJob {
                         id: id.clone(),
                         user: ctx.id(),
                         folder_id,
-                        kind: JobKind::of(&search.query),
+                        kind,
                         wanted: search.query,
                         import_mode,
                         state: JobState::Queued,
@@ -218,6 +235,7 @@ mod tests {
             &own_ctx(),
             &unwritable,
             items(),
+            BeetsAlbumMode::Auto,
             std::future::ready(Some(importer.clone())),
             std::future::ready(Err(sources::search_not_found())),
             &unreached,
@@ -231,6 +249,7 @@ mod tests {
             &own_ctx(),
             &unwritable,
             items(),
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             std::future::ready(Err(sources::search_not_found())),
             &unreached,
@@ -244,6 +263,7 @@ mod tests {
             &own_ctx(),
             &unwritable,
             items(),
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             std::future::ready(Ok(stored())),
             &unreached,
@@ -261,6 +281,7 @@ mod tests {
             &own_ctx(),
             &folder_at(&dir.path().join("library")),
             items(),
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             std::future::ready(Ok(stored())),
             &missing,
@@ -293,6 +314,7 @@ mod tests {
             &test_ctx("alice"),
             &folder,
             vec![item("peer_a", "One", "01.flac")],
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             sources::owned_search(&db, &test_ctx("alice"), "no-such-search"),
             &unreached,
@@ -370,6 +392,7 @@ mod tests {
                 item("peer_a", "One", "01.flac"),
                 item("peer_a", "Two", "02.flac"),
             ],
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s1"),
             &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub),
@@ -434,6 +457,7 @@ mod tests {
                 &ctx,
                 &folder,
                 items,
+                BeetsAlbumMode::Auto,
                 std::future::ready(None),
                 sources::owned_search(&db, &ctx, "s1"),
                 &backends,
@@ -480,6 +504,7 @@ mod tests {
             &ctx,
             &folder,
             vec![item_on("b", "peer_b", "One", "b/01.flac")],
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s1"),
             &backends,
@@ -512,6 +537,7 @@ mod tests {
                 item_on("a", "peer_a", "One", "a/01.flac"),
                 item_on("b", "peer_b", "Two", "b/02.flac"),
             ],
+            BeetsAlbumMode::Auto,
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s1"),
             &backends,
@@ -535,5 +561,133 @@ mod tests {
             .unwrap();
         assert_eq!(jobs, 0);
         assert!(a.requests().is_empty() && b.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_album_search_pick_imports_in_album_mode_and_a_track_search_as_singleton() {
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::start(db.clone());
+        let folder = alices_folder(crate::core::folder_of(&db, "alice").await, &dir);
+        let track = |id: &str, title: &str| shared::metadata::Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "Vela Norte".into(),
+            album_id: Some("rel-1".into()),
+            album_title: Some("Senders".into()),
+            release_date: None,
+            duration: None,
+            mbid: None,
+            release_mbid: None,
+        };
+        let album = shared::metadata::Album {
+            id: "rel-1".into(),
+            title: "Senders".into(),
+            artist: "Vela Norte".into(),
+            release_date: None,
+            mbid: None,
+            cover_url: None,
+            release_types: None,
+            first_release_date: None,
+        };
+        let multi_track_album =
+            DownloadQuery::new(vec![track("t1", "One"), track("t2", "Two")]).album(album.clone());
+        ledger
+            .record_search(NewSearch {
+                id: "s-album".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: multi_track_album.clone(),
+                spec: None,
+            })
+            .await
+            .unwrap();
+        ledger
+            .record_search(NewSearch {
+                id: "s-album-cherry".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: multi_track_album,
+                spec: None,
+            })
+            .await
+            .unwrap();
+        ledger
+            .record_search(NewSearch {
+                id: "s-track".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: DownloadQuery::new(vec![]),
+                spec: None,
+            })
+            .await
+            .unwrap();
+
+        let stub = StubBackend::new(vec![
+            ScriptedOutcome::Rejected,
+            ScriptedOutcome::Rejected,
+            ScriptedOutcome::Rejected,
+            ScriptedOutcome::Rejected,
+        ]);
+        let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub);
+        let ctx = test_ctx("alice");
+
+        // Multi-track pick from an album search -> album mode.
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            vec![
+                item("peer_a", "One", "01.flac"),
+                item("peer_a", "Two", "02.flac"),
+            ],
+            BeetsAlbumMode::Auto,
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-album"),
+            &backends,
+        )
+        .await
+        .unwrap();
+        // Single-track cherry-pick from a multi-track album search -> singleton mode.
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            vec![item("peer_a", "One", "01.flac")],
+            BeetsAlbumMode::Auto,
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-album-cherry"),
+            &backends,
+        )
+        .await
+        .unwrap();
+        // Track search -> singleton mode.
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            vec![item("peer_a", "Two", "02.flac")],
+            BeetsAlbumMode::Auto,
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-track"),
+            &backends,
+        )
+        .await
+        .unwrap();
+        ledger.settled().await;
+
+        let modes: Vec<(String, String)> =
+            sqlx::query_as("SELECT search_id, import_mode FROM jobs ORDER BY search_id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            modes,
+            vec![
+                ("s-album".to_string(), "album".to_string()),
+                ("s-album-cherry".to_string(), "singleton".to_string()),
+                ("s-track".to_string(), "singleton".to_string()),
+            ]
+        );
     }
 }
