@@ -916,6 +916,7 @@ pub fn SearchView() -> Element {
                                                             let t_rate = track.clone();
                                                             let t_keep = track.clone();
                                                             let t_drop = track.clone();
+                                                            let t_share = track.clone();
                                                             let t_inspect = track.clone();
                                                             let row_playing = current_id.as_deref()
                                                                 == Some(track.id.as_str())
@@ -951,6 +952,7 @@ pub fn SearchView() -> Element {
                                                                     on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                                     on_star: move |next| studio.star_track(player, t_star.clone(), next),
                                                                     on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                                                    on_share: move |_| studio.open_share_track(&t_share),
                                                                     on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
                                                                 }
                                                             }
@@ -1612,6 +1614,7 @@ fn LocalArtistDetailPanel(
                                 let t_rate = track.clone();
                                 let t_keep = track.clone();
                                 let t_drop = track.clone();
+                                let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let row_playing = current_id.as_deref()
                                     == Some(track.id.as_str())
@@ -1649,6 +1652,7 @@ fn LocalArtistDetailPanel(
                                         on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                         on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                         on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                        on_share: move |_| studio.open_share_track(&t_share),
                                         on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
                                     }
                                 }

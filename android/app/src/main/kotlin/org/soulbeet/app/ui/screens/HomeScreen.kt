@@ -69,6 +69,7 @@ fun HomeScreen(
     onPlayTrack: (FfiTrack) -> Unit,
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
+    onShareTrack: (FfiTrack) -> Unit,
     onTriggerSync: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -333,6 +334,7 @@ fun HomeScreen(
                     onClick = { onPlayTrack(track) },
                     onStarClick = { onStarTrack(track) },
                     onAddToPlaylistClick = { onAddToPlaylist(track) },
+                    onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                 )
             }
         }

@@ -86,6 +86,7 @@ internal fun MixDetailSheet(
     onTogglePin: (FfiPinTarget, String) -> Unit,
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
+    onShareTrack: (FfiTrack) -> Unit,
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
 ) {
@@ -367,6 +368,7 @@ internal fun MixDetailSheet(
                                 onClick = { onPlayIndex(idx) },
                                 onStarClick = { onStarTrack(track) },
                                 onAddToPlaylistClick = { onAddToPlaylist(track) },
+                                onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                             )
                         }
                     }

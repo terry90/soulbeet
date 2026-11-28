@@ -31,6 +31,13 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiShareDirection
+import org.soulbeet.core.FfiShareHistoryEntry
+import org.soulbeet.core.FfiShareHistoryPage
+import org.soulbeet.core.FfiShareRecipient
+import org.soulbeet.core.FfiShareTrackEntry
+import org.soulbeet.core.FfiShareTracksRequest
+import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiSoulbeetAuth
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
@@ -66,6 +73,15 @@ open class FakeCoreClient : CoreClient {
     var playbackSourceHandler: (String, FfiAudioQualityProfile) -> FfiPlaybackSource = { _, _ ->
         throw FfiException.Offline("not cached")
     }
+    val shareRecipients: MutableList<FfiShareRecipient> = mutableListOf()
+    val shareHistoryEntries: MutableList<FfiShareHistoryEntry> = mutableListOf()
+    val shareRequests: MutableList<FfiShareTracksRequest> = mutableListOf()
+    var acceptSharesFlag: Boolean = true
+    var listShareRecipientsHandler: (suspend () -> List<FfiShareRecipient>)? = null
+    var shareTracksHandler: (suspend (FfiShareTracksRequest) -> FfiShareTracksResponse)? = null
+    var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
+    var getAcceptSharesHandler: (suspend () -> Boolean)? = null
+    var setAcceptSharesHandler: (suspend (Boolean) -> Boolean)? = null
 
     override fun autoRootTabs(): List<FfiAutoBrowseNode> = rootTabs
 
@@ -312,6 +328,86 @@ open class FakeCoreClient : CoreClient {
     override suspend fun syncNow(forceFull: Boolean): FfiSyncReport =
         throw UnsupportedOperationException()
     override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
+
+    // --- Track & Album Sharing ---
+
+    override suspend fun listShareRecipients(): List<FfiShareRecipient> =
+        listShareRecipientsHandler?.invoke() ?: shareRecipients.toList()
+
+    override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse {
+        shareRequests.add(request)
+        shareTracksHandler?.let { return it(request) }
+        val albumId = request.albumId
+        val resolvedSongIds = if (!albumId.isNullOrBlank()) {
+            tracksById.values.filter { it.albumId == albumId }.map { it.id }
+                .ifEmpty { listOf(albumId) }
+        } else {
+            request.songIds
+        }
+        val recipientNames = shareRecipients.associate { it.userId to it.username }
+        val status = if (request.dryRun) "would_share" else "shared"
+        val entries = resolvedSongIds.flatMap { songId ->
+            val track = tracksById[songId]
+            request.recipientUserIds.map { recipientId ->
+                FfiShareTrackEntry(
+                    songId = songId,
+                    title = track?.title ?: "Track $songId",
+                    artist = track?.artistName ?: "Artist $songId",
+                    album = track?.albumName ?: "Album $songId",
+                    recipientUserId = recipientId,
+                    recipientUsername = recipientNames[recipientId] ?: recipientId,
+                    status = status,
+                    linkMode = "hardlink",
+                    targetPath = null,
+                    targetSongId = if (request.dryRun) null else "$songId-$recipientId",
+                    error = null,
+                    warnings = emptyList(),
+                )
+            }
+        }
+        return FfiShareTracksResponse(
+            batchId = "fake-batch-${shareRequests.size}",
+            dryRun = request.dryRun,
+            sharedCount = entries.size.toULong(),
+            alreadyInLibraryCount = 0uL,
+            failedCount = 0uL,
+            scanStatus = if (request.dryRun) null else "completed",
+            entries = entries,
+        )
+    }
+
+    override suspend fun getShareHistory(
+        direction: FfiShareDirection,
+        limit: UInt?,
+        offset: UInt?,
+    ): FfiShareHistoryPage {
+        getShareHistoryHandler?.let { return it(direction, limit, offset) }
+        val off = (offset ?: 0u).toInt().coerceAtLeast(0)
+        val cap = (limit ?: 50u).coerceIn(1u, 100u).toInt()
+        val pageEntries = if (off >= shareHistoryEntries.size) {
+            emptyList()
+        } else {
+            shareHistoryEntries.drop(off).take(cap)
+        }
+        val nextCursor = if (off + pageEntries.size < shareHistoryEntries.size) {
+            (off + pageEntries.size).toString()
+        } else {
+            null
+        }
+        return FfiShareHistoryPage(
+            entries = pageEntries,
+            nextCursor = nextCursor,
+        )
+    }
+
+    override suspend fun getAcceptShares(): Boolean =
+        getAcceptSharesHandler?.invoke() ?: acceptSharesFlag
+
+    override suspend fun setAcceptShares(acceptShares: Boolean): Boolean =
+        setAcceptSharesHandler?.invoke(acceptShares) ?: run {
+            acceptSharesFlag = acceptShares
+            acceptSharesFlag
+        }
 
     companion object {
         private val COMBINING_MARKS_REGEX = Regex("\\p{Mn}+")

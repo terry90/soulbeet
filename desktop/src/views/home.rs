@@ -204,11 +204,20 @@ pub fn HomeView() -> Element {
                                 let all = data.starred_tracks.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
+                                let t_keep = track.clone();
+                                let t_drop = track.clone();
+                                let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
                                 let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
                                 let row_state = if offline_only && !track.is_offline_cached {
                                     TrackRowState::OfflineUnavailable
+                                } else if track.is_discovery {
+                                    TrackRowState::PendingDiscovery {
+                                        days_remaining: track.days_remaining,
+                                        reason_label: track.reason_label.clone(),
+                                        rating: track.rating,
+                                    }
                                 } else {
                                     TrackRowState::Owned {
                                         is_offline_cached: track.is_offline_cached,
@@ -231,8 +240,11 @@ pub fn HomeView() -> Element {
                                                 is_playing: row_playing,
                                                 state: row_state,
                                                 on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_keep: move |_| studio.keep_track(player, t_keep.clone()),
+                                                on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),
                                                 on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                                on_share: move |_| studio.open_share_track(&t_share),
                                                 on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
                                             }
                                         }
@@ -266,6 +278,7 @@ pub fn HomeView() -> Element {
                                 let t_rate = track.clone();
                                 let t_keep = track.clone();
                                 let t_drop = track.clone();
+                                let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
                                 let can_add_playlist = !track.is_discovery;
@@ -304,6 +317,7 @@ pub fn HomeView() -> Element {
                                                 on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                 on_star: move |next| studio.star_track(player, t_star.clone(), next),
                                                 on_rate: move |r| studio.rate_track(player, t_rate.clone(), r),
+                                                on_share: move |_| studio.open_share_track(&t_share),
                                                 on_inspect: move |_| studio.inspect_track(t_inspect.clone()),
                                             }
                                         }

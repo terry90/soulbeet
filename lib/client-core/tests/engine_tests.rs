@@ -27,7 +27,9 @@ use client_core::models::{
     TrackListQuery, TrackSort, VoiceMatchKind,
 };
 use client_core::sync::CURSOR_PROMOTE_THRESHOLD;
-use client_core::SoulbeetCore;
+use client_core::{
+    ShareDirection, ShareTracksRequest, SoulbeetCore,
+};
 use serde_json::{json, Value};
 use shared::metadata::{
     ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack,
@@ -4967,4 +4969,411 @@ async fn list_tracks_recently_added_uses_created_at_with_album_fallback_and_igno
         asc.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
         vec!["t_old", "t_mid", "t_new", "t_none"]
     );
+}
+
+#[derive(Default)]
+struct ShareStubState {
+    expected_token: Mutex<String>,
+    last_share_payload: Mutex<Option<Value>>,
+    last_history_raw_query: Mutex<Option<Option<String>>>,
+    last_settings_update_payload: Mutex<Option<Value>>,
+    accept_shares: AtomicBool,
+    share_refuse_409: AtomicBool,
+    share_return_null_scan_status: AtomicBool,
+}
+
+async fn start_share_stub_server(state: Arc<ShareStubState>) -> String {
+    async fn auth_ok(st: &ShareStubState, headers: &HeaderMap) -> bool {
+        let expected = st.expected_token.lock().await.clone();
+        if let Some(auth) = headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+        {
+            if auth == format!("Bearer {expected}") {
+                return true;
+            }
+        }
+        if let Some(cookie) = headers
+            .get(axum::http::header::COOKIE)
+            .and_then(|v| v.to_str().ok())
+        {
+            if cookie
+                .split(';')
+                .any(|part| part.trim() == format!("auth_token={expected}"))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn handle_recipients(
+        State(st): State<Arc<ShareStubState>>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        if !auth_ok(&st, &headers).await {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "message": "unauthorized" })),
+            );
+        }
+        (
+            StatusCode::OK,
+            Json(json!([
+                { "user_id": "u-bob", "username": "bob" },
+                { "user_id": "u-carol", "username": "carol" }
+            ])),
+        )
+    }
+
+    async fn handle_share_tracks(
+        State(st): State<Arc<ShareStubState>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> impl IntoResponse {
+        if !auth_ok(&st, &headers).await {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "message": "unauthorized" })),
+            );
+        }
+        *st.last_share_payload.lock().await = Some(body.clone());
+        if st.share_refuse_409.load(Ordering::SeqCst) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "message": "recipient does not accept shares" })),
+            );
+        }
+        let Some(input) = body.get("input") else {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "message": "missing input wrapper" })),
+            );
+        };
+        let dry_run = input
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let scan_status = if st.share_return_null_scan_status.load(Ordering::SeqCst) || dry_run {
+            Value::Null
+        } else {
+            json!("completed")
+        };
+        (
+            StatusCode::OK,
+            Json(json!({
+                "batch_id": "batch-42",
+                "dry_run": dry_run,
+                "shared_count": 1,
+                "already_in_library_count": 1,
+                "failed_count": 0,
+                "scan_status": scan_status,
+                "entries": [
+                    {
+                        "song_id": "s1",
+                        "title": "Get Lucky",
+                        "artist": "Daft Punk",
+                        "album": "Random Access Memories",
+                        "recipient_user_id": "u-bob",
+                        "recipient_username": "bob",
+                        "status": "shared",
+                        "link_mode": "hardlink",
+                        "target_path": null,
+                        "target_song_id": "s1-bob",
+                        "error": null,
+                        "warnings": []
+                    },
+                    {
+                        "song_id": "s2",
+                        "title": "Instant Crush",
+                        "artist": "Daft Punk",
+                        "album": "Random Access Memories",
+                        "recipient_user_id": "u-bob",
+                        "recipient_username": "bob",
+                        "status": "already_in_library",
+                        "link_mode": null,
+                        "target_path": null,
+                        "target_song_id": "s2-bob",
+                        "error": null,
+                        "warnings": ["duplicate skipped"]
+                    }
+                ]
+            })),
+        )
+    }
+
+    async fn handle_history(
+        State(st): State<Arc<ShareStubState>>,
+        headers: HeaderMap,
+        uri: axum::http::Uri,
+    ) -> impl IntoResponse {
+        if !auth_ok(&st, &headers).await {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "message": "unauthorized" })),
+            );
+        }
+        *st.last_history_raw_query.lock().await = Some(uri.query().map(str::to_string));
+        (
+            StatusCode::OK,
+            Json(json!({
+                "entries": [
+                    {
+                        "id": "sh-1",
+                        "batch_id": "batch-42",
+                        "sender_user_id": "u-alice",
+                        "sender_username": "alice",
+                        "recipient_user_id": "u-bob",
+                        "recipient_username": "bob",
+                        "source_song_id": "s1",
+                        "target_song_id": "s1-bob",
+                        "source_path": "/music/alice/get_lucky.flac",
+                        "target_path": "",
+                        "artist": "Daft Punk",
+                        "album": "Random Access Memories",
+                        "title": "Get Lucky",
+                        "link_mode": "hardlink",
+                        "origin": "ui",
+                        "created_at": "2026-11-28T20:00:00Z"
+                    }
+                ],
+                "next_cursor": "15"
+            })),
+        )
+    }
+
+    async fn handle_get_settings(
+        State(st): State<Arc<ShareStubState>>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        if !auth_ok(&st, &headers).await {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "message": "unauthorized" })),
+            );
+        }
+        (
+            StatusCode::OK,
+            Json(json!({
+                "user_id": "u-alice",
+                "last_search_type": "album",
+                "auto_delete_enabled": false,
+                "discovery_promote_threshold": 3,
+                "accept_shares": st.accept_shares.load(Ordering::SeqCst),
+                "extra_unmodeled_field": 123
+            })),
+        )
+    }
+
+    async fn handle_post_settings(
+        State(st): State<Arc<ShareStubState>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> impl IntoResponse {
+        if !auth_ok(&st, &headers).await {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "message": "unauthorized" })),
+            );
+        }
+        *st.last_settings_update_payload.lock().await = Some(body.clone());
+        let Some(val) = body
+            .get("update")
+            .and_then(|u| u.get("accept_shares"))
+            .and_then(Value::as_bool)
+        else {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "message": "expected { update: { accept_shares } }" })),
+            );
+        };
+        st.accept_shares.store(val, Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            Json(json!({
+                "user_id": "u-alice",
+                "accept_shares": val,
+                "external_rating_sync_enabled": true
+            })),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/shares/recipients", get(handle_recipients))
+        .route("/api/shares", post(handle_share_tracks))
+        .route("/api/shares/history", get(handle_history))
+        .route(
+            "/api/settings",
+            get(handle_get_settings).post(handle_post_settings),
+        )
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn share_recipients_tracks_history_and_settings_wire_contracts() {
+    let state = Arc::new(ShareStubState::default());
+    *state.expected_token.lock().await = "test-token".to_string();
+    state.accept_shares.store(true, Ordering::SeqCst);
+    let base_url = start_share_stub_server(state.clone()).await;
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // 1. list_share_recipients: Bearer auth success, cookie auth success, missing auth -> 401, offline -> Offline
+    let recipients = core.list_share_recipients().await.unwrap();
+    assert_eq!(recipients.len(), 2);
+    assert_eq!(recipients[0].user_id, "u-bob");
+    assert_eq!(recipients[0].username, "bob");
+    assert_eq!(recipients[1].user_id, "u-carol");
+
+    core.set_soulbeet_auth(Some(SoulbeetAuth::SessionCookie("test-token".into())))
+        .await;
+    assert_eq!(core.list_share_recipients().await.unwrap().len(), 2);
+
+    core.set_soulbeet_auth(None).await;
+    let unauth_err = core.list_share_recipients().await.unwrap_err();
+    assert!(matches!(
+        unauth_err,
+        CoreError::ServerHttp { status: 401, .. }
+    ));
+
+    core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("test-token".into())))
+        .await;
+    core.set_offline_only(true);
+    assert!(matches!(
+        core.list_share_recipients().await.unwrap_err(),
+        CoreError::Offline(_)
+    ));
+    assert!(matches!(
+        core.get_accept_shares().await.unwrap_err(),
+        CoreError::Offline(_)
+    ));
+    core.set_offline_only(false);
+
+    // 2. share_tracks: song selection exact Dioxus 0.7 {"input": {...}} payload
+    let song_resp = core
+        .share_tracks(&ShareTracksRequest {
+            song_ids: vec!["s1".into(), "s2".into()],
+            album_id: None,
+            recipient_user_ids: vec!["u-bob".into()],
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *state.last_share_payload.lock().await,
+        Some(json!({
+            "input": {
+                "song_ids": ["s1", "s2"],
+                "album_id": null,
+                "recipient_user_ids": ["u-bob"],
+                "dry_run": false
+            }
+        }))
+    );
+    assert_eq!(song_resp.batch_id, "batch-42");
+    assert!(!song_resp.dry_run);
+    assert_eq!(song_resp.shared_count, 1);
+    assert_eq!(song_resp.already_in_library_count, 1);
+    assert_eq!(song_resp.failed_count, 0);
+    assert_eq!(song_resp.scan_status.as_deref(), Some("completed"));
+    assert_eq!(song_resp.entries.len(), 2);
+    assert_eq!(song_resp.entries[0].status, "shared");
+    assert_eq!(song_resp.entries[0].link_mode.as_deref(), Some("hardlink"));
+    assert_eq!(song_resp.entries[0].target_song_id.as_deref(), Some("s1-bob"));
+    assert_eq!(song_resp.entries[1].warnings, vec!["duplicate skipped"]);
+
+    // 3. share_tracks: album selection payload + null scan_status handling
+    state
+        .share_return_null_scan_status
+        .store(true, Ordering::SeqCst);
+    let album_resp = core
+        .share_tracks(&ShareTracksRequest {
+            song_ids: vec![],
+            album_id: Some("alb-9".into()),
+            recipient_user_ids: vec!["u-bob".into(), "u-carol".into()],
+            dry_run: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        *state.last_share_payload.lock().await,
+        Some(json!({
+            "input": {
+                "song_ids": [],
+                "album_id": "alb-9",
+                "recipient_user_ids": ["u-bob", "u-carol"],
+                "dry_run": true
+            }
+        }))
+    );
+    assert!(album_resp.dry_run);
+    assert_eq!(album_resp.scan_status, None);
+
+    // 4. share_tracks: HTTP 409 refusal maps to CoreError::ServerHttp
+    state.share_refuse_409.store(true, Ordering::SeqCst);
+    let conflict = core
+        .share_tracks(&ShareTracksRequest {
+            song_ids: vec!["s1".into()],
+            album_id: None,
+            recipient_user_ids: vec!["u-bob".into()],
+            dry_run: false,
+        })
+        .await
+        .unwrap_err();
+    match conflict {
+        CoreError::ServerHttp { status, body } => {
+            assert_eq!(status, 409);
+            assert!(body.contains("recipient does not accept shares"));
+        }
+        other => panic!("expected ServerHttp 409, got {other:?}"),
+    }
+    state.share_refuse_409.store(false, Ordering::SeqCst);
+
+    // 5. get_share_history: explicit limit/offset query params and omitted optional params
+    let incoming_page = core
+        .get_share_history(ShareDirection::Incoming, Some(10), Some(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        *state.last_history_raw_query.lock().await,
+        Some(Some("direction=incoming&limit=10&offset=5".to_string()))
+    );
+    assert_eq!(incoming_page.entries.len(), 1);
+    assert_eq!(incoming_page.entries[0].id, "sh-1");
+    assert_eq!(incoming_page.entries[0].link_mode, "hardlink");
+    assert_eq!(incoming_page.entries[0].origin, "ui");
+    assert_eq!(incoming_page.next_cursor.as_deref(), Some("15"));
+
+    let _all_page = core
+        .get_share_history(ShareDirection::All, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        *state.last_history_raw_query.lock().await,
+        Some(Some("direction=all".to_string()))
+    );
+
+    // 6. get_accept_shares & set_accept_shares
+    assert!(core.get_accept_shares().await.unwrap());
+    let updated = core.set_accept_shares(false).await.unwrap();
+    assert!(!updated);
+    assert_eq!(
+        *state.last_settings_update_payload.lock().await,
+        Some(json!({
+            "update": {
+                "accept_shares": false
+            }
+        }))
+    );
+    assert!(!core.get_accept_shares().await.unwrap());
 }

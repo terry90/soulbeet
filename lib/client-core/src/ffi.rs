@@ -21,6 +21,10 @@ use crate::models::{
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
     TrackListQuery, TrackPage, TrackSort, VoiceMatchKind, VoiceMatchResult,
 };
+use crate::share::{
+    ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient, ShareTrackEntry,
+    ShareTracksRequest, ShareTracksResponse,
+};
 use crate::SoulbeetCore;
 
 // ============================================================================
@@ -1539,6 +1543,189 @@ impl From<ConnectServerEventDto> for FfiConnectEvent {
 }
 
 // ============================================================================
+// Track & Album Sharing DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareRecipient {
+    pub user_id: String,
+    pub username: String,
+}
+
+impl From<ShareRecipient> for FfiShareRecipient {
+    fn from(v: ShareRecipient) -> Self {
+        Self {
+            user_id: v.user_id,
+            username: v.username,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareTracksRequest {
+    pub song_ids: Vec<String>,
+    pub album_id: Option<String>,
+    pub recipient_user_ids: Vec<String>,
+    pub dry_run: bool,
+}
+
+impl From<FfiShareTracksRequest> for ShareTracksRequest {
+    fn from(v: FfiShareTracksRequest) -> Self {
+        Self {
+            song_ids: v.song_ids,
+            album_id: v.album_id,
+            recipient_user_ids: v.recipient_user_ids,
+            dry_run: v.dry_run,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareTrackEntry {
+    pub song_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub recipient_user_id: String,
+    pub recipient_username: String,
+    pub status: String,
+    pub link_mode: Option<String>,
+    pub target_path: Option<String>,
+    pub target_song_id: Option<String>,
+    pub error: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+impl From<ShareTrackEntry> for FfiShareTrackEntry {
+    fn from(v: ShareTrackEntry) -> Self {
+        Self {
+            song_id: v.song_id,
+            title: v.title,
+            artist: v.artist,
+            album: v.album,
+            recipient_user_id: v.recipient_user_id,
+            recipient_username: v.recipient_username,
+            status: v.status,
+            link_mode: v.link_mode,
+            target_path: v.target_path,
+            target_song_id: v.target_song_id,
+            error: v.error,
+            warnings: v.warnings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareTracksResponse {
+    pub batch_id: String,
+    pub dry_run: bool,
+    pub shared_count: u64,
+    pub already_in_library_count: u64,
+    pub failed_count: u64,
+    pub scan_status: Option<String>,
+    pub entries: Vec<FfiShareTrackEntry>,
+}
+
+impl From<ShareTracksResponse> for FfiShareTracksResponse {
+    fn from(v: ShareTracksResponse) -> Self {
+        Self {
+            batch_id: v.batch_id,
+            dry_run: v.dry_run,
+            shared_count: v.shared_count,
+            already_in_library_count: v.already_in_library_count,
+            failed_count: v.failed_count,
+            scan_status: v.scan_status,
+            entries: v.entries.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiShareDirection {
+    All,
+    Incoming,
+    Outgoing,
+}
+
+impl From<FfiShareDirection> for ShareDirection {
+    fn from(v: FfiShareDirection) -> Self {
+        match v {
+            FfiShareDirection::All => Self::All,
+            FfiShareDirection::Incoming => Self::Incoming,
+            FfiShareDirection::Outgoing => Self::Outgoing,
+        }
+    }
+}
+
+impl From<ShareDirection> for FfiShareDirection {
+    fn from(v: ShareDirection) -> Self {
+        match v {
+            ShareDirection::All => Self::All,
+            ShareDirection::Incoming => Self::Incoming,
+            ShareDirection::Outgoing => Self::Outgoing,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareHistoryEntry {
+    pub id: String,
+    pub batch_id: String,
+    pub sender_user_id: String,
+    pub sender_username: String,
+    pub recipient_user_id: String,
+    pub recipient_username: String,
+    pub source_song_id: String,
+    pub target_song_id: Option<String>,
+    pub source_path: String,
+    pub target_path: String,
+    pub artist: String,
+    pub album: String,
+    pub title: String,
+    pub link_mode: String,
+    pub origin: String,
+    pub created_at: String,
+}
+
+impl From<ShareHistoryEntry> for FfiShareHistoryEntry {
+    fn from(v: ShareHistoryEntry) -> Self {
+        Self {
+            id: v.id,
+            batch_id: v.batch_id,
+            sender_user_id: v.sender_user_id,
+            sender_username: v.sender_username,
+            recipient_user_id: v.recipient_user_id,
+            recipient_username: v.recipient_username,
+            source_song_id: v.source_song_id,
+            target_song_id: v.target_song_id,
+            source_path: v.source_path,
+            target_path: v.target_path,
+            artist: v.artist,
+            album: v.album,
+            title: v.title,
+            link_mode: v.link_mode,
+            origin: v.origin,
+            created_at: v.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareHistoryPage {
+    pub entries: Vec<FfiShareHistoryEntry>,
+    pub next_cursor: Option<String>,
+}
+
+impl From<ShareHistoryPage> for FfiShareHistoryPage {
+    fn from(v: ShareHistoryPage) -> Self {
+        Self {
+            entries: v.entries.into_iter().map(Into::into).collect(),
+            next_cursor: v.next_cursor,
+        }
+    }
+}
+
+// ============================================================================
 // Reactive Event Callback Interface
 // ============================================================================
 
@@ -2881,6 +3068,70 @@ impl SoulbeetCoreHandle {
         let native_snap: PlaybackSnapshotDto = snapshot.try_into()?;
         self.run_async(async move {
             core.connect_transfer_playback_to(target_device_id, native_snap)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    // --- Track & Album Sharing ---
+
+    pub async fn list_share_recipients(&self) -> Result<Vec<FfiShareRecipient>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let recipients = core
+                .list_share_recipients()
+                .await
+                .map_err(FfiError::from)?;
+            Ok(recipients.into_iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    pub async fn share_tracks(
+        &self,
+        request: FfiShareTracksRequest,
+    ) -> Result<FfiShareTracksResponse, FfiError> {
+        let core = self.core.clone();
+        let native_req: ShareTracksRequest = request.into();
+        self.run_async_uninterruptible(async move {
+            let response = core
+                .share_tracks(&native_req)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(response.into())
+        })
+        .await
+    }
+
+    pub async fn get_share_history(
+        &self,
+        direction: FfiShareDirection,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<FfiShareHistoryPage, FfiError> {
+        let core = self.core.clone();
+        let native_dir: ShareDirection = direction.into();
+        self.run_async(async move {
+            let page = core
+                .get_share_history(native_dir, limit, offset)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(page.into())
+        })
+        .await
+    }
+
+    pub async fn get_accept_shares(&self) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.get_accept_shares().await.map_err(FfiError::from) })
+            .await
+    }
+
+    pub async fn set_accept_shares(&self, accept_shares: bool) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_accept_shares(accept_shares)
                 .await
                 .map_err(FfiError::from)
         })

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use client_core::error::CoreError;
 use client_core::models::{
     AudioQualityProfile, CachePolicy, CacheStats, ClientConfig, ConnectCommandDto,
     ConnectDeviceDto, ConnectServerEventDto, DevicePlatform as CoreDevicePlatform, LocalAlbum,
@@ -17,7 +18,10 @@ use client_core::models::{
     OutboxMutation, PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource,
     RemoteCatalogAlbum, RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery, TrackSort,
 };
-use client_core::SoulbeetCore;
+use client_core::{
+    ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest, ShareTracksResponse,
+    SoulbeetCore,
+};
 use directories::ProjectDirs;
 use dioxus::prelude::*;
 use dioxus_desktop::wry::http::{header, Response as HttpResponse, StatusCode};
@@ -37,7 +41,7 @@ use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
     percent_encode_param, AcquireStageBadge, DrawerTab, GuardModalMode, PendingDropItem,
     PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTrack,
-    SidebarPlaylistItem, StudioNavSection,
+    ShareModalTarget, SidebarPlaylistItem, StudioNavSection,
 };
 use uuid::Uuid;
 
@@ -1537,6 +1541,8 @@ pub struct DesktopStudio {
     pub selected_album_id: Signal<Option<String>>,
     pub selected_artist_id: Signal<Option<String>>,
     pub add_to_playlist_track: Signal<Option<PlayerTrack>>,
+    pub share_modal: Signal<Option<ShareModalTarget>>,
+    pub share_submitting: Signal<bool>,
     pub playlist_mutating: Signal<bool>,
     pub search_seed_query: Signal<String>,
     pub active_drawer: Signal<Option<DrawerTab>>,
@@ -1634,6 +1640,15 @@ fn desktop_discovery_progress_summary(progress: &DiscoveryProgress) -> (String, 
     (label, pct)
 }
 
+fn truncate_error_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = text.chars().take(keep).collect();
+    format!("{}...", prefix.trim_end())
+}
+
 /// Parses a Soulbeet server error body (Dioxus `ErrorPayload` JSON or raw text) and flags
 /// `already_running` so callers can attach cleanly to an in-flight discovery run.
 fn parse_server_error_message(body: &str, status: u16) -> (String, bool) {
@@ -1652,13 +1667,16 @@ fn parse_server_error_message(body: &str, status: u16) -> (String, bool) {
         return (display, already_running);
     }
     let trimmed = body.trim();
-    let already_running = trimmed.to_ascii_lowercase().contains("already in progress");
-    let display = if trimmed.is_empty() {
-        format!("Server returned HTTP {status}")
-    } else {
-        format!("HTTP {status}: {trimmed}")
-    };
-    (display, already_running)
+    if trimmed.is_empty() {
+        return (format!("Server returned HTTP {status}"), false);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with('<') || lower.contains("<html") || lower.contains("<!doctype") {
+        return (format!("Server error (HTTP {status})"), false);
+    }
+    let already_running = lower.contains("already in progress");
+    let display_text = truncate_error_text(trimmed, 200);
+    (format!("HTTP {status}: {display_text}"), already_running)
 }
 
 /// Fetches `GET {base}/api/discovery/progress` using the configured Soulbeet auth header.
@@ -1693,6 +1711,27 @@ async fn fetch_discovery_progress(
     }
     serde_json::from_str::<Option<DiscoveryProgress>>(trimmed)
         .map_err(|e| format!("Invalid discovery progress JSON: {e}"))
+}
+
+/// Returns `true` when `track` is an owned library track eligible to be shared with other users.
+/// Pending discovery tracks and tracks without a song ID must never be shared.
+pub fn can_share_track(track: &PlayerTrack) -> bool {
+    !track.is_discovery && !track.id.trim().is_empty()
+}
+
+/// Maps a `client_core::CoreError` returned by sharing or settings endpoints into a clean,
+/// user-facing message matching Soulbeet Desktop's error conventions.
+pub fn format_core_share_error(err: &CoreError) -> String {
+    match err {
+        CoreError::ServerHttp { status, body } => parse_server_error_message(body, *status).0,
+        CoreError::NotConfigured(_) => {
+            "Connect a Soulbeet server in Settings to use Track Sharing.".to_string()
+        }
+        CoreError::Offline(_) => "Disable Offline Only mode to use Track Sharing.".to_string(),
+        CoreError::InvalidInput(msg) => msg.clone(),
+        CoreError::Http(e) => format!("Could not reach Soulbeet server: {e}"),
+        other => other.to_string(),
+    }
 }
 
 pub fn use_desktop_studio() -> DesktopStudio {
@@ -1813,6 +1852,142 @@ impl DesktopStudio {
 
     pub fn open_add_to_playlist(&mut self, track: PlayerTrack) {
         self.add_to_playlist_track.set(Some(track));
+    }
+
+    pub fn show_notice(&mut self, message: impl Into<String>) {
+        self.status_toast.set(Some(message.into()));
+    }
+
+    /// Returns `true` when a Soulbeet server URL is configured (reactive read).
+    pub fn has_soulbeet_server(&self) -> bool {
+        self.config
+            .read()
+            .soulbeet_base_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+    }
+
+    fn has_soulbeet_server_peek(&self) -> bool {
+        self.config
+            .peek()
+            .soulbeet_base_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+    }
+
+    /// Returns the authenticated user's ID from bootstrap, if available.
+    pub fn current_user_id(&self) -> Option<String> {
+        self.bootstrap
+            .read()
+            .as_ref()
+            .map(|b| b.user_id.clone())
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    /// Returns the authenticated username from bootstrap (or Navidrome config fallback).
+    pub fn current_username(&self) -> Option<String> {
+        self.bootstrap
+            .read()
+            .as_ref()
+            .map(|b| b.username.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.config
+                    .read()
+                    .navidrome
+                    .as_ref()
+                    .map(|n| n.username.clone())
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
+    pub fn open_share_modal(&mut self, target: ShareModalTarget) {
+        if *self.share_submitting.peek() {
+            return;
+        }
+        if !self.has_soulbeet_server_peek() {
+            self.show_notice("Connect a Soulbeet server in Settings to share music.");
+            return;
+        }
+        let offline = self.config.peek().offline_only
+            || self.core.peek().as_ref().is_some_and(|c| c.is_offline_only());
+        if offline {
+            self.show_notice("Disable Offline Only mode to share music.");
+            return;
+        }
+        self.share_modal.set(Some(target));
+    }
+
+    pub fn open_share_track(&mut self, track: &PlayerTrack) {
+        if !can_share_track(track) {
+            return;
+        }
+        self.open_share_modal(ShareModalTarget::Track {
+            song_id: track.id.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+        });
+    }
+
+    fn require_online_share_core(&self) -> Result<Arc<SoulbeetCore>, String> {
+        if !self.has_soulbeet_server_peek() {
+            return Err(
+                "Connect a Soulbeet server in Settings to use Track Sharing.".to_string(),
+            );
+        }
+        let core = self
+            .core
+            .peek()
+            .clone()
+            .ok_or_else(|| "Soulbeet client is not initialized yet.".to_string())?;
+        if core.is_offline_only() || self.config.peek().offline_only {
+            return Err("Disable Offline Only mode to use Track Sharing.".to_string());
+        }
+        Ok(core)
+    }
+
+    pub async fn list_share_recipients(&self) -> Result<Vec<ShareRecipient>, String> {
+        let core = self.require_online_share_core()?;
+        core.list_share_recipients()
+            .await
+            .map_err(|e| format_core_share_error(&e))
+    }
+
+    pub async fn share_tracks(
+        &self,
+        request: ShareTracksRequest,
+    ) -> Result<ShareTracksResponse, String> {
+        let core = self.require_online_share_core()?;
+        core.share_tracks(&request)
+            .await
+            .map_err(|e| format_core_share_error(&e))
+    }
+
+    pub async fn get_share_history(
+        &self,
+        direction: ShareDirection,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<ShareHistoryPage, String> {
+        let core = self.require_online_share_core()?;
+        core.get_share_history(direction, limit, offset)
+            .await
+            .map_err(|e| format_core_share_error(&e))
+    }
+
+    pub async fn get_accept_shares(&self) -> Result<bool, String> {
+        let core = self.require_online_share_core()?;
+        core.get_accept_shares()
+            .await
+            .map_err(|e| format_core_share_error(&e))
+    }
+
+    pub async fn set_accept_shares(&self, accept_shares: bool) -> Result<bool, String> {
+        let core = self.require_online_share_core()?;
+        core.set_accept_shares(accept_shares)
+            .await
+            .map_err(|e| format_core_share_error(&e))
     }
 
     pub fn bump_library(&mut self) {
@@ -4228,6 +4403,8 @@ impl DesktopStudio {
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
         self.add_to_playlist_track.set(None);
+        self.share_modal.set(None);
+        self.share_submitting.set(false);
         self.playlist_mutating.set(false);
         self.connect_devices.set(Vec::new());
         self.sync_status.write().connect_online = false;
@@ -4875,6 +5052,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let selected_album_id = use_signal(|| None::<String>);
     let selected_artist_id = use_signal(|| None::<String>);
     let add_to_playlist_track = use_signal(|| None::<PlayerTrack>);
+    let share_modal = use_signal(|| None::<ShareModalTarget>);
+    let share_submitting = use_signal(|| false);
     let playlist_mutating = use_signal(|| false);
     let search_seed_query = use_signal(String::new);
     let active_drawer = use_signal(|| None::<DrawerTab>);
@@ -4991,6 +5170,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         selected_album_id,
         selected_artist_id,
         add_to_playlist_track,
+        share_modal,
+        share_submitting,
         playlist_mutating,
         search_seed_query,
         active_drawer,
@@ -5669,5 +5850,93 @@ mod tests {
         assert_eq!(items.len(), 16);
         items.sort_unstable();
         assert_eq!(items, (0..16).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn can_share_track_guards_owned_non_empty_tracks_only() {
+        let owned = PlayerTrack {
+            id: "song-123".into(),
+            title: "Owned Song".into(),
+            artist: "Artist".into(),
+            album: Some("Album".into()),
+            cover_art_url: None,
+            cover_art_id: None,
+            duration_secs: Some(210),
+            is_discovery: false,
+            discovery_track_id: None,
+            days_remaining: None,
+            starred: false,
+            rating: 0,
+            codec_badge: None,
+            is_offline_cached: false,
+            reason_label: None,
+        };
+        assert!(can_share_track(&owned));
+
+        let discovery = PlayerTrack {
+            is_discovery: true,
+            ..owned.clone()
+        };
+        assert!(!can_share_track(&discovery));
+
+        let empty_id = PlayerTrack {
+            id: "   ".into(),
+            ..owned
+        };
+        assert!(!can_share_track(&empty_id));
+    }
+
+    #[test]
+    fn format_core_share_error_unwraps_server_payload_and_maps_config_states() {
+        let payload = serde_json::json!({
+            "message": "Recipient does not accept shares",
+            "code": 403
+        })
+        .to_string();
+        assert_eq!(
+            format_core_share_error(&CoreError::ServerHttp {
+                status: 403,
+                body: payload,
+            }),
+            "Recipient does not accept shares"
+        );
+        assert_eq!(
+            format_core_share_error(&CoreError::NotConfigured("soulbeet_base_url")),
+            "Connect a Soulbeet server in Settings to use Track Sharing."
+        );
+        assert_eq!(
+            format_core_share_error(&CoreError::Offline("offline".into())),
+            "Disable Offline Only mode to use Track Sharing."
+        );
+        assert_eq!(
+            format_core_share_error(&CoreError::InvalidInput("Select a recipient".into())),
+            "Select a recipient"
+        );
+    }
+
+    #[test]
+    fn parse_server_error_message_suppresses_html_and_truncates_plain_text() {
+        let html_502 = "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p>nginx/1.25</p></body></html>";
+        let (msg, already) = parse_server_error_message(html_502, 502);
+        assert_eq!(msg, "Server error (HTTP 502)");
+        assert!(!already);
+        assert!(!msg.contains('<'));
+
+        let bare_tag = "  <html><body>Upstream down</body></html>";
+        let (msg, already) = parse_server_error_message(bare_tag, 503);
+        assert_eq!(msg, "Server error (HTTP 503)");
+        assert!(!already);
+
+        let embedded_html = "Proxy failure: <html><body>Bad Gateway</body></html>";
+        let (msg, already) = parse_server_error_message(embedded_html, 502);
+        assert_eq!(msg, "Server error (HTTP 502)");
+        assert!(!already);
+
+        let long_plain = "é".repeat(260);
+        let (msg, already) = parse_server_error_message(&long_plain, 500);
+        assert!(!already);
+        let body_part = msg.strip_prefix("HTTP 500: ").expect("HTTP prefix");
+        assert!(body_part.ends_with("..."));
+        assert!(body_part.chars().count() <= 200);
     }
 }

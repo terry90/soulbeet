@@ -1,0 +1,785 @@
+package org.soulbeet.app
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ShareController
+import org.soulbeet.app.data.extractServerJsonMessage
+import org.soulbeet.app.data.formatShareError
+import org.soulbeet.app.data.formatShareTimestamp
+import org.soulbeet.core.CoreEventListener
+import org.soulbeet.core.FfiAlbum
+import org.soulbeet.core.FfiArtist
+import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiAutoBrowseNode
+import org.soulbeet.core.FfiCachePolicy
+import org.soulbeet.core.FfiCacheStats
+import org.soulbeet.core.FfiClientBootstrap
+import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiDownloadOutcome
+import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiLibraryStats
+import org.soulbeet.core.FfiNavidromeCredentials
+import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.FfiOutboxRow
+import org.soulbeet.core.FfiOutboxSummary
+import org.soulbeet.core.FfiPersistedPlaybackSession
+import org.soulbeet.core.FfiPinState
+import org.soulbeet.core.FfiPinTarget
+import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiRemoteAlbumDetail
+import org.soulbeet.core.FfiRemoteArtistDetail
+import org.soulbeet.core.FfiRemoteCatalogResults
+import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiShareDirection
+import org.soulbeet.core.FfiShareHistoryEntry
+import org.soulbeet.core.FfiShareHistoryPage
+import org.soulbeet.core.FfiShareRecipient
+import org.soulbeet.core.FfiShareTrackEntry
+import org.soulbeet.core.FfiShareTracksRequest
+import org.soulbeet.core.FfiShareTracksResponse
+import org.soulbeet.core.FfiSoulbeetAuth
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiTrackPage
+import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.core.FfiVoiceMatchResult
+import org.soulbeet.corebindings.CoreClient
+import java.time.ZoneOffset
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ShareViewModelTest {
+
+    private class Harness(
+        scope: TestScope,
+        initialState: AppUiState = AppUiState(config = PersistedAppConfig(username = "alice")),
+        val core: FakeShareCoreClient = FakeShareCoreClient(),
+    ) {
+        val state = MutableStateFlow(initialState)
+        val notices = mutableListOf<Pair<String, Boolean>>()
+        val dispatcher = StandardTestDispatcher(scope.testScheduler)
+        val controller = ShareController(
+            scope = scope,
+            readState = { state.value },
+            updateState = { transform -> state.update(transform) },
+            coreProvider = { core },
+            onNotice = { msg, isError -> notices.add(msg to isError) },
+            ioDispatcher = dispatcher,
+        )
+    }
+
+    private fun sampleTrack(
+        id: String = "song-1",
+        title: String = "Midnight City",
+        artist: String = "M83",
+        album: String = "Hurry Up, We're Dreaming",
+        isDiscovery: Boolean = false,
+    ): FfiTrack = FfiTrack(
+        id = id,
+        title = title,
+        artistId = "ar-1",
+        artistName = artist,
+        albumId = "al-1",
+        albumName = album,
+        trackNumber = 1L,
+        discNumber = 1L,
+        durationSecs = 243L,
+        year = 2011L,
+        genre = "Synthpop",
+        bitRate = 320L,
+        suffix = "flac",
+        contentType = "audio/flac",
+        sizeBytes = 25_000_000L,
+        coverArtId = "cov-1",
+        path = "/music/song-1.flac",
+        starred = false,
+        userRating = 0L,
+        playCount = 0L,
+        lastPlayedAt = null,
+        musicbrainzId = null,
+        isDiscovery = isDiscovery,
+        updatedAt = 1_700_000_000L,
+    )
+
+    private fun sampleAlbumDetail(
+        albumId: String = "al-1",
+        title: String = "Hurry Up, We're Dreaming",
+        kind: ContainerKind = ContainerKind.ALBUM,
+        tracks: List<FfiTrack> = listOf(sampleTrack("song-1"), sampleTrack("song-2")),
+    ): ContainerDetailUi = ContainerDetailUi(
+        id = albumId,
+        kind = kind,
+        title = title,
+        subtitle = "M83 · 2011",
+        coverArtId = "cov-al-1",
+        pinTarget = FfiPinTarget.Album(albumId),
+        isPinned = false,
+        tracks = tracks,
+    )
+
+    private fun sampleHistoryEntry(
+        id: String,
+        sender: String,
+        recipient: String,
+        title: String = "Track $id",
+        origin: String = "ui",
+    ): FfiShareHistoryEntry = FfiShareHistoryEntry(
+        id = id,
+        batchId = "batch-$id",
+        senderUserId = "u-$sender",
+        senderUsername = sender,
+        recipientUserId = "u-$recipient",
+        recipientUsername = recipient,
+        sourceSongId = "src-$id",
+        targetSongId = "tgt-$id",
+        sourcePath = "/src/$id.flac",
+        targetPath = "/tgt/$id.flac",
+        artist = "Artist $id",
+        album = "Album $id",
+        title = title,
+        linkMode = "hardlink",
+        origin = origin,
+        createdAt = "2026-05-01T14:30:00Z",
+    )
+
+    @Test
+    fun openShareTrackLoadsRecipientsAndBlocksDiscoveryAndOfflineMode() = runTest {
+        val h = Harness(this)
+        h.core.shareRecipients.addAll(
+            listOf(
+                FfiShareRecipient(userId = "u-bob", username = "bob"),
+                FfiShareRecipient(userId = "u-claire", username = "claire"),
+            ),
+        )
+
+        // 1. Discovery track is ignored
+        h.controller.openShareTrack(sampleTrack(id = "disc-1", isDiscovery = true))
+        advanceUntilIdle()
+        assertNull(h.state.value.shareSheet)
+
+        // 2. Offline-only mode blocks opening and shows error notice
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        h.controller.openShareTrack(sampleTrack(id = "song-1", isDiscovery = false))
+        advanceUntilIdle()
+        assertNull(h.state.value.shareSheet)
+        assertEquals(
+            listOf(ShareController.OFFLINE_SHARE_MESSAGE to true),
+            h.notices,
+        )
+
+        // 3. Online owned track opens sheet and loads recipients
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        h.controller.openShareTrack(sampleTrack(id = "song-1", title = "Intro", artist = "M83"))
+        assertTrue(h.state.value.shareSheet?.isLoadingRecipients == true)
+        advanceUntilIdle()
+
+        val sheet = h.state.value.shareSheet
+        assertNotNull(sheet)
+        assertEquals(
+            ShareTarget.Track(
+                songId = "song-1",
+                title = "Intro",
+                artist = "M83",
+                album = "Hurry Up, We're Dreaming",
+            ),
+            sheet!!.target,
+        )
+        assertFalse(sheet.isLoadingRecipients)
+        assertNull(sheet.recipientsError)
+        assertEquals(2, sheet.recipients.size)
+    }
+
+    @Test
+    fun openShareTrackIgnoresStaleRecipientResponseAfterClose() = runTest {
+        val h = Harness(this)
+        val pending = CompletableDeferred<List<FfiShareRecipient>>()
+        h.core.listShareRecipientsHandler = { pending.await() }
+
+        h.controller.openShareTrack(sampleTrack("song-1"))
+        runCurrent()
+        assertNotNull(h.state.value.shareSheet)
+
+        h.controller.closeShareSheet()
+        assertNull(h.state.value.shareSheet)
+
+        pending.complete(listOf(FfiShareRecipient("u-bob", "bob")))
+        advanceUntilIdle()
+        assertNull(h.state.value.shareSheet)
+    }
+
+    @Test
+    fun openShareAlbumSendsAlbumIdWithEmptySongIds() = runTest {
+        val h = Harness(this)
+        h.core.shareRecipients.add(FfiShareRecipient("u-bob", "bob"))
+
+        // Non-album container is ignored
+        h.controller.openShareAlbum(sampleAlbumDetail(kind = ContainerKind.USER_PLAYLIST))
+        assertNull(h.state.value.shareSheet)
+
+        // Empty album is ignored
+        h.controller.openShareAlbum(sampleAlbumDetail(tracks = emptyList()))
+        assertNull(h.state.value.shareSheet)
+
+        // Discovery-only album is ignored
+        h.controller.openShareAlbum(
+            sampleAlbumDetail(
+                tracks = listOf(
+                    sampleTrack("disc-1", isDiscovery = true),
+                    sampleTrack("disc-2", isDiscovery = true),
+                ),
+            ),
+        )
+        assertNull(h.state.value.shareSheet)
+
+        // Valid album opens sheet, selects recipient, and submits albumId with empty songIds
+        h.controller.openShareAlbum(sampleAlbumDetail(albumId = "album-42"))
+        advanceUntilIdle()
+
+        val target = h.state.value.shareSheet?.target as? ShareTarget.Album
+        assertNotNull(target)
+        assertEquals("album-42", target!!.albumId)
+        assertEquals(2, target.trackCount)
+
+        h.controller.toggleShareRecipient("u-bob")
+        h.controller.submitShare()
+        advanceUntilIdle()
+
+        assertEquals(1, h.core.shareRequests.size)
+        val req = h.core.shareRequests.single()
+        assertEquals(emptyList<String>(), req.songIds)
+        assertEquals("album-42", req.albumId)
+        assertEquals(listOf("u-bob"), req.recipientUserIds)
+        assertFalse(req.dryRun)
+        assertNotNull(h.state.value.shareSheet?.result)
+    }
+
+    @Test
+    fun submitShareHandlesMultiRecipientSelectionPartialFailuresAndHttpErrors() = runTest {
+        val h = Harness(this)
+        h.core.shareRecipients.addAll(
+            listOf(
+                FfiShareRecipient("u-bob", "bob"),
+                FfiShareRecipient("u-claire", "claire"),
+            ),
+        )
+
+        h.controller.openShareTrack(sampleTrack("song-9"))
+        advanceUntilIdle()
+
+        h.controller.selectAllShareRecipients()
+        assertEquals(setOf("u-bob", "u-claire"), h.state.value.shareSheet?.selectedRecipientIds)
+        h.controller.clearShareRecipients()
+        assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
+
+        // Submit with empty selection is a no-op
+        h.controller.submitShare()
+        advanceUntilIdle()
+        assertTrue(h.core.shareRequests.isEmpty())
+
+        // Select both recipients and test ServerHttp JSON error extraction
+        h.controller.selectAllShareRecipients()
+        h.core.shareTracksHandler = {
+            throw FfiException.ServerHttp(
+                status = 403u,
+                body = """{"message":"Recipient disabled incoming shares"}""",
+            )
+        }
+        h.controller.submitShare()
+        advanceUntilIdle()
+
+        assertFalse(h.state.value.shareSheet!!.isSubmitting)
+        assertNull(h.state.value.shareSheet!!.result)
+        assertEquals("Recipient disabled incoming shares", h.state.value.shareSheet!!.submitError)
+        assertEquals("Recipient disabled incoming shares" to true, h.notices.last())
+
+        // Prevent double-submit while in-flight and verify partial failure result handling
+        val gate = CompletableDeferred<FfiShareTracksResponse>()
+        var callCount = 0
+        h.core.shareTracksHandler = {
+            callCount++
+            gate.await()
+        }
+
+        h.controller.submitShare()
+        h.controller.submitShare()
+        runCurrent()
+        assertEquals(1, callCount)
+        assertTrue(h.state.value.shareSheet!!.isSubmitting)
+
+        gate.complete(
+            FfiShareTracksResponse(
+                batchId = "batch-partial",
+                dryRun = false,
+                sharedCount = 1uL,
+                alreadyInLibraryCount = 0uL,
+                failedCount = 1uL,
+                scanStatus = "completed",
+                entries = listOf(
+                    FfiShareTrackEntry(
+                        songId = "song-9",
+                        title = "Midnight City",
+                        artist = "M83",
+                        album = "Hurry Up",
+                        recipientUserId = "u-bob",
+                        recipientUsername = "bob",
+                        status = "shared",
+                        linkMode = "hardlink",
+                        targetPath = null,
+                        targetSongId = "song-9-bob",
+                        error = null,
+                        warnings = emptyList(),
+                    ),
+                    FfiShareTrackEntry(
+                        songId = "song-9",
+                        title = "Midnight City",
+                        artist = "M83",
+                        album = "Hurry Up",
+                        recipientUserId = "u-claire",
+                        recipientUsername = "claire",
+                        status = "failed",
+                        linkMode = null,
+                        targetPath = null,
+                        targetSongId = null,
+                        error = "Disk full",
+                        warnings = emptyList(),
+                    ),
+                ),
+            ),
+        )
+        advanceUntilIdle()
+
+        val result = h.state.value.shareSheet!!.result
+        assertNotNull(result)
+        assertEquals(1uL, result!!.sharedCount)
+        assertEquals(1uL, result.failedCount)
+        assertEquals("Shared 1, 1 failed" to true, h.notices.last())
+    }
+
+    @Test
+    fun shareHistoryFiltersByDirectionAndGuardsStaleResponses() = runTest {
+        val h = Harness(this)
+        val requestedDirections = mutableListOf<FfiShareDirection>()
+        val incomingEntry = sampleHistoryEntry("h-in", sender = "bob", recipient = "alice")
+        val outgoingEntry = sampleHistoryEntry("h-out", sender = "alice", recipient = "claire")
+        val migratedEntry = sampleHistoryEntry("h-mig", sender = "alice", recipient = "bob", origin = "migration")
+
+        h.core.getShareHistoryHandler = { direction, _, _ ->
+            requestedDirections.add(direction)
+            val entries = when (direction) {
+                FfiShareDirection.ALL -> listOf(incomingEntry, outgoingEntry, migratedEntry)
+                FfiShareDirection.INCOMING -> listOf(incomingEntry)
+                FfiShareDirection.OUTGOING -> listOf(outgoingEntry)
+            }
+            FfiShareHistoryPage(entries = entries, nextCursor = null)
+        }
+
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertTrue(h.state.value.shareHistory.isOpen)
+        assertEquals(FfiShareDirection.ALL, h.state.value.shareHistory.direction)
+        assertEquals(3, h.state.value.shareHistory.entries.size)
+
+        h.controller.setShareHistoryDirection(FfiShareDirection.INCOMING)
+        advanceUntilIdle()
+        assertEquals(FfiShareDirection.INCOMING, h.state.value.shareHistory.direction)
+        assertEquals(listOf(incomingEntry), h.state.value.shareHistory.entries)
+
+        h.controller.setShareHistoryDirection(FfiShareDirection.OUTGOING)
+        advanceUntilIdle()
+        assertEquals(FfiShareDirection.OUTGOING, h.state.value.shareHistory.direction)
+        assertEquals(listOf(outgoingEntry), h.state.value.shareHistory.entries)
+
+        assertEquals(
+            listOf(FfiShareDirection.ALL, FfiShareDirection.INCOMING, FfiShareDirection.OUTGOING),
+            requestedDirections,
+        )
+
+        h.controller.closeShareHistory()
+        assertFalse(h.state.value.shareHistory.isOpen)
+    }
+
+    @Test
+    fun shareHistoryClearsStaleEntriesOnDirectionSwitchBeforeFetchCompletes() = runTest {
+        val h = Harness(this)
+        val allEntry = sampleHistoryEntry("h-all", sender = "alice", recipient = "claire")
+        val incomingEntry = sampleHistoryEntry("h-in", sender = "bob", recipient = "alice")
+
+        h.core.getShareHistoryHandler = { _, _, _ ->
+            FfiShareHistoryPage(entries = listOf(allEntry), nextCursor = null)
+        }
+        h.controller.openShareHistory()
+        advanceUntilIdle()
+        assertEquals(listOf(allEntry), h.state.value.shareHistory.entries)
+
+        val pendingIncoming = CompletableDeferred<FfiShareHistoryPage>()
+        h.core.getShareHistoryHandler = { _, _, _ -> pendingIncoming.await() }
+
+        h.controller.setShareHistoryDirection(FfiShareDirection.INCOMING)
+        assertEquals(FfiShareDirection.INCOMING, h.state.value.shareHistory.direction)
+        assertTrue(h.state.value.shareHistory.entries.isEmpty())
+        assertTrue(h.state.value.shareHistory.isLoading)
+        assertNull(h.state.value.shareHistory.error)
+
+        runCurrent()
+        assertTrue(h.state.value.shareHistory.entries.isEmpty())
+
+        pendingIncoming.complete(FfiShareHistoryPage(entries = listOf(incomingEntry), nextCursor = null))
+        advanceUntilIdle()
+        assertEquals(listOf(incomingEntry), h.state.value.shareHistory.entries)
+        assertFalse(h.state.value.shareHistory.isLoading)
+    }
+
+    @Test
+    fun loadAcceptSharesSurfacesErrorAndClearsOnRetrySuccess() = runTest {
+        val h = Harness(this)
+        h.core.getAcceptSharesHandler = {
+            throw FfiException.ServerHttp(
+                status = 503u,
+                body = """{"message":"Upstream timeout"}""",
+            )
+        }
+
+        h.controller.loadAcceptShares()
+        advanceUntilIdle()
+
+        assertNull(h.state.value.acceptShares)
+        assertFalse(h.state.value.acceptSharesLoading)
+        assertEquals("Upstream timeout", h.state.value.acceptSharesError)
+
+        val retryGate = CompletableDeferred<Boolean>()
+        h.core.getAcceptSharesHandler = { retryGate.await() }
+
+        h.controller.loadAcceptShares()
+        assertTrue(h.state.value.acceptSharesLoading)
+        assertNull(h.state.value.acceptSharesError)
+
+        retryGate.complete(false)
+        advanceUntilIdle()
+
+        assertEquals(false, h.state.value.acceptShares)
+        assertFalse(h.state.value.acceptSharesLoading)
+        assertNull(h.state.value.acceptSharesError)
+    }
+
+    @Test
+    fun offlineToggleMidAcceptSharesSaveDiscardsOptimisticStateAndReloadsOnReconnect() = runTest {
+        val h = Harness(
+            this,
+            initialState = AppUiState(
+                config = PersistedAppConfig(username = "alice"),
+                showSettingsSheet = true,
+            ),
+        )
+        h.core.acceptSharesFlag = true
+
+        h.controller.loadAcceptShares()
+        advanceUntilIdle()
+        assertEquals(true, h.state.value.acceptShares)
+
+        val saveGate = CompletableDeferred<Boolean>()
+        h.core.setAcceptSharesHandler = { saveGate.await() }
+
+        h.controller.setAcceptShares(false)
+        runCurrent()
+        assertEquals(false, h.state.value.acceptShares)
+        assertTrue(h.state.value.acceptSharesSaving)
+
+        // Go offline mid-save: optimistic value must be discarded
+        h.controller.onEnterOfflineMode()
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        h.core.offlineOnlyFlag = true
+
+        assertNull(h.state.value.acceptShares)
+        assertFalse(h.state.value.acceptSharesSaving)
+        assertFalse(h.state.value.acceptSharesLoading)
+        assertNull(h.state.value.acceptSharesError)
+
+        // Stale save completing later does not overwrite state
+        saveGate.complete(false)
+        advanceUntilIdle()
+        assertNull(h.state.value.acceptShares)
+
+        // Return online while Settings sheet is open: reloads real server state
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        h.core.offlineOnlyFlag = false
+        h.controller.onReturnOnline()
+        advanceUntilIdle()
+
+        assertEquals(true, h.state.value.acceptShares)
+        assertFalse(h.state.value.acceptSharesLoading)
+        assertNull(h.state.value.acceptSharesError)
+
+        // Even when acceptShares was already loaded (not mid-save), reconnecting with Settings open reloads
+        h.core.acceptSharesFlag = false
+        h.controller.onEnterOfflineMode()
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = true)) }
+        h.core.offlineOnlyFlag = true
+        assertEquals(true, h.state.value.acceptShares)
+
+        h.state.update { it.copy(config = it.config.copy(offlineOnly = false)) }
+        h.core.offlineOnlyFlag = false
+        h.controller.onReturnOnline()
+        advanceUntilIdle()
+
+        assertEquals(false, h.state.value.acceptShares)
+    }
+
+    @Test
+    fun setAcceptSharesAppliesOptimisticUpdateAndRollsBackOnFailure() = runTest {
+        val h = Harness(this)
+        h.core.acceptSharesFlag = true
+
+        // Initial load
+        h.controller.loadAcceptShares()
+        advanceUntilIdle()
+        assertEquals(true, h.state.value.acceptShares)
+        assertFalse(h.state.value.acceptSharesLoading)
+
+        // Optimistic toggle to false with delayed server failure -> rolls back to true
+        val gate = CompletableDeferred<Boolean>()
+        var toggleCalls = 0
+        h.core.setAcceptSharesHandler = { next ->
+            toggleCalls++
+            gate.await()
+            next
+        }
+
+        h.controller.setAcceptShares(false)
+        // Concurrent second toggle while saving is ignored
+        h.controller.setAcceptShares(true)
+        assertEquals(false, h.state.value.acceptShares)
+        assertTrue(h.state.value.acceptSharesSaving)
+        runCurrent()
+        assertEquals(1, toggleCalls)
+
+        gate.completeExceptionally(
+            FfiException.ServerHttp(status = 500u, body = """{"message":"Database unavailable"}"""),
+        )
+        advanceUntilIdle()
+
+        assertEquals(true, h.state.value.acceptShares)
+        assertFalse(h.state.value.acceptSharesSaving)
+        assertEquals("Database unavailable" to true, h.notices.last())
+
+        // Successful toggle persists new state
+        h.core.setAcceptSharesHandler = null
+        h.controller.setAcceptShares(false)
+        advanceUntilIdle()
+        assertEquals(false, h.state.value.acceptShares)
+        assertFalse(h.core.acceptSharesFlag)
+        assertEquals("Incoming shares disabled" to false, h.notices.last())
+    }
+
+    @Test
+    fun errorExtractionAndTimestampFormattingWorkCleanly() {
+        assertEquals(
+            "User has no library folder",
+            extractServerJsonMessage("""{"code":400,"message":"User has no library folder"}"""),
+        )
+        assertEquals(
+            """Escaped "quote" here""",
+            extractServerJsonMessage("""{"message":"Escaped \"quote\" here"}"""),
+        )
+        assertEquals(
+            "Server error (HTTP 502)",
+            formatShareError(FfiException.ServerHttp(status = 502u, body = "{}")),
+        )
+        assertEquals(
+            "Server error (HTTP 502)",
+            formatShareError(
+                FfiException.ServerHttp(
+                    status = 502u,
+                    body = "<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>",
+                ),
+            ),
+        )
+        assertEquals(
+            "Server error (HTTP 502)",
+            formatShareError(
+                FfiException.ServerHttp(
+                    status = 502u,
+                    body = "<!DOCTYPE html><html><body>Bad Gateway</body></html>",
+                ),
+            ),
+        )
+        val longPlainText = "x".repeat(250)
+        assertEquals(
+            200,
+            formatShareError(FfiException.ServerHttp(status = 500u, body = longPlainText)).length,
+        )
+        assertEquals(
+            "May 1, 2026 · 14:30",
+            formatShareTimestamp("2026-05-01T14:30:00Z", zoneId = ZoneOffset.UTC),
+        )
+        assertEquals(
+            "Nov 28, 2026 · 20:15",
+            formatShareTimestamp("2026-11-28T20:15:30.123456+00:00", zoneId = ZoneOffset.UTC),
+        )
+        assertEquals(
+            "Nov 28, 2026 · 20:15",
+            formatShareTimestamp("2026-11-28T22:15:30+02:00", zoneId = ZoneOffset.UTC),
+        )
+        assertEquals(
+            "May 1, 2026 · 14:30",
+            formatShareTimestamp("2026-05-01 14:30:00", zoneId = ZoneOffset.UTC),
+        )
+    }
+
+    private class FakeShareCoreClient : CoreClient {
+        var offlineOnlyFlag: Boolean = false
+        val shareRecipients: MutableList<FfiShareRecipient> = mutableListOf()
+        val shareHistoryEntries: MutableList<FfiShareHistoryEntry> = mutableListOf()
+        val shareRequests: MutableList<FfiShareTracksRequest> = mutableListOf()
+        var acceptSharesFlag: Boolean = true
+        var listShareRecipientsHandler: (suspend () -> List<FfiShareRecipient>)? = null
+        var shareTracksHandler: (suspend (FfiShareTracksRequest) -> FfiShareTracksResponse)? = null
+        var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
+        var getAcceptSharesHandler: (suspend () -> Boolean)? = null
+        var setAcceptSharesHandler: (suspend (Boolean) -> Boolean)? = null
+
+        override fun isOfflineOnly(): Boolean = offlineOnlyFlag
+        override fun setOfflineOnly(offlineOnly: Boolean) { offlineOnlyFlag = offlineOnly }
+
+        override suspend fun listShareRecipients(): List<FfiShareRecipient> =
+            listShareRecipientsHandler?.invoke() ?: shareRecipients.toList()
+
+        override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse {
+            shareRequests.add(request)
+            shareTracksHandler?.let { return it(request) }
+            val recipientNames = shareRecipients.associate { it.userId to it.username }
+            val songIds = if (!request.albumId.isNullOrBlank()) listOf(request.albumId!!) else request.songIds
+            val entries = songIds.flatMap { sid ->
+                request.recipientUserIds.map { rid ->
+                    FfiShareTrackEntry(
+                        songId = sid,
+                        title = "Track $sid",
+                        artist = "Artist",
+                        album = "Album",
+                        recipientUserId = rid,
+                        recipientUsername = recipientNames[rid] ?: rid,
+                        status = "shared",
+                        linkMode = "hardlink",
+                        targetPath = null,
+                        targetSongId = "$sid-$rid",
+                        error = null,
+                        warnings = emptyList(),
+                    )
+                }
+            }
+            return FfiShareTracksResponse(
+                batchId = "batch-${shareRequests.size}",
+                dryRun = request.dryRun,
+                sharedCount = entries.size.toULong(),
+                alreadyInLibraryCount = 0uL,
+                failedCount = 0uL,
+                scanStatus = "completed",
+                entries = entries,
+            )
+        }
+
+        override suspend fun getShareHistory(
+            direction: FfiShareDirection,
+            limit: UInt?,
+            offset: UInt?,
+        ): FfiShareHistoryPage {
+            getShareHistoryHandler?.let { return it(direction, limit, offset) }
+            return FfiShareHistoryPage(entries = shareHistoryEntries.toList(), nextCursor = null)
+        }
+
+        override suspend fun getAcceptShares(): Boolean =
+            getAcceptSharesHandler?.invoke() ?: acceptSharesFlag
+
+        override suspend fun setAcceptShares(acceptShares: Boolean): Boolean =
+            setAcceptSharesHandler?.invoke(acceptShares) ?: run {
+                acceptSharesFlag = acceptShares
+                acceptSharesFlag
+            }
+
+        override fun close() = Unit
+
+        // --- Unused interface stubs ---
+        override fun autoRootTabs(): List<FfiAutoBrowseNode> = emptyList()
+        override suspend fun autoChildren(parentId: String): List<FfiAutoBrowseNode> = emptyList()
+        override suspend fun autoChildrenWithOffline(parentId: String, offlineOnly: Boolean): List<FfiAutoBrowseNode> = emptyList()
+        override suspend fun cachePolicy(): FfiCachePolicy = throw UnsupportedOperationException()
+        override suspend fun cacheStats(): FfiCacheStats = throw UnsupportedOperationException()
+        override fun clearEventListener() = Unit
+        override suspend fun clearNavidromeCredentials() = Unit
+        override suspend fun connectClaimActive() = Unit
+        override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
+        override suspend fun connectState(): FfiConnectState = throw UnsupportedOperationException()
+        override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) = Unit
+        override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
+        override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
+        override suspend fun coverArtLocalPath(coverArtId: String): String? = null
+        override fun coverArtLocalPathSync(coverArtId: String): String? = null
+        override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+        override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
+        override suspend fun disconnectWs() = Unit
+        override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String = throw UnsupportedOperationException()
+        override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()
+        override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL)
+        override suspend fun enforceCacheBudget(): ULong = 0uL
+        override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long = 0L
+        override suspend fun enqueueMutationWithKey(mutation: FfiOutboxMutation, idempotencyKey: String): Long = 0L
+        override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
+        override suspend fun getAlbum(albumId: String): FfiAlbum? = null
+        override suspend fun getArtist(artistId: String): FfiArtist? = null
+        override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
+        override suspend fun getRemoteAlbum(albumId: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail? = null
+        override suspend fun getTrack(trackId: String): FfiTrack? = null
+        override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> = emptyList()
+        override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()
+        override suspend fun listAlbums(artistId: String?): List<FfiAlbum> = emptyList()
+        override suspend fun listArtists(): List<FfiArtist> = emptyList()
+        override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> = emptyList()
+        override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> = emptyList()
+        override suspend fun listPinnedTargets(): List<FfiPinState> = emptyList()
+        override suspend fun listPlaylists(): List<FfiPlaylist> = emptyList()
+        override suspend fun listStarredTracks(): List<FfiTrack> = emptyList()
+        override suspend fun listTracks(query: String?, sort: FfiTrackSort, ascending: Boolean, offlineOnly: Boolean, starredOnly: Boolean, limit: UInt, offset: UInt): FfiTrackPage = FfiTrackPage(emptyList(), 0uL)
+        override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> = emptyList()
+        override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()
+        override suspend fun loadPlaybackSession(): FfiPersistedPlaybackSession? = null
+        override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
+        override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
+        override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
+        override suspend fun prefetchQueue(queueTrackIds: List<String>, currentIndex: UInt, profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
+        override suspend fun resolvePlaybackSource(trackId: String, profile: FfiAudioQualityProfile): FfiPlaybackSource = throw UnsupportedOperationException()
+        override suspend fun retryDeadLetters(): ULong = 0uL
+        override suspend fun runAutoCacheRules(profile: FfiAudioQualityProfile, isWifi: Boolean): List<String> = emptyList()
+        override suspend fun savePlaybackSession(session: FfiPersistedPlaybackSession) = Unit
+        override suspend fun search(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
+        override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
+        override suspend fun searchRemote(query: String, provider: String?, limit: UInt): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+        override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
+        override fun setEventListener(listener: CoreEventListener) = Unit
+        override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit
+        override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
+        override suspend fun shutdown() = Unit
+        override suspend fun syncNow(forceFull: Boolean): FfiSyncReport = throw UnsupportedOperationException()
+        override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
+        override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = null
+        override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
+    }
+}
