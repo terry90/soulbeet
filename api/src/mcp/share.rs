@@ -21,7 +21,8 @@ use crate::core::delete_guard::Guard;
 use crate::core::folders;
 use crate::core::time;
 use crate::core::tracks::migrate_legacy::{
-    list_legacy_groups_in, migrate_legacy_folder, MigrateLegacyReport, MigrateLegacyRequest,
+    legacy_migration_tracker, list_legacy_groups_in, migrate_legacy_folder,
+    validate_legacy_migration, MigrateLegacyReport, MigrateLegacyRequest,
 };
 use crate::core::tracks::share::{
     list_recipients_in, resolve_recipient_ids_in, share_tracks as core_share_tracks,
@@ -552,11 +553,33 @@ async fn migrate_legacy_folders(
     );
     let same_call = args.same_call();
     let work = async move {
+        let tracker = legacy_migration_tracker();
+        if tracker.is_running(&req.legacy_path) {
+            let f = Failure::new(
+                FailureCode::ShareFailed,
+                Stage::Share,
+                RetryAdvice::SameSourceLater,
+                format!("A migration for '{}' is already running", req.legacy_path),
+            );
+            return Keyed::Released(failed(upstream_error(f, Map::new(), same_call)));
+        }
+        if let Err(f) = validate_legacy_migration(&db, &req.legacy_path).await {
+            return Keyed::Released(failed(upstream_error(f, Map::new(), same_call)));
+        }
+        let lease = match tracker.try_begin(&req.legacy_path, req.remove_source_after) {
+            Ok(lease) => lease,
+            Err(f) => return Keyed::Released(failed(upstream_error(f, Map::new(), same_call))),
+        };
         // Run the mutation phase in a detached task so a client disconnect mid-migration never
         // aborts between hardlinking files, beets registration, Navidrome scan, and cleanup.
         let handle = tokio::spawn(async move {
             let guard = Guard::new(&db, listeners.as_ref(), music_path.as_deref());
-            migrate_legacy_folder(&guard, navidrome.as_ref(), &queue, &ctx, req).await
+            let result = migrate_legacy_folder(&guard, navidrome.as_ref(), &queue, &ctx, req).await;
+            match &result {
+                Ok(report) => lease.complete(report.clone()),
+                Err(f) => lease.fail(f.message.clone()),
+            }
+            result
         });
         match handle.await {
             Ok(Ok(report)) => Keyed::Kept(migrate_answer(report)),

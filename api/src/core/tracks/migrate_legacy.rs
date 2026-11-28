@@ -9,11 +9,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use soulbeet::navidrome::models::NativeSong;
-use soulbeet::ImportedItem;
+use soulbeet::{ImportMode, ImportOutcome, ImportedItem};
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
@@ -24,12 +26,19 @@ use super::{
 };
 use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
-use crate::core::delete_guard::{paths, Guard};
+use crate::core::delete_guard::{paths, Guard, Listeners};
 use crate::core::index::NavidromeOf;
 use crate::folder_policy::canonical_folder_path;
 use crate::import_queue::ImportQueue;
 use crate::models::legacy_folder::{LegacyFolder, LegacyFolderWithOwner};
 use crate::models::track_share::{LinkMode, NewTrackShare, ShareOrigin, TrackShareRow};
+
+/// Maximum number of file paths passed to a single `register_in_place_batch` invocation
+/// so very large legacy folders stay well within OS argv and beets run-time limits.
+const REGISTER_BATCH_CHUNK_SIZE: usize = 500;
+
+/// Maximum number of completed/failed entries retained in `LegacyMigrationTracker`.
+const MAX_FINISHED_TRACKED: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyFolderGroup {
@@ -72,6 +81,200 @@ pub struct MigrateLegacyReport {
     pub copy_count: usize,
     pub annotations_restored: usize,
     pub warnings: Vec<String>,
+}
+
+/// Lifecycle state of a detached legacy folder migration tracked in server memory.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LegacyMigrationState {
+    Running {
+        legacy_path: String,
+        remove_source_after: bool,
+    },
+    Completed(MigrateLegacyReport),
+    Failed {
+        legacy_path: String,
+        error: String,
+    },
+}
+
+struct TrackedMigration {
+    state: LegacyMigrationState,
+    updated_at: Instant,
+}
+
+fn tracker_key(legacy_path: &str) -> String {
+    match canonical_folder_path(Path::new(legacy_path)) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(_) => {
+            let trimmed = legacy_path.trim_end_matches('/');
+            if trimmed.is_empty() && legacy_path.starts_with('/') {
+                "/".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+    }
+}
+
+fn already_running_failure(legacy_path: &str) -> Failure {
+    Failure::new(
+        FailureCode::ShareFailed,
+        Stage::Share,
+        RetryAdvice::SameSourceLater,
+        format!("A migration for '{legacy_path}' is already running"),
+    )
+}
+
+/// Tracks in-flight and recently finished detached legacy folder migrations, keyed
+/// by normalized `legacy_path` so duplicate concurrent runs on the same folder are
+/// refused across both the Web UI and MCP.
+#[derive(Default)]
+pub struct LegacyMigrationTracker {
+    entries: Mutex<HashMap<String, TrackedMigration>>,
+}
+
+impl LegacyMigrationTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn status(&self, legacy_path: &str) -> Option<LegacyMigrationState> {
+        let key = tracker_key(legacy_path);
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&key).map(|entry| entry.state.clone())
+    }
+
+    pub fn is_running(&self, legacy_path: &str) -> bool {
+        matches!(
+            self.status(legacy_path),
+            Some(LegacyMigrationState::Running { .. })
+        )
+    }
+
+    pub fn all_statuses(&self) -> Vec<LegacyMigrationState> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<LegacyMigrationState> =
+            guard.values().map(|entry| entry.state.clone()).collect();
+        out.sort_by(|a, b| state_path(a).cmp(state_path(b)));
+        out
+    }
+
+    pub fn try_begin(
+        self: &Arc<Self>,
+        legacy_path: &str,
+        remove_source_after: bool,
+    ) -> Result<MigrationLease, Failure> {
+        let key = tracker_key(legacy_path);
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(
+            guard.get(&key).map(|e| &e.state),
+            Some(LegacyMigrationState::Running { .. })
+        ) {
+            return Err(already_running_failure(legacy_path));
+        }
+        guard.insert(
+            key.clone(),
+            TrackedMigration {
+                state: LegacyMigrationState::Running {
+                    legacy_path: legacy_path.to_string(),
+                    remove_source_after,
+                },
+                updated_at: Instant::now(),
+            },
+        );
+        Ok(MigrationLease {
+            tracker: Arc::clone(self),
+            key,
+            legacy_path: legacy_path.to_string(),
+            finished: false,
+        })
+    }
+
+    fn finish(&self, key: &str, state: LegacyMigrationState) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(
+            key.to_string(),
+            TrackedMigration {
+                state,
+                updated_at: Instant::now(),
+            },
+        );
+        let finished_count = guard
+            .values()
+            .filter(|e| !matches!(e.state, LegacyMigrationState::Running { .. }))
+            .count();
+        if finished_count > MAX_FINISHED_TRACKED {
+            let mut finished_keys: Vec<(String, Instant)> = guard
+                .iter()
+                .filter(|(_, e)| !matches!(e.state, LegacyMigrationState::Running { .. }))
+                .map(|(k, e)| (k.clone(), e.updated_at))
+                .collect();
+            finished_keys.sort_by_key(|(_, ts)| *ts);
+            let excess = finished_count - MAX_FINISHED_TRACKED;
+            for (old_key, _) in finished_keys.into_iter().take(excess) {
+                guard.remove(&old_key);
+            }
+        }
+    }
+}
+
+fn state_path(state: &LegacyMigrationState) -> &str {
+    match state {
+        LegacyMigrationState::Running { legacy_path, .. } => legacy_path,
+        LegacyMigrationState::Completed(report) => &report.legacy_path,
+        LegacyMigrationState::Failed { legacy_path, .. } => legacy_path,
+    }
+}
+
+/// RAII lease for an active migration in `LegacyMigrationTracker`.
+/// If dropped without calling `complete` or `fail` (for example on panic or task
+/// cancellation), `Drop` records a `Failed` state so the path never deadlocks in
+/// `Running`.
+pub struct MigrationLease {
+    tracker: Arc<LegacyMigrationTracker>,
+    key: String,
+    legacy_path: String,
+    finished: bool,
+}
+
+impl MigrationLease {
+    pub fn complete(mut self, report: MigrateLegacyReport) {
+        self.finished = true;
+        self.tracker
+            .finish(&self.key, LegacyMigrationState::Completed(report));
+    }
+
+    pub fn fail(mut self, error: String) {
+        self.finished = true;
+        self.tracker.finish(
+            &self.key,
+            LegacyMigrationState::Failed {
+                legacy_path: self.legacy_path.clone(),
+                error,
+            },
+        );
+    }
+}
+
+impl Drop for MigrationLease {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.tracker.finish(
+                &self.key,
+                LegacyMigrationState::Failed {
+                    legacy_path: self.legacy_path.clone(),
+                    error: "Legacy folder migration task stopped unexpectedly".to_string(),
+                },
+            );
+        }
+    }
+}
+
+static LEGACY_MIGRATION_TRACKER: LazyLock<Arc<LegacyMigrationTracker>> =
+    LazyLock::new(|| Arc::new(LegacyMigrationTracker::new()));
+
+pub(crate) fn legacy_migration_tracker() -> &'static Arc<LegacyMigrationTracker> {
+    &LEGACY_MIGRATION_TRACKER
 }
 
 /// Groups unmigrated `legacy_folders` rows by their legacy source `path`.
@@ -241,16 +444,18 @@ struct SavedAnnotation {
     static_playlist_ids: Vec<String>,
 }
 
-/// Migrates a legacy/shared folder recorded in `legacy_folders` into per-user
-/// hardlinks inside each participating user's personal folder.
-pub(crate) async fn migrate_legacy_folder(
-    guard: &Guard<'_>,
-    navidrome: &dyn NavidromeOf,
-    queue: &ImportQueue,
-    actor: &UserCtx,
-    req: MigrateLegacyRequest,
-) -> Result<MigrateLegacyReport, Failure> {
-    let rows = LegacyFolder::list_unmigrated_for_path_in(guard.db, &req.legacy_path)
+pub(crate) struct ValidatedLegacyMigration {
+    pub source_root: PathBuf,
+    pub targets: Vec<(LegacyFolderWithOwner, PathBuf)>,
+}
+
+/// Validates that `legacy_path` has unmigrated `legacy_folders` rows, exists on
+/// disk, and resolves to at least one distinct target folder.
+pub(crate) async fn validate_legacy_migration(
+    db: &SqlitePool,
+    legacy_path: &str,
+) -> Result<ValidatedLegacyMigration, Failure> {
+    let rows = LegacyFolder::list_unmigrated_for_path_in(db, legacy_path)
         .await
         .map_err(|e| database_failure(Stage::Share, e))?;
     if rows.is_empty() {
@@ -258,16 +463,16 @@ pub(crate) async fn migrate_legacy_folder(
             FailureCode::UnknownHandle,
             Stage::Share,
             RetryAdvice::NotRetryable,
-            format!("No unmigrated legacy folder entry found for '{}'", req.legacy_path),
+            format!("No unmigrated legacy folder entry found for '{legacy_path}'"),
         ));
     }
 
-    let source_root = canonical_folder_path(Path::new(&req.legacy_path)).map_err(|e| {
+    let source_root = canonical_folder_path(Path::new(legacy_path)).map_err(|e| {
         Failure::new(
             FailureCode::ShareFailed,
             Stage::Share,
             RetryAdvice::NotRetryable,
-            format!("Could not resolve legacy folder '{}': {e}", req.legacy_path),
+            format!("Could not resolve legacy folder '{legacy_path}': {e}"),
         )
     })?;
 
@@ -296,9 +501,6 @@ pub(crate) async fn migrate_legacy_folder(
         if target_root == source_root {
             continue;
         }
-        if !req.dry_run {
-            let _ = tokio::fs::create_dir_all(&target_root).await;
-        }
         targets.push((row, target_root));
     }
 
@@ -309,6 +511,73 @@ pub(crate) async fn migrate_legacy_folder(
             RetryAdvice::NotRetryable,
             "All target folders already equal the legacy folder path",
         ));
+    }
+
+    Ok(ValidatedLegacyMigration {
+        source_root,
+        targets,
+    })
+}
+
+/// Runs a dry-run synchronously, or validates and spawns a real legacy folder
+/// migration detached on the server so reverse proxies never time out.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_detached_legacy_migration(
+    tracker: &Arc<LegacyMigrationTracker>,
+    db: SqlitePool,
+    listeners: Arc<dyn Listeners>,
+    navidrome: Arc<dyn NavidromeOf>,
+    music_path: Option<PathBuf>,
+    queue: ImportQueue,
+    actor: UserCtx,
+    req: MigrateLegacyRequest,
+) -> Result<LegacyMigrationState, Failure> {
+    if req.dry_run {
+        let guard = Guard::new(&db, listeners.as_ref(), music_path.as_deref());
+        let report = migrate_legacy_folder(&guard, navidrome.as_ref(), &queue, &actor, req).await?;
+        return Ok(LegacyMigrationState::Completed(report));
+    }
+
+    if tracker.is_running(&req.legacy_path) {
+        return Err(already_running_failure(&req.legacy_path));
+    }
+
+    validate_legacy_migration(&db, &req.legacy_path).await?;
+    let lease = tracker.try_begin(&req.legacy_path, req.remove_source_after)?;
+    let running = LegacyMigrationState::Running {
+        legacy_path: req.legacy_path.clone(),
+        remove_source_after: req.remove_source_after,
+    };
+
+    tokio::spawn(async move {
+        let guard = Guard::new(&db, listeners.as_ref(), music_path.as_deref());
+        match migrate_legacy_folder(&guard, navidrome.as_ref(), &queue, &actor, req).await {
+            Ok(report) => lease.complete(report),
+            Err(failure) => lease.fail(failure.message),
+        }
+    });
+
+    Ok(running)
+}
+
+/// Migrates a legacy/shared folder recorded in `legacy_folders` into per-user
+/// hardlinks inside each participating user's personal folder.
+pub(crate) async fn migrate_legacy_folder(
+    guard: &Guard<'_>,
+    navidrome: &dyn NavidromeOf,
+    queue: &ImportQueue,
+    actor: &UserCtx,
+    req: MigrateLegacyRequest,
+) -> Result<MigrateLegacyReport, Failure> {
+    let ValidatedLegacyMigration {
+        source_root,
+        targets,
+    } = validate_legacy_migration(guard.db, &req.legacy_path).await?;
+
+    if !req.dry_run {
+        for (_, target_root) in &targets {
+            let _ = tokio::fs::create_dir_all(target_root).await;
+        }
     }
 
     let walk_root = source_root.clone();
@@ -431,6 +700,19 @@ pub(crate) async fn migrate_legacy_folder(
 
     let batch_id = uuid::Uuid::new_v4().to_string();
     let mut verified_removable: Vec<PathBuf> = Vec::new();
+    // Collect newly linked destination files per target root so beets registration
+    // runs in batches once per target user instead of spawning a subprocess per file.
+    let mut to_register: Vec<(String, PathBuf, Vec<PathBuf>)> = Vec::new();
+    let mut register_idx_by_root: HashMap<PathBuf, usize> = HashMap::new();
+    for (row, target_root) in &targets {
+        register_idx_by_root
+            .entry(target_root.clone())
+            .or_insert_with(|| {
+                let idx = to_register.len();
+                to_register.push((row.owner.clone(), target_root.clone(), Vec::new()));
+                idx
+            });
+    }
 
     for src in &audio_files {
         let Ok(rel) = src.strip_prefix(&source_root) else {
@@ -493,7 +775,9 @@ pub(crate) async fn migrate_legacy_folder(
                             row.owner
                         ));
                     }
-                    let _ = queue.register_in_place(target_root, &dst).await;
+                    if let Some(&idx) = register_idx_by_root.get(target_root) {
+                        to_register[idx].2.push(dst.clone());
+                    }
                     let _ = TrackShareRow::insert_in(
                         guard.db,
                         &NewTrackShare {
@@ -533,110 +817,178 @@ pub(crate) async fn migrate_legacy_folder(
         }
     }
 
-    // Trigger Navidrome scan so newly hardlinked target files get indexed.
-    let mut annotations_restored = 0usize;
-    let mut scan_and_restore_completed = saved_annotations.is_empty();
-    if linked_count > 0 || !saved_annotations.is_empty() {
-        if let Ok(own_navi) = navidrome.navidrome_of(&actor_uid).await {
-            let outcome = trigger_and_wait_scan(
-                guard.db,
-                navidrome,
-                &actor_uid,
-                &own_navi,
-                Stage::Share,
-                SCAN_WAIT_MAX,
-            )
-            .await;
-
-            // Restore ratings, stars, and static playlist memberships on each user's new song_id.
-            if outcome == ScanWaitOutcome::Completed && !saved_annotations.is_empty() {
-                for (rel, saved) in &saved_annotations {
-                    let Some((_, target_root)) = targets
-                        .iter()
-                        .find(|(r, _)| r.legacy.user_id == saved.user_id)
-                    else {
-                        continue;
-                    };
-                    let target_file = target_root.join(rel);
-                    let uid = UserId::new(&saved.user_id);
-                    let Ok(navi) = navidrome.navidrome_of(&uid).await else {
-                        continue;
-                    };
-                    let item = ImportedItem {
-                        path: target_file.clone(),
-                        recording_mbid: saved.source_song.mbz_recording_id.clone(),
-                        artist: saved.source_song.artist.clone(),
-                        title: saved.source_song.title.clone(),
-                        album: saved.source_song.album.clone(),
-                        beets_id: None,
-                        release_mbid: None,
-                        match_per_mille: None,
-                    };
-                    let Ok(Some(cands)) = guard.listeners.songs_for_item(&uid, &item).await else {
-                        continue;
-                    };
-                    let _ = paths::learn_in(guard.db, &cands, &target_file).await;
-                    let Ok(canon_target) = std::fs::canonicalize(&target_file) else {
-                        continue;
-                    };
-                    let mut new_song_id = None;
-                    for c in cands {
-                        if let Ok((local, _)) =
-                            paths::local_file_learning(guard.db, &c, guard.music_path, &uid).await
-                        {
-                            if local == canon_target {
-                                new_song_id = Some(c.id);
-                                break;
-                            }
-                        }
-                    }
-                    let Some(new_id) = new_song_id else {
-                        continue;
-                    };
-                    if saved.rating > 0 {
-                        let _ = navi.set_rating(&new_id, saved.rating).await;
-                    }
-                    if saved.starred {
-                        let _ = navi
-                            .set_star(soulbeet::navidrome::StarTarget::Song(&new_id), true)
-                            .await;
-                    }
-                    for pl_id in &saved.static_playlist_ids {
-                        let existing_tracks = navi.playlist_tracks(pl_id).await.ok().flatten();
-                        let already_has_new = existing_tracks
-                            .as_ref()
-                            .is_some_and(|tracks| tracks.iter().any(|t| t.song.id == new_id));
-                        let appended = if already_has_new {
-                            true
-                        } else {
-                            navi.append_playlist_tracks(pl_id, std::slice::from_ref(&new_id))
-                                .await
-                                .unwrap_or(false)
-                        };
-                        if appended && saved.source_song.id != new_id {
-                            if let Some(tracks) = existing_tracks {
-                                let old_indexes: Vec<usize> = tracks
-                                    .iter()
-                                    .filter(|t| t.song.id == saved.source_song.id)
-                                    .map(|t| (t.position.get() - 1) as usize)
-                                    .collect();
-                                if !old_indexes.is_empty() {
-                                    let _ = navi.remove_playlist_tracks(pl_id, &old_indexes).await;
-                                }
-                            }
-                        }
-                    }
-                    annotations_restored += 1;
+    // Batch-register newly linked files into each user's beets library in place
+    // (`-A -C -M -W`, plugins disabled, hardlink write guard active).
+    for (owner, target_root, paths) in to_register {
+        if paths.is_empty() {
+            continue;
+        }
+        for chunk in paths.chunks(REGISTER_BATCH_CHUNK_SIZE) {
+            let result = queue
+                .register_in_place_batch(&target_root, chunk.to_vec(), ImportMode::Singleton)
+                .await;
+            match result.outcome {
+                ImportOutcome::Imported { .. } | ImportOutcome::Skipped(_) => {}
+                ImportOutcome::Refused { issue } => {
+                    warn!("Beets batch registration refused for {owner}: {issue}");
+                    warnings.push(format!(
+                        "Beets registration skipped for {owner}: {issue}"
+                    ));
                 }
-                scan_and_restore_completed = annotations_restored == saved_annotations.len();
+                ImportOutcome::Failed { message, .. } => {
+                    warn!("Beets batch registration failed for {owner}: {message}");
+                    warnings.push(format!(
+                        "Beets registration failed for {owner}: {message}"
+                    ));
+                }
+                ImportOutcome::TimedOut { .. } => {
+                    warn!("Beets batch registration timed out for {owner}");
+                    warnings.push(format!("Beets registration timed out for {owner}"));
+                }
+                ImportOutcome::LookupFailed { message, .. } => {
+                    warn!("Beets batch registration lookup failed for {owner}: {message}");
+                    warnings.push(format!(
+                        "Beets registration failed for {owner}: {message}"
+                    ));
+                }
             }
         }
     }
 
+    // Trigger Navidrome scan so newly hardlinked target files get indexed.
+    let mut annotations_restored = 0usize;
+    let mut scan_outcome: Option<ScanWaitOutcome> = None;
+    let mut scan_and_restore_completed = saved_annotations.is_empty();
+    if linked_count > 0 || !saved_annotations.is_empty() {
+        if let Ok(own_navi) = navidrome.navidrome_of(&actor_uid).await {
+            scan_outcome = Some(
+                trigger_and_wait_scan(
+                    guard.db,
+                    navidrome,
+                    &actor_uid,
+                    &own_navi,
+                    Stage::Share,
+                    SCAN_WAIT_MAX,
+                )
+                .await,
+            );
+        }
+
+        // Always attempt annotation restoration even when the triggered scan returned
+        // NoScanAccount, TimedOut, or Failed, because Navidrome's filesystem watcher
+        // or a previous pass may already have indexed the target files.
+        if !saved_annotations.is_empty() {
+            for (rel, saved) in &saved_annotations {
+                let Some((_, target_root)) = targets
+                    .iter()
+                    .find(|(r, _)| r.legacy.user_id == saved.user_id)
+                else {
+                    continue;
+                };
+                let target_file = target_root.join(rel);
+                let uid = UserId::new(&saved.user_id);
+                let Ok(navi) = navidrome.navidrome_of(&uid).await else {
+                    continue;
+                };
+                let item = ImportedItem {
+                    path: target_file.clone(),
+                    recording_mbid: saved.source_song.mbz_recording_id.clone(),
+                    artist: saved.source_song.artist.clone(),
+                    title: saved.source_song.title.clone(),
+                    album: saved.source_song.album.clone(),
+                    beets_id: None,
+                    release_mbid: None,
+                    match_per_mille: None,
+                };
+                let Ok(Some(cands)) = guard.listeners.songs_for_item(&uid, &item).await else {
+                    continue;
+                };
+                let _ = paths::learn_in(guard.db, &cands, &target_file).await;
+                let Ok(canon_target) = std::fs::canonicalize(&target_file) else {
+                    continue;
+                };
+                let mut new_song_id = None;
+                for c in cands {
+                    if let Ok((local, _)) =
+                        paths::local_file_learning(guard.db, &c, guard.music_path, &uid).await
+                    {
+                        if local == canon_target {
+                            new_song_id = Some(c.id);
+                            break;
+                        }
+                    }
+                }
+                let Some(new_id) = new_song_id else {
+                    continue;
+                };
+                if saved.rating > 0 {
+                    let _ = navi.set_rating(&new_id, saved.rating).await;
+                }
+                if saved.starred {
+                    let _ = navi
+                        .set_star(soulbeet::navidrome::StarTarget::Song(&new_id), true)
+                        .await;
+                }
+                for pl_id in &saved.static_playlist_ids {
+                    let existing_tracks = navi.playlist_tracks(pl_id).await.ok().flatten();
+                    let already_has_new = existing_tracks
+                        .as_ref()
+                        .is_some_and(|tracks| tracks.iter().any(|t| t.song.id == new_id));
+                    let appended = if already_has_new {
+                        true
+                    } else {
+                        navi.append_playlist_tracks(pl_id, std::slice::from_ref(&new_id))
+                            .await
+                            .unwrap_or(false)
+                    };
+                    if appended && saved.source_song.id != new_id {
+                        if let Some(tracks) = existing_tracks {
+                            let old_indexes: Vec<usize> = tracks
+                                .iter()
+                                .filter(|t| t.song.id == saved.source_song.id)
+                                .map(|t| (t.position.get() - 1) as usize)
+                                .collect();
+                            if !old_indexes.is_empty() {
+                                let _ = navi.remove_playlist_tracks(pl_id, &old_indexes).await;
+                            }
+                        }
+                    }
+                }
+                annotations_restored += 1;
+            }
+            scan_and_restore_completed = annotations_restored == saved_annotations.len();
+        }
+    }
+
+    let annotation_failure_detail = if !saved_annotations.is_empty() && !scan_and_restore_completed
+    {
+        let total_saved = saved_annotations.len();
+        let scan_note = match &scan_outcome {
+            Some(ScanWaitOutcome::NoScanAccount) => {
+                "Navidrome scan could not be triggered because no linked Navidrome account is an admin; wait for Navidrome's watcher or run a manual scan and retry"
+            }
+            Some(ScanWaitOutcome::TimedOut) => {
+                "Navidrome scan timed out before all target tracks were indexed; wait for the scan to finish and retry"
+            }
+            Some(ScanWaitOutcome::Failed(f)) => f.message.as_str(),
+            Some(ScanWaitOutcome::Completed) => {
+                "Navidrome scan completed, but some target tracks were not found in Navidrome"
+            }
+            None => {
+                "no linked Navidrome account was available to trigger a scan; run a manual Navidrome scan and retry"
+            }
+        };
+        Some(format!(
+            "only {annotations_restored}/{total_saved} Navidrome annotation(s) could be restored ({scan_note})"
+        ))
+    } else {
+        None
+    };
+
     // Optional safe cleanup of legacy files ONLY after verifying:
     //   1. No active user folder equals, contains, or is contained by source_root
     //   2. Zero migration failures occurred
-    //   3. All saved Navidrome annotations were restored after a completed scan
+    //   3. All saved Navidrome annotations were restored
     //   4. Every target file passed inode or SHA-256 digest verification
     let mut removal_refused = false;
     if req.remove_source_after {
@@ -645,12 +997,11 @@ pub(crate) async fn migrate_legacy_folder(
             warnings.push(format!(
                 "Refused to remove legacy source files because {failed_count} file(s) failed to migrate"
             ));
-        } else if !saved_annotations.is_empty() && !scan_and_restore_completed {
+        } else if let Some(detail) = &annotation_failure_detail {
             removal_refused = true;
-            warnings.push(
-                "Refused to remove legacy source files because Navidrome scan or annotation restoration did not complete"
-                    .to_string(),
-            );
+            warnings.push(format!(
+                "Refused to remove legacy source files because {detail}"
+            ));
         } else {
             match find_overlapping_active_folder(guard.db, &source_root).await {
                 Ok(Some(active)) => {
@@ -698,6 +1049,8 @@ pub(crate) async fn migrate_legacy_folder(
                 }
             }
         }
+    } else if let Some(detail) = &annotation_failure_detail {
+        warnings.push(format!("Navidrome annotation restoration incomplete: {detail}"));
     }
 
     if failed_count == 0 && !removal_refused {
@@ -900,5 +1253,484 @@ mod tests {
             std::fs::read(bob_dir.join("Artist/02.flac")).unwrap(),
             b"TRACK_TWO_DATA"
         );
+    }
+
+    #[tokio::test]
+    async fn batches_beets_registration_once_per_target_user_and_skips_already_present() {
+        let lib = Library::new().await;
+        let (acq, effects) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let shared_dir = lib.root.join("music/shared_batch");
+        let alice_dir = lib.root.join("music/alice");
+        let bob_dir = lib.root.join("music/bob");
+        std::fs::create_dir_all(shared_dir.join("Band/Album")).unwrap();
+        std::fs::create_dir_all(alice_dir.join("Band/Album")).unwrap();
+        std::fs::create_dir_all(bob_dir.join("Band/Album")).unwrap();
+
+        std::fs::write(shared_dir.join("Band/Album/01.flac"), b"TRACK_1").unwrap();
+        std::fs::write(shared_dir.join("Band/Album/02.flac"), b"TRACK_2").unwrap();
+        std::fs::write(shared_dir.join("Band/Album/03.flac"), b"TRACK_3").unwrap();
+        // Track 01 already exists in Bob's library, so Bob only needs 02 and 03 registered.
+        std::fs::write(bob_dir.join("Band/Album/01.flac"), b"TRACK_1").unwrap();
+
+        let alice_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'alice'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-batch-a", "alice", &shared_dir, &alice_folder_id).await;
+        insert_legacy(&lib.db, "leg-batch-b", "bob", &shared_dir, &bob_folder_id).await;
+
+        let report = migrate_legacy_folder(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: shared_dir.to_string_lossy().into_owned(),
+                remove_source_after: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.total_audio_files, 3);
+        assert_eq!(report.linked_count, 5);
+        assert_eq!(report.already_present_count, 1);
+
+        // Must never spawn per-file register_in_place calls.
+        assert!(
+            effects.importer().registers().is_empty(),
+            "expected zero single-file register_in_place calls, got {:?}",
+            effects.importer().registers()
+        );
+
+        // Must invoke register_in_place_batch exactly once per target user.
+        let batches = effects.importer().register_batches();
+        assert_eq!(batches.len(), 2, "expected 1 batch per user, got {batches:?}");
+
+        let canon_alice = std::fs::canonicalize(&alice_dir).unwrap();
+        let canon_bob = std::fs::canonicalize(&bob_dir).unwrap();
+
+        let alice_batch = batches
+            .iter()
+            .find(|(lib_root, _, _)| *lib_root == canon_alice)
+            .expect("alice batch missing");
+        assert_eq!(alice_batch.2, ImportMode::Singleton);
+        assert_eq!(alice_batch.1.len(), 3);
+
+        let bob_batch = batches
+            .iter()
+            .find(|(lib_root, _, _)| *lib_root == canon_bob)
+            .expect("bob batch missing");
+        assert_eq!(bob_batch.2, ImportMode::Singleton);
+        assert_eq!(bob_batch.1.len(), 2);
+        assert!(bob_batch
+            .1
+            .iter()
+            .all(|p| !p.ends_with("01.flac")));
+    }
+
+    struct BlockingNavidrome {
+        started: Arc<tokio::sync::Notify>,
+        released: Arc<std::sync::atomic::AtomicBool>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl NavidromeOf for BlockingNavidrome {
+        async fn navidrome_of(
+            &self,
+            _user: &UserId,
+        ) -> Result<Arc<soulbeet::NavidromeClient>, crate::services::NavidromeLookupError> {
+            if !self.released.load(std::sync::atomic::Ordering::SeqCst) {
+                self.started.notify_one();
+                while !self.released.load(std::sync::atomic::Ordering::SeqCst) {
+                    self.release.notified().await;
+                }
+            }
+            Err(crate::services::NavidromeLookupError::NotLinked)
+        }
+    }
+
+    #[tokio::test]
+    async fn detached_migration_prevents_concurrent_duplicate_and_tracks_completion() {
+        let lib = Library::new().await;
+        let (acq, effects) = Acquire::for_test(lib.db.clone());
+        let tracker = Arc::new(LegacyMigrationTracker::new());
+
+        let shared_dir = lib.root.join("music/shared_async");
+        std::fs::create_dir_all(shared_dir.join("Artist")).unwrap();
+        std::fs::write(shared_dir.join("Artist/01.flac"), b"ASYNC_TRACK").unwrap();
+
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-async", "bob", &shared_dir, &bob_folder_id).await;
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let navidrome: Arc<dyn NavidromeOf> = Arc::new(BlockingNavidrome {
+            started: Arc::clone(&started),
+            released: Arc::clone(&released),
+            release: Arc::clone(&release),
+        });
+        let legacy_path = shared_dir.to_string_lossy().into_owned();
+
+        let state = start_detached_legacy_migration(
+            &tracker,
+            lib.db.clone(),
+            lib.fake.clone(),
+            Arc::clone(&navidrome),
+            None,
+            acq.queue.clone(),
+            admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            state,
+            LegacyMigrationState::Running {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: false,
+            }
+        );
+
+        // Wait until the detached task is actively executing inside migrate_legacy_folder.
+        started.notified().await;
+
+        assert_eq!(
+            tracker.status(&legacy_path),
+            Some(LegacyMigrationState::Running {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: false,
+            })
+        );
+
+        // Concurrent duplicate run for the same path (and with a trailing slash) must be refused.
+        for dup_path in [legacy_path.clone(), format!("{legacy_path}/")] {
+            let err = start_detached_legacy_migration(
+                &tracker,
+                lib.db.clone(),
+                lib.fake.clone(),
+                Arc::clone(&navidrome),
+                None,
+                acq.queue.clone(),
+                admin_ctx(),
+                MigrateLegacyRequest {
+                    legacy_path: dup_path,
+                    remove_source_after: false,
+                    dry_run: false,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.message.contains("already running"),
+                "expected already running error, got: {}",
+                err.message
+            );
+        }
+
+        // Release the blocked migration and wait for Completed status.
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        release.notify_waiters();
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(LegacyMigrationState::Completed(report)) = tracker.status(&legacy_path)
+                {
+                    return report;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("detached migration never transitioned to Completed");
+
+        assert_eq!(completed.linked_count, 1);
+        assert_eq!(completed.failed_count, 0);
+        assert_eq!(effects.importer().register_batches().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn detached_migration_tracks_failure_and_recovers_on_panic() {
+        let tracker = Arc::new(LegacyMigrationTracker::new());
+        let path = "/tmp/nonexistent-legacy-tracker-test";
+
+        // 1. Explicit failure transitions Running -> Failed and allows a subsequent run.
+        let lease = tracker.try_begin(path, false).unwrap();
+        assert!(tracker.is_running(path));
+        lease.fail("simulated I/O failure".into());
+        assert_eq!(
+            tracker.status(path),
+            Some(LegacyMigrationState::Failed {
+                legacy_path: path.into(),
+                error: "simulated I/O failure".into(),
+            })
+        );
+        assert!(!tracker.is_running(path));
+
+        // 2. Dropping a lease without completing (e.g. task panic) transitions Running -> Failed.
+        let lease2 = tracker.try_begin(path, true).unwrap();
+        let panic_handle = tokio::spawn(async move {
+            let _held = lease2;
+            panic!("boom");
+        });
+        assert!(panic_handle.await.is_err());
+
+        match tracker.status(path) {
+            Some(LegacyMigrationState::Failed { legacy_path, error }) => {
+                assert_eq!(legacy_path, path);
+                assert!(error.contains("stopped unexpectedly"), "{error}");
+            }
+            other => panic!("expected Failed after panic, got {other:?}"),
+        }
+
+        // 3. Path is not stuck in Running after panic; a fresh run can begin.
+        let lease3 = tracker.try_begin(path, false).unwrap();
+        lease3.fail("done".into());
+    }
+
+    #[tokio::test]
+    async fn restores_annotations_and_removes_source_when_scan_returns_no_scan_account_but_targets_are_indexed()
+    {
+        use crate::test_navidrome::{subsonic_failed, subsonic_ok, user_body, NavidromeStub};
+
+        let lib = Library::new().await;
+        let (acq, _effects) = Acquire::for_test(lib.db.clone());
+        let navi = NavidromeStub::start();
+
+        let shared_dir = lib.root.join("music/shared_noscan");
+        let bob_dir = lib.root.join("music/bob");
+        std::fs::create_dir_all(shared_dir.join("Artist")).unwrap();
+        std::fs::create_dir_all(bob_dir.join("Artist")).unwrap();
+        let src_file = shared_dir.join("Artist/01.flac");
+        let dst_file = bob_dir.join("Artist/01.flac");
+        std::fs::write(&src_file, b"WATCHER_INDEXED_TRACK").unwrap();
+
+        let canon_src = std::fs::canonicalize(&src_file).unwrap();
+        let rel_dst = dst_file
+            .strip_prefix(&lib.root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let rel_src = canon_src
+            .strip_prefix(std::fs::canonicalize(&lib.root).unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // Non-admin Navidrome users -> startScan returns code 50 (NOT_AUTHORIZED), so
+        // trigger_and_wait_scan returns ScanWaitOutcome::NoScanAccount.
+        navi.answer("/rest/getUser", &[&user_body(false)]);
+        navi.answer(
+            "/rest/startScan",
+            &[&subsonic_failed(50, "User is not authorized")],
+        );
+        navi.answer(
+            "/rest/getScanStatus",
+            &[&subsonic_ok(
+                r#""scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-14T21:00:00Z"}"#,
+            )],
+        );
+        let song_json = serde_json::json!([{
+            "id": "legacy-s1",
+            "title": "Track One",
+            "artist": "Artist",
+            "album": "Album",
+            "albumArtist": "Artist",
+            "path": rel_src,
+            "size": 21,
+            "libraryId": 1,
+            "libraryPath": lib.root.to_string_lossy(),
+            "missing": false,
+            "updatedAt": "2026-11-14T21:00:00Z",
+            "rating": 4,
+            "starred": true
+        }])
+        .to_string();
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&song_json]);
+        navi.answer("/api/song/legacy-s1/playlists", &["[]"]);
+
+        // Navidrome's watcher already indexed Bob's target path (using the same relative path
+        // prefix under music_path = Some(&lib.root)).
+        lib.fake.file(
+            NativeSong {
+                id: "bob-target-s1".into(),
+                path: rel_dst,
+                title: "Track One".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                size: 21,
+                ..lib.record("s1")
+            },
+            "al-bob",
+        );
+        lib.fake.sees("bob", "bob-target-s1");
+
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-noscan", "bob", &shared_dir, &bob_folder_id).await;
+
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), Some(lib.root.as_path()));
+        let legacy_path = shared_dir.to_string_lossy().into_owned();
+
+        let report = migrate_legacy_folder(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: true,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.linked_count, 1);
+        assert_eq!(report.annotations_restored, 1);
+        assert_eq!(report.removed_source_count, 1);
+        assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+        assert!(!src_file.exists(), "source file should be removed after full restoration");
+        assert!(dst_file.exists(), "target hardlink must exist");
+
+        // Legacy folder row must be marked migrated.
+        let remaining = LegacyFolder::list_unmigrated_for_path_in(&lib.db, &legacy_path)
+            .await
+            .unwrap();
+        assert!(remaining.is_empty(), "legacy folder should be marked migrated");
+
+        // Rating and star must have been restored onto bob-target-s1.
+        let set_rating_posts = navi.posted("/rest/setRating");
+        assert!(
+            set_rating_posts
+                .iter()
+                .any(|body| body.contains("id=bob-target-s1") && body.contains("rating=4")),
+            "expected setRating on bob-target-s1, got: {set_rating_posts:?}"
+        );
+        let star_posts = navi.posted("/rest/star");
+        assert!(
+            star_posts.iter().any(|body| body.contains("id=bob-target-s1")),
+            "expected star on bob-target-s1, got: {star_posts:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_actionable_warning_when_annotations_cannot_be_restored_under_no_scan_account()
+    {
+        use crate::test_navidrome::{subsonic_failed, subsonic_ok, user_body, NavidromeStub};
+
+        let lib = Library::new().await;
+        let (acq, _effects) = Acquire::for_test(lib.db.clone());
+        let navi = NavidromeStub::start();
+
+        let shared_dir = lib.root.join("music/shared_noscan_unindexed");
+        std::fs::create_dir_all(shared_dir.join("Artist")).unwrap();
+        let src_file = shared_dir.join("Artist/01.flac");
+        std::fs::write(&src_file, b"NOT_INDEXED_YET").unwrap();
+
+        let canon_src = std::fs::canonicalize(&src_file).unwrap();
+        let rel_src = canon_src
+            .strip_prefix(std::fs::canonicalize(&lib.root).unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        navi.answer("/rest/getUser", &[&user_body(false)]);
+        navi.answer(
+            "/rest/startScan",
+            &[&subsonic_failed(50, "User is not authorized")],
+        );
+        navi.answer(
+            "/rest/getScanStatus",
+            &[&subsonic_ok(
+                r#""scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-14T21:00:00Z"}"#,
+            )],
+        );
+        let song_json = serde_json::json!([{
+            "id": "legacy-unindexed",
+            "title": "Unindexed Track",
+            "artist": "Artist",
+            "album": "Album",
+            "albumArtist": "Artist",
+            "path": rel_src,
+            "size": 15,
+            "libraryId": 1,
+            "libraryPath": lib.root.to_string_lossy(),
+            "missing": false,
+            "updatedAt": "2026-11-14T21:00:00Z",
+            "rating": 5,
+            "starred": false
+        }])
+        .to_string();
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&song_json]);
+        navi.answer("/api/song/legacy-unindexed/playlists", &["[]"]);
+
+        // Target is NOT registered in lib.fake, so annotation restoration finds 0/1.
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-noscan-unidx", "bob", &shared_dir, &bob_folder_id).await;
+
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), Some(lib.root.as_path()));
+        let legacy_path = shared_dir.to_string_lossy().into_owned();
+
+        let report = migrate_legacy_folder(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: true,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.linked_count, 1);
+        assert_eq!(report.annotations_restored, 0);
+        assert_eq!(report.removed_source_count, 0);
+        assert!(src_file.exists(), "source file must be preserved when annotations could not be restored");
+        assert!(
+            report.warnings.iter().any(|w| {
+                w.contains("0/1") && w.contains("no linked Navidrome account is an admin")
+            }),
+            "expected specific 0/1 + NoScanAccount warning, got: {:?}",
+            report.warnings
+        );
+        let remaining = LegacyFolder::list_unmigrated_for_path_in(&lib.db, &legacy_path)
+            .await
+            .unwrap();
+        assert_eq!(remaining.len(), 1, "legacy folder must remain unmigrated for retry");
     }
 }
