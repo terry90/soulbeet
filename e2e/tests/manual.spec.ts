@@ -3,7 +3,7 @@
 // their personal library folder.
 
 import { expect, test } from '@playwright/test';
-import { freshSession, performSearch } from '../helpers/app.js';
+import { freshSession, performSearch, searchTrackSources } from '../helpers/app.js';
 import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
 import { glassAtlas, maritime } from '../fixtures/dataset.js';
 
@@ -15,7 +15,7 @@ test('lists scored sources and downloads a hand-picked track', async ({ context,
   await performSearch(page, maritime.tracks[0]!.title, 'TRACK');
 
   const row = page.locator('li').filter({ hasText: maritime.tracks[0]!.title }).first();
-  await row.getByRole('button', { name: 'Search sources' }).click();
+  await searchTrackSources(row);
 
   // The options view shows the scored groups; the top one carries the badge
   // and the lossless quality details (bit depth / sample rate).

@@ -13,6 +13,31 @@ use crate::base_url::{BaseUrl, BaseUrlError};
 #[cfg(feature = "server")]
 use soulbeet::ImportMode;
 
+/// Default maximum number of `/api/auth/register` attempts admitted per 5-minute window.
+#[cfg(feature = "server")]
+pub const DEFAULT_REGISTRATION_RATE_LIMIT: usize = 10;
+
+/// Reads `REGISTRATION_RATE_LIMIT`. Unset uses `DEFAULT_REGISTRATION_RATE_LIMIT`;
+/// zero or non-numeric values warn and fall back to the default so rate limiting
+/// cannot be silently disabled.
+#[cfg(feature = "server")]
+pub(crate) fn parse_registration_rate_limit(value: Option<&str>) -> usize {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return DEFAULT_REGISTRATION_RATE_LIMIT;
+    };
+    match raw.parse::<usize>() {
+        Ok(limit) if limit >= 1 => limit,
+        _ => {
+            tracing::warn!(
+                "Invalid REGISTRATION_RATE_LIMIT value '{}' (expected positive integer >= 1), using default: {}",
+                raw,
+                DEFAULT_REGISTRATION_RATE_LIMIT
+            );
+            DEFAULT_REGISTRATION_RATE_LIMIT
+        }
+    }
+}
+
 /// Reads `REGISTRATION`. Unset follows whether Navidrome is configured; an
 /// unknown value falls to the closed mode.
 #[cfg(feature = "server")]
@@ -273,6 +298,8 @@ pub struct AppConfig {
     navidrome_music_path: Option<PathBuf>,
     /// Who can create accounts (`REGISTRATION`)
     registration: RegistrationMode,
+    /// Maximum `/api/auth/register` attempts per 5-minute window (`REGISTRATION_RATE_LIMIT`)
+    registration_rate_limit: usize,
     /// Why `MCP` switches MCP access off; None when it is on
     mcp_off: Option<String>,
     /// HTTP server port (default: 9765)
@@ -356,6 +383,9 @@ impl AppConfig {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             registration,
+            registration_rate_limit: parse_registration_rate_limit(
+                std::env::var("REGISTRATION_RATE_LIMIT").ok().as_deref(),
+            ),
             mcp_off: parse_mcp_switch(
                 std::env::var("MCP")
                     .ok()
@@ -453,6 +483,11 @@ impl AppConfig {
     /// Who can create accounts.
     pub fn registration(&self) -> RegistrationMode {
         self.registration
+    }
+
+    /// Maximum `/api/auth/register` attempts allowed per 5-minute window.
+    pub fn registration_rate_limit(&self) -> usize {
+        self.registration_rate_limit
     }
 
     /// Why `MCP` switches MCP access off; None when it is on.
@@ -615,6 +650,28 @@ mod tests {
             parse_registration(Some("bogus"), false),
             RegistrationMode::Admin
         );
+    }
+
+    #[test]
+    fn registration_rate_limit_defaults_to_ten_and_rejects_zero_or_invalid() {
+        assert_eq!(
+            parse_registration_rate_limit(None),
+            DEFAULT_REGISTRATION_RATE_LIMIT
+        );
+        assert_eq!(
+            parse_registration_rate_limit(Some("")),
+            DEFAULT_REGISTRATION_RATE_LIMIT
+        );
+        assert_eq!(
+            parse_registration_rate_limit(Some("0")),
+            DEFAULT_REGISTRATION_RATE_LIMIT
+        );
+        assert_eq!(
+            parse_registration_rate_limit(Some("bogus")),
+            DEFAULT_REGISTRATION_RATE_LIMIT
+        );
+        assert_eq!(parse_registration_rate_limit(Some("1")), 1);
+        assert_eq!(parse_registration_rate_limit(Some(" 200 ")), 200);
     }
 
     #[test]

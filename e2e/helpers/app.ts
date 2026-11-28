@@ -177,7 +177,7 @@ export async function loginViaUi(page: Page, user: TestUser): Promise<void> {
   await page.goto('/login');
   await page.getByPlaceholder('Enter username').fill(user.username);
   await page.getByPlaceholder('Enter password').fill(user.password);
-  await page.getByRole('button', { name: 'AUTHENTICATE' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
 }
 
@@ -264,6 +264,32 @@ export async function performSearch(
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible({
     timeout: 45_000,
   });
+}
+
+/** Triggers auto-download for a catalog track row via its overflow menu. */
+export async function downloadTrackRow(row: Locator, options?: { tap?: boolean }): Promise<void> {
+  const more = row.getByRole('button', { name: /^More options for / });
+  const item = row.getByRole('menuitem', { name: 'Download to library' });
+  if (options?.tap) {
+    await more.tap();
+    await item.tap();
+  } else {
+    await more.click();
+    await item.click();
+  }
+}
+
+/** Opens manual source picking for a catalog track row via its overflow menu. */
+export async function searchTrackSources(row: Locator, options?: { tap?: boolean }): Promise<void> {
+  const more = row.getByRole('button', { name: /^More options for / });
+  const item = row.getByRole('menuitem', { name: 'Pick source manually' });
+  if (options?.tap) {
+    await more.tap();
+    await item.tap();
+  } else {
+    await more.click();
+    await item.click();
+  }
 }
 
 /** Opens the status line under the search bar, which lists each service. */

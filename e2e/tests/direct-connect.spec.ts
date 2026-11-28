@@ -10,6 +10,7 @@ import { join, relative } from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
 import {
+  downloadTrackRow,
   freshSession,
   openConfigTab,
   openDownloadsPanel,
@@ -122,7 +123,7 @@ test('a file only a passive peer has is not offered to a passive AirDC++', async
 
   await performSearch(page, track.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: track.title }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   await expect(row.getByTitle('No results found')).toBeVisible({ timeout: 120_000 });
   const state = await airdcppState();
@@ -138,7 +139,7 @@ test('a peer gone from its hub at queue time is replaced by the next Direct Conn
 
   await performSearch(page, track.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: track.title }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
 
   const imported = importedTrackPath(
     folder.name,
@@ -238,7 +239,7 @@ test('turning Direct Connect off stops searching it and takes it off the status 
   const track = liveAtTheExchange.tracks[0]!;
   await performSearch(page, track.title, 'TRACK');
   const row = page.locator('li').filter({ hasText: track.title }).first();
-  await row.getByRole('button', { name: 'Download' }).click();
+  await downloadTrackRow(row);
   await expect(row.getByTitle('No results found')).toBeVisible({ timeout: 120_000 });
   expect((await airdcppState()).searches).toBe(before);
 

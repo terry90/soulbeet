@@ -70,7 +70,7 @@ async function flowCookies(context: BrowserContext): Promise<string[]> {
 async function passwordSignInHere(page: Page, user: { username: string; password: string }): Promise<void> {
   await page.getByPlaceholder('Enter username').fill(user.username);
   await page.getByPlaceholder('Enter password').fill(user.password);
-  await page.getByRole('button', { name: 'AUTHENTICATE' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
 async function openAccountSettings(page: Page): Promise<void> {

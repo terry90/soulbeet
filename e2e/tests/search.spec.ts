@@ -105,20 +105,23 @@ test('filters by category pill and opens Deezer album tracklists and artist disc
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toHaveCount(0);
   await expect(catalog.getByRole('heading', { name: 'Artists', exact: true })).toHaveCount(0);
 
-  // Albums pill shows albums and expands Agents of Fortune's tracklist from Deezer.
+  // Albums pill shows albums and opens Agents of Fortune's tracklist from Deezer.
   await page.getByRole('button', { name: /^Albums(?:\s+\d+)?$/ }).click();
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toBeVisible();
   await expect(catalog.getByRole('heading', { name: 'Tracks', exact: true })).toHaveCount(0);
 
   const albumRow = catalog.locator('ul > li').filter({ hasText: 'Agents of Fortune' }).first();
   await albumRow.getByText('Agents of Fortune', { exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Agents of Fortune', exact: true })).toBeVisible({
+    timeout: RESULT_TIMEOUT,
+  });
   for (const title of [
     "This Ain't the Summer of Love",
     'True Confessions',
     "(Don't Fear) The Reaper",
     'E.T.I. (Extra Terrestrial Intelligence)',
   ]) {
-    await expect(albumRow.getByText(title, { exact: true })).toBeVisible({
+    await expect(page.getByText(title, { exact: true })).toBeVisible({
       timeout: RESULT_TIMEOUT,
     });
   }
@@ -181,9 +184,12 @@ test('finds a MusicBrainz album and expands its tracklist', async ({ context, pa
     .first();
   await expect(albumRow).toBeVisible({ timeout: RESULT_TIMEOUT });
   await albumRow.getByText(glassAtlas.title, { exact: true }).click();
+  await expect(page.getByRole('heading', { name: glassAtlas.title, exact: true })).toBeVisible({
+    timeout: RESULT_TIMEOUT,
+  });
 
   for (const track of glassAtlas.tracks) {
-    await expect(albumRow.getByText(track.title, { exact: true })).toBeVisible({
+    await expect(page.getByText(track.title, { exact: true })).toBeVisible({
       timeout: RESULT_TIMEOUT,
     });
   }
