@@ -24,7 +24,7 @@ use client_core::models::{
     ConnectDeviceDto, ConnectServerEventDto, DevicePlatform, LocalAlbum, LocalArtist,
     LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation, PersistedPlaybackSession,
     PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum, SoulbeetAuth,
-    VoiceMatchKind,
+    TrackListQuery, TrackSort, VoiceMatchKind,
 };
 use client_core::sync::CURSOR_PROMOTE_THRESHOLD;
 use client_core::SoulbeetCore;
@@ -1497,6 +1497,7 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                created_at: None,
                 updated_at: now,
             },
             false,
@@ -1856,6 +1857,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -1888,6 +1890,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -2248,6 +2251,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: false,
+                created_at: None,
                 updated_at: now,
             },
             false,
@@ -2595,6 +2599,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: is_disc,
+                created_at: None,
                 updated_at: now,
             },
             false,
@@ -3204,6 +3209,7 @@ async fn hardening_fts5_nfd_auto_the_sort_corrupt_session_and_full_sync_prune() 
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -3421,6 +3427,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -3453,6 +3460,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -3862,6 +3870,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now + 2,
         },
         false,
@@ -3894,6 +3903,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now + 1,
         },
         false,
@@ -3934,6 +3944,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now + 9,
         },
         false,
@@ -4160,6 +4171,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -4394,6 +4406,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
             last_played_at: None,
             musicbrainz_id: None,
             is_discovery: false,
+            created_at: None,
             updated_at: now,
         },
         false,
@@ -4511,5 +4524,447 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
     assert_eq!(
         core.list_tracks_by_playlist("mix:friday_night").await.unwrap().len(),
         1
+    );
+}
+
+#[tokio::test]
+async fn list_tracks_sorts_filters_and_paginates_accurately() {
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_track(
+        id: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        track_num: i64,
+        duration_secs: i64,
+        year: Option<i64>,
+        starred: bool,
+        user_rating: i64,
+        play_count: i64,
+        updated_at: i64,
+    ) -> LocalTrack {
+        LocalTrack {
+            id: id.into(),
+            title: title.into(),
+            artist_id: Some(format!("ar-{artist}")),
+            artist_name: artist.into(),
+            album_id: Some(format!("al-{album}")),
+            album_name: album.into(),
+            track_number: Some(track_num),
+            disc_number: Some(1),
+            duration_secs,
+            year,
+            genre: Some("Electronic".into()),
+            bit_rate: Some(900),
+            suffix: Some("flac".into()),
+            content_type: Some("audio/flac".into()),
+            size_bytes: Some(20_000_000),
+            cover_art_id: Some(format!("ca-{id}")),
+            path: Some(format!("/music/{id}.flac")),
+            starred,
+            user_rating,
+            play_count,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            updated_at,
+        }
+    }
+
+    let seed = vec![
+        LocalTrack {
+            created_at: Some("2024-01-01T00:00:00Z".into()),
+            ..make_track("t1", "alpha", "Charlie", "B-Album", 1, 200, Some(2005), true, 4, 10, 100)
+        },
+        LocalTrack {
+            created_at: Some("2024-04-01T00:00:00Z".into()),
+            ..make_track("t2", "Beta", "Alice", "C-Album", 1, 350, Some(1999), false, 5, 50, 400)
+        },
+        LocalTrack {
+            created_at: Some("2024-02-01T00:00:00Z".into()),
+            ..make_track("t3", "Étoile", "Bob", "A-Album", 2, 120, None, true, 2, 30, 200)
+        },
+        LocalTrack {
+            created_at: Some("2024-03-01T00:00:00Z".into()),
+            ..make_track("t4", "Delta", "Alice", "A-Album", 1, 240, Some(2022), false, 0, 5, 300)
+        },
+    ];
+    for track in &seed {
+        upsert_track(core.pool(), track, false).await.unwrap();
+    }
+
+    // Mark t2 and t3 as cached offline
+    for tid in ["t2", "t3"] {
+        sqlx::query(
+            "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES (?, '/tmp/f.flac', 'flac', 900, 1000, 1, 'test', 100, 100)",
+        )
+        .bind(tid)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    }
+
+    let ids = |page: &client_core::models::TrackPage| -> Vec<String> {
+        page.tracks.iter().map(|t| t.id.clone()).collect()
+    };
+
+    // Title ASC / DESC (COLLATE NOCASE: alpha < Beta < Delta < Étoile)
+    let title_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Title,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(title_asc.total_count, 4);
+    assert_eq!(ids(&title_asc), vec!["t1", "t2", "t4", "t3"]);
+
+    let title_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Title,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&title_desc), vec!["t3", "t4", "t2", "t1"]);
+
+    // Artist ASC / DESC (Alice has A-Album t4 then C-Album t2 via tiebreaker)
+    let artist_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Artist,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&artist_asc), vec!["t4", "t2", "t3", "t1"]);
+
+    let artist_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Artist,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&artist_desc), vec!["t1", "t3", "t4", "t2"]);
+
+    // Album ASC (A-Album track 1 t4 before track 2 t3)
+    let album_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Album,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&album_asc), vec!["t4", "t3", "t1", "t2"]);
+
+    // RecentlyAdded DESC / ASC (updated_at: t2=400, t4=300, t3=200, t1=100)
+    let recent_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::RecentlyAdded,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&recent_desc), vec!["t2", "t4", "t3", "t1"]);
+
+    // PlayCount DESC / ASC (t2=50, t3=30, t1=10, t4=5)
+    let plays_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::PlayCount,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&plays_desc), vec!["t2", "t3", "t1", "t4"]);
+
+    let plays_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::PlayCount,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&plays_asc), vec!["t4", "t1", "t3", "t2"]);
+
+    // Rating DESC / ASC (t2=5, t1=4, t3=2, t4=0)
+    let rating_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Rating,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&rating_desc), vec!["t2", "t1", "t3", "t4"]);
+
+    let rating_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Rating,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&rating_asc), vec!["t4", "t3", "t1", "t2"]);
+
+    // Year DESC / ASC (NULL year t3 always sorts last!)
+    let year_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Year,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&year_desc), vec!["t4", "t1", "t2", "t3"]);
+
+    let year_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Year,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&year_asc), vec!["t2", "t1", "t4", "t3"]);
+
+    // Duration DESC / ASC (t2=350, t4=240, t1=200, t3=120)
+    let dur_desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Duration,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&dur_desc), vec!["t2", "t4", "t1", "t3"]);
+
+    let dur_asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::Duration,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids(&dur_asc), vec!["t3", "t1", "t4", "t2"]);
+
+    // FTS5 filtering with diacritic folding ("etoile" matches "Étoile")
+    let fts_diacritic = core
+        .list_tracks(&TrackListQuery {
+            query: Some("etoile".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(fts_diacritic.total_count, 1);
+    assert_eq!(ids(&fts_diacritic), vec!["t3"]);
+
+    // Punctuation-only query must return empty page (total_count = 0)
+    let fts_punct = core
+        .list_tracks(&TrackListQuery {
+            query: Some("...---!!!".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(fts_punct.total_count, 0);
+    assert!(fts_punct.tracks.is_empty());
+
+    // Offline-only + Starred-only intersection (only t3 is both offline and starred)
+    let offline_only = core
+        .list_tracks(&TrackListQuery {
+            offline_only: true,
+            sort: TrackSort::Title,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(offline_only.total_count, 2);
+    assert_eq!(ids(&offline_only), vec!["t2", "t3"]);
+
+    let offline_and_starred = core
+        .list_tracks(&TrackListQuery {
+            offline_only: true,
+            starred_only: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(offline_and_starred.total_count, 1);
+    assert_eq!(ids(&offline_and_starred), vec!["t3"]);
+
+    // Pagination (limit + offset) preserves exact total_count and handles offset >= total
+    let p1 = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::PlayCount,
+            ascending: false,
+            limit: 2,
+            offset: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(p1.total_count, 4);
+    assert_eq!(ids(&p1), vec!["t2", "t3"]);
+
+    let p2 = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::PlayCount,
+            ascending: false,
+            limit: 2,
+            offset: 2,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(p2.total_count, 4);
+    assert_eq!(ids(&p2), vec!["t1", "t4"]);
+
+    let past_end = core
+        .list_tracks(&TrackListQuery {
+            limit: 2,
+            offset: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(past_end.total_count, 4);
+    assert!(past_end.tracks.is_empty());
+}
+
+#[tokio::test]
+async fn list_tracks_recently_added_uses_created_at_with_album_fallback_and_ignores_updated_at() {
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+
+    // Album with created_at used as fallback for tracks missing their own created_at
+    upsert_album(
+        core.pool(),
+        &LocalAlbum {
+            id: "al-fallback".into(),
+            name: "Fallback Album".into(),
+            artist_id: Some("ar-1".into()),
+            artist_name: "Artist".into(),
+            year: Some(2024),
+            genre: None,
+            song_count: 1,
+            duration_secs: 200,
+            cover_art_id: None,
+            starred: false,
+            created_at: Some("2025-02-15T12:00:00Z".into()),
+            updated_at: 100,
+        },
+    )
+    .await
+    .unwrap();
+
+    let base_track = |id: &str, album_id: Option<&str>, created_at: Option<&str>, updated_at: i64| {
+        LocalTrack {
+            id: id.into(),
+            title: format!("Title {id}"),
+            artist_id: Some("ar-1".into()),
+            artist_name: "Artist".into(),
+            album_id: album_id.map(str::to_string),
+            album_name: "Album".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 200,
+            year: Some(2024),
+            genre: None,
+            bit_rate: None,
+            suffix: None,
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: false,
+            user_rating: 0,
+            play_count: 0,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: created_at.map(str::to_string),
+            updated_at,
+        }
+    };
+
+    // t_old has oldest created_at (2024) but HUGE updated_at (e.g. just starred/rated).
+    upsert_track(
+        core.pool(),
+        &base_track("t_old", None, Some("2024-01-10T00:00:00Z"), 9_999_999),
+        false,
+    )
+    .await
+    .unwrap();
+    // t_mid has NULL created_at so it falls back to al-fallback's 2025-02-15.
+    upsert_track(
+        core.pool(),
+        &base_track("t_mid", Some("al-fallback"), None, 50),
+        false,
+    )
+    .await
+    .unwrap();
+    // t_new has newest explicit track created_at (2025-06-01) with low updated_at.
+    upsert_track(
+        core.pool(),
+        &base_track("t_new", None, Some("2025-06-01T00:00:00Z"), 10),
+        false,
+    )
+    .await
+    .unwrap();
+    // t_none has neither track nor album created_at -> sorts last in both DESC and ASC.
+    upsert_track(core.pool(), &base_track("t_none", None, None, 5_000_000), false)
+        .await
+        .unwrap();
+
+    // Mutate updated_at via starring/rating on t_old: RecentlyAdded order must NOT change.
+    sqlx::query("UPDATE tracks SET starred = 1, user_rating = 5, updated_at = 123456789 WHERE id = 't_old'")
+        .execute(core.pool())
+        .await
+        .unwrap();
+
+    let desc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::RecentlyAdded,
+            ascending: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(desc.total_count, 4);
+    assert_eq!(
+        desc.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t_new", "t_mid", "t_old", "t_none"]
+    );
+
+    let asc = core
+        .list_tracks(&TrackListQuery {
+            sort: TrackSort::RecentlyAdded,
+            ascending: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        asc.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t_old", "t_mid", "t_new", "t_none"]
     );
 }

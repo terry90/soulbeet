@@ -71,6 +71,7 @@ import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -101,6 +102,7 @@ enum class SearchFilter(val label: String) {
 
 enum class LibraryCategory(val label: String) {
     PLAYLISTS("Playlists"),
+    TRACKS("Tracks"),
     ARTISTS("Artists"),
     ALBUMS("Albums"),
     STARRED("Starred"),
@@ -238,6 +240,15 @@ data class AppUiState(
     val playlists: List<FfiPlaylist> = emptyList(),
     val artists: List<FfiArtist> = emptyList(),
     val albums: List<FfiAlbum> = emptyList(),
+    val libraryTracks: List<FfiTrack> = emptyList(),
+    val libraryTracksTotal: Long = 0L,
+    val libraryTracksNextOffset: Int = 0,
+    val libraryTracksHasMore: Boolean = false,
+    val libraryTracksLoading: Boolean = false,
+    val libraryTracksError: String? = null,
+    val libraryTrackSort: FfiTrackSort = FfiTrackSort.TITLE,
+    val libraryTrackSortAsc: Boolean = true,
+    val libraryTrackQuery: String = "",
     val starredTracks: List<FfiTrack> = emptyList(),
     val discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
     val offlineTrackIds: Set<String> = emptySet(),
@@ -367,6 +378,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
     private val containerDetailGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private var libraryTracksJob: Job? = null
+    private var libraryTracksActionJob: Job? = null
+    private val libraryTracksGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var connectWsJob: Job? = null
     private var coverArtWarmJob: Job? = null
     private var lyricsJob: Job? = null
@@ -642,6 +656,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             containerDetailJob?.cancel()
             containerDetailJob = null
             containerDetailGeneration.incrementAndGet()
+            libraryTracksJob?.cancel()
+            libraryTracksJob = null
+            libraryTracksActionJob?.cancel()
+            libraryTracksActionJob = null
+            libraryTracksGen.incrementAndGet()
             coverArtWarmJob?.cancel()
             coverArtWarmJob = null
             pinOperationJobs.values.forEach { it.cancel() }
@@ -755,7 +774,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
             }
 
-            refreshLibrarySnapshot()
+            val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
+                _uiState.value.libraryTracks.isNotEmpty()
+            refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
+            if (shouldReloadTracks) {
+                loadLibraryTracks(reset = true)
+            }
             val activeQuery = _uiState.value.searchQuery.trim()
             if (activeQuery.isNotEmpty()) {
                 launchSplitSearch(query = activeQuery, localDelayMs = 0L, remoteDelayMs = 0L, isOfflineOnly = next)
@@ -2356,6 +2380,216 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLibraryCategory(category: LibraryCategory) {
         _uiState.update { it.copy(libraryCategory = category) }
+        if (category == LibraryCategory.TRACKS &&
+            _uiState.value.libraryTracks.isEmpty() &&
+            !_uiState.value.libraryTracksLoading
+        ) {
+            loadLibraryTracks(reset = true)
+        }
+    }
+
+    fun loadLibraryTracks(reset: Boolean = true, debounceMs: Long = 0L) {
+        libraryTracksJob?.cancel()
+        val gen = libraryTracksGen.incrementAndGet()
+        val snapshot = _uiState.value
+        val startOffset = if (reset) 0 else snapshot.libraryTracksNextOffset
+        val query = snapshot.libraryTrackQuery.trim().takeIf { it.isNotEmpty() }
+        val sort = snapshot.libraryTrackSort
+        val ascending = snapshot.libraryTrackSortAsc
+        val offlineOnly = snapshot.config.offlineOnly
+
+        _uiState.update {
+            it.copy(
+                libraryTracksLoading = true,
+                libraryTracksError = null,
+            )
+        }
+
+        libraryTracksJob = viewModelScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+                if (libraryTracksGen.get() != gen) return@launch
+            }
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core == null) {
+                if (libraryTracksGen.get() == gen) {
+                    _uiState.update {
+                        it.copy(
+                            libraryTracksLoading = false,
+                            libraryTracksHasMore = false,
+                        )
+                    }
+                }
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    core.listTracks(
+                        query = query,
+                        sort = sort,
+                        ascending = ascending,
+                        offlineOnly = offlineOnly,
+                        starredOnly = false,
+                        limit = 100u,
+                        offset = startOffset.toUInt(),
+                    )
+                }
+            }
+            if (libraryTracksGen.get() != gen) return@launch
+            result.fold(
+                onSuccess = { page ->
+                    val total = page.totalCount.toLong()
+                    val nextOffset = startOffset + page.tracks.size
+                    val hasMore = page.tracks.isNotEmpty() && nextOffset.toLong() < total
+                    _uiState.update { state ->
+                        val merged = if (reset) {
+                            page.tracks
+                        } else {
+                            (state.libraryTracks + page.tracks).distinctBy { it.id }
+                        }
+                        state.copy(
+                            libraryTracks = merged,
+                            libraryTracksTotal = total,
+                            libraryTracksNextOffset = nextOffset,
+                            libraryTracksHasMore = hasMore,
+                            libraryTracksLoading = false,
+                            libraryTracksError = null,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            libraryTracksNextOffset = if (reset) 0 else it.libraryTracksNextOffset,
+                            libraryTracksLoading = false,
+                            libraryTracksHasMore = false,
+                            libraryTracksError = err.localizedMessage ?: "Failed to load tracks",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun loadMoreLibraryTracks() {
+        val state = _uiState.value
+        if (state.libraryTracksLoading || !state.libraryTracksHasMore || state.libraryTracksError != null) return
+        loadLibraryTracks(reset = false)
+    }
+
+    fun retryLibraryTracks() {
+        val state = _uiState.value
+        if (state.libraryTracksLoading) return
+        loadLibraryTracks(reset = state.libraryTracks.isEmpty() || state.libraryTracksNextOffset == 0)
+    }
+
+    fun setLibraryTrackSort(sort: FfiTrackSort) {
+        val current = _uiState.value
+        val nextAsc = if (current.libraryTrackSort == sort) {
+            !current.libraryTrackSortAsc
+        } else {
+            defaultAscendingForTrackSort(sort)
+        }
+        _uiState.update {
+            it.copy(
+                libraryTrackSort = sort,
+                libraryTrackSortAsc = nextAsc,
+            )
+        }
+        loadLibraryTracks(reset = true)
+    }
+
+    fun toggleLibraryTrackSortOrder() {
+        _uiState.update { it.copy(libraryTrackSortAsc = !it.libraryTrackSortAsc) }
+        loadLibraryTracks(reset = true)
+    }
+
+    fun setLibraryTrackQuery(query: String) {
+        _uiState.update { it.copy(libraryTrackQuery = query) }
+        loadLibraryTracks(reset = true, debounceMs = if (query.isBlank()) 0L else 200L)
+    }
+
+    private suspend fun fetchAllMatchingLibraryTracks(
+        core: CoreClient,
+        state: AppUiState,
+        maxTracks: Int = 5000,
+    ): List<FfiTrack> {
+        val query = state.libraryTrackQuery.trim().takeIf { it.isNotEmpty() }
+        val collected = ArrayList<FfiTrack>()
+        val seen = HashSet<String>()
+        var offset = 0
+        while (collected.size < maxTracks) {
+            val remaining = maxTracks - collected.size
+            val pageLimit = remaining.coerceAtMost(500).toUInt()
+            val page = core.listTracks(
+                query = query,
+                sort = state.libraryTrackSort,
+                ascending = state.libraryTrackSortAsc,
+                offlineOnly = state.config.offlineOnly,
+                starredOnly = false,
+                limit = pageLimit,
+                offset = offset.toUInt(),
+            )
+            if (page.tracks.isEmpty()) break
+            for (track in page.tracks) {
+                if (seen.add(track.id)) {
+                    collected.add(track)
+                }
+            }
+            offset += page.tracks.size
+            if (offset.toLong() >= page.totalCount.toLong() || page.tracks.size < pageLimit.toInt()) {
+                break
+            }
+        }
+        return collected
+    }
+
+    fun playAllLibraryTracks() {
+        val state = _uiState.value
+        if (state.libraryTracksTotal <= 0L) return
+        if (!state.libraryTracksHasMore &&
+            state.libraryTracks.size.toLong() >= state.libraryTracksTotal &&
+            state.libraryTracks.isNotEmpty()
+        ) {
+            libraryTracksActionJob?.cancel()
+            playQueue(state.libraryTracks, startIndex = 0, sourceLabel = "Tracks")
+            return
+        }
+        libraryTracksActionJob?.cancel()
+        libraryTracksActionJob = viewModelScope.launch {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val tracks = withContext(Dispatchers.IO) {
+                runCatching { fetchAllMatchingLibraryTracks(core, state, maxTracks = 5000) }
+                    .getOrDefault(state.libraryTracks)
+            }
+            if (tracks.isNotEmpty()) {
+                playQueue(tracks, startIndex = 0, sourceLabel = "Tracks")
+            }
+        }
+    }
+
+    fun playShuffledLibraryTracks() {
+        val state = _uiState.value
+        if (state.libraryTracksTotal <= 0L) return
+        if (!state.libraryTracksHasMore &&
+            state.libraryTracks.size.toLong() >= state.libraryTracksTotal &&
+            state.libraryTracks.isNotEmpty()
+        ) {
+            libraryTracksActionJob?.cancel()
+            playQueue(state.libraryTracks.shuffled(), startIndex = 0, sourceLabel = "Tracks (Shuffled)")
+            return
+        }
+        libraryTracksActionJob?.cancel()
+        libraryTracksActionJob = viewModelScope.launch {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val tracks = withContext(Dispatchers.IO) {
+                runCatching { fetchAllMatchingLibraryTracks(core, state, maxTracks = 5000) }
+                    .getOrDefault(state.libraryTracks)
+            }
+            if (tracks.isNotEmpty()) {
+                playQueue(tracks.shuffled(), startIndex = 0, sourceLabel = "Tracks (Shuffled)")
+            }
+        }
     }
 
     fun isPinned(target: FfiPinTarget): Boolean =
@@ -3320,7 +3554,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun refreshLibrarySnapshot() {
+    private suspend fun refreshLibrarySnapshot(refreshTracks: Boolean = true) {
         val core = SoulbeetCoreProvider.getOrNull() ?: return
         val hidden = hiddenTriageIds.value
 
@@ -3402,6 +3636,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctBy { it.id }
                 .take(12)
 
+            val trackSnap = _uiState.value
+            val shouldRefreshTracks = refreshTracks &&
+                !trackSnap.libraryTracksLoading &&
+                (trackSnap.libraryCategory == LibraryCategory.TRACKS || trackSnap.libraryTracks.isNotEmpty())
+            val tracksGenBefore = libraryTracksGen.get()
+            val refreshedTracks: Triple<List<FfiTrack>, Long, Int>? = if (shouldRefreshTracks) {
+                val targetWindow = maxOf(trackSnap.libraryTracksNextOffset, trackSnap.libraryTracks.size)
+                    .coerceIn(100, 2000)
+                runCatching {
+                    val query = trackSnap.libraryTrackQuery.trim().takeIf { it.isNotEmpty() }
+                    val collected = ArrayList<FfiTrack>()
+                    val seen = HashSet<String>()
+                    var offset = 0
+                    var total = 0L
+                    while (offset < targetWindow) {
+                        val remaining = targetWindow - offset
+                        val pageLimit = remaining.coerceAtMost(500).toUInt()
+                        val page = core.listTracks(
+                            query = query,
+                            sort = trackSnap.libraryTrackSort,
+                            ascending = trackSnap.libraryTrackSortAsc,
+                            offlineOnly = trackSnap.config.offlineOnly,
+                            starredOnly = false,
+                            limit = pageLimit,
+                            offset = offset.toUInt(),
+                        )
+                        total = page.totalCount.toLong()
+                        if (page.tracks.isEmpty()) break
+                        for (track in page.tracks) {
+                            if (seen.add(track.id)) {
+                                collected.add(track)
+                            }
+                        }
+                        offset += page.tracks.size
+                        if (offset.toLong() >= total || page.tracks.size < pageLimit.toInt()) {
+                            break
+                        }
+                    }
+                    Triple(collected.toList(), total, offset)
+                }.getOrNull()
+            } else {
+                null
+            }
+
             _uiState.update { state ->
                 val mergedPins = buildList {
                     for (pin in pins) {
@@ -3428,11 +3706,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cur
                     }
                 }
+                val applyTracks = refreshedTracks != null &&
+                    !state.libraryTracksLoading &&
+                    libraryTracksGen.get() == tracksGenBefore
+                val updatedTracks = if (applyTracks) refreshedTracks!!.first else state.libraryTracks
+                val updatedTotal = if (applyTracks) refreshedTracks!!.second else state.libraryTracksTotal
+                val updatedNextOffset = if (applyTracks) refreshedTracks!!.third else state.libraryTracksNextOffset
+                val updatedHasMore = if (applyTracks) {
+                    updatedTracks.isNotEmpty() && updatedNextOffset.toLong() < updatedTotal
+                } else {
+                    state.libraryTracksHasMore
+                }
                 state.copy(
                     quickResume = quickItems,
                     playlists = playlists,
                     artists = artists,
                     albums = albums,
+                    libraryTracks = updatedTracks,
+                    libraryTracksTotal = updatedTotal,
+                    libraryTracksNextOffset = updatedNextOffset,
+                    libraryTracksHasMore = updatedHasMore,
+                    libraryTracksError = if (applyTracks) null else state.libraryTracksError,
                     starredTracks = starred,
                     discoveryTracks = discovery,
                     triageDeck = deck,
@@ -3719,4 +4013,28 @@ internal fun formatDownloadAlbumQueuedMessage(albumTitle: String): String {
     } else {
         "Queued album for download"
     }
+}
+
+internal fun defaultAscendingForTrackSort(sort: FfiTrackSort): Boolean = when (sort) {
+    FfiTrackSort.TITLE,
+    FfiTrackSort.ARTIST,
+    FfiTrackSort.ALBUM,
+    -> true
+    FfiTrackSort.RECENTLY_ADDED,
+    FfiTrackSort.PLAY_COUNT,
+    FfiTrackSort.RATING,
+    FfiTrackSort.YEAR,
+    FfiTrackSort.DURATION,
+    -> false
+}
+
+internal fun trackSortLabel(sort: FfiTrackSort): String = when (sort) {
+    FfiTrackSort.TITLE -> "Title"
+    FfiTrackSort.ARTIST -> "Artist"
+    FfiTrackSort.ALBUM -> "Album"
+    FfiTrackSort.RECENTLY_ADDED -> "Recently Added"
+    FfiTrackSort.PLAY_COUNT -> "Most Played"
+    FfiTrackSort.RATING -> "Rating"
+    FfiTrackSort.YEAR -> "Year"
+    FfiTrackSort.DURATION -> "Duration"
 }

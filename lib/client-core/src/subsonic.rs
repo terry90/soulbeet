@@ -508,6 +508,8 @@ pub struct SubsonicSong {
     #[serde(default)]
     pub play_count: Option<i64>,
     #[serde(default)]
+    pub created: Option<String>,
+    #[serde(default)]
     pub music_brainz_id: Option<String>,
 }
 

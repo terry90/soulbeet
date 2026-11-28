@@ -22,11 +22,17 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -34,6 +40,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +53,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -55,12 +67,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
@@ -74,6 +91,7 @@ import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.trackSortLabel
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
@@ -87,6 +105,8 @@ import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiTrackSort
+import java.text.NumberFormat
 
 @Composable
 fun LibraryScreen(
@@ -107,17 +127,50 @@ fun LibraryScreen(
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
     onKeepDiscovery: (FfiDiscoveryTrack) -> Unit,
     onDropDiscovery: (FfiDiscoveryTrack) -> Unit,
+    onLibraryTrackQueryChange: (String) -> Unit,
+    onSelectLibraryTrackSort: (FfiTrackSort) -> Unit,
+    onToggleLibraryTrackSortOrder: () -> Unit,
+    onLoadMoreLibraryTracks: () -> Unit,
+    onRetryLibraryTracks: () -> Unit,
+    onPlayAllLibraryTracks: () -> Unit,
+    onPlayShuffledLibraryTracks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val focusManager = LocalFocusManager.current
     val cacheStats = state.cacheStats
     val usedBytes = cacheStats?.totalAudioBytes?.toLong() ?: 0L
     val maxBytes = cacheStats?.maxAudioBytes?.toLong() ?: (4L * 1024L * 1024L * 1024L)
     val budgetFrac = FormattingUtils.cacheBudgetFraction(usedBytes, maxBytes)
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val currentState by rememberUpdatedState(state)
+    val currentLoadMore by rememberUpdatedState(onLoadMoreLibraryTracks)
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layoutInfo.totalItemsCount
+        }
+            .distinctUntilChanged()
+            .collect { (lastVisible, totalItems) ->
+                val s = currentState
+                if (s.libraryCategory == LibraryCategory.TRACKS &&
+                    s.libraryTracksHasMore &&
+                    !s.libraryTracksLoading &&
+                    s.libraryTracksError == null &&
+                    totalItems > 0 &&
+                    lastVisible >= totalItems - 10
+                ) {
+                    currentLoadMore()
+                }
+            }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -352,6 +405,304 @@ fun LibraryScreen(
                             onClick = { onOpenPlaylist(pl) },
                             onTogglePin = { onTogglePin(target, pl.name) },
                         )
+                    }
+                }
+            }
+
+            LibraryCategory.TRACKS -> {
+                item(key = "tracks_search_bar") {
+                    OutlinedTextField(
+                        value = state.libraryTrackQuery,
+                        onValueChange = onLibraryTrackQueryChange,
+                        placeholder = {
+                            Text(
+                                text = "Filter tracks by title, artist, or album...",
+                                style = type.body,
+                                color = colors.textMuted,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                            )
+                        },
+                        trailingIcon = {
+                            if (state.libraryTrackQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onLibraryTrackQueryChange("") },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Clear filter",
+                                        tint = colors.textSecondary,
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = SoulbeetShapes.full,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = colors.leafSolid,
+                            unfocusedBorderColor = colors.borderDefault,
+                            focusedContainerColor = colors.surfaceHighest,
+                            unfocusedContainerColor = colors.surface,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                            cursorColor = colors.leafSolid,
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { focusManager.clearFocus() },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                item(key = "tracks_sort_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            onClick = onToggleLibraryTrackSortOrder,
+                            color = colors.surfaceHigh,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderDefault),
+                            modifier = Modifier.heightIn(min = 40.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (state.libraryTrackSortAsc) {
+                                        Icons.Filled.ArrowUpward
+                                    } else {
+                                        Icons.Filled.ArrowDownward
+                                    },
+                                    contentDescription = if (state.libraryTrackSortAsc) {
+                                        "Sort ascending"
+                                    } else {
+                                        "Sort descending"
+                                    },
+                                    tint = colors.leafText,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = if (state.libraryTrackSortAsc) "ASC" else "DESC",
+                                    style = type.monoXs,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            items(FfiTrackSort.entries) { sortOption ->
+                                val selected = state.libraryTrackSort == sortOption
+                                Surface(
+                                    onClick = { onSelectLibraryTrackSort(sortOption) },
+                                    color = if (selected) colors.leafSurface else colors.surface,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) colors.leafText.copy(alpha = 0.45f) else colors.borderSubtle,
+                                    ),
+                                    modifier = Modifier.heightIn(min = 40.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = trackSortLabel(sortOption),
+                                            style = type.bodySm,
+                                            color = if (selected) colors.leafText else colors.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "tracks_action_bar") {
+                    val formattedTotal = remember(state.libraryTracksTotal) {
+                        NumberFormat.getIntegerInstance().format(state.libraryTracksTotal)
+                    }
+                    val trimmedQuery = state.libraryTrackQuery.trim()
+                    val countText = when {
+                        state.libraryTracksLoading && state.libraryTracks.isEmpty() -> "Loading tracks..."
+                        trimmedQuery.isNotEmpty() && state.libraryTracksTotal == 1L -> "$formattedTotal matching track"
+                        trimmedQuery.isNotEmpty() -> "$formattedTotal matching tracks"
+                        state.libraryTracksTotal == 1L -> "$formattedTotal track"
+                        else -> "$formattedTotal tracks"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = countText,
+                            style = type.monoXs,
+                            color = colors.textMuted,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onPlayAllLibraryTracks,
+                                enabled = state.libraryTracks.isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.leafSolid,
+                                    contentColor = colors.leafInk,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                shape = SoulbeetShapes.full,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(text = "Play All", style = type.bodySm)
+                            }
+                            OutlinedButton(
+                                onClick = onPlayShuffledLibraryTracks,
+                                enabled = state.libraryTracks.isNotEmpty(),
+                                border = BorderStroke(1.dp, colors.borderDefault),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                shape = SoulbeetShapes.full,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shuffle,
+                                    contentDescription = null,
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(text = "Shuffle", style = type.bodySm, color = colors.textPrimary)
+                            }
+                        }
+                    }
+                }
+
+                if (state.libraryTracksError != null) {
+                    item(key = "tracks_error_banner") {
+                        Surface(
+                            color = colors.crimsonSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = state.libraryTracksError,
+                                    style = type.bodySm,
+                                    color = colors.crimsonText,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                TextButton(onClick = onRetryLibraryTracks) {
+                                    Text(
+                                        text = "Retry",
+                                        style = type.bodySm,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.libraryTracksLoading && state.libraryTracks.isEmpty()) {
+                    item(key = "tracks_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                            )
+                        }
+                    }
+                } else if (state.libraryTracks.isEmpty()) {
+                    if (state.libraryTracksError == null) {
+                        item(key = "empty_tracks") {
+                            val trimmed = state.libraryTrackQuery.trim()
+                            val msg = when {
+                                trimmed.isNotEmpty() -> "No tracks match \"$trimmed\"."
+                                state.config.offlineOnly -> "No offline-cached tracks yet. Pin a playlist or album while online to listen offline."
+                                else -> "No tracks synced yet."
+                            }
+                            EmptyLibraryNotice(msg)
+                        }
+                    }
+                } else {
+                    itemsIndexed(state.libraryTracks, key = { _, t -> "trk_${t.id}" }) { index, track ->
+                        val isCached = state.offlineTrackIds.contains(track.id)
+                        TrackRow(
+                            title = track.title,
+                            artist = track.artistName,
+                            durationSecs = track.durationSecs,
+                            coverArtId = track.coverArtId,
+                            artAuthority = artAuthority,
+                            isPlaying = state.playback.currentTrackId == track.id,
+                            isOfflineCached = isCached,
+                            isUnavailableOffline = state.config.offlineOnly && !isCached,
+                            isStarred = track.starred,
+                            userRating = track.userRating.toInt(),
+                            onClick = { onPlayQueue(state.libraryTracks, index, "Tracks") },
+                            onStarClick = { onStarTrack(track) },
+                            onRemoveClick = { onRemoveTrack(track) },
+                            onAddToPlaylistClick = { onAddToPlaylist(track) },
+                        )
+                    }
+
+                    if (state.libraryTracksHasMore) {
+                        item(key = "tracks_load_more") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                OutlinedButton(
+                                    onClick = onLoadMoreLibraryTracks,
+                                    enabled = !state.libraryTracksLoading,
+                                    border = BorderStroke(1.dp, colors.borderDefault),
+                                    shape = SoulbeetShapes.full,
+                                ) {
+                                    Text(
+                                        text = if (state.libraryTracksLoading) {
+                                            "Loading..."
+                                        } else {
+                                            "Load more tracks (${state.libraryTracks.size} / ${state.libraryTracksTotal})"
+                                        },
+                                        style = type.bodySm,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

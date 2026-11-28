@@ -977,44 +977,6 @@ pub async fn fetch_artists(
 }
 
 #[cfg(feature = "web")]
-pub async fn fetch_library_tracks(
-    info: &NavidromeSessionInfo,
-    offset: u32,
-    size: u32,
-) -> Result<Vec<PlayerTrack>, String> {
-    let size_s = size.clamp(1, 500).to_string();
-    let offset_s = offset.to_string();
-    let data: Search3Data = fetch_subsonic(
-        info,
-        "search3",
-        &[
-            ("query", ""),
-            ("songCount", &size_s),
-            ("songOffset", &offset_s),
-            ("albumCount", "0"),
-            ("artistCount", "0"),
-        ],
-    )
-    .await?;
-    Ok(data
-        .search_result3
-        .map(|r| r.song)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| s.into_player_track(info))
-        .collect())
-}
-
-#[cfg(not(feature = "web"))]
-pub async fn fetch_library_tracks(
-    _info: &NavidromeSessionInfo,
-    _offset: u32,
-    _size: u32,
-) -> Result<Vec<PlayerTrack>, String> {
-    Ok(Vec::new())
-}
-
-#[cfg(feature = "web")]
 pub async fn send_scrobble(info: &NavidromeSessionInfo, song_id: &str, submission: bool) -> bool {
     let sub = if submission { "true" } else { "false" };
     match fetch_subsonic::<serde_json::Value>(

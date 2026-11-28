@@ -34,8 +34,12 @@ import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiSoulbeetAuth
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiTrackPage
+import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiVoiceMatchResult
 import org.soulbeet.corebindings.CoreClient
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * In-memory [CoreClient] test double for JVM unit tests (loads zero native `.so` libraries).
@@ -177,6 +181,98 @@ open class FakeCoreClient : CoreClient {
     override suspend fun listTracksByAlbum(albumId: String): List<FfiTrack> =
         tracksById.values.filter { it.albumId == albumId }
     override suspend fun listTracksByPlaylist(playlistId: String): List<FfiTrack> = emptyList()
+    override suspend fun listTracks(
+        query: String?,
+        sort: FfiTrackSort,
+        ascending: Boolean,
+        offlineOnly: Boolean,
+        starredOnly: Boolean,
+        limit: UInt,
+        offset: UInt,
+    ): FfiTrackPage {
+        val trimmed = query?.trim().orEmpty()
+        val queryTokens = if (trimmed.isNotEmpty()) {
+            val tokens = tokenizeFolded(trimmed)
+            if (tokens.isEmpty()) {
+                return FfiTrackPage(tracks = emptyList(), totalCount = 0uL)
+            }
+            tokens
+        } else {
+            emptyList()
+        }
+
+        val offlineIds = if (offlineOnly) {
+            offlineTracks.mapTo(HashSet()) { it.trackId }
+        } else {
+            emptySet()
+        }
+
+        val filtered = tracksById.values.filter { track ->
+            if (offlineOnly && track.id !in offlineIds) return@filter false
+            if (starredOnly && !track.starred) return@filter false
+            if (queryTokens.isNotEmpty()) {
+                val haystackTokens = tokenizeFolded(
+                    "${track.title} ${track.artistName} ${track.albumName} ${track.genre.orEmpty()}",
+                )
+                queryTokens.all { qTok -> haystackTokens.any { it.startsWith(qTok) } }
+            } else {
+                true
+            }
+        }
+
+        val tiebreaker = compareBy<FfiTrack>(
+            { it.albumName.lowercase(Locale.ROOT) },
+            { it.discNumber ?: 0L },
+            { it.trackNumber ?: 0L },
+            { it.title.lowercase(Locale.ROOT) },
+            { it.id },
+        )
+        val comparator: Comparator<FfiTrack> = when (sort) {
+            FfiTrackSort.TITLE -> compareBy<FfiTrack> { it.title.lowercase(Locale.ROOT) }
+                .let { if (ascending) it else it.reversed() }
+                .thenBy { it.artistName.lowercase(Locale.ROOT) }
+                .then(tiebreaker)
+            FfiTrackSort.ARTIST -> compareBy<FfiTrack> { it.artistName.lowercase(Locale.ROOT) }
+                .let { if (ascending) it else it.reversed() }
+                .then(tiebreaker)
+            FfiTrackSort.ALBUM -> compareBy<FfiTrack> { it.albumName.lowercase(Locale.ROOT) }
+                .let { if (ascending) it else it.reversed() }
+                .thenBy { it.discNumber ?: 0L }
+                .thenBy { it.trackNumber ?: 0L }
+                .thenBy { it.title.lowercase(Locale.ROOT) }
+                .thenBy { it.id }
+            FfiTrackSort.RECENTLY_ADDED -> compareBy<FfiTrack> { it.updatedAt }
+                .let { if (ascending) it else it.reversed() }
+                .then(tiebreaker)
+            FfiTrackSort.PLAY_COUNT -> compareBy<FfiTrack> { it.playCount }
+                .let { if (ascending) it else it.reversed() }
+                .then(tiebreaker)
+            FfiTrackSort.RATING -> compareBy<FfiTrack> { it.userRating }
+                .let { if (ascending) it else it.reversed() }
+                .then(tiebreaker)
+            FfiTrackSort.YEAR -> compareBy<FfiTrack> { it.year == null }
+                .then(
+                    compareBy<FfiTrack> { it.year ?: 0L }
+                        .let { if (ascending) it else it.reversed() },
+                )
+                .then(tiebreaker)
+            FfiTrackSort.DURATION -> compareBy<FfiTrack> { it.durationSecs }
+                .let { if (ascending) it else it.reversed() }
+                .then(tiebreaker)
+        }
+
+        val sorted = filtered.sortedWith(comparator)
+        val clampedLimit = (if (limit == 0u) 100u else limit).coerceIn(1u, 500u).toInt()
+        val off = offset.toInt().coerceAtLeast(0)
+        val page = if (off >= sorted.size) emptyList() else sorted.drop(off).take(clampedLimit)
+        return FfiTrackPage(tracks = page, totalCount = sorted.size.toULong())
+    }
+
+    private fun tokenizeFolded(input: String): List<String> {
+        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+        val stripped = COMBINING_MARKS_REGEX.replace(decomposed, "").lowercase(Locale.ROOT)
+        return NON_ALNUM_REGEX.split(stripped).filter { it.isNotEmpty() }.take(16)
+    }
     override suspend fun outboxSummary(): FfiOutboxSummary = FfiOutboxSummary(0uL, 0uL, null, null)
     override suspend fun pendingOutbox(): List<FfiOutboxRow> = emptyList()
     override suspend fun pin(target: FfiPinTarget): List<String> = emptyList()
@@ -218,6 +314,9 @@ open class FakeCoreClient : CoreClient {
     override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
 
     companion object {
+        private val COMBINING_MARKS_REGEX = Regex("\\p{Mn}+")
+        private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}]+")
+
         fun defaultFourRootTabs(): List<FfiAutoBrowseNode> = listOf(
             browseNode(AutoBrowseTree.TAB_FOR_YOU, "For You", FfiAutoNodeKind.TAB, playable = false, browsable = true),
             browseNode(AutoBrowseTree.TAB_PLAYLISTS, "Playlists", FfiAutoNodeKind.TAB, playable = false, browsable = true),

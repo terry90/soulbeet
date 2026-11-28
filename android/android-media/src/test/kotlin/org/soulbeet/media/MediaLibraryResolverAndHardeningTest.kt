@@ -26,11 +26,13 @@ import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiAutoNodeKind
+import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiTrackSort
 import org.soulbeet.core.FfiVoiceMatchKind
 import org.soulbeet.core.FfiVoiceMatchResult
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -460,5 +462,122 @@ class MediaLibraryResolverAndHardeningTest {
         assertTrue(core.deletePlaylistLocal("pl-del"))
         assertFalse(core.deletePlaylistLocal("pl-del"))
         assertEquals(listOf("pl-keep"), core.listPlaylists().map { it.id })
+    }
+
+    @Test
+    fun fakeCoreClientListTracksSupportsSortingFilteringFlagsAndPagination() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["t1"] = FakeCoreClient.sampleTrack(
+            id = "t1",
+            title = "Aerodynamic",
+            artist = "Daft Punk",
+            album = "Discovery",
+            durationSecs = 212L,
+            starred = true,
+            userRating = 5L,
+        ).copy(playCount = 40L, year = 2001L, updatedAt = 100L)
+        core.tracksById["t2"] = FakeCoreClient.sampleTrack(
+            id = "t2",
+            title = "Café del Mar",
+            artist = "Energy 52",
+            album = "Ibiza",
+            durationSecs = 450L,
+            starred = false,
+            userRating = 4L,
+        ).copy(playCount = 15L, year = 1993L, updatedAt = 300L)
+        core.tracksById["t3"] = FakeCoreClient.sampleTrack(
+            id = "t3",
+            title = "Zebra",
+            artist = "Beach House",
+            album = "Teen Dream",
+            durationSecs = 289L,
+            starred = true,
+            userRating = 3L,
+        ).copy(playCount = 5L, year = null, updatedAt = 200L)
+        core.offlineTracks.add(
+            FfiDownloadOutcome(
+                trackId = "t2",
+                localPath = "/tmp/t2.flac",
+                format = "flac",
+                bitRate = 900u,
+                sizeBytes = 10_000uL,
+                pinned = true,
+                pinSource = "test",
+                downloadedAt = 100L,
+                lastAccessedAt = 100L,
+            ),
+        )
+
+        val page1 = core.listTracks(
+            query = null,
+            sort = FfiTrackSort.TITLE,
+            ascending = true,
+            offlineOnly = false,
+            starredOnly = false,
+            limit = 2u,
+            offset = 0u,
+        )
+        assertEquals(3uL, page1.totalCount)
+        assertEquals(listOf("t1", "t2"), page1.tracks.map { it.id })
+
+        val page2 = core.listTracks(
+            query = null,
+            sort = FfiTrackSort.TITLE,
+            ascending = true,
+            offlineOnly = false,
+            starredOnly = false,
+            limit = 2u,
+            offset = 2u,
+        )
+        assertEquals(3uL, page2.totalCount)
+        assertEquals(listOf("t3"), page2.tracks.map { it.id })
+
+        val diacritic = core.listTracks(
+            query = "cafe",
+            sort = FfiTrackSort.TITLE,
+            ascending = true,
+            offlineOnly = false,
+            starredOnly = false,
+            limit = 50u,
+            offset = 0u,
+        )
+        assertEquals(1uL, diacritic.totalCount)
+        assertEquals(listOf("t2"), diacritic.tracks.map { it.id })
+
+        val punctuationOnly = core.listTracks(
+            query = "!!!",
+            sort = FfiTrackSort.TITLE,
+            ascending = true,
+            offlineOnly = false,
+            starredOnly = false,
+            limit = 50u,
+            offset = 0u,
+        )
+        assertEquals(0uL, punctuationOnly.totalCount)
+        assertTrue(punctuationOnly.tracks.isEmpty())
+
+        val offlineOnly = core.listTracks(
+            query = null,
+            sort = FfiTrackSort.PLAY_COUNT,
+            ascending = false,
+            offlineOnly = true,
+            starredOnly = false,
+            limit = 50u,
+            offset = 0u,
+        )
+        assertEquals(1uL, offlineOnly.totalCount)
+        assertEquals(listOf("t2"), offlineOnly.tracks.map { it.id })
+
+        val starredByYearDesc = core.listTracks(
+            query = null,
+            sort = FfiTrackSort.YEAR,
+            ascending = false,
+            offlineOnly = false,
+            starredOnly = true,
+            limit = 50u,
+            offset = 0u,
+        )
+        assertEquals(2uL, starredByYearDesc.totalCount)
+        assertEquals(listOf("t1", "t3"), starredByYearDesc.tracks.map { it.id })
     }
 }

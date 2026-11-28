@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use shared::navidrome::{
-    BlockedDeletion, DeletionReview, LibraryStats, SyncResult, UnreadableListener,
+    BlockedDeletion, DeletionReview, LibrarySongsPage, LibrarySongsQuery, LibraryStats, SyncResult,
+    UnreadableListener,
 };
 
 #[cfg(feature = "server")]
@@ -72,4 +73,15 @@ pub async fn get_library_stats() -> Result<LibraryStats, ServerFnError> {
         .await
         .map_err(failure_error)?;
     library::stats(&client).await.map_err(failure_error)
+}
+
+#[post("/api/navidrome/library-songs", auth: AuthSession)]
+pub async fn get_library_songs(query: LibrarySongsQuery) -> Result<LibrarySongsPage, ServerFnError> {
+    let client = library::navidrome_for(&ServerNavidrome, &auth.0, Stage::LibraryCheck)
+        .await
+        .map_err(failure_error)?;
+    client
+        .query_library_songs(&query)
+        .await
+        .map_err(|e| failure_error(library::navidrome_failure(Stage::LibraryCheck, &e)))
 }

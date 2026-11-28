@@ -1202,6 +1202,7 @@ impl SyncEngine {
                             last_played_at: None,
                             musicbrainz_id: None,
                             is_discovery: !mt.owned,
+                            created_at: None,
                             updated_at: now,
                         },
                         false,
@@ -1362,6 +1363,7 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
         last_played_at: None,
         musicbrainz_id: song.music_brainz_id,
         is_discovery,
+        created_at: song.created,
         updated_at: now,
     }
 }

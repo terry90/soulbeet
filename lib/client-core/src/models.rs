@@ -240,6 +240,8 @@ pub struct LocalTrack {
     pub last_played_at: Option<i64>,
     pub musicbrainz_id: Option<String>,
     pub is_discovery: bool,
+    #[serde(default)]
+    pub created_at: Option<String>,
     pub updated_at: i64,
 }
 
@@ -454,6 +456,54 @@ pub struct LibraryStats {
     pub playlist_count: u64,
     pub starred_track_count: u64,
     pub pending_discovery_count: u64,
+}
+
+/// Sort key for paginated local library track listings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackSort {
+    #[default]
+    Title,
+    Artist,
+    Album,
+    RecentlyAdded,
+    PlayCount,
+    Rating,
+    Year,
+    Duration,
+}
+
+/// Query parameters for paginated, sorted, and filtered local library track listings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackListQuery {
+    pub query: Option<String>,
+    pub sort: TrackSort,
+    pub ascending: bool,
+    pub offline_only: bool,
+    pub starred_only: bool,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl Default for TrackListQuery {
+    fn default() -> Self {
+        Self {
+            query: None,
+            sort: TrackSort::Title,
+            ascending: true,
+            offline_only: false,
+            starred_only: false,
+            limit: 100,
+            offset: 0,
+        }
+    }
+}
+
+/// One page of local library tracks paired with the exact total matching count.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TrackPage {
+    pub tracks: Vec<LocalTrack>,
+    pub total_count: u64,
 }
 
 // --- Unified Search ---

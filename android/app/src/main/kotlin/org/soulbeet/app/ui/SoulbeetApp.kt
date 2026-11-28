@@ -354,6 +354,13 @@ private fun MainStudioShell(
                         val songId = disc.songId ?: return@LibraryScreen
                         viewModel.dropDiscoveryTrackWithUndo(songId, disc.title, disc.artist, disc.id)
                     },
+                    onLibraryTrackQueryChange = viewModel::setLibraryTrackQuery,
+                    onSelectLibraryTrackSort = viewModel::setLibraryTrackSort,
+                    onToggleLibraryTrackSortOrder = viewModel::toggleLibraryTrackSortOrder,
+                    onLoadMoreLibraryTracks = viewModel::loadMoreLibraryTracks,
+                    onRetryLibraryTracks = viewModel::retryLibraryTracks,
+                    onPlayAllLibraryTracks = viewModel::playAllLibraryTracks,
+                    onPlayShuffledLibraryTracks = viewModel::playShuffledLibraryTracks,
                 )
             }
         }

@@ -1,14 +1,128 @@
 //! Navidrome client methods for library scanning with options, artist lookup, and browsing
 //! songs/albums with genre and timestamp metadata.
 
+use serde::Deserialize;
+use shared::navidrome::{LibrarySongItem, LibrarySongsPage, LibrarySongsQuery};
 use tracing::info;
 
 use super::client::{found, native_failure, parse, NavidromeClient, SONG_PAGE};
 use super::error::{NavidromeError, Result};
 use super::models::{
-    ArtistBody, BrowseAlbumList2Body, NativeBrowseSong, PingBody, SubsonicArtistWithAlbums,
-    SubsonicBrowseAlbum,
+    ArtistBody, BrowseAlbumList2Body, NamedGenre, NativeBrowseSong, Participants, PingBody,
+    SubsonicArtistWithAlbums, SubsonicBrowseAlbum,
 };
+
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Internal native `GET /api/song` row mapped into [`LibrarySongItem`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeLibrarySong {
+    id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    title: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    artist: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    artist_id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    album: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    album_id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    duration: f64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    track_number: i64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    year: i64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    genre: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    genres: Vec<NamedGenre>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    bit_rate: i64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    suffix: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    starred: bool,
+    #[serde(default, deserialize_with = "null_as_default")]
+    rating: i64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    play_count: i64,
+    #[serde(default, alias = "coverArt")]
+    cover_art_id: Option<String>,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    participants: Participants,
+}
+
+impl From<NativeLibrarySong> for LibrarySongItem {
+    fn from(song: NativeLibrarySong) -> Self {
+        let non_empty = |s: String| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        let artist_id = non_empty(song.artist_id)
+            .or_else(|| {
+                song.participants
+                    .artist
+                    .into_iter()
+                    .find_map(|p| non_empty(p.id))
+            })
+            .or_else(|| {
+                song.participants
+                    .albumartist
+                    .into_iter()
+                    .find_map(|p| non_empty(p.id))
+            });
+        let album_id = non_empty(song.album_id);
+        let genre = non_empty(song.genre).or_else(|| {
+            song.genres
+                .into_iter()
+                .find_map(|g| non_empty(g.name))
+        });
+        let suffix = non_empty(song.suffix);
+        let duration = if song.duration.is_finite() && song.duration > 0.0 {
+            (song.duration.round() as u64).min(u64::from(u32::MAX)) as u32
+        } else {
+            0
+        };
+        let cover_art_id = song
+            .cover_art_id
+            .and_then(non_empty)
+            .or_else(|| (!song.id.trim().is_empty()).then(|| song.id.clone()));
+        let created = song.created_at.and_then(non_empty);
+
+        Self {
+            id: song.id,
+            title: song.title,
+            artist: song.artist,
+            artist_id,
+            album: song.album,
+            album_id,
+            duration,
+            track_number: u32::try_from(song.track_number).ok().filter(|&n| n > 0),
+            year: u32::try_from(song.year).ok().filter(|&n| n > 0),
+            genre,
+            bit_rate: u32::try_from(song.bit_rate).ok().filter(|&n| n > 0),
+            suffix,
+            starred: song.starred,
+            user_rating: u8::try_from(song.rating)
+                .ok()
+                .filter(|r| (1..=5).contains(r)),
+            play_count: u64::try_from(song.play_count).ok().filter(|&n| n > 0),
+            cover_art_id,
+            created,
+        }
+    }
+}
 
 /// A page of `list_browse_songs`: its songs (carrying `genre`, `genres` and `created_at`), and
 /// how many matching songs Navidrome counted in `X-Total-Count`.
@@ -166,6 +280,58 @@ impl NavidromeClient {
         info!("Fetched {} browse albums from Navidrome", all_albums.len());
         Ok(all_albums)
     }
+
+    /// Queries Navidrome's native `GET /api/song` endpoint with server-side sorting, filtering,
+    /// search, and pagination, returning mapped [`LibrarySongItem`] rows plus the `X-Total-Count`.
+    pub async fn query_library_songs(
+        &self,
+        query: &LibrarySongsQuery,
+    ) -> Result<LibrarySongsPage> {
+        let url = self.base_url.join("api/song")?;
+        let clamped_limit = query.limit.clamp(1, 200);
+        let end = u64::from(query.offset) + u64::from(clamped_limit);
+        let order = if query.ascending { "ASC" } else { "DESC" };
+
+        let mut params = vec![
+            ("_start", query.offset.to_string()),
+            ("_end", end.to_string()),
+            ("_sort", query.sort.as_navidrome_sort().to_string()),
+            ("_order", order.to_string()),
+            ("missing", "false".to_string()),
+        ];
+
+        if let Some(q) = query
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            params.push(("title", q.to_string()));
+        }
+
+        if query.starred_only {
+            params.push(("starred", "true".to_string()));
+        }
+
+        let resp = self
+            .native_request(self.client.get(url).query(&params))
+            .await?;
+        if !resp.status().is_success() {
+            return Err(native_failure("Query library songs", resp).await);
+        }
+
+        let header_total = resp
+            .headers()
+            .get("x-total-count")
+            .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok());
+
+        let raw_songs: Vec<NativeLibrarySong> = resp.json().await.map_err(parse)?;
+        let songs: Vec<LibrarySongItem> = raw_songs.into_iter().map(LibrarySongItem::from).collect();
+        let total = header_total
+            .unwrap_or_else(|| u64::from(query.offset).saturating_add(songs.len() as u64));
+
+        Ok(LibrarySongsPage { songs, total })
+    }
 }
 
 #[cfg(test)]
@@ -305,5 +471,256 @@ mod tests {
         assert!(requests[1].target.contains("missing=false"));
         assert!(!requests[2].target.contains("missing="));
         assert!(requests[3].target.contains("missing=true"));
+    }
+
+    #[tokio::test]
+    async fn query_library_songs_sends_params_parses_total_and_maps_fields() {
+        use shared::navidrome::{LibrarySongSort, LibrarySongsQuery};
+
+        let songs_json = r#"[
+            {
+                "id": "s-1",
+                "title": "Northern Line",
+                "artist": "Static Harbor",
+                "artistId": "ar-1",
+                "album": "Winter Songs",
+                "albumId": "al-1",
+                "duration": 214.6,
+                "trackNumber": 3,
+                "year": 2024,
+                "genre": "Post-Rock",
+                "bitRate": 945,
+                "suffix": "flac",
+                "starred": true,
+                "rating": 5,
+                "playCount": 19,
+                "createdAt": "2026-10-15T08:00:00Z"
+            },
+            {
+                "id": "s-2",
+                "title": "Silent Track",
+                "artist": "Vela Norte",
+                "artistId": "",
+                "album": "",
+                "albumId": "",
+                "duration": 0.0,
+                "trackNumber": 0,
+                "year": 0,
+                "genre": "",
+                "genres": [{"name": "Ambient"}],
+                "bitRate": 0,
+                "suffix": "",
+                "starred": false,
+                "rating": 0,
+                "playCount": 0,
+                "participants": {
+                    "artist": [{"id": "ar-fallback", "name": "Vela Norte"}]
+                }
+            }
+        ]"#;
+
+        let (url, seen) = serve_with_headers(vec![
+            (
+                Reply {
+                    status: 200,
+                    body: r#"{"token":"jwt"}"#.into(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: songs_json.into(),
+                },
+                vec![("X-Total-Count", "1444".to_string())],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: "[]".into(),
+                },
+                vec![],
+            ),
+        ]);
+
+        let navi = client(&url);
+
+        let page = navi
+            .query_library_songs(&LibrarySongsQuery {
+                query: Some("  harbor ".to_string()),
+                sort: LibrarySongSort::RecentlyAdded,
+                ascending: false,
+                starred_only: true,
+                offset: 50,
+                limit: 500, // should clamp to 200
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(page.total, 1444);
+        assert_eq!(page.songs.len(), 2);
+
+        let s1 = &page.songs[0];
+        assert_eq!(s1.id, "s-1");
+        assert_eq!(s1.title, "Northern Line");
+        assert_eq!(s1.artist, "Static Harbor");
+        assert_eq!(s1.artist_id.as_deref(), Some("ar-1"));
+        assert_eq!(s1.album, "Winter Songs");
+        assert_eq!(s1.album_id.as_deref(), Some("al-1"));
+        assert_eq!(s1.duration, 215);
+        assert_eq!(s1.track_number, Some(3));
+        assert_eq!(s1.year, Some(2024));
+        assert_eq!(s1.genre.as_deref(), Some("Post-Rock"));
+        assert_eq!(s1.bit_rate, Some(945));
+        assert_eq!(s1.suffix.as_deref(), Some("flac"));
+        assert!(s1.starred);
+        assert_eq!(s1.user_rating, Some(5));
+        assert_eq!(s1.play_count, Some(19));
+        assert_eq!(s1.cover_art_id.as_deref(), Some("s-1"));
+        assert_eq!(s1.created.as_deref(), Some("2026-10-15T08:00:00Z"));
+
+        let s2 = &page.songs[1];
+        assert_eq!(s2.id, "s-2");
+        assert_eq!(s2.artist_id.as_deref(), Some("ar-fallback"));
+        assert_eq!(s2.album_id, None);
+        assert_eq!(s2.duration, 0);
+        assert_eq!(s2.track_number, None);
+        assert_eq!(s2.year, None);
+        assert_eq!(s2.genre.as_deref(), Some("Ambient"));
+        assert_eq!(s2.bit_rate, None);
+        assert_eq!(s2.suffix, None);
+        assert!(!s2.starred);
+        assert_eq!(s2.user_rating, None);
+        assert_eq!(s2.play_count, None);
+        assert_eq!(s2.cover_art_id.as_deref(), Some("s-2"));
+        assert_eq!(s2.created, None);
+
+        // Fallback when X-Total-Count header is absent and limit is 0 (clamps to 1)
+        let page_fallback = navi
+            .query_library_songs(&LibrarySongsQuery {
+                query: Some("   ".to_string()),
+                sort: LibrarySongSort::Title,
+                ascending: true,
+                starred_only: false,
+                offset: 10,
+                limit: 0,
+            })
+            .await
+            .unwrap();
+        assert_eq!(page_fallback.total, 10);
+        assert!(page_fallback.songs.is_empty());
+
+        let requests = seen.lock().unwrap();
+        let req1 = &requests[1].target;
+        assert!(req1.starts_with("/api/song?"), "{req1}");
+        assert!(req1.contains("_start=50"), "{req1}");
+        assert!(req1.contains("_end=250"), "{req1}");
+        assert!(req1.contains("_sort=recently_added"), "{req1}");
+        assert!(req1.contains("_order=DESC"), "{req1}");
+        assert!(req1.contains("missing=false"), "{req1}");
+        assert!(req1.contains("title=harbor"), "{req1}");
+        assert!(req1.contains("starred=true"), "{req1}");
+
+        let req2 = &requests[2].target;
+        assert!(req2.contains("_start=10"), "{req2}");
+        assert!(req2.contains("_end=11"), "{req2}");
+        assert!(req2.contains("_sort=title"), "{req2}");
+        assert!(req2.contains("_order=ASC"), "{req2}");
+        assert!(req2.contains("missing=false"), "{req2}");
+        assert!(!req2.contains("title="), "{req2}");
+        assert!(!req2.contains("starred="), "{req2}");
+    }
+
+    #[tokio::test]
+    async fn query_library_songs_handles_nulls_negative_tags_albumartist_fallback_and_u32_max_offset()
+    {
+        use shared::navidrome::{LibrarySongSort, LibrarySongsQuery};
+
+        let messy_json = r#"[
+            {
+                "id": "s-messy",
+                "title": "Edge Tag",
+                "artist": "Unknown",
+                "artistId": null,
+                "album": null,
+                "albumId": null,
+                "duration": null,
+                "trackNumber": -3,
+                "year": -1999,
+                "genre": null,
+                "genres": null,
+                "bitRate": -128,
+                "suffix": null,
+                "starred": null,
+                "rating": -2,
+                "playCount": -10,
+                "participants": null
+            },
+            {
+                "id": "s-albumartist",
+                "title": "Fallback Artist",
+                "artist": "Band",
+                "artistId": "",
+                "album": "LP",
+                "participants": {
+                    "artist": [],
+                    "albumartist": [{"id": "ar-album", "name": "Band"}]
+                }
+            }
+        ]"#;
+
+        let (url, seen) = serve_with_headers(vec![
+            (
+                Reply {
+                    status: 200,
+                    body: r#"{"token":"jwt"}"#.into(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: messy_json.into(),
+                },
+                vec![("X-Total-Count", "2".to_string())],
+            ),
+        ]);
+
+        let navi = client(&url);
+        let page = navi
+            .query_library_songs(&LibrarySongsQuery {
+                query: None,
+                sort: LibrarySongSort::Title,
+                ascending: true,
+                starred_only: false,
+                offset: u32::MAX,
+                limit: 100,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(page.total, 2);
+        assert_eq!(page.songs.len(), 2);
+
+        let s1 = &page.songs[0];
+        assert_eq!(s1.id, "s-messy");
+        assert_eq!(s1.artist_id, None);
+        assert_eq!(s1.album_id, None);
+        assert_eq!(s1.duration, 0);
+        assert_eq!(s1.track_number, None);
+        assert_eq!(s1.year, None);
+        assert_eq!(s1.bit_rate, None);
+        assert!(!s1.starred);
+        assert_eq!(s1.user_rating, None);
+        assert_eq!(s1.play_count, None);
+
+        let s2 = &page.songs[1];
+        assert_eq!(s2.artist_id.as_deref(), Some("ar-album"));
+
+        let req = &seen.lock().unwrap()[1].target;
+        let expected_start = format!("_start={}", u32::MAX);
+        let expected_end = format!("_end={}", u64::from(u32::MAX) + 100);
+        assert!(req.contains(&expected_start), "{req}");
+        assert!(req.contains(&expected_end), "{req}");
     }
 }

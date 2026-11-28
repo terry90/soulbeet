@@ -32,7 +32,8 @@ use crate::models::{
     LocalPlaylist, LocalTrack, NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow,
     OutboxSummary, PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto,
     PlaybackSource, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum,
-    RemoteCatalogResults, SearchResults, SoulbeetAuth, SyncReport, VoiceMatchResult,
+    RemoteCatalogResults, SearchResults, SoulbeetAuth, SyncReport, TrackListQuery, TrackPage,
+    VoiceMatchResult,
 };
 use crate::outbox::MutationOutbox;
 use crate::search::SearchEngine;
@@ -225,6 +226,10 @@ impl SoulbeetCore {
 
     pub async fn list_tracks_by_album(&self, album_id: &str) -> CoreResult<Vec<LocalTrack>> {
         db::list_tracks_by_album(&self.pool, album_id).await
+    }
+
+    pub async fn list_tracks(&self, query: &TrackListQuery) -> CoreResult<TrackPage> {
+        db::list_tracks(&self.pool, query).await
     }
 
     pub async fn list_tracks_by_playlist(&self, playlist_id: &str) -> CoreResult<Vec<LocalTrack>> {
