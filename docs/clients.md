@@ -6,14 +6,15 @@ The Desktop and Android apps both embed `lib/client-core`, an offline-first Rust
 
 ## Web Studio Player
 
-The built-in web UI streams audio and cover art directly from your Navidrome server using scoped OpenSubsonic credentials (salt + MD5 token, never your plaintext password) returned by `/api/client/bootstrap`.
+The built-in web UI browses your Navidrome library, loads cover art, scrobbles, and streams audio using scoped OpenSubsonic credentials (salt + MD5 token, never your plaintext password) returned by `/api/client/bootstrap`.
 
-### Navidrome URL and CORS
+### Navidrome URL, built-in proxy, and CORS
 
-When Soulbeet and Navidrome run on the same Docker network, `NAVIDROME_URL` is usually a container-internal address such as `http://navidrome:4533`. Browsers and external native clients cannot resolve that hostname.
+When Soulbeet and Navidrome run on the same Docker network, `NAVIDROME_URL` is usually a container-internal address such as `http://navidrome:4533` that external browsers and phones cannot resolve directly.
 
-- Set `NAVIDROME_PUBLIC_URL` to the address your browser and devices can reach (a LAN IP such as `http://192.168.1.50:4533`, or an HTTPS reverse-proxy URL such as `https://navidrome.example.com`). When set, `/api/client/bootstrap` advertises `NAVIDROME_PUBLIC_URL` instead of `NAVIDROME_URL`.
-- **CORS note**: If Soulbeet and Navidrome are served on different origins (different hostnames or ports), ensure Navidrome or your reverse proxy allows cross-origin requests from your Soulbeet origin so browser audio streaming and artwork fetches are not blocked by CORS. Serving both behind the same reverse proxy avoids mixed-content issues (HTTPS Soulbeet loading HTTP Navidrome audio).
+- **Zero-config built-in proxy (default)**: Leave `NAVIDROME_PUBLIC_URL` unset. `/api/client/bootstrap` advertises `/api/navidrome-proxy`, and Soulbeet streams allowlisted OpenSubsonic `/rest/*` calls (browsing, cover art, scrobbles, and HTTP Range audio streams) to `NAVIDROME_URL` on the same origin. This requires no CORS headers, no mixed-content workarounds, and no extra exposed Navidrome port for Web, Desktop, or Android clients.
+- **Direct-to-Navidrome mode (optional)**: Set `NAVIDROME_PUBLIC_URL` to a publicly reachable Navidrome URL (for example `http://192.168.1.50:4533` on a LAN or `https://navidrome.example.com` behind a reverse proxy) if you want clients to connect and stream directly from Navidrome instead of proxying through Soulbeet. When set, `/api/client/bootstrap` advertises `NAVIDROME_PUBLIC_URL`.
+- **CORS note for direct mode**: If you set `NAVIDROME_PUBLIC_URL` on a different origin (different hostname, scheme, or port) from Soulbeet, ensure Navidrome or your reverse proxy allows cross-origin requests from your Soulbeet origin and avoids HTTPS-to-HTTP mixed content.
 
 ### Keyboard shortcuts
 

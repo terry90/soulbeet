@@ -98,6 +98,31 @@ fn looks_like_internal_navidrome_url(raw: &str) -> bool {
     !lower.contains('.') && !lower.contains(':') && lower != "localhost"
 }
 
+/// Resolves the Navidrome base URL advertised in `GET /api/client/bootstrap`.
+///
+/// - When `NAVIDROME_PUBLIC_URL` is configured, returns it unchanged (direct-to-Navidrome mode).
+/// - When `NAVIDROME_PUBLIC_URL` is unset, returns `"/api/navidrome-proxy"` so Web, Desktop, and
+///   Android clients proxy Subsonic browsing, artwork, and streaming through Soulbeet without
+///   extra CORS setup or exposing Navidrome's port.
+#[cfg(feature = "server")]
+pub(crate) fn resolve_bootstrap_navidrome_base_url(public_override: Option<&str>) -> String {
+    match public_override.map(str::trim).filter(|u| !u.is_empty()) {
+        Some(url) => {
+            let trimmed = url.trim_end_matches('/').to_string();
+            if looks_like_internal_navidrome_url(&trimmed) {
+                tracing::warn!(
+                    "NAVIDROME_PUBLIC_URL '{}' looks like an internal hostname; external \
+                     browsers and phones may not reach it directly. Leave NAVIDROME_PUBLIC_URL \
+                     unset to proxy Subsonic traffic through Soulbeet.",
+                    trimmed
+                );
+            }
+            trimmed
+        }
+        None => crate::navidrome_proxy::PROXY_BASE_PATH.to_string(),
+    }
+}
+
 #[cfg(feature = "server")]
 use shared::client::{NavidromeSessionInfo, ServerCapabilities, TrackLyricLine};
 #[cfg(feature = "server")]
@@ -140,8 +165,9 @@ use crate::AuthSession;
 /// Returns client bootstrap coordinates: scoped OpenSubsonic credentials (salt + MD5 token,
 /// never the plaintext password), curation settings, active discovery context, and capabilities.
 ///
-/// Uses `NAVIDROME_PUBLIC_URL` when set (falling back to `NAVIDROME_URL`) so containerized
-/// deployments can advertise an externally reachable Navidrome URL to native/browser clients.
+/// Uses `NAVIDROME_PUBLIC_URL` when set (direct-to-Navidrome mode). When unset, returns
+/// `"/api/navidrome-proxy"` so clients proxy Subsonic requests through Soulbeet with zero
+/// CORS configuration or extra exposed ports.
 #[get("/api/client/bootstrap", auth: AuthSession)]
 pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
     let settings = UserSettings::get(&auth.0.user_id)
@@ -184,20 +210,9 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
                         }
                     };
                     let (subsonic_salt, subsonic_token) = client.subsonic_credentials();
-                    let public_override = crate::config::CONFIG.navidrome_public_url();
-                    let base_url = public_override
-                        .or_else(|| crate::config::CONFIG.navidrome_url())
-                        .map(|u| u.trim_end_matches('/').to_string())
-                        .unwrap_or_else(|| {
-                            client.base_url().as_str().trim_end_matches('/').to_string()
-                        });
-                    if public_override.is_none() && looks_like_internal_navidrome_url(&base_url) {
-                        tracing::warn!(
-                            "Bootstrap is advertising likely internal NAVIDROME_URL '{}' to clients; \
-                             set NAVIDROME_PUBLIC_URL to an externally reachable Navidrome URL",
-                            base_url
-                        );
-                    }
+                    let base_url = resolve_bootstrap_navidrome_base_url(
+                        crate::config::CONFIG.navidrome_public_url(),
+                    );
                     Some(NavidromeSessionInfo {
                         base_url,
                         username: client.username().to_string(),
@@ -573,4 +588,55 @@ pub async fn curation_guard_preview(song_id: String) -> Result<DeleteGuardPrevie
     guard_preview_in(&guard, &auth.0, &song_id)
         .await
         .map_err(failure_error)
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_defaults_to_same_origin_proxy_when_public_url_unset() {
+        assert_eq!(
+            resolve_bootstrap_navidrome_base_url(None),
+            "/api/navidrome-proxy"
+        );
+        assert_eq!(
+            resolve_bootstrap_navidrome_base_url(Some("")),
+            "/api/navidrome-proxy"
+        );
+        assert_eq!(
+            resolve_bootstrap_navidrome_base_url(Some("   ")),
+            "/api/navidrome-proxy"
+        );
+    }
+
+    #[test]
+    fn bootstrap_returns_trimmed_navidrome_public_url_when_configured() {
+        assert_eq!(
+            resolve_bootstrap_navidrome_base_url(Some("https://music.example.com/")),
+            "https://music.example.com"
+        );
+        assert_eq!(
+            resolve_bootstrap_navidrome_base_url(Some("  http://192.168.1.50:4533/nav/  ")),
+            "http://192.168.1.50:4533/nav"
+        );
+    }
+
+    #[test]
+    fn detects_internal_navidrome_hostnames() {
+        assert!(looks_like_internal_navidrome_url("http://navidrome:4533"));
+        assert!(looks_like_internal_navidrome_url(
+            "http://host.docker.internal:4533"
+        ));
+        assert!(looks_like_internal_navidrome_url(
+            "http://navidrome.music.svc:4533"
+        ));
+        assert!(!looks_like_internal_navidrome_url(
+            "https://music.example.com"
+        ));
+        assert!(!looks_like_internal_navidrome_url("http://localhost:4533"));
+        assert!(!looks_like_internal_navidrome_url(
+            "http://192.168.1.50:4533"
+        ));
+    }
 }

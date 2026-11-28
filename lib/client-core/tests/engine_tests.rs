@@ -4248,3 +4248,114 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
     assert_eq!(summer_pl.cover_art_id, None);
     assert_eq!(summer_pl.cover_art_local_path, None);
 }
+
+#[tokio::test]
+async fn bootstrap_and_core_resolve_relative_navidrome_proxy_base_url() {
+    let app = Router::new().route(
+        "/api/client/bootstrap",
+        get(|| async {
+            Json(json!({
+                "user_id": "u-1",
+                "username": "alice",
+                "is_admin": false,
+                "navidrome": {
+                    "base_url": "/api/navidrome-proxy",
+                    "username": "alice",
+                    "subsonic_salt": "salt99",
+                    "subsonic_token": "tok99",
+                    "api_version": "1.16.1",
+                    "client_name": "Soulbeet"
+                },
+                "promote_threshold": 4,
+                "auto_delete_enabled": true,
+                "discovery_enabled": true
+            }))
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let server_url = format!("http://{addr}");
+    let expected_proxy_base = format!("{server_url}/api/navidrome-proxy");
+
+    // 1. fetch_bootstrap resolves "/api/navidrome-proxy" against soulbeet_base_url.
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, None, 10_000_000);
+    cfg.soulbeet_base_url = Some(server_url.clone());
+    cfg.navidrome = None;
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    let boot = core.fetch_bootstrap().await.unwrap().unwrap();
+    assert_eq!(
+        boot.navidrome.as_ref().map(|n| n.base_url.as_str()),
+        Some(expected_proxy_base.as_str())
+    );
+
+    let source = core
+        .resolve_playback_source("song-42", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap();
+    match source {
+        PlaybackSource::RemoteStream { url, .. } => {
+            assert!(
+                url.starts_with(&format!("{expected_proxy_base}/rest/stream?")),
+                "unexpected stream url: {url}"
+            );
+        }
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+
+    // 2. set_navidrome_credentials also resolves a relative proxy path.
+    core.set_navidrome_credentials(NavidromeCredentials {
+        base_url: "/api/navidrome-proxy".into(),
+        username: "alice".into(),
+        subsonic_salt: "s2".into(),
+        subsonic_token: "t2".into(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    })
+    .await;
+    let source2 = core
+        .resolve_playback_source("song-99", &AudioQualityProfile::CellularOpus160)
+        .await
+        .unwrap();
+    match source2 {
+        PlaybackSource::RemoteStream { url, .. } => {
+            assert!(
+                url.starts_with(&format!("{expected_proxy_base}/rest/stream?")),
+                "unexpected stream url after set_navidrome_credentials: {url}"
+            );
+        }
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+
+    // 3. SoulbeetCore::init resolves a persisted relative base_url on startup.
+    let dir2 = TempDir::new().unwrap();
+    let mut cfg2 = test_config(&dir2, None, 10_000_000);
+    cfg2.soulbeet_base_url = Some("https://example.com/soulbeet/".into());
+    cfg2.navidrome = Some(NavidromeCredentials {
+        base_url: "/api/navidrome-proxy".into(),
+        username: "alice".into(),
+        subsonic_salt: "s3".into(),
+        subsonic_token: "t3".into(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    });
+    let core2 = SoulbeetCore::init(cfg2).await.unwrap();
+    let source3 = core2
+        .resolve_playback_source("song-7", &AudioQualityProfile::LosslessFlac)
+        .await
+        .unwrap();
+    match source3 {
+        PlaybackSource::RemoteStream { url, .. } => {
+            assert!(
+                url.starts_with("https://example.com/soulbeet/api/navidrome-proxy/rest/stream?"),
+                "unexpected subpath stream url: {url}"
+            );
+        }
+        other => panic!("expected RemoteStream, got {other:?}"),
+    }
+}

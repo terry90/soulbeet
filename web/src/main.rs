@@ -120,6 +120,7 @@ fn main() {
                     .merge(api::oidc::router())
                     .merge(api::healthz::router())
                     .merge(api::cover_art::router())
+                    .merge(api::navidrome_proxy::router())
                     .layer(CookieManagerLayer::new()),
             ))
         });
