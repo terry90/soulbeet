@@ -9,7 +9,7 @@ use sqlx::{Executor, QueryBuilder, Sqlite, SqlitePool, Transaction};
 use crate::error::CoreResult;
 use crate::models::{
     LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
-    PersistedPlaybackSession,
+    PersistedPlaybackSession, TrackListQuery, TrackPage, TrackSort,
 };
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -173,9 +173,9 @@ where
             track_number, disc_number, duration_secs, year, genre,
             bit_rate, suffix, content_type, size_bytes, cover_art_id, path,
             starred, user_rating, play_count, last_played_at, musicbrainz_id,
-            is_discovery, updated_at
+            is_discovery, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             artist_id = COALESCE(excluded.artist_id, tracks.artist_id),
@@ -220,6 +220,7 @@ where
                 THEN tracks.is_discovery
                 ELSE excluded.is_discovery
             END,
+            created_at = COALESCE(excluded.created_at, tracks.created_at),
             updated_at = excluded.updated_at
         "#,
     )
@@ -246,6 +247,7 @@ where
     .bind(track.last_played_at)
     .bind(&track.musicbrainz_id)
     .bind(track.is_discovery)
+    .bind(&track.created_at)
     .bind(track.updated_at)
     .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
@@ -597,6 +599,157 @@ pub async fn list_tracks_by_album(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+fn push_track_list_from_where<'a>(
+    qb: &mut QueryBuilder<'a, Sqlite>,
+    fts_query: Option<&'a str>,
+    offline_only: bool,
+    starred_only: bool,
+    join_albums: bool,
+) {
+    if fts_query.is_some() {
+        qb.push(" FROM tracks_fts INNER JOIN tracks t ON t.rowid = tracks_fts.rowid");
+    } else {
+        qb.push(" FROM tracks t");
+    }
+    if offline_only {
+        qb.push(" INNER JOIN offline_downloads od ON od.track_id = t.id");
+    }
+    if join_albums {
+        qb.push(" LEFT JOIN albums a ON a.id = t.album_id");
+    }
+    let mut has_where = false;
+    if let Some(fts) = fts_query {
+        qb.push(" WHERE tracks_fts MATCH ");
+        qb.push_bind(fts);
+        has_where = true;
+    }
+    if starred_only {
+        qb.push(if has_where { " AND " } else { " WHERE " });
+        qb.push("t.starred = 1");
+    }
+}
+
+fn track_sort_order_by(sort: TrackSort, ascending: bool) -> &'static str {
+    match (sort, ascending) {
+        (TrackSort::Title, true) => {
+            "t.title COLLATE NOCASE ASC, t.artist_name COLLATE NOCASE ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.id ASC"
+        }
+        (TrackSort::Title, false) => {
+            "t.title COLLATE NOCASE DESC, t.artist_name COLLATE NOCASE ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.id ASC"
+        }
+        (TrackSort::Artist, true) => {
+            "t.artist_name COLLATE NOCASE ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Artist, false) => {
+            "t.artist_name COLLATE NOCASE DESC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Album, true) => {
+            "t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Album, false) => {
+            "t.album_name COLLATE NOCASE DESC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::RecentlyAdded, true) => {
+            "CASE WHEN COALESCE(NULLIF(t.created_at, ''), NULLIF(a.created_at, ''), '') = '' THEN 1 ELSE 0 END ASC, COALESCE(NULLIF(t.created_at, ''), NULLIF(a.created_at, ''), '') ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::RecentlyAdded, false) => {
+            "COALESCE(NULLIF(t.created_at, ''), NULLIF(a.created_at, ''), '') DESC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::PlayCount, true) => {
+            "t.play_count ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::PlayCount, false) => {
+            "t.play_count DESC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Rating, true) => {
+            "t.user_rating ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Rating, false) => {
+            "t.user_rating DESC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Year, true) => {
+            "t.year IS NULL ASC, t.year ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Year, false) => {
+            "t.year IS NULL ASC, t.year DESC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Duration, true) => {
+            "t.duration_secs ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+        (TrackSort::Duration, false) => {
+            "t.duration_secs DESC, t.album_name COLLATE NOCASE ASC, COALESCE(t.disc_number, 0) ASC, COALESCE(t.track_number, 0) ASC, t.title COLLATE NOCASE ASC, t.id ASC"
+        }
+    }
+}
+
+pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<TrackPage> {
+    let limit = i64::from(if q.limit == 0 { 100 } else { q.limit }.clamp(1, 500));
+    let offset = i64::from(q.offset);
+    let join_albums = q.sort == TrackSort::RecentlyAdded;
+
+    let fts_query = match q.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(trimmed) => match crate::search::build_fts5_query(trimmed) {
+            Some(fts) => Some(fts),
+            None => {
+                return Ok(TrackPage {
+                    tracks: Vec::new(),
+                    total_count: 0,
+                });
+            }
+        },
+        None => None,
+    };
+
+    // Execute COUNT and SELECT inside one read transaction for snapshot consistency.
+    let mut tx = pool.begin().await?;
+
+    let mut count_qb = QueryBuilder::<Sqlite>::new("SELECT COUNT(1)");
+    push_track_list_from_where(
+        &mut count_qb,
+        fts_query.as_deref(),
+        q.offline_only,
+        q.starred_only,
+        false,
+    );
+    let total_count: i64 = count_qb.build_query_scalar().fetch_one(&mut *tx).await?;
+    let total_u64 = total_count.max(0) as u64;
+
+    if total_count <= 0 || offset >= total_count {
+        tx.commit().await?;
+        return Ok(TrackPage {
+            tracks: Vec::new(),
+            total_count: total_u64,
+        });
+    }
+
+    let mut data_qb = QueryBuilder::<Sqlite>::new("SELECT t.*");
+    push_track_list_from_where(
+        &mut data_qb,
+        fts_query.as_deref(),
+        q.offline_only,
+        q.starred_only,
+        join_albums,
+    );
+    data_qb.push(" ORDER BY ");
+    data_qb.push(track_sort_order_by(q.sort, q.ascending));
+    data_qb.push(" LIMIT ");
+    data_qb.push_bind(limit);
+    data_qb.push(" OFFSET ");
+    data_qb.push_bind(offset);
+
+    let tracks = data_qb
+        .build_query_as::<LocalTrack>()
+        .fetch_all(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
+
+    Ok(TrackPage {
+        tracks,
+        total_count: total_u64,
+    })
 }
 
 pub async fn list_playlists(pool: &SqlitePool) -> CoreResult<Vec<LocalPlaylist>> {

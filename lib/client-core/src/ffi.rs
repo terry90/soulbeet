@@ -19,7 +19,7 @@ use crate::models::{
     OutboxSummary, PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto,
     PlaybackSource, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
     RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
-    VoiceMatchKind, VoiceMatchResult,
+    TrackListQuery, TrackPage, TrackSort, VoiceMatchKind, VoiceMatchResult,
 };
 use crate::SoulbeetCore;
 
@@ -704,6 +704,63 @@ impl From<LibraryStats> for FfiLibraryStats {
             playlist_count: v.playlist_count,
             starred_track_count: v.starred_track_count,
             pending_discovery_count: v.pending_discovery_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTrackSort {
+    Title,
+    Artist,
+    Album,
+    RecentlyAdded,
+    PlayCount,
+    Rating,
+    Year,
+    Duration,
+}
+
+impl From<FfiTrackSort> for TrackSort {
+    fn from(v: FfiTrackSort) -> Self {
+        match v {
+            FfiTrackSort::Title => Self::Title,
+            FfiTrackSort::Artist => Self::Artist,
+            FfiTrackSort::Album => Self::Album,
+            FfiTrackSort::RecentlyAdded => Self::RecentlyAdded,
+            FfiTrackSort::PlayCount => Self::PlayCount,
+            FfiTrackSort::Rating => Self::Rating,
+            FfiTrackSort::Year => Self::Year,
+            FfiTrackSort::Duration => Self::Duration,
+        }
+    }
+}
+
+impl From<TrackSort> for FfiTrackSort {
+    fn from(v: TrackSort) -> Self {
+        match v {
+            TrackSort::Title => Self::Title,
+            TrackSort::Artist => Self::Artist,
+            TrackSort::Album => Self::Album,
+            TrackSort::RecentlyAdded => Self::RecentlyAdded,
+            TrackSort::PlayCount => Self::PlayCount,
+            TrackSort::Rating => Self::Rating,
+            TrackSort::Year => Self::Year,
+            TrackSort::Duration => Self::Duration,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTrackPage {
+    pub tracks: Vec<FfiTrack>,
+    pub total_count: u64,
+}
+
+impl From<TrackPage> for FfiTrackPage {
+    fn from(v: TrackPage) -> Self {
+        Self {
+            tracks: v.tracks.into_iter().map(Into::into).collect(),
+            total_count: v.total_count,
         }
     }
 }
@@ -2126,6 +2183,34 @@ impl SoulbeetCoreHandle {
                 .await
                 .map_err(FfiError::from)?;
             Ok(tracks.into_iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_tracks(
+        &self,
+        query: Option<String>,
+        sort: FfiTrackSort,
+        ascending: bool,
+        offline_only: bool,
+        starred_only: bool,
+        limit: u32,
+        offset: u32,
+    ) -> Result<FfiTrackPage, FfiError> {
+        let core = self.core.clone();
+        let req = TrackListQuery {
+            query,
+            sort: sort.into(),
+            ascending,
+            offline_only,
+            starred_only,
+            limit,
+            offset,
+        };
+        self.run_async(async move {
+            let page = core.list_tracks(&req).await.map_err(FfiError::from)?;
+            Ok(page.into())
         })
         .await
     }

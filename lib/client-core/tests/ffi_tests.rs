@@ -22,7 +22,8 @@ use client_core::ffi::{
     FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
     FfiConnectState, FfiDevicePlatform, FfiDrainReport, FfiError, FfiNavidromeCredentials,
     FfiOutboxMutation, FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot,
-    FfiPlaybackSource, FfiSoulbeetAuth, FfiSyncReport, FfiVoiceMatchKind, SoulbeetCoreHandle,
+    FfiPlaybackSource, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiVoiceMatchKind,
+    SoulbeetCoreHandle,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -119,6 +120,7 @@ async fn seed_sample_library(handle: &SoulbeetCoreHandle) {
                 last_played_at: None,
                 musicbrainz_id: None,
                 is_discovery: id == "trk-2",
+                created_at: None,
                 updated_at: now,
             },
             false,
@@ -1246,6 +1248,187 @@ async fn ffi_delete_playlist_local_deletes_emits_cache_event_and_validates_id() 
         .await
         .unwrap_err();
     assert!(matches!(mix_err, FfiError::InvalidInput { .. }));
+
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() {
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    let pool = handle.core().pool();
+
+    let tracks = vec![
+        LocalTrack {
+            id: "t1".into(),
+            title: "Aerodynamic".into(),
+            artist_id: Some("a1".into()),
+            artist_name: "Daft Punk".into(),
+            album_id: Some("al1".into()),
+            album_name: "Discovery".into(),
+            track_number: Some(2),
+            disc_number: Some(1),
+            duration_secs: 212,
+            year: Some(2001),
+            genre: Some("Electronic".into()),
+            bit_rate: Some(900),
+            suffix: Some("flac".into()),
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: true,
+            user_rating: 5,
+            play_count: 42,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            updated_at: 1000,
+        },
+        LocalTrack {
+            id: "t2".into(),
+            title: "Café del Mar".into(),
+            artist_id: Some("a2".into()),
+            artist_name: "Energy 52".into(),
+            album_id: Some("al2".into()),
+            album_name: "Ibiza Classics".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 450,
+            year: Some(1993),
+            genre: Some("Trance".into()),
+            bit_rate: Some(320),
+            suffix: Some("mp3".into()),
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: false,
+            user_rating: 4,
+            play_count: 15,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            updated_at: 3000,
+        },
+        LocalTrack {
+            id: "t3".into(),
+            title: "Zebra".into(),
+            artist_id: Some("a3".into()),
+            artist_name: "Beach House".into(),
+            album_id: Some("al3".into()),
+            album_name: "Teen Dream".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 289,
+            year: Some(2010),
+            genre: Some("Dream Pop".into()),
+            bit_rate: Some(850),
+            suffix: Some("flac".into()),
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: true,
+            user_rating: 3,
+            play_count: 8,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            updated_at: 2000,
+        },
+    ];
+    for t in &tracks {
+        upsert_track(pool, t, false).await.unwrap();
+    }
+
+    sqlx::query(
+        "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('t2', '/tmp/t2.mp3', 'mp3', 320, 1000, 1, 'test', 100, 100)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Pagination + Title ASC
+    let page1 = handle
+        .list_tracks(None, FfiTrackSort::Title, true, false, false, 2, 0)
+        .await
+        .unwrap();
+    assert_eq!(page1.total_count, 3);
+    assert_eq!(
+        page1.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t1", "t2"]
+    );
+
+    let page2 = handle
+        .list_tracks(None, FfiTrackSort::Title, true, false, false, 2, 2)
+        .await
+        .unwrap();
+    assert_eq!(page2.total_count, 3);
+    assert_eq!(
+        page2.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t3"]
+    );
+
+    // Diacritic-folded FTS5 search
+    let cafe = handle
+        .list_tracks(
+            Some("cafe".into()),
+            FfiTrackSort::Title,
+            true,
+            false,
+            false,
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(cafe.total_count, 1);
+    assert_eq!(cafe.tracks[0].id, "t2");
+
+    // Punctuation-only query must return empty page (not unfiltered tracks)
+    let punct = handle
+        .list_tracks(
+            Some("!!! ???".into()),
+            FfiTrackSort::Title,
+            true,
+            false,
+            false,
+            50,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(punct.total_count, 0);
+    assert!(punct.tracks.is_empty());
+
+    // Offline-only filter
+    let offline = handle
+        .list_tracks(None, FfiTrackSort::Title, true, true, false, 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(offline.total_count, 1);
+    assert_eq!(offline.tracks[0].id, "t2");
+
+    // Starred-only + PlayCount DESC
+    let starred = handle
+        .list_tracks(None, FfiTrackSort::PlayCount, false, false, true, 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(starred.total_count, 2);
+    assert_eq!(
+        starred
+            .tracks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["t1", "t3"]
+    );
 
     handle.shutdown().await.unwrap();
 }

@@ -388,6 +388,9 @@
   .left-1\/2 {
     left: calc(1 / 2 * 100%);
   }
+  .left-3 {
+    left: calc(var(--spacing) * 3);
+  }
   .isolate {
     isolation: isolate;
   }
@@ -857,6 +860,12 @@
   .w-36 {
     width: calc(var(--spacing) * 36);
   }
+  .w-44 {
+    width: calc(var(--spacing) * 44);
+  }
+  .w-48 {
+    width: calc(var(--spacing) * 48);
+  }
   .w-52 {
     width: calc(var(--spacing) * 52);
   }
@@ -914,6 +923,12 @@
   .max-w-7xl {
     max-width: var(--container-7xl);
   }
+  .max-w-\[40\%\] {
+    max-width: 40%;
+  }
+  .max-w-\[60\%\] {
+    max-width: 60%;
+  }
   .max-w-\[92vw\] {
     max-width: 92vw;
   }
@@ -955,6 +970,9 @@
   }
   .min-w-\[92px\] {
     min-width: 92px;
+  }
+  .min-w-\[220px\] {
+    min-width: 220px;
   }
   .flex-1 {
     flex: 1;
@@ -1821,6 +1839,12 @@
   .bg-beet-surface-high {
     background-color: var(--color-beet-surface-high);
   }
+  .bg-beet-surface-high\/70 {
+    background-color: color-mix(in srgb, #26133d 70%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-beet-surface-high) 70%, transparent);
+    }
+  }
   .bg-beet-surface-high\/80 {
     background-color: color-mix(in srgb, #26133d 80%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -2069,6 +2093,9 @@
   .pr-6 {
     padding-right: calc(var(--spacing) * 6);
   }
+  .pr-8 {
+    padding-right: calc(var(--spacing) * 8);
+  }
   .pr-\[6px\] {
     padding-right: 6px;
   }
@@ -2125,6 +2152,9 @@
   }
   .pl-7 {
     padding-left: calc(var(--spacing) * 7);
+  }
+  .pl-9 {
+    padding-left: calc(var(--spacing) * 9);
   }
   .pl-14 {
     padding-left: calc(var(--spacing) * 14);
@@ -2487,6 +2517,9 @@
   }
   .opacity-55 {
     opacity: 55%;
+  }
+  .opacity-60 {
+    opacity: 60%;
   }
   .opacity-75 {
     opacity: 75%;
@@ -3188,6 +3221,12 @@
     .hover\:brightness-110:hover {
       --tw-brightness: brightness(110%);
       filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
+    }
+  }
+  .focus\:border-beet-accent\/60:focus {
+    border-color: color-mix(in srgb, #ff00ff 60%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-beet-accent) 60%, transparent);
     }
   }
   .focus\:border-beet-leaf-solid:focus {

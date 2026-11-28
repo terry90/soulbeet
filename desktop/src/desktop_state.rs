@@ -15,7 +15,7 @@ use client_core::models::{
     ConnectDeviceDto, ConnectServerEventDto, DevicePlatform as CoreDevicePlatform, LocalAlbum,
     LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials,
     OutboxMutation, PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource,
-    RemoteCatalogAlbum, RemoteCatalogTrack, SoulbeetAuth, SyncReport,
+    RemoteCatalogAlbum, RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery, TrackSort,
 };
 use client_core::SoulbeetCore;
 use directories::ProjectDirs;
@@ -1207,33 +1207,113 @@ pub async fn load_library_albums(core: &SoulbeetCore, offline_only: bool) -> Vec
         .collect()
 }
 
-pub async fn load_library_tracks(core: &SoulbeetCore, offline_only: bool) -> Vec<PlayerTrack> {
+/// One page of local library tracks mapped to [`PlayerTrack`] plus the exact total matching count.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DesktopTrackPage {
+    pub tracks: Vec<PlayerTrack>,
+    pub total_count: u64,
+}
+
+/// Result of loading a multi-chunk window of local library tracks (reusing cached/discovery lookups once).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DesktopTrackWindow {
+    pub tracks: Vec<PlayerTrack>,
+    pub total_count: u64,
+    pub next_offset: u32,
+    pub has_more: bool,
+}
+
+pub async fn load_library_tracks_page(
+    core: &SoulbeetCore,
+    query: &TrackListQuery,
+) -> Result<DesktopTrackPage, String> {
+    let page = core.list_tracks(query).await.map_err(|e| e.to_string())?;
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
-    let rows = if offline_only {
-        sqlx::query_as::<_, LocalTrack>(
-            r#"
-            SELECT t.* FROM tracks t
-            INNER JOIN offline_downloads od ON od.track_id = t.id
-            ORDER BY t.artist_name COLLATE NOCASE ASC, t.album_name COLLATE NOCASE ASC, COALESCE(t.track_number, 0) ASC
-            LIMIT 250
-            "#,
-        )
-        .fetch_all(core.pool())
-        .await
-        .unwrap_or_default()
-    } else {
-        sqlx::query_as::<_, LocalTrack>(
-            "SELECT * FROM tracks ORDER BY artist_name COLLATE NOCASE ASC, album_name COLLATE NOCASE ASC, COALESCE(track_number, 0) ASC LIMIT 250",
-        )
-        .fetch_all(core.pool())
-        .await
-        .unwrap_or_default()
-    };
-
-    rows.iter()
+    let tracks = page
+        .tracks
+        .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
-        .collect()
+        .collect();
+    Ok(DesktopTrackPage {
+        tracks,
+        total_count: page.total_count,
+    })
+}
+
+/// Reloads up to `target_count` tracks in 500-row chunks while querying `offline_downloads` and
+/// `discovery_tracks` only once for the entire refresh.
+pub async fn load_library_tracks_window(
+    core: &SoulbeetCore,
+    base_query: &TrackListQuery,
+    target_count: usize,
+) -> Result<DesktopTrackWindow, String> {
+    let cached_ids = load_cached_track_ids(core).await;
+    let disc_map = load_pending_discovery_map(core).await;
+    let desired = target_count.max(1);
+    let mut collected: Vec<PlayerTrack> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut total_count = 0u64;
+    let mut offset: u32 = 0;
+    let mut last_fetched: u32 = 0;
+
+    while (offset as usize) < desired {
+        let remaining = desired - (offset as usize);
+        let page_limit = remaining.min(500) as u32;
+        let req = TrackListQuery {
+            limit: page_limit,
+            offset,
+            ..base_query.clone()
+        };
+        let page = core.list_tracks(&req).await.map_err(|e| e.to_string())?;
+        total_count = page.total_count;
+        last_fetched = page.tracks.len() as u32;
+        for t in &page.tracks {
+            if seen.insert(t.id.clone()) {
+                collected.push(local_track_to_player_track(t, &cached_ids, &disc_map));
+            }
+        }
+        offset = offset.saturating_add(last_fetched);
+        if last_fetched == 0 || (offset as u64) >= total_count || last_fetched < page_limit {
+            break;
+        }
+    }
+
+    let has_more = last_fetched > 0 && (offset as u64) < total_count;
+    Ok(DesktopTrackWindow {
+        tracks: collected,
+        total_count,
+        next_offset: offset,
+        has_more,
+    })
+}
+
+/// Fetches all matching local library tracks in chunks (up to `max_tracks`) for Play All / Shuffle.
+pub async fn load_all_matching_library_tracks(
+    core: &SoulbeetCore,
+    base_query: &TrackListQuery,
+    max_tracks: usize,
+) -> Vec<PlayerTrack> {
+    load_library_tracks_window(core, base_query, max_tracks)
+        .await
+        .map(|w| w.tracks)
+        .unwrap_or_default()
+}
+
+pub async fn load_library_tracks(core: &SoulbeetCore, offline_only: bool) -> Vec<PlayerTrack> {
+    let query = TrackListQuery {
+        query: None,
+        sort: TrackSort::Artist,
+        ascending: true,
+        offline_only,
+        starred_only: false,
+        limit: 250,
+        offset: 0,
+    };
+    load_library_tracks_page(core, &query)
+        .await
+        .map(|p| p.tracks)
+        .unwrap_or_default()
 }
 
 pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<PlayerTrack> {

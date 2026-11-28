@@ -38,6 +38,7 @@ import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.seasonalHeroScrimSpec
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiPlaylist
+import org.soulbeet.core.FfiTrackSort
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -252,6 +253,29 @@ class FormattingAndThemeTest {
         assertEquals("First line", parsed.lines[0].text)
         assertEquals(18_000L, parsed.lines[1].startMs)
         assertEquals("Second line", parsed.lines[1].text)
+    }
+
+    @Test
+    fun libraryCategoryIncludesTracksAfterPlaylistsAndSortDefaultsAreSensible() {
+        val entries = LibraryCategory.entries
+        assertEquals(LibraryCategory.PLAYLISTS, entries[0])
+        assertEquals(LibraryCategory.TRACKS, entries[1])
+        assertEquals("Tracks", LibraryCategory.TRACKS.label)
+        assertTrue(entries.indexOf(LibraryCategory.TRACKS) < entries.indexOf(LibraryCategory.ARTISTS))
+        assertTrue(entries.indexOf(LibraryCategory.TRACKS) < entries.indexOf(LibraryCategory.ALBUMS))
+
+        assertTrue(defaultAscendingForTrackSort(FfiTrackSort.TITLE))
+        assertTrue(defaultAscendingForTrackSort(FfiTrackSort.ARTIST))
+        assertTrue(defaultAscendingForTrackSort(FfiTrackSort.ALBUM))
+        assertFalse(defaultAscendingForTrackSort(FfiTrackSort.RECENTLY_ADDED))
+        assertFalse(defaultAscendingForTrackSort(FfiTrackSort.PLAY_COUNT))
+        assertFalse(defaultAscendingForTrackSort(FfiTrackSort.RATING))
+        assertFalse(defaultAscendingForTrackSort(FfiTrackSort.YEAR))
+        assertFalse(defaultAscendingForTrackSort(FfiTrackSort.DURATION))
+
+        assertEquals("Title", trackSortLabel(FfiTrackSort.TITLE))
+        assertEquals("Most Played", trackSortLabel(FfiTrackSort.PLAY_COUNT))
+        assertEquals("Recently Added", trackSortLabel(FfiTrackSort.RECENTLY_ADDED))
     }
 
     @Test

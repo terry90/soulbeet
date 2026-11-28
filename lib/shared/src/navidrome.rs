@@ -307,6 +307,151 @@ impl DiscoveryProgress {
     }
 }
 
+/// Sort fields supported by Navidrome's native `GET /api/song` endpoint for the Library Tracks view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySongSort {
+    #[default]
+    Title,
+    Artist,
+    Album,
+    RecentlyAdded,
+    PlayCount,
+    Rating,
+    Year,
+    Duration,
+}
+
+impl LibrarySongSort {
+    pub const ALL: &'static [Self] = &[
+        Self::Title,
+        Self::Artist,
+        Self::Album,
+        Self::RecentlyAdded,
+        Self::PlayCount,
+        Self::Rating,
+        Self::Year,
+        Self::Duration,
+    ];
+
+    pub fn as_navidrome_sort(&self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Artist => "artist",
+            Self::Album => "album",
+            Self::RecentlyAdded => "recently_added",
+            Self::PlayCount => "play_count",
+            Self::Rating => "rating",
+            Self::Year => "year",
+            Self::Duration => "duration",
+        }
+    }
+
+    pub fn from_navidrome_sort(value: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|s| s.as_navidrome_sort() == value)
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Artist => "Artist",
+            Self::Album => "Album",
+            Self::RecentlyAdded => "Recently Added",
+            Self::PlayCount => "Play Count",
+            Self::Rating => "Rating",
+            Self::Year => "Year",
+            Self::Duration => "Duration",
+        }
+    }
+
+    pub fn default_ascending(&self) -> bool {
+        matches!(self, Self::Title | Self::Artist | Self::Album)
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_library_songs_limit() -> u32 {
+    100
+}
+
+/// Query parameters for fetching a paginated, sorted, and filtered page of library tracks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibrarySongsQuery {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub sort: LibrarySongSort,
+    #[serde(default = "default_true")]
+    pub ascending: bool,
+    #[serde(default)]
+    pub starred_only: bool,
+    #[serde(default)]
+    pub offset: u32,
+    #[serde(default = "default_library_songs_limit")]
+    pub limit: u32,
+}
+
+impl Default for LibrarySongsQuery {
+    fn default() -> Self {
+        Self {
+            query: None,
+            sort: LibrarySongSort::default(),
+            ascending: LibrarySongSort::default().default_ascending(),
+            starred_only: false,
+            offset: 0,
+            limit: default_library_songs_limit(),
+        }
+    }
+}
+
+/// One song row returned by the Library Tracks endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibrarySongItem {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub artist_id: Option<String>,
+    pub album: String,
+    #[serde(default)]
+    pub album_id: Option<String>,
+    #[serde(default)]
+    pub duration: u32,
+    #[serde(default)]
+    pub track_number: Option<u32>,
+    #[serde(default)]
+    pub year: Option<u32>,
+    #[serde(default)]
+    pub genre: Option<String>,
+    #[serde(default)]
+    pub bit_rate: Option<u32>,
+    #[serde(default)]
+    pub suffix: Option<String>,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub user_rating: Option<u8>,
+    #[serde(default)]
+    pub play_count: Option<u64>,
+    #[serde(default)]
+    pub cover_art_id: Option<String>,
+    #[serde(default)]
+    pub created: Option<String>,
+}
+
+/// A page of library songs paired with Navidrome's accurate total matching count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibrarySongsPage {
+    pub songs: Vec<LibrarySongItem>,
+    pub total: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +474,42 @@ mod tests {
             "result": null, "error": "Discovery is not enabled" }))
         .unwrap();
         assert_eq!(p.failure, None);
+    }
+
+    #[test]
+    fn library_song_sort_metadata_and_roundtrip() {
+        assert_eq!(LibrarySongSort::default(), LibrarySongSort::Title);
+        assert_eq!(LibrarySongSort::ALL.len(), 8);
+        for &sort in LibrarySongSort::ALL {
+            let wire = sort.as_navidrome_sort();
+            assert_eq!(LibrarySongSort::from_navidrome_sort(wire), Some(sort));
+            assert!(!sort.label().is_empty());
+            let json = serde_json::to_string(&sort).unwrap();
+            let decoded: LibrarySongSort = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, sort);
+        }
+        assert!(LibrarySongSort::Title.default_ascending());
+        assert!(LibrarySongSort::Artist.default_ascending());
+        assert!(LibrarySongSort::Album.default_ascending());
+        assert!(!LibrarySongSort::RecentlyAdded.default_ascending());
+        assert!(!LibrarySongSort::PlayCount.default_ascending());
+        assert!(!LibrarySongSort::Rating.default_ascending());
+        assert!(!LibrarySongSort::Year.default_ascending());
+        assert!(!LibrarySongSort::Duration.default_ascending());
+        assert_eq!(LibrarySongSort::from_navidrome_sort("unknown"), None);
+    }
+
+    #[test]
+    fn library_songs_query_defaults_and_roundtrip() {
+        let query = LibrarySongsQuery::default();
+        assert_eq!(query.query, None);
+        assert_eq!(query.sort, LibrarySongSort::Title);
+        assert!(query.ascending);
+        assert!(!query.starred_only);
+        assert_eq!(query.offset, 0);
+        assert_eq!(query.limit, 100);
+
+        let decoded: LibrarySongsQuery = serde_json::from_str("{}").unwrap();
+        assert_eq!(decoded, query);
     }
 }
