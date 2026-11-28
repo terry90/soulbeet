@@ -17,6 +17,46 @@ impl NavidromeCredentials {
     pub fn normalized_base_url(&self) -> String {
         self.base_url.trim_end_matches('/').to_string()
     }
+
+    /// Resolves a root-relative `base_url` (such as `"/api/navidrome-proxy"`) against the
+    /// configured Soulbeet `server_url` so native clients (`reqwest`, `libmpv`, ExoPlayer)
+    /// always have a complete absolute HTTP(S) URL.
+    pub fn resolve_against_server(&mut self, soulbeet_base_url: Option<&str>) {
+        self.base_url = resolve_navidrome_base_url(&self.base_url, soulbeet_base_url);
+    }
+}
+
+/// Resolves a Navidrome `base_url` returned by `/api/client/bootstrap` against the client's
+/// configured Soulbeet `server_url`.
+///
+/// - Absolute URLs (e.g. `https://navidrome.example.com`) are returned with trailing slashes trimmed.
+/// - Root-relative paths starting with a single `/` (e.g. `"/api/navidrome-proxy"`) are joined onto
+///   `soulbeet_base_url`, preserving any non-root base path on `soulbeet_base_url` (for example
+///   `https://example.com/soulbeet` + `"/api/navidrome-proxy"` becomes
+///   `https://example.com/soulbeet/api/navidrome-proxy`).
+/// - Protocol-relative URLs (`//...`) are never treated as relative proxy paths.
+pub fn resolve_navidrome_base_url(base_url: &str, soulbeet_base_url: Option<&str>) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if !trimmed.starts_with('/') || trimmed.starts_with("//") {
+        return trimmed.to_string();
+    }
+    let Some(server) = soulbeet_base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return trimmed.to_string();
+    };
+    if let Ok(mut parsed) = url::Url::parse(server) {
+        if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            let server_path = parsed.path().trim_end_matches('/');
+            let joined_path = format!("{server_path}{trimmed}");
+            parsed.set_path(&joined_path);
+            return parsed.as_str().trim_end_matches('/').to_string();
+        }
+    }
+    format!("{}{}", server.trim_end_matches('/'), trimmed)
 }
 
 /// Typed authentication credential for Soulbeet HTTP and WebSocket requests.
@@ -689,4 +729,68 @@ pub enum ConnectServerEventDto {
         device_id: String,
         snapshot: PlaybackSnapshotDto,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_relative_proxy_base_url_against_soulbeet_server_url() {
+        assert_eq!(
+            resolve_navidrome_base_url("/api/navidrome-proxy", Some("https://soulbeet.example.com")),
+            "https://soulbeet.example.com/api/navidrome-proxy"
+        );
+        assert_eq!(
+            resolve_navidrome_base_url(
+                "/api/navidrome-proxy/",
+                Some("https://soulbeet.example.com/")
+            ),
+            "https://soulbeet.example.com/api/navidrome-proxy"
+        );
+        assert_eq!(
+            resolve_navidrome_base_url(
+                "/api/navidrome-proxy",
+                Some("http://192.168.1.50:9765/")
+            ),
+            "http://192.168.1.50:9765/api/navidrome-proxy"
+        );
+        // Preserves non-root subpath on reverse-proxied Soulbeet server URLs.
+        assert_eq!(
+            resolve_navidrome_base_url(
+                "/api/navidrome-proxy",
+                Some("https://example.com/soulbeet")
+            ),
+            "https://example.com/soulbeet/api/navidrome-proxy"
+        );
+        assert_eq!(
+            resolve_navidrome_base_url(
+                "/api/navidrome-proxy",
+                Some("https://example.com/soulbeet/?foo=bar#frag")
+            ),
+            "https://example.com/soulbeet/api/navidrome-proxy"
+        );
+    }
+
+    #[test]
+    fn preserves_absolute_and_non_relative_navidrome_urls() {
+        assert_eq!(
+            resolve_navidrome_base_url(
+                "https://navidrome.example.com/",
+                Some("https://soulbeet.example.com")
+            ),
+            "https://navidrome.example.com"
+        );
+        assert_eq!(
+            resolve_navidrome_base_url(
+                "//evil.example.com/api",
+                Some("https://soulbeet.example.com")
+            ),
+            "//evil.example.com/api"
+        );
+        assert_eq!(
+            resolve_navidrome_base_url("/api/navidrome-proxy", None),
+            "/api/navidrome-proxy"
+        );
+    }
 }

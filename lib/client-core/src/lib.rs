@@ -62,7 +62,11 @@ impl SoulbeetCore {
             .build()?;
 
         let soulbeet_auth = Arc::new(RwLock::new(config.soulbeet_auth.clone()));
-        let navidrome = Arc::new(RwLock::new(config.navidrome.clone()));
+        let mut initial_navidrome = config.navidrome.clone();
+        if let Some(ref mut creds) = initial_navidrome {
+            creds.resolve_against_server(config.soulbeet_base_url.as_deref());
+        }
+        let navidrome = Arc::new(RwLock::new(initial_navidrome));
         let sync = SyncEngine::new(
             pool.clone(),
             http.clone(),
@@ -156,7 +160,8 @@ impl SoulbeetCore {
         *self.soulbeet_auth.write().await = auth;
     }
 
-    pub async fn set_navidrome_credentials(&self, creds: NavidromeCredentials) {
+    pub async fn set_navidrome_credentials(&self, mut creds: NavidromeCredentials) {
+        creds.resolve_against_server(self.config.soulbeet_base_url.as_deref());
         *self.navidrome.write().await = Some(creds);
     }
 

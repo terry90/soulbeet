@@ -691,5 +691,16 @@ mod tests {
             web_cover_art_url("pl-abc/1 2", 256),
             "/api/cover-art/pl-abc%2F1%202?size=256"
         );
+
+        let proxied = NavidromeSessionInfo {
+            base_url: "/api/navidrome-proxy".into(),
+            ..info
+        };
+        assert!(subsonic_rest_url(&proxied, "getPlaylists", &[])
+            .starts_with("/api/navidrome-proxy/rest/getPlaylists?u=alice%2Bdev&"));
+        assert!(subsonic_stream_url(&proxied, "song-9")
+            .starts_with("/api/navidrome-proxy/rest/stream.view?id=song-9&"));
+        assert!(subsonic_cover_art_url(&proxied, "al-9", 300)
+            .starts_with("/api/navidrome-proxy/rest/getCoverArt.view?id=al-9&size=300&"));
     }
 }

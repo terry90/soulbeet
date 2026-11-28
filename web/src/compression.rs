@@ -13,11 +13,42 @@ use std::sync::LazyLock;
 use axum::extract::Request;
 use axum::http::header::{CONTENT_ENCODING, VARY};
 use axum::http::HeaderValue;
+use axum::http::Response as HttpResponse;
 use axum::middleware::{from_fn, Next};
 use axum::response::Response;
 use axum::Router;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
+
+/// Response extension attached to proxied Navidrome media responses (`stream`, `download`,
+/// `getCoverArt`) so [`CompressionLayer`] never compresses them, preserving `Content-Length`
+/// and HTTP byte-range seeking.
+#[derive(Clone, Copy)]
+struct SkipCompression;
+
+#[derive(Clone, Copy, Default)]
+struct NotSkipped;
+
+impl Predicate for NotSkipped {
+    fn should_compress<B>(&self, response: &HttpResponse<B>) -> bool {
+        response.extensions().get::<SkipCompression>().is_none()
+    }
+}
+
+fn is_navidrome_proxy_media_path(path: &str) -> bool {
+    let Some(endpoint) = path.strip_prefix("/api/navidrome-proxy/rest/") else {
+        return false;
+    };
+    matches!(
+        endpoint,
+        "stream"
+            | "stream.view"
+            | "download"
+            | "download.view"
+            | "getCoverArt"
+            | "getCoverArt.view"
+    )
+}
 
 /// `router` with its answers gzipped for clients that take gzip.
 ///
@@ -27,7 +58,9 @@ use tower_http::compression::CompressionLayer;
 /// Pages render in full before they are sent (Dioxus streaming is off), so
 /// gzip holds none of them back either.
 pub(crate) fn compress(router: Router) -> Router {
-    let worth_compressing = DefaultPredicate::new().and(NotForContentType::const_new("font/woff2"));
+    let worth_compressing = DefaultPredicate::new()
+        .and(NotForContentType::const_new("font/woff2"))
+        .and(NotSkipped);
     router.layer(from_fn(vary_on_encoding)).layer(
         CompressionLayer::new()
             .no_br()
@@ -48,9 +81,15 @@ static BUNDLED: LazyLock<String> = LazyLock::new(|| match dioxus::cli_config::ba
 /// Accept-Encoding but says so in neither answer, and a shared cache could
 /// then hand the brotli copy to a client that never asked for it. So every
 /// bundled file varies on it, and so does any other answer sent encoded.
+/// Also marks proxied Navidrome media responses to bypass gzip compression.
 async fn vary_on_encoding(request: Request, next: Next) -> Response {
-    let bundled = request.uri().path().starts_with(BUNDLED.as_str());
+    let path = request.uri().path();
+    let bundled = path.starts_with(BUNDLED.as_str());
+    let skip_compression = is_navidrome_proxy_media_path(path);
     let mut response = next.run(request).await;
+    if skip_compression {
+        response.extensions_mut().insert(SkipCompression);
+    }
     let headers = response.headers_mut();
     let varies = headers.get_all(VARY).iter().any(|value| {
         value
@@ -142,6 +181,52 @@ mod tests {
                     }),
                 )
                 .route("/events", get(|| async { Sse::new(one_event_then_open()) }))
+                .route(
+                    "/api/navidrome-proxy/rest/stream",
+                    get(|| async { ([("content-type", "audio/flac")], Bytes::from(STORED)) }),
+                )
+                .route(
+                    "/api/navidrome-proxy/rest/stream.view",
+                    get(|| async {
+                        (
+                            [("content-type", "application/octet-stream")],
+                            Bytes::from(STORED),
+                        )
+                    }),
+                )
+                .route(
+                    "/api/navidrome-proxy/rest/download",
+                    get(|| async { ([("content-type", "audio/flac")], Bytes::from(STORED)) }),
+                )
+                .route(
+                    "/api/navidrome-proxy/rest/download.view",
+                    get(|| async { ([("content-type", "audio/flac")], Bytes::from(STORED)) }),
+                )
+                .route(
+                    "/api/navidrome-proxy/rest/getCoverArt",
+                    get(|| async {
+                        (
+                            [("content-type", "application/octet-stream")],
+                            Bytes::from(STORED),
+                        )
+                    }),
+                )
+                .route(
+                    "/api/navidrome-proxy/rest/getCoverArt.view",
+                    get(|| async { ([("content-type", "image/jpeg")], Bytes::from(STORED)) }),
+                )
+                .route(
+                    "/api/navidrome-proxy/rest/getAlbumList2",
+                    get(|| async {
+                        (
+                            [("content-type", "application/json")],
+                            Bytes::from(format!(
+                                "{{\"subsonic-response\":{{\"status\":\"ok\",\"pad\":\"{}\"}}}}",
+                                "a".repeat(256)
+                            )),
+                        )
+                    }),
+                )
                 .merge(Router::new().serve_api_application(ServeConfig::new(), Page)),
         )
     }
@@ -269,5 +354,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&first[..], b"data: first\n\n");
+    }
+
+    #[tokio::test]
+    async fn navidrome_proxy_media_endpoints_are_never_compressed() {
+        for path in [
+            "/api/navidrome-proxy/rest/stream",
+            "/api/navidrome-proxy/rest/stream.view",
+            "/api/navidrome-proxy/rest/download",
+            "/api/navidrome-proxy/rest/download.view",
+            "/api/navidrome-proxy/rest/getCoverArt",
+            "/api/navidrome-proxy/rest/getCoverArt.view",
+        ] {
+            let response = get_with(path, Some("gzip, deflate")).await;
+            assert_eq!(response.status(), StatusCode::OK, "path={path}");
+            assert_eq!(encoding(response.headers()), None, "path={path}");
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(&body[..], STORED, "path={path}");
+        }
+
+        // JSON metadata endpoints under the proxy still benefit from gzip.
+        let json_resp = get_with("/api/navidrome-proxy/rest/getAlbumList2", Some("gzip")).await;
+        assert_eq!(json_resp.status(), StatusCode::OK);
+        assert_eq!(encoding(json_resp.headers()), Some("gzip"));
+        let decoded = String::from_utf8(gunzip(json_resp).await).unwrap();
+        assert!(decoded.contains("subsonic-response"));
     }
 }

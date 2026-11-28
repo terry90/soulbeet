@@ -220,10 +220,14 @@ pub async fn verify_desktop_config(
                 body.trim()
             ));
         }
-        let bootstrap: ClientBootstrap = resp
+        let mut bootstrap: ClientBootstrap = resp
             .json()
             .await
             .map_err(|e| format!("Invalid bootstrap response from Soulbeet: {e}"))?;
+        if let Some(ref mut nav) = bootstrap.navidrome {
+            nav.base_url =
+                client_core::models::resolve_navidrome_base_url(&nav.base_url, Some(base));
+        }
         return Ok(Some(bootstrap));
     }
 

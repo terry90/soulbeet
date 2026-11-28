@@ -85,9 +85,10 @@ impl SyncEngine {
                 body,
             });
         }
-        let dto: ClientBootstrapDto = resp.json().await?;
-        if let Some(creds) = dto.navidrome.clone() {
-            *self.navidrome.write().await = Some(creds);
+        let mut dto: ClientBootstrapDto = resp.json().await?;
+        if let Some(ref mut creds) = dto.navidrome {
+            creds.resolve_against_server(Some(base));
+            *self.navidrome.write().await = Some(creds.clone());
         } else if self.navidrome.read().await.is_some() {
             tracing::warn!(
                 "bootstrap returned navidrome=None; preserving existing cached Navidrome credentials"

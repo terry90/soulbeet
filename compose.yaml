@@ -15,7 +15,9 @@ services:
       - DOWNLOAD_PATH=/downloads
       - NAVIDROME_URL=http://navidrome:4533
       - NAVIDROME_MUSIC_PATH=/music
-      # Optional: externally reachable Navidrome URL for browser and native clients
+      # Optional: leave unset to proxy Navidrome browsing, cover art, and streaming through
+      # Soulbeet automatically (zero CORS setup or extra exposed ports). Set this only if you
+      # want clients to connect and stream directly from a publicly reachable Navidrome URL.
       # - NAVIDROME_PUBLIC_URL=https://music.example.com
     volumes:
       # Local disk required: holds soulbeet.db, auto-generated secret.key, and beets libraries
