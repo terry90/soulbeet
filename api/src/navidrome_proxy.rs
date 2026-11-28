@@ -19,12 +19,12 @@ use std::time::Duration;
 
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::State,
     http::{
         header::{
             ACCEPT, ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION,
-            CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH,
-            IF_RANGE, LAST_MODIFIED, RANGE,
+            CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
+            IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, RANGE,
         },
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
     },
@@ -32,13 +32,16 @@ use axum::{
     routing::get,
     Router,
 };
+use futures::TryStreamExt;
 
 /// Base path advertised by `/api/client/bootstrap` when `NAVIDROME_PUBLIC_URL` is unset.
 pub const PROXY_BASE_PATH: &str = "/api/navidrome-proxy";
 
+const REST_PREFIX: &str = "/api/navidrome-proxy/rest/";
 const ROUTE_PATH: &str = "/api/navidrome-proxy/rest/{*endpoint}";
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
+const PROXY_CSP: HeaderValue = HeaderValue::from_static("default-src 'none'; sandbox");
 
 /// Explicit allowlist of OpenSubsonic client endpoints (canonical names without `.view`).
 /// Admin and server-management endpoints (such as `startScan`, `createUser`, `deleteUser`,
@@ -212,11 +215,16 @@ fn error_response(status: StatusCode) -> Response {
 async fn proxy_subsonic(
     State(source): State<UpstreamSource>,
     method: Method,
-    Path(raw_endpoint): Path<String>,
     uri: Uri,
     req_headers: HeaderMap,
 ) -> Response {
-    let canonical = match validate_subsonic_endpoint(&raw_endpoint) {
+    // Inspect the raw URI path rather than percent-decoded `Path<String>` so crafted
+    // percent-encoded paths like `stream%2Eview` are rejected and always stay consistent
+    // with `web/src/compression.rs`'s raw path check.
+    let Some(raw_endpoint) = uri.path().strip_prefix(REST_PREFIX) else {
+        return error_response(StatusCode::BAD_REQUEST);
+    };
+    let canonical = match validate_subsonic_endpoint(raw_endpoint) {
         Ok(ep) => ep,
         Err(status) => return error_response(status),
     };
@@ -234,7 +242,7 @@ async fn proxy_subsonic(
         return error_response(StatusCode::SERVICE_UNAVAILABLE);
     };
 
-    let upstream_url = match build_upstream_url(upstream_base, &raw_endpoint, &query_pairs) {
+    let upstream_url = match build_upstream_url(upstream_base, raw_endpoint, &query_pairs) {
         Ok(url) => url,
         Err(status) => return error_response(status),
     };
@@ -260,12 +268,18 @@ async fn proxy_subsonic(
     let upstream_resp = match upstream_req.send().await {
         Ok(resp) => resp,
         Err(err) => {
-            // Never log the query string, which contains Subsonic auth credentials.
+            // Strip the upstream URL before logging so Subsonic auth query params never leak.
+            let sanitized = err.without_url();
+            let status = if sanitized.is_timeout() {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
             tracing::warn!(
                 endpoint = canonical,
-                "Navidrome Subsonic proxy upstream request failed: {err}"
+                "Navidrome Subsonic proxy upstream request failed: {sanitized}"
             );
-            return error_response(StatusCode::BAD_GATEWAY);
+            return error_response(status);
         }
     };
 
@@ -278,6 +292,7 @@ async fn proxy_subsonic(
             }
         }
         headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        headers.insert(CONTENT_SECURITY_POLICY, PROXY_CSP);
         if is_streaming_endpoint(canonical) {
             headers.insert(X_ACCEL_BUFFERING, HeaderValue::from_static("no"));
         }
@@ -286,7 +301,11 @@ async fn proxy_subsonic(
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
-        Body::from_stream(upstream_resp.bytes_stream())
+        Body::from_stream(
+            upstream_resp
+                .bytes_stream()
+                .map_err(|err| std::io::Error::other(err.without_url())),
+        )
     };
 
     builder
@@ -302,7 +321,7 @@ mod tests {
 
     use axum::{
         body::to_bytes,
-        extract::Query,
+        extract::{Path, Query},
         http::{header::CONTENT_LENGTH, Request},
         routing::get,
     };
@@ -577,6 +596,11 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.headers()[CONTENT_TYPE], "application/json");
+        assert_eq!(resp.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            resp.headers()[CONTENT_SECURITY_POLICY],
+            "default-src 'none'; sandbox"
+        );
         assert!(resp.headers().get(X_ACCEL_BUFFERING).is_none());
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("\"status\":\"ok\""));
@@ -626,6 +650,11 @@ mod tests {
         assert_eq!(resp.headers()[ACCEPT_RANGES], "bytes");
         assert_eq!(resp.headers()[CONTENT_RANGE], "bytes 4-13/40");
         assert_eq!(resp.headers()[CONTENT_LENGTH], "10");
+        assert_eq!(resp.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            resp.headers()[CONTENT_SECURITY_POLICY],
+            "default-src 'none'; sandbox"
+        );
         assert_eq!(resp.headers()[X_ACCEL_BUFFERING], "no");
 
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -687,6 +716,11 @@ mod tests {
         assert_eq!(resp.headers()[CONTENT_TYPE], "image/png");
         assert_eq!(resp.headers()[ETAG], "\"art-v1\"");
         assert_eq!(resp.headers()[CACHE_CONTROL], "public, max-age=31536000");
+        assert_eq!(resp.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            resp.headers()[CONTENT_SECURITY_POLICY],
+            "default-src 'none'; sandbox"
+        );
         assert!(resp.headers().get(X_ACCEL_BUFFERING).is_none());
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         assert!(body.starts_with(b"\x89PNG"));
@@ -736,6 +770,14 @@ mod tests {
             ),
             (
                 format!("/api/navidrome-proxy/rest/..%2Fadmin?{AUTH_QS}"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                format!("/api/navidrome-proxy/rest/stream%2Eview?{AUTH_QS}"),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                format!("/api/navidrome-proxy/rest/%70ing?{AUTH_QS}"),
                 StatusCode::BAD_REQUEST,
             ),
         ] {
