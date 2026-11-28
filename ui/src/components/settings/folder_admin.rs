@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use api::folder_policy::{ConflictKind, FolderConflict, FolderLabel};
 use api::{
     add_folder_root, delete_any_folder, dismiss_legacy_folder, get_folder_admin,
-    get_legacy_folders, get_navidrome_library_warning, migrate_legacy_folder_fn,
-    remove_folder_root, sync_navidrome_libraries, MigrateLegacyResponseDto,
-    NavidromeLibrarySyncReportDto, NavidromeLibraryWarningDto,
+    get_legacy_folders, get_legacy_migration_status, get_legacy_migration_statuses,
+    get_navidrome_library_warning, migrate_legacy_folder_fn, remove_folder_root,
+    sync_navidrome_libraries, LegacyFolderGroupDto, LegacyMigrationStatusDto,
+    MigrateLegacyResponseDto, NavidromeLibrarySyncReportDto, NavidromeLibraryWarningDto,
 };
 use dioxus::prelude::*;
 
@@ -13,7 +14,7 @@ use super::panel::{
     ListRow, LoadError, Loading, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS,
     PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
 };
-use crate::auth::use_auth;
+use crate::auth::{use_auth, Auth};
 use crate::{friendly_error, ConfirmModal, FieldLook, TextInput};
 
 fn folder_label(label: &FolderLabel) -> String {
@@ -56,6 +57,63 @@ pub fn conflict_text(conflict: &FolderConflict<FolderLabel>) -> String {
     }
 }
 
+/// Polls the detached legacy migration status endpoint until the job reaches a
+/// terminal state, tolerating brief transient network glitches along the way.
+async fn poll_legacy_migration(
+    auth: Auth,
+    path: String,
+    mut running_paths: Signal<HashSet<String>>,
+    mut legacy_error: Signal<String>,
+    mut legacy_reports: Signal<HashMap<String, MigrateLegacyResponseDto>>,
+    mut legacy_resource: Resource<Result<Vec<LegacyFolderGroupDto>, ServerFnError>>,
+) {
+    let mut consecutive_errors = 0u32;
+    loop {
+        crate::sleep_ms(2000).await;
+        match auth.call(get_legacy_migration_status(path.clone())).await {
+            Ok(LegacyMigrationStatusDto::Running { .. }) => {
+                consecutive_errors = 0;
+            }
+            Ok(LegacyMigrationStatusDto::Completed(report)) => {
+                legacy_reports.write().insert(path.clone(), report);
+                legacy_resource.restart();
+                running_paths.write().remove(&path);
+                break;
+            }
+            Ok(LegacyMigrationStatusDto::Failed { error, .. }) => {
+                legacy_error.set(error);
+                legacy_resource.restart();
+                running_paths.write().remove(&path);
+                break;
+            }
+            Ok(LegacyMigrationStatusDto::Idle) => {
+                legacy_error.set(
+                    "Migration status is no longer available (the server may have restarted). Refresh to check whether it completed."
+                        .to_string(),
+                );
+                legacy_resource.restart();
+                running_paths.write().remove(&path);
+                break;
+            }
+            Err(e) => {
+                let auth_or_forbidden = matches!(
+                    e,
+                    ServerFnError::ServerError {
+                        code: 401 | 403,
+                        ..
+                    }
+                );
+                consecutive_errors += 1;
+                if auth_or_forbidden || consecutive_errors >= 5 {
+                    legacy_error.set(friendly_error(&e));
+                    running_paths.write().remove(&path);
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Admin-only panel for approved folder roots, user libraries, folder conflicts,
 /// Navidrome library isolation sync, and legacy folder migration.
 #[component]
@@ -78,33 +136,104 @@ pub fn FolderAdminPanel() -> Element {
 
     // Legacy folder migration state
     let mut remove_source_flags = use_signal(HashMap::<String, bool>::new);
-    let mut migrating_path = use_signal(|| None::<String>);
+    let mut busy_path = use_signal(|| None::<String>);
+    let mut running_paths = use_signal(HashSet::<String>::new);
     let mut legacy_error = use_signal(String::new);
     let mut legacy_reports = use_signal(HashMap::<String, MigrateLegacyResponseDto>::new);
     let mut pending_migrate_delete = use_signal(|| None::<String>);
 
+    // Re-attach to any detached legacy migrations already running on the server and
+    // restore recently completed reports when opening or reloading this panel.
+    use_future(move || async move {
+        if let Ok(statuses) = auth.call(get_legacy_migration_statuses()).await {
+            let mut to_poll = Vec::new();
+            for status in statuses {
+                match status {
+                    LegacyMigrationStatusDto::Running { legacy_path, .. } => {
+                        if running_paths.write().insert(legacy_path.clone()) {
+                            to_poll.push(legacy_path);
+                        }
+                    }
+                    LegacyMigrationStatusDto::Completed(report) => {
+                        legacy_reports
+                            .write()
+                            .entry(report.legacy_path.clone())
+                            .or_insert(report);
+                    }
+                    LegacyMigrationStatusDto::Failed { legacy_path, error } => {
+                        if legacy_error.peek().is_empty() {
+                            legacy_error.set(format!("{legacy_path}: {error}"));
+                        }
+                    }
+                    LegacyMigrationStatusDto::Idle => {}
+                }
+            }
+            for path in to_poll {
+                spawn(async move {
+                    poll_legacy_migration(
+                        auth,
+                        path,
+                        running_paths,
+                        legacy_error,
+                        legacy_reports,
+                        legacy_resource,
+                    )
+                    .await;
+                });
+            }
+        }
+    });
+
     let run_migration = move |p: String, rm: bool| {
-        if migrating_path.peek().is_some() {
+        if busy_path.peek().is_some() || running_paths.peek().contains(&p) {
             return;
         }
-        let mut migrating_path = migrating_path;
+        let mut busy_path = busy_path;
+        let mut running_paths = running_paths;
         let mut legacy_error = legacy_error;
         let mut legacy_reports = legacy_reports;
         let mut legacy_resource = legacy_resource;
+        // Set busy state synchronously before spawning so rapid double clicks
+        // cannot dispatch duplicate start requests before the task is polled.
+        busy_path.set(Some(p.clone()));
+        legacy_error.set(String::new());
         spawn(async move {
-            migrating_path.set(Some(p.clone()));
-            legacy_error.set(String::new());
             match auth
                 .call(migrate_legacy_folder_fn(p.clone(), rm, false))
                 .await
             {
-                Ok(resp) => {
+                Ok(LegacyMigrationStatusDto::Running { .. }) => {
+                    busy_path.set(None);
+                    if running_paths.write().insert(p.clone()) {
+                        poll_legacy_migration(
+                            auth,
+                            p,
+                            running_paths,
+                            legacy_error,
+                            legacy_reports,
+                            legacy_resource,
+                        )
+                        .await;
+                    }
+                }
+                Ok(LegacyMigrationStatusDto::Completed(resp)) => {
                     legacy_reports.write().insert(p, resp);
                     legacy_resource.restart();
+                    busy_path.set(None);
                 }
-                Err(e) => legacy_error.set(friendly_error(&e)),
+                Ok(LegacyMigrationStatusDto::Failed { error, .. }) => {
+                    legacy_error.set(error);
+                    legacy_resource.restart();
+                    busy_path.set(None);
+                }
+                Ok(LegacyMigrationStatusDto::Idle) => {
+                    busy_path.set(None);
+                }
+                Err(e) => {
+                    legacy_error.set(friendly_error(&e));
+                    busy_path.set(None);
+                }
             }
-            migrating_path.set(None);
         });
     };
 
@@ -381,8 +510,11 @@ pub fn FolderAdminPanel() -> Element {
                                         .get(&group_path)
                                         .copied()
                                         .unwrap_or(false);
-                                    let is_busy = migrating_path().as_deref() == Some(group_path.as_str());
-                                    let any_busy = migrating_path().is_some();
+                                    let is_running = running_paths.read().contains(&group_path);
+                                    let is_busy = busy_path().as_deref() == Some(group_path.as_str())
+                                        || is_running;
+                                    let any_busy = busy_path().is_some()
+                                        || !running_paths.read().is_empty();
                                     let report_opt = legacy_reports.read().get(&group_path).cloned();
                                     let (badge_cls, badge_text) = if group.was_shared {
                                         (
@@ -448,15 +580,22 @@ pub fn FolderAdminPanel() -> Element {
                                                         let p = path_for_preview.clone();
                                                         let rm = remove_source_flags.peek().get(&p).copied().unwrap_or(false);
                                                         async move {
-                                                            migrating_path.set(Some(p.clone()));
+                                                            busy_path.set(Some(p.clone()));
                                                             legacy_error.set(String::new());
                                                             match auth.call(migrate_legacy_folder_fn(p.clone(), rm, true)).await {
-                                                                Ok(resp) => {
+                                                                Ok(LegacyMigrationStatusDto::Completed(resp)) => {
                                                                     legacy_reports.write().insert(p, resp);
                                                                 }
+                                                                Ok(LegacyMigrationStatusDto::Failed { error, .. }) => {
+                                                                    legacy_error.set(error);
+                                                                }
+                                                                Ok(
+                                                                    LegacyMigrationStatusDto::Running { .. }
+                                                                    | LegacyMigrationStatusDto::Idle,
+                                                                ) => {}
                                                                 Err(e) => legacy_error.set(friendly_error(&e)),
                                                             }
-                                                            migrating_path.set(None);
+                                                            busy_path.set(None);
                                                         }
                                                     },
                                                     if is_busy { "Working..." } else { "Preview Migration" }
@@ -484,7 +623,7 @@ pub fn FolderAdminPanel() -> Element {
                                                         let ids = dismiss_ids.clone();
                                                         let p = group_path.clone();
                                                         async move {
-                                                            migrating_path.set(Some(p.clone()));
+                                                            busy_path.set(Some(p.clone()));
                                                             legacy_error.set(String::new());
                                                             let mut dismissed_ok = true;
                                                             for id in ids {
@@ -499,10 +638,16 @@ pub fn FolderAdminPanel() -> Element {
                                                                 remove_source_flags.write().remove(&p);
                                                             }
                                                             legacy_resource.restart();
-                                                            migrating_path.set(None);
+                                                            busy_path.set(None);
                                                         }
                                                     },
                                                     "Dismiss"
+                                                }
+                                            }
+
+                                            if is_running {
+                                                p { class: "text-xs text-beet-accent-text",
+                                                    "Migration is running in the background. You can safely leave this page and check back later."
                                                 }
                                             }
 

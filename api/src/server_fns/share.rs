@@ -3,14 +3,20 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "server")]
+use std::path::Path;
+#[cfg(feature = "server")]
+use std::sync::Arc;
+
+#[cfg(feature = "server")]
 use super::{failure_error, server_error};
 #[cfg(feature = "server")]
-use crate::core::delete_guard::Guard;
+use crate::core::delete_guard::{Guard, LiveListeners};
 #[cfg(feature = "server")]
 use crate::core::index::ServerNavidrome;
 #[cfg(feature = "server")]
 use crate::core::tracks::migrate_legacy::{
-    list_legacy_groups, migrate_legacy_folder, MigrateLegacyRequest,
+    legacy_migration_tracker, list_legacy_groups, start_detached_legacy_migration,
+    LegacyMigrationState, MigrateLegacyReport, MigrateLegacyRequest,
 };
 #[cfg(feature = "server")]
 use crate::core::tracks::share::{
@@ -103,6 +109,61 @@ pub struct MigrateLegacyResponseDto {
     pub copy_count: usize,
     pub annotations_restored: usize,
     pub warnings: Vec<String>,
+}
+
+/// Status of a legacy folder migration request or background job.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LegacyMigrationStatusDto {
+    Idle,
+    Running {
+        legacy_path: String,
+        remove_source_after: bool,
+    },
+    Completed(MigrateLegacyResponseDto),
+    Failed {
+        legacy_path: String,
+        error: String,
+    },
+}
+
+#[cfg(feature = "server")]
+impl From<MigrateLegacyReport> for MigrateLegacyResponseDto {
+    fn from(report: MigrateLegacyReport) -> Self {
+        Self {
+            legacy_path: report.legacy_path,
+            dry_run: report.dry_run,
+            total_audio_files: report.total_audio_files,
+            target_users: report.target_users,
+            linked_count: report.linked_count,
+            already_present_count: report.already_present_count,
+            failed_count: report.failed_count,
+            removed_source_count: report.removed_source_count,
+            hardlink_count: report.hardlink_count,
+            reflink_count: report.reflink_count,
+            copy_count: report.copy_count,
+            annotations_restored: report.annotations_restored,
+            warnings: report.warnings,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl From<LegacyMigrationState> for LegacyMigrationStatusDto {
+    fn from(state: LegacyMigrationState) -> Self {
+        match state {
+            LegacyMigrationState::Running {
+                legacy_path,
+                remove_source_after,
+            } => Self::Running {
+                legacy_path,
+                remove_source_after,
+            },
+            LegacyMigrationState::Completed(report) => Self::Completed(report.into()),
+            LegacyMigrationState::Failed { legacy_path, error } => {
+                Self::Failed { legacy_path, error }
+            }
+        }
+    }
 }
 
 #[get("/api/shares/recipients", auth: AuthSession)]
@@ -234,13 +295,17 @@ pub async fn migrate_legacy_folder_fn(
     legacy_path: String,
     remove_source_after: bool,
     dry_run: bool,
-) -> Result<MigrateLegacyResponseDto, ServerFnError> {
-    let guard = Guard::live();
-    let report = migrate_legacy_folder(
-        &guard,
-        &ServerNavidrome,
-        &IMPORT_QUEUE,
-        &auth.0,
+) -> Result<LegacyMigrationStatusDto, ServerFnError> {
+    let state = start_detached_legacy_migration(
+        legacy_migration_tracker(),
+        crate::db::DB.clone(),
+        Arc::new(LiveListeners),
+        Arc::new(ServerNavidrome),
+        crate::config::CONFIG
+            .navidrome_music_path()
+            .map(Path::to_path_buf),
+        IMPORT_QUEUE.clone(),
+        auth.0.clone(),
         MigrateLegacyRequest {
             legacy_path,
             remove_source_after,
@@ -250,21 +315,27 @@ pub async fn migrate_legacy_folder_fn(
     .await
     .map_err(failure_error)?;
 
-    Ok(MigrateLegacyResponseDto {
-        legacy_path: report.legacy_path,
-        dry_run: report.dry_run,
-        total_audio_files: report.total_audio_files,
-        target_users: report.target_users,
-        linked_count: report.linked_count,
-        already_present_count: report.already_present_count,
-        failed_count: report.failed_count,
-        removed_source_count: report.removed_source_count,
-        hardlink_count: report.hardlink_count,
-        reflink_count: report.reflink_count,
-        copy_count: report.copy_count,
-        annotations_restored: report.annotations_restored,
-        warnings: report.warnings,
+    Ok(state.into())
+}
+
+#[get("/api/admin/folders/legacy/status?legacy_path", _: AdminSession)]
+pub async fn get_legacy_migration_status(
+    legacy_path: String,
+) -> Result<LegacyMigrationStatusDto, ServerFnError> {
+    Ok(match legacy_migration_tracker().status(&legacy_path) {
+        Some(state) => state.into(),
+        None => LegacyMigrationStatusDto::Idle,
     })
+}
+
+#[get("/api/admin/folders/legacy/statuses", _: AdminSession)]
+pub async fn get_legacy_migration_statuses() -> Result<Vec<LegacyMigrationStatusDto>, ServerFnError>
+{
+    Ok(legacy_migration_tracker()
+        .all_statuses()
+        .into_iter()
+        .map(Into::into)
+        .collect())
 }
 
 #[post("/api/admin/folders/legacy/dismiss", _: AdminSession)]
