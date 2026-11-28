@@ -19,8 +19,20 @@ export default defineConfig({
   },
   projects: [
     {
+      // Runs first on the freshly seeded database while admin still has the
+      // shipped default password, verifies the forced password-change gate,
+      // chooses the suite's admin password, and confirms no admin can reset
+      // the seeded admin back to the default password.
+      name: 'admin-password',
+      testMatch: /admin-password\.spec\.ts/,
+      workers: 1,
+      retries: 0,
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
       // One-time global app configuration through the real settings UI.
       name: 'setup',
+      dependencies: ['admin-password'],
       testMatch: /setup\.app\.ts/,
       use: { ...devices['Desktop Chrome'] },
     },
@@ -60,20 +72,10 @@ export default defineConfig({
       use: { ...devices['Pixel 7'] },
     },
     {
-      // Gives the seeded admin the shipped password and chooses a new one,
-      // so it runs while no other spec signs in as admin, and before the
-      // Navidrome spec links that account to Navidrome.
-      name: 'admin-password',
-      dependencies: ['chromium', 'mobile', 'user90'],
-      testMatch: /admin-password\.spec\.ts/,
-      workers: 1,
-      use: { ...devices['Desktop Chrome'] },
-    },
-    {
       // Changes the seeded admin's password, so it runs while no other spec
       // signs in as admin.
       name: 'navidrome',
-      dependencies: ['chromium', 'mobile', 'user90', 'admin-password'],
+      dependencies: ['chromium', 'mobile', 'user90'],
       testMatch: /navidrome\.spec\.ts/,
       workers: 1,
       use: { ...devices['Desktop Chrome'] },
