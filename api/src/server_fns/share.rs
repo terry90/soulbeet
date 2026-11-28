@@ -238,14 +238,17 @@ pub async fn share_tracks_fn(input: ShareTracksInput) -> Result<ShareTracksRespo
     })
 }
 
-#[get("/api/shares/history", auth: AuthSession)]
-pub async fn get_share_history(
+#[cfg(feature = "server")]
+async fn share_history_page_in(
+    db: &sqlx::SqlitePool,
+    user: &crate::auth::UserCtx,
     direction: Option<ShareDirection>,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<ShareHistoryPage, ServerFnError> {
-    let mut page = TrackShareRow::page_for_user(
-        &auth.0.user_id,
+    let mut page = TrackShareRow::page_for_user_in(
+        db,
+        &user.user_id,
         direction.unwrap_or(ShareDirection::All),
         limit.unwrap_or(50),
         offset.unwrap_or(0),
@@ -253,18 +256,27 @@ pub async fn get_share_history(
     .await
     .map_err(server_error)?;
 
-    if !auth.0.role.is_admin() {
+    if !user.role.is_admin() {
         for entry in &mut page.entries {
-            if entry.sender_user_id != auth.0.user_id {
+            if entry.sender_user_id != user.user_id {
                 entry.source_path.clear();
             }
-            if entry.recipient_user_id != auth.0.user_id {
+            if entry.recipient_user_id != user.user_id {
                 entry.target_path.clear();
             }
         }
     }
 
     Ok(page)
+}
+
+#[get("/api/shares/history?direction&limit&offset", auth: AuthSession)]
+pub async fn get_share_history(
+    direction: Option<ShareDirection>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<ShareHistoryPage, ServerFnError> {
+    share_history_page_in(&crate::db::DB, &auth.0, direction, limit, offset).await
 }
 
 #[get("/api/admin/folders/legacy", _: AdminSession)]
@@ -343,4 +355,213 @@ pub async fn dismiss_legacy_folder(legacy_id: String) -> Result<(), ServerFnErro
     LegacyFolder::dismiss(&legacy_id)
         .await
         .map_err(server_error)
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::auth::{Role, UserCtx};
+    use crate::models::track_share::NewTrackShare;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Request, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use dioxus::fullstack::payloads::Query;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
+    use tower::ServiceExt;
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct ShareHistoryQuery {
+        direction: Option<ShareDirection>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    }
+
+    async fn test_pool() -> sqlx::SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::from_str("sqlite::memory:")
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        crate::db::MIGRATOR.run(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn share_history_query_params_parse_via_dioxus_query_extractor() {
+        let app = Router::new().route(
+            "/api/shares/history",
+            get(|Query(params): Query<ShareHistoryQuery>| async move { Json(params) }),
+        );
+
+        let cases = [
+            (
+                "/api/shares/history?direction=incoming&limit=10&offset=0",
+                ShareHistoryQuery {
+                    direction: Some(ShareDirection::Incoming),
+                    limit: Some(10),
+                    offset: Some(0),
+                },
+            ),
+            (
+                "/api/shares/history?direction=outgoing&limit=25&offset=5",
+                ShareHistoryQuery {
+                    direction: Some(ShareDirection::Outgoing),
+                    limit: Some(25),
+                    offset: Some(5),
+                },
+            ),
+            (
+                "/api/shares/history?direction=all",
+                ShareHistoryQuery {
+                    direction: Some(ShareDirection::All),
+                    limit: None,
+                    offset: None,
+                },
+            ),
+            (
+                "/api/shares/history",
+                ShareHistoryQuery {
+                    direction: None,
+                    limit: None,
+                    offset: None,
+                },
+            ),
+        ];
+
+        for (uri, expected) in cases {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "failed for {uri}");
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let parsed: ShareHistoryQuery = serde_json::from_slice(&body).unwrap();
+            assert_eq!(parsed, expected, "mismatch for {uri}");
+        }
+
+        for bad_uri in [
+            "/api/shares/history?direction=invalid",
+            "/api/shares/history?limit=abc",
+            "/api/shares/history?offset=abc",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(bad_uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert!(
+                !resp.status().is_success(),
+                "expected failure for {bad_uri}, got {}",
+                resp.status()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn share_history_page_in_filters_defaults_and_redacts_paths() {
+        let pool = test_pool().await;
+        for (id, username) in [("u-alice", "alice"), ("u-bob", "bob")] {
+            sqlx::query("INSERT INTO users (id, username, password_hash) VALUES (?, ?, 'x')")
+                .bind(id)
+                .bind(username)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        TrackShareRow::insert_in(
+            &pool,
+            &NewTrackShare {
+                batch_id: "batch-1",
+                sender_user_id: "u-alice",
+                recipient_user_id: "u-bob",
+                source_song_id: "s-1",
+                target_song_id: Some("t-1"),
+                source_path: "/music/alice/track1.flac",
+                target_path: "/music/bob/track1.flac",
+                artist: "Artist A",
+                album: "Album A",
+                title: "Outgoing Track",
+                link_mode: LinkMode::Hardlink,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        TrackShareRow::insert_in(
+            &pool,
+            &NewTrackShare {
+                batch_id: "batch-2",
+                sender_user_id: "u-bob",
+                recipient_user_id: "u-alice",
+                source_song_id: "s-2",
+                target_song_id: Some("t-2"),
+                source_path: "/music/bob/track2.flac",
+                target_path: "/music/alice/track2.flac",
+                artist: "Artist B",
+                album: "Album B",
+                title: "Incoming Track",
+                link_mode: LinkMode::Hardlink,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        let alice = UserCtx {
+            user_id: "u-alice".to_string(),
+            username: "alice".to_string(),
+            role: Role::User,
+        };
+
+        // Explicit incoming direction + pagination.
+        let incoming =
+            share_history_page_in(&pool, &alice, Some(ShareDirection::Incoming), Some(10), Some(0))
+                .await
+                .unwrap();
+        assert_eq!(incoming.entries.len(), 1);
+        assert_eq!(incoming.entries[0].title, "Incoming Track");
+        assert_eq!(incoming.entries[0].source_path, "");
+        assert_eq!(incoming.entries[0].target_path, "/music/alice/track2.flac");
+
+        // Omitted query params default to All, limit=50, offset=0.
+        let all = share_history_page_in(&pool, &alice, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(all.entries.len(), 2);
+        let outgoing_entry = all
+            .entries
+            .iter()
+            .find(|e| e.title == "Outgoing Track")
+            .unwrap();
+        assert_eq!(outgoing_entry.source_path, "/music/alice/track1.flac");
+        assert_eq!(outgoing_entry.target_path, "");
+
+        // Admins retain full source_path and target_path visibility.
+        let admin_alice = UserCtx {
+            user_id: "u-alice".to_string(),
+            username: "alice".to_string(),
+            role: Role::Admin,
+        };
+        let admin_page = share_history_page_in(
+            &pool,
+            &admin_alice,
+            Some(ShareDirection::Incoming),
+            Some(10),
+            Some(0),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admin_page.entries.len(), 1);
+        assert_eq!(admin_page.entries[0].source_path, "/music/bob/track2.flac");
+        assert_eq!(admin_page.entries[0].target_path, "/music/alice/track2.flac");
+    }
 }
