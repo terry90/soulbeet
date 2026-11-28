@@ -4359,3 +4359,157 @@ async fn bootstrap_and_core_resolve_relative_navidrome_proxy_base_url() {
         other => panic!("expected RemoteStream, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_synthetic_mixes() {
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+    let now = now_unix();
+
+    upsert_track(
+        core.pool(),
+        &LocalTrack {
+            id: "tr-del-1".into(),
+            title: "Track One".into(),
+            artist_id: None,
+            artist_name: "Artist".into(),
+            album_id: None,
+            album_name: "Album".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 200,
+            year: Some(2025),
+            genre: None,
+            bit_rate: None,
+            suffix: None,
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: false,
+            user_rating: 0,
+            play_count: 0,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            updated_at: now,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Seed a cached offline file for tr-del-1 so pin recomputation is exercised too.
+    let cached_audio = dir.path().join("cache").join("tr-del-1.opus");
+    tokio::fs::create_dir_all(cached_audio.parent().unwrap())
+        .await
+        .unwrap();
+    tokio::fs::write(&cached_audio, vec![0u8; 1024])
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO offline_downloads (track_id, local_path, format, bit_rate, size_bytes, pinned, pin_source, downloaded_at, last_accessed_at) VALUES ('tr-del-1', ?, 'opus', 160, 1024, 0, NULL, ?, ?)",
+    )
+    .bind(cached_audio.display().to_string())
+    .bind(now)
+    .bind(now)
+    .execute(core.pool())
+    .await
+    .unwrap();
+
+    // Seed a user playlist with tracks and an offline pin.
+    upsert_playlist(
+        core.pool(),
+        &LocalPlaylist {
+            id: "pl-user-del".into(),
+            name: "Roadtrip".into(),
+            comment: None,
+            owner: Some("alice".into()),
+            song_count: 1,
+            duration_secs: 200,
+            cover_art_id: None,
+            is_smart: false,
+            kind: "user".into(),
+            slug: None,
+            changed_at: None,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    replace_playlist_tracks(core.pool(), "pl-user-del", &["tr-del-1".to_string()])
+        .await
+        .unwrap();
+    core.pin(&PinTarget::Playlist("pl-user-del".into()))
+        .await
+        .unwrap();
+    assert_eq!(core.cache_stats().await.unwrap().pinned_track_count, 1);
+
+    // Seed a synthetic contextual mix row to confirm mix:* deletion is rejected safely.
+    upsert_playlist(
+        core.pool(),
+        &LocalPlaylist {
+            id: "mix:friday_night".into(),
+            name: "Weekend Warmup".into(),
+            comment: Some("soulbeet:contextual:friday_night".into()),
+            owner: None,
+            song_count: 1,
+            duration_secs: 200,
+            cover_art_id: None,
+            is_smart: true,
+            kind: "moment".into(),
+            slug: Some("friday_night".into()),
+            changed_at: None,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    replace_playlist_tracks(core.pool(), "mix:friday_night", &["tr-del-1".to_string()])
+        .await
+        .unwrap();
+
+    // Deleting the user playlist removes playlists, playlist_tracks, and offline_pins rows.
+    assert!(core.delete_playlist_local("pl-user-del").await.unwrap());
+
+    let remaining_playlists = core.list_playlists().await.unwrap();
+    assert!(!remaining_playlists.iter().any(|p| p.id == "pl-user-del"));
+    let remaining_pt_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM playlist_tracks WHERE playlist_id = 'pl-user-del'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(remaining_pt_rows, 0);
+    let remaining_pin_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM offline_pins WHERE target_kind = 'playlist' AND target_id = 'pl-user-del'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining_pin_rows, 0);
+    assert_eq!(core.cache_stats().await.unwrap().pinned_track_count, 0);
+
+    // Deleting a missing ID returns false.
+    assert!(!core.delete_playlist_local("pl-does-not-exist").await.unwrap());
+    assert!(!core.delete_playlist_local("pl-user-del").await.unwrap());
+
+    // Empty and synthetic mix:* IDs return InvalidInput without touching mix:friday_night.
+    let empty_err = core.delete_playlist_local("   ").await.unwrap_err();
+    assert!(matches!(empty_err, CoreError::InvalidInput(_)));
+
+    let mix_err = core.delete_playlist_local("mix:friday_night").await.unwrap_err();
+    assert!(matches!(mix_err, CoreError::InvalidInput(_)));
+
+    let mix_still_present: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM playlists WHERE id = 'mix:friday_night'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(mix_still_present, 1);
+    assert_eq!(
+        core.list_tracks_by_playlist("mix:friday_night").await.unwrap().len(),
+        1
+    );
+}

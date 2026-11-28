@@ -2154,6 +2154,30 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    pub async fn delete_playlist_local(&self, playlist_id: String) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        let (deleted, maybe_stats) = self
+            .run_async_uninterruptible(async move {
+                let (deleted, pin_removed) = core
+                    .delete_playlist_local_with_pin_status(&playlist_id)
+                    .await
+                    .map_err(FfiError::from)?;
+                let stats = if pin_removed {
+                    Some(FfiCacheStats::from(
+                        core.cache_stats().await.map_err(FfiError::from)?,
+                    ))
+                } else {
+                    None
+                };
+                Ok((deleted, stats))
+            })
+            .await?;
+        if let Some(stats) = maybe_stats {
+            self.emit_cache_changed(stats);
+        }
+        Ok(deleted)
+    }
+
     pub async fn list_starred_tracks(&self) -> Result<Vec<FfiTrack>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {

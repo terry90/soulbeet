@@ -84,6 +84,7 @@ import org.soulbeet.app.data.LyricsSync
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoDropSnackbar
@@ -130,6 +131,7 @@ fun NowPlayingSheet(
     onClaimActiveDevice: () -> Unit,
     onTransferPlayback: (String) -> Unit,
     onUndoPendingDrop: () -> Unit,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -715,23 +717,14 @@ fun NowPlayingSheet(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 16.dp),
                 )
-            } else if (!state.snackbarMessage.isNullOrBlank()) {
-                Surface(
-                    color = colors.surfaceHigh,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.borderDefault),
+            } else if (state.notice != null) {
+                SheetNoticeBanner(
+                    notice = state.notice,
+                    onDismiss = onDismissNotice,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                ) {
-                    Text(
-                        text = state.snackbarMessage,
-                        style = type.bodySm,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    )
-                }
+                        .padding(bottom = 4.dp),
+                )
             }
         }
     }

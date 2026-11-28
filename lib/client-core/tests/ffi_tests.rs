@@ -1187,3 +1187,65 @@ async fn replacing_listener_drops_previous_outside_lock_without_deadlock() {
 
     handle.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn ffi_delete_playlist_local_deletes_emits_cache_event_and_validates_id() {
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    let pool = handle.core().pool();
+    let now = now_unix();
+
+    sqlx::query(
+        r#"
+        INSERT INTO playlists (
+            id, name, comment, owner, song_count, duration_secs,
+            cover_art_id, is_smart, kind, slug, changed_at, updated_at
+        ) VALUES ('pl-ffi-1', 'Pinned List', NULL, 'alice', 0, 0, NULL, 0, 'user', NULL, NULL, ?)
+        "#,
+    )
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    handle
+        .pin(FfiPinTarget::Playlist {
+            id: "pl-ffi-1".into(),
+        })
+        .await
+        .unwrap();
+
+    let cache_events = Arc::new(AtomicUsize::new(0));
+    let notify = Arc::new(Notify::new());
+    handle.set_event_listener(Box::new(ReentrantListener {
+        handle: handle.clone(),
+        sync_count: Arc::new(AtomicUsize::new(0)),
+        outbox_count: Arc::new(AtomicUsize::new(0)),
+        cache_count: cache_events.clone(),
+        connect_state_count: Arc::new(AtomicUsize::new(0)),
+        connect_event_count: Arc::new(AtomicUsize::new(0)),
+        saw_command_play: Arc::new(AtomicBool::new(false)),
+        reentered_ok: Arc::new(AtomicBool::new(false)),
+        notify: notify.clone(),
+    }));
+
+    assert!(handle.delete_playlist_local("pl-ffi-1".into()).await.unwrap());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while cache_events.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < deadline {
+        let _ = tokio::time::timeout(Duration::from_millis(50), notify.notified()).await;
+    }
+    assert!(
+        cache_events.load(Ordering::SeqCst) >= 1,
+        "removing a pinned playlist must emit on_cache_changed"
+    );
+
+    assert!(!handle.delete_playlist_local("pl-ffi-1".into()).await.unwrap());
+    let mix_err = handle
+        .delete_playlist_local("mix:friday_night".into())
+        .await
+        .unwrap_err();
+    assert!(matches!(mix_err, FfiError::InvalidInput { .. }));
+
+    handle.shutdown().await.unwrap();
+}

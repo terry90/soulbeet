@@ -1939,7 +1939,7 @@ pub fn canonical_mix_title(
             "mix.moment.snow_day" | "snow_day" => Some("Snow Day"),
             "mix.moment.storm_night" | "storm_night" => Some("Storm & Thunder"),
             "mix.moment.sunny_day" | "sunny_day" => Some("Sunny Vibes"),
-            "mix.moment.friday_night" | "friday_night" => Some("Friday Night Warmup"),
+            "mix.moment.friday_night" | "friday_night" => Some("Weekend Warmup"),
             "mix.moment.sunday_morning" | "sunday_morning" => Some("Sunday Morning Coffee"),
             "mix.moment.forgotten_gems" | "forgotten_gems" => Some("Forgotten Gems"),
             "mix.moment.fresh_arrivals" | "fresh_arrivals" => Some("Fresh Arrivals"),
@@ -2400,6 +2400,21 @@ mod tests {
             canonical_mix_title("late_night", Some("mix.moment.late_night"), None),
             "Late Night"
         );
+        assert_eq!(
+            canonical_mix_title("friday_night", Some("mix.moment.friday_night"), None),
+            "Weekend Warmup"
+        );
+        assert_eq!(
+            canonical_mix_title("friday_night", None, None),
+            "Weekend Warmup"
+        );
+        let weekend_def = builtin_contextual_mixes()
+            .into_iter()
+            .find(|def| def.slug == "friday_night")
+            .expect("friday_night built-in definition must exist");
+        assert_eq!(weekend_def.i18n_key, "mix.moment.friday_night");
+        assert_eq!(weekend_def.days_of_week, vec![5, 6]);
+        assert_eq!(weekend_def.hour_window, Some(HourWindow::new(18, 23)));
         assert_eq!(
             canonical_mix_title("rolling", Some("mix.rolling.balanced"), None),
             "Fresh Picks"

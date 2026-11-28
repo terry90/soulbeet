@@ -109,6 +109,9 @@ open class FakeCoreClient : CoreClient {
 
     override suspend fun listPlaylists(): List<FfiPlaylist> = playlists.toList()
 
+    override suspend fun deletePlaylistLocal(playlistId: String): Boolean =
+        playlists.removeAll { it.id == playlistId }
+
     override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> = offlineTracks.toList()
 
     override suspend fun listDiscoveryTriage(pendingOnly: Boolean): List<FfiDiscoveryTrack> =

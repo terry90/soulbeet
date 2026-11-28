@@ -1092,7 +1092,7 @@ class SoulbeetApiClient(
                     "mix.moment.sunny_day", "sunny_day" ->
                         "Sunny Vibes" to "Bright funk, soul, indie pop, and sun-drenched grooves for clear skies."
                     "mix.moment.friday_night", "friday_night" ->
-                        "Friday Night Warmup" to "Upbeat electro, disco, and indie energy to kick off the weekend."
+                        "Weekend Warmup" to "Upbeat electro, disco, and indie energy for Friday and Saturday nights."
                     "mix.moment.sunday_morning", "sunday_morning" ->
                         "Sunday Morning Coffee" to "Unrushed jazz, warm soul, and acoustic favorites for a slow start."
                     "mix.moment.forgotten_gems", "forgotten_gems" ->

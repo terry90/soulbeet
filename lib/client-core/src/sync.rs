@@ -1499,6 +1499,8 @@ pub fn classify_playlist(name: &str, comment: Option<&str>) -> (String, Option<S
         || lower_name.contains("late night")
         || lower_name.contains("morning boost")
         || lower_name.contains("morning lift")
+        || lower_name.contains("weekend warmup")
+        || lower_name.contains("friday night warmup")
     {
         let slug = lower_comment
             .split("moment:")
@@ -1508,6 +1510,10 @@ pub fn classify_playlist(name: &str, comment: Option<&str>) -> (String, Option<S
             .or_else(|| {
                 if lower_name.contains("drive") {
                     Some("drive".to_string())
+                } else if lower_name.contains("weekend warmup")
+                    || lower_name.contains("friday night warmup")
+                {
+                    Some("friday_night".to_string())
                 } else {
                     Some(slugify(&lower_name))
                 }

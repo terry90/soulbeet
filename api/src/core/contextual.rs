@@ -5089,7 +5089,7 @@ mod tests {
 
         let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
 
-        // Friday 20:00 (weekday 5): friday_night active
+        // Friday 20:00 (weekday 5): friday_night ("Weekend Warmup") active
         let fri_eve = list_active_contextual_mixes_in(
             &db,
             &NoNavidrome,
@@ -5102,9 +5102,61 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(fri_eve.iter().any(|m| m.slug == "friday_night"));
+        let fri_weekend = fri_eve
+            .iter()
+            .find(|m| m.slug == "friday_night")
+            .expect("friday_night must be active on Friday 20:00");
+        assert_eq!(
+            shared::recommendation::canonical_mix_title(
+                &fri_weekend.slug,
+                Some(&fri_weekend.i18n_key),
+                fri_weekend.custom_name.as_deref()
+            ),
+            "Weekend Warmup"
+        );
         assert!(fri_eve.iter().any(|m| m.slug == "evening_unwind"));
         assert!(fri_eve.iter().any(|m| m.slug == "dinner_groove"));
+
+        // Saturday 20:00 (weekday 6): friday_night ("Weekend Warmup") also active at 18:00-23:59
+        let sat_eve = list_active_contextual_mixes_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            now,
+            Some(20),
+            Some(6),
+            None,
+        )
+        .await
+        .unwrap();
+        let sat_weekend = sat_eve
+            .iter()
+            .find(|m| m.slug == "friday_night")
+            .expect("friday_night must be active on Saturday 20:00");
+        assert_eq!(
+            shared::recommendation::canonical_mix_title(
+                &sat_weekend.slug,
+                Some(&sat_weekend.i18n_key),
+                sat_weekend.custom_name.as_deref()
+            ),
+            "Weekend Warmup"
+        );
+
+        // Saturday 14:00 (weekday 6, outside 18:00-23:59): friday_night hidden
+        let sat_afternoon = list_active_contextual_mixes_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            now,
+            Some(14),
+            Some(6),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!sat_afternoon.iter().any(|m| m.slug == "friday_night"));
 
         // Tuesday 20:00 (weekday 2): friday_night hidden
         let tue_eve = list_active_contextual_mixes_in(

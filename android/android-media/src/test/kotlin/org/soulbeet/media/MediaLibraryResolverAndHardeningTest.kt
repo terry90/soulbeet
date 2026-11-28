@@ -420,4 +420,45 @@ class MediaLibraryResolverAndHardeningTest {
             )
         }
     }
+
+    @Test
+    fun deletePlaylistLocalRemovesMatchingPlaylistFromFakeCoreClient() = runTest {
+        val core = FakeCoreClient()
+        core.playlists.add(
+            FfiPlaylist(
+                id = "pl-del",
+                name = "Temp Mix",
+                comment = null,
+                owner = "alice",
+                songCount = 2L,
+                durationSecs = 400L,
+                coverArtId = null,
+                isSmart = false,
+                kind = "user",
+                slug = null,
+                changedAt = null,
+                updatedAt = 0L,
+            ),
+        )
+        core.playlists.add(
+            FfiPlaylist(
+                id = "pl-keep",
+                name = "Keep Mix",
+                comment = null,
+                owner = "alice",
+                songCount = 3L,
+                durationSecs = 600L,
+                coverArtId = null,
+                isSmart = false,
+                kind = "user",
+                slug = null,
+                changedAt = null,
+                updatedAt = 0L,
+            ),
+        )
+
+        assertTrue(core.deletePlaylistLocal("pl-del"))
+        assertFalse(core.deletePlaylistLocal("pl-del"))
+        assertEquals(listOf("pl-keep"), core.listPlaylists().map { it.id })
+    }
 }
