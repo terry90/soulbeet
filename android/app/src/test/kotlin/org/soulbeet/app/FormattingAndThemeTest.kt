@@ -17,6 +17,7 @@ import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.optNonNullString
@@ -36,6 +37,7 @@ import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.seasonalHeroScrimSpec
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiPlaylist
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -403,7 +405,7 @@ class FormattingAndThemeTest {
             Triple("snow_day", "mix.moment.snow_day", "Snow Day"),
             Triple("storm_night", "mix.moment.storm_night", "Storm & Thunder"),
             Triple("sunny_day", "mix.moment.sunny_day", "Sunny Vibes"),
-            Triple("friday_night", "mix.moment.friday_night", "Friday Night Warmup"),
+            Triple("friday_night", "mix.moment.friday_night", "Weekend Warmup"),
             Triple("sunday_morning", "mix.moment.sunday_morning", "Sunday Morning Coffee"),
             Triple("forgotten_gems", "mix.moment.forgotten_gems", "Forgotten Gems"),
             Triple("fresh_arrivals", "mix.moment.fresh_arrivals", "Fresh Arrivals"),
@@ -670,7 +672,7 @@ class FormattingAndThemeTest {
         assertEquals("2000S", formatMixSleeveTag(sampleMix("decade_2000s")))
         assertEquals("VAULT", formatMixSleeveTag(sampleMix("forgotten_gems")))
         assertEquals("NEW", formatMixSleeveTag(sampleMix("fresh_arrivals")))
-        assertEquals("FRIDAY", formatMixSleeveTag(sampleMix("friday_night")))
+        assertEquals("WEEKEND", formatMixSleeveTag(sampleMix("friday_night")))
         assertEquals("SUNDAY", formatMixSleeveTag(sampleMix("sunday_morning")))
         assertEquals("OFFLINE PRIORITY", formatMixSleeveTag(sampleMix("drive", offlinePriority = true)))
         assertEquals("SEASONAL", formatMixSleeveTag(sampleMix("winter_holiday", kind = "seasonal")))
@@ -788,7 +790,7 @@ class FormattingAndThemeTest {
 
             // formatMixSleeveTag under Turkish locale
             assertEquals("VAULT", formatMixSleeveTag(sampleMix("mix.moment.forgotten_gems")))
-            assertEquals("FRIDAY", formatMixSleeveTag(sampleMix("FRIDAY_NIGHT")))
+            assertEquals("WEEKEND", formatMixSleeveTag(sampleMix("FRIDAY_NIGHT")))
             assertEquals("SEASONAL", formatMixSleeveTag(sampleMix("WINTER_HOLIDAY", kind = "SEASONAL")))
             assertEquals("ROLLING", formatMixSleeveTag(sampleMix("mix.rolling.BALANCED", kind = "ROLLING")))
             assertEquals("MOMENT", formatMixSleeveTag(sampleMix("mix.moment.RAINY_DAY", kind = "MOMENT")))
@@ -1150,6 +1152,8 @@ class FormattingAndThemeTest {
         assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Christmas Mix", slug = null, kind = "seasonal"))
         assertEquals("winter_holiday", resolvePlaylistSleeveSlug("Holiday Mix", slug = null, kind = "seasonal"))
         assertEquals("drive", resolvePlaylistSleeveSlug("Drive Mix", slug = null, kind = "moment"))
+        assertEquals("friday_night", resolvePlaylistSleeveSlug("Weekend Warmup", slug = null, kind = "moment"))
+        assertEquals("friday_night", resolvePlaylistSleeveSlug("Friday Night Warmup", slug = null, kind = "moment"))
 
         // Custom smart playlists and personal user playlists return null so they show real 2x2 art or emblem.
         assertNull(resolvePlaylistSleeveSlug("[T] 3+ Stars - Random", slug = null, kind = "smart"))
@@ -1164,5 +1168,66 @@ class FormattingAndThemeTest {
         assertEquals("D", extractCleanFallbackInitial("Daft Punk"))
         assertNull(extractCleanFallbackInitial("   "))
         assertNull(extractCleanFallbackInitial("[ ] ---"))
+    }
+
+    @Test
+    fun pinDownloadProgressAndTypedUiNoticeWorkCleanly() {
+        assertNull(PinDownloadProgress(completed = 0, total = 0).fraction)
+        assertEquals(0.08f, PinDownloadProgress(completed = 0, total = 10).fraction!!, 0.0001f)
+        assertEquals(0.5f, PinDownloadProgress(completed = 5, total = 10).fraction!!, 0.0001f)
+        assertEquals(1.0f, PinDownloadProgress(completed = 12, total = 10).fraction!!, 0.0001f)
+
+        val benignSuccessWithErrorInTitle = UiNotice(
+            message = "Deleted playlist \"Error 404\"",
+            isError = false,
+        )
+        assertFalse(benignSuccessWithErrorInTitle.isError)
+        assertEquals("Deleted playlist \"Error 404\"", AppUiState(notice = benignSuccessWithErrorInTitle).snackbarMessage)
+
+        val ownershipGuardNotice = UiNotice(
+            message = "Only playlists you own can be edited",
+            isError = true,
+        )
+        assertTrue(ownershipGuardNotice.isError)
+        assertEquals("Only playlists you own can be edited", AppUiState(notice = ownershipGuardNotice).snackbarMessage)
+        assertNull(AppUiState(notice = null).snackbarMessage)
+    }
+
+    @Test
+    fun playlistOwnershipGuardFiltersEditablePlaylistsAndChecksOwner() {
+        val base = FfiPlaylist(
+            id = "pl-1",
+            name = "My Mix",
+            comment = null,
+            owner = "alice",
+            songCount = 5L,
+            durationSecs = 1200L,
+            coverArtId = null,
+            isSmart = false,
+            kind = "user",
+            slug = null,
+            changedAt = null,
+            updatedAt = 0L,
+        )
+        val ownCaseInsensitive = base.copy(id = "pl-2", owner = "ALICE")
+        val unattributed = base.copy(id = "pl-3", owner = null)
+        val otherUsersPublic = base.copy(id = "pl-4", owner = "bob")
+        val smartPl = base.copy(id = "pl-5", isSmart = true)
+        val discoveryPl = base.copy(id = "pl-6", kind = "discovery", isSmart = true)
+
+        assertTrue(isOwnedStaticUserPlaylist(base, "alice"))
+        assertTrue(isOwnedStaticUserPlaylist(ownCaseInsensitive, "alice"))
+        assertTrue(isOwnedStaticUserPlaylist(unattributed, "alice"))
+        assertTrue(isOwnedStaticUserPlaylist(otherUsersPublic, ""))
+        assertFalse(isOwnedStaticUserPlaylist(otherUsersPublic, "alice"))
+        assertFalse(isOwnedStaticUserPlaylist(smartPl, "alice"))
+        assertFalse(isOwnedStaticUserPlaylist(discoveryPl, "alice"))
+
+        val state = AppUiState(
+            config = PersistedAppConfig(username = "alice"),
+            playlists = listOf(base, ownCaseInsensitive, unattributed, otherUsersPublic, smartPl, discoveryPl),
+        )
+        assertEquals(listOf("pl-1", "pl-2", "pl-3"), state.editableUserPlaylists.map { it.id })
+        assertEquals(listOf("pl-1", "pl-2", "pl-3", "pl-4", "pl-5"), state.userPlaylists.map { it.id })
     }
 }

@@ -11,17 +11,25 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AcquireAndPlayOutcome
 import org.soulbeet.app.data.AcquireWsEvent
 import org.soulbeet.app.data.AppPreferencesStore
@@ -125,6 +133,34 @@ enum class ContainerKind {
     ARTIST,
 }
 
+data class UiNotice(
+    val message: String,
+    val isError: Boolean = false,
+)
+
+data class PinDownloadProgress(
+    val completed: Int = 0,
+    val total: Int = 0,
+) {
+    /**
+     * Determinate progress fraction in `[0.08f, 1f]` when [total] > 0, or `null` when
+     * resolving missing tracks (indeterminate spinner).
+     */
+    val fraction: Float?
+        get() = if (total > 0) (completed.toFloat() / total.toFloat()).coerceIn(0.08f, 1f) else null
+}
+
+/**
+ * Returns `true` only when [playlist] is a static user-created playlist owned by [username]
+ * (or when owner/username is blank so legacy unattributed records remain editable).
+ */
+internal fun isOwnedStaticUserPlaylist(playlist: FfiPlaylist, username: String): Boolean {
+    if (playlist.kind != "user" || playlist.isSmart) return false
+    val owner = playlist.owner?.trim().orEmpty()
+    val currentUser = username.trim()
+    return owner.isEmpty() || currentUser.isEmpty() || owner.equals(currentUser, ignoreCase = true)
+}
+
 data class ContainerDetailUi(
     val id: String,
     val kind: ContainerKind,
@@ -207,6 +243,8 @@ data class AppUiState(
     val offlineTrackIds: Set<String> = emptySet(),
     val offlineTracks: List<FfiTrack> = emptyList(),
     val pinnedTargets: List<FfiPinState> = emptyList(),
+    val pinningTargets: Map<FfiPinTarget, PinDownloadProgress> = emptyMap(),
+    val unpinningTargets: Set<FfiPinTarget> = emptySet(),
     val cacheStats: FfiCacheStats? = null,
     val outboxSummary: FfiOutboxSummary? = null,
     val isSyncing: Boolean = false,
@@ -226,13 +264,15 @@ data class AppUiState(
     val selectedMixDetail: MixDetailUi? = null,
     val addToPlaylistTrack: FfiTrack? = null,
     val playlistMutationInFlight: Boolean = false,
+    val deletingPlaylistId: String? = null,
     val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
     val guardSheetPreview: DeleteGuardPreviewUi? = null,
     val isLoadingGuard: Boolean = false,
     val pendingDrop: PendingDropAction? = null,
-    val snackbarMessage: String? = null,
+    val notice: UiNotice? = null,
 ) {
+    val snackbarMessage: String? get() = notice?.message
     val activeAcquisitionsCount: Int get() = acquiringStages.size
     val pendingDiscoveryCount: Int get() = triageDeck.size
     val seasonalHeroMix: ContextualMixUi?
@@ -248,6 +288,8 @@ data class AppUiState(
         }
     val userPlaylists: List<FfiPlaylist>
         get() = playlists.filter { it.kind == "user" }
+    val editableUserPlaylists: List<FfiPlaylist>
+        get() = playlists.filter { isOwnedStaticUserPlaylist(it, config.username) }
     val soulbeetMixPlaylists: List<FfiPlaylist>
         get() {
             val contextualPlaylistIds = contextualMixes
@@ -329,6 +371,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var coverArtWarmJob: Job? = null
     private var lyricsJob: Job? = null
     private var lyricsFetchSeq: Long = 0L
+    private val pinOperationJobs = mutableMapOf<FfiPinTarget, Job>()
     private var eventListenerAttachedCore: WeakReference<CoreClient>? = null
 
     private val undoController = PendingDropUndoController(
@@ -441,6 +484,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         // Flush any in-flight 5-second Undo drop on application scope using identical PendingDropMode logic.
+        pinOperationJobs.values.forEach { it.cancel() }
+        pinOperationJobs.clear()
         undoController.flushAsync()
         eventListenerAttachedCore?.get()?.let { runCatching { it.clearEventListener() } }
         mediaBridge.release()
@@ -599,7 +644,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             containerDetailGeneration.incrementAndGet()
             coverArtWarmJob?.cancel()
             coverArtWarmJob = null
-            _uiState.update { it.copy(showSettingsSheet = false, showNowPlayingSheet = false) }
+            pinOperationJobs.values.forEach { it.cancel() }
+            pinOperationJobs.clear()
+            _uiState.update {
+                it.copy(
+                    showSettingsSheet = false,
+                    showNowPlayingSheet = false,
+                    pinningTargets = emptyMap(),
+                    unpinningTargets = emptySet(),
+                )
+            }
             undoController.undo()
             mediaBridge.stopAndClear()
             SoulbeetMediaRepository.shared.clearActiveTrack()
@@ -817,7 +871,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showNotice("Synced ${report.tracksSynced} tracks · ${report.playlistsSynced} playlists")
                 },
                 onFailure = { err ->
-                    showNotice("Sync error: ${err.localizedMessage ?: "unreachable"}")
+                    showNotice("Sync error: ${err.localizedMessage ?: "unreachable"}", isError = true)
                 },
             )
         }
@@ -1004,7 +1058,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playQueue(resolved, startIndex = 0, sourceLabel = mix.title)
                 },
                 onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Failed to load ${mix.title}")
+                    showNotice(err.localizedMessage ?: "Failed to load ${mix.title}", isError = true)
                 },
             )
         }
@@ -1361,7 +1415,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     SoulbeetMediaRepository.shared.updateTrackContext(prevPlaybackCtx)
                 }
                 refreshLibrarySnapshot()
-                showNotice("Failed to keep \"$title\": ${e.localizedMessage ?: "error"}")
+                showNotice("Failed to keep \"$title\": ${e.localizedMessage ?: "error"}", isError = true)
             } finally {
                 inFlightTriageIds.removeAll(guardKeys.toSet())
                 _uiState.update { it.copy(inFlightTriageIds = it.inFlightTriageIds - guardKeys.toSet()) }
@@ -1449,7 +1503,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     SoulbeetMediaRepository.shared.updateTrackContext(prevPlaybackCtx)
                 }
                 refreshLibrarySnapshot()
-                showNotice("Failed to star & keep \"$title\": ${e.localizedMessage ?: "error"}")
+                showNotice("Failed to star & keep \"$title\": ${e.localizedMessage ?: "error"}", isError = true)
             } finally {
                 inFlightTriageIds.removeAll(guardKeys.toSet())
                 _uiState.update { it.copy(inFlightTriageIds = it.inFlightTriageIds - guardKeys.toSet()) }
@@ -1693,7 +1747,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { err ->
                     _uiState.update { it.copy(steeringInFlight = false) }
-                    showNotice(err.localizedMessage ?: "Unable to update mix steering")
+                    showNotice(err.localizedMessage ?: "Unable to update mix steering", isError = true)
                 },
             )
         }
@@ -1759,7 +1813,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
                 onFailure = { err ->
-                    showNotice(err.localizedMessage ?: "Failed to update Taste DNA")
+                    showNotice(err.localizedMessage ?: "Failed to update Taste DNA", isError = true)
                 },
             )
         }
@@ -2308,52 +2362,240 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value.pinnedTargets.any { it.target == target }
 
     fun togglePin(target: FfiPinTarget, label: String) {
-        viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val currentlyPinned = isPinned(target)
-            val missingCount = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (currentlyPinned) {
-                        core.unpin(target)
-                        0
-                    } else {
-                        val missing = core.pin(target)
-                        if (!core.isOfflineOnly() && missing.isNotEmpty()) {
-                            val profile = _uiState.value.config.toQualityProfile()
-                            for (trackId in missing.take(IMMEDIATE_PIN_DOWNLOAD_CAP)) {
-                                runCatching {
-                                    core.downloadTrack(
-                                        trackId = trackId,
-                                        profile = profile,
-                                        pinned = true,
-                                        pinSource = label,
-                                    )
-                                }
-                            }
-                            if (missing.size > IMMEDIATE_PIN_DOWNLOAD_CAP) {
-                                enqueueImmediateAutoCache(_uiState.value.config.qualityProfileKey)
-                            }
-                        }
-                        missing.size
-                    }
-                }.getOrDefault(0)
-            }
-            refreshLibrarySnapshot()
+        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        val currentState = _uiState.value
+        val currentlyPinned = currentState.pinnedTargets.any { it.target == target }
+        val currentlyDownloading = currentState.pinningTargets.containsKey(target)
+        val currentlyUnpinning = currentState.unpinningTargets.contains(target)
+
+        if ((currentlyPinned || currentlyDownloading) && !currentlyUnpinning) {
+            val priorJob = pinOperationJobs[target]
+            priorJob?.cancel()
             _uiState.update { state ->
-                val detail = state.selectedContainer
-                if (detail != null && detail.pinTarget == target) {
-                    state.copy(selectedContainer = detail.copy(isPinned = !currentlyPinned))
-                } else {
-                    state
+                val nextPins = state.pinnedTargets.filterNot { it.target == target }
+                val nextContainer = state.selectedContainer?.let { cur ->
+                    if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
+                }
+                state.copy(
+                    pinnedTargets = nextPins,
+                    pinningTargets = state.pinningTargets - target,
+                    unpinningTargets = state.unpinningTargets + target,
+                    selectedContainer = nextContainer,
+                )
+            }
+            showNotice("Removed offline download for $label")
+            lateinit var unpinJob: Job
+            unpinJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                var cancelledByNewerOp = false
+                try {
+                    if (priorJob != null) {
+                        withTimeoutOrNull(1_500L) {
+                            runCatching { priorJob.join() }
+                        }
+                    }
+                    ensureActive()
+                    val unpinResult = withContext(Dispatchers.IO) {
+                        runCatching { core.unpin(target) }
+                    }
+                    unpinResult.exceptionOrNull()?.let { err ->
+                        if (err is CancellationException) throw err
+                    }
+                    unpinResult.onFailure { err ->
+                        showNotice(
+                            err.localizedMessage ?: "Failed to remove offline download for $label",
+                            isError = true,
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    cancelledByNewerOp = true
+                    throw ce
+                } finally {
+                    if (pinOperationJobs[target] === unpinJob) {
+                        pinOperationJobs.remove(target)
+                        _uiState.update { it.copy(unpinningTargets = it.unpinningTargets - target) }
+                        if (!cancelledByNewerOp) {
+                            refreshLibrarySnapshot()
+                        }
+                    }
                 }
             }
-            val msg = when {
-                currentlyPinned -> "Unpinned $label"
-                missingCount > IMMEDIATE_PIN_DOWNLOAD_CAP -> "Pinned $label · caching remaining tracks in background"
-                else -> "Pinned $label for offline"
-            }
-            showNotice(msg)
+            pinOperationJobs[target] = unpinJob
+            unpinJob.start()
+            return
         }
+
+        // Optimistically show downloading state immediately on tap.
+        val priorJob = pinOperationJobs[target]
+        priorJob?.cancel()
+        val nowEpochSecs = System.currentTimeMillis() / 1000L
+        _uiState.update { state ->
+            val nextPins = if (state.pinnedTargets.any { it.target == target }) {
+                state.pinnedTargets
+            } else {
+                state.pinnedTargets + FfiPinState(target = target, pinnedAt = nowEpochSecs)
+            }
+            val nextContainer = state.selectedContainer?.let { cur ->
+                if (cur.pinTarget == target) cur.copy(isPinned = true) else cur
+            }
+            state.copy(
+                pinnedTargets = nextPins,
+                pinningTargets = state.pinningTargets + (target to PinDownloadProgress(0, 0)),
+                unpinningTargets = state.unpinningTargets - target,
+                selectedContainer = nextContainer,
+            )
+        }
+
+        lateinit var downloadJob: Job
+        downloadJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            var cancelledByUser = false
+            try {
+                if (priorJob != null) {
+                    withTimeoutOrNull(1_500L) {
+                        runCatching { priorJob.join() }
+                    }
+                }
+                ensureActive()
+                val pinResult = withContext(Dispatchers.IO) {
+                    runCatching { core.pin(target) }
+                }
+                pinResult.exceptionOrNull()?.let { err ->
+                    if (err is CancellationException) throw err
+                }
+                val missing = pinResult.getOrElse { err ->
+                    _uiState.update { state ->
+                        val nextContainer = state.selectedContainer?.let { cur ->
+                            if (cur.pinTarget == target) cur.copy(isPinned = false) else cur
+                        }
+                        state.copy(
+                            pinnedTargets = state.pinnedTargets.filterNot { it.target == target },
+                            pinningTargets = state.pinningTargets - target,
+                            selectedContainer = nextContainer,
+                        )
+                    }
+                    showNotice(
+                        err.localizedMessage ?: "Failed to download $label for offline",
+                        isError = true,
+                    )
+                    return@launch
+                }
+
+                if (missing.isEmpty()) {
+                    showNotice("$label is ready offline")
+                    return@launch
+                }
+
+                if (core.isOfflineOnly()) {
+                    val unit = if (missing.size == 1) "track" else "tracks"
+                    showNotice("Saved $label for offline · ${missing.size} $unit will download when online")
+                    return@launch
+                }
+
+                val immediateBatch = missing.take(IMMEDIATE_PIN_DOWNLOAD_CAP)
+                val batchTotal = immediateBatch.size
+                _uiState.update { state ->
+                    if (pinOperationJobs[target] === downloadJob) {
+                        state.copy(
+                            pinningTargets = state.pinningTargets + (target to PinDownloadProgress(0, batchTotal)),
+                        )
+                    } else {
+                        state
+                    }
+                }
+                val startMsg = if (missing.size > IMMEDIATE_PIN_DOWNLOAD_CAP) {
+                    "Downloading $label for offline (${missing.size} tracks)..."
+                } else {
+                    val unit = if (missing.size == 1) "track" else "tracks"
+                    "Downloading $label for offline (${missing.size} $unit)..."
+                }
+                showNotice(startMsg)
+
+                val profile = _uiState.value.config.toQualityProfile()
+                val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val succeededCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val failedCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val downloadSemaphore = Semaphore(3)
+
+                withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        immediateBatch.map { trackId ->
+                            async {
+                                downloadSemaphore.withPermit {
+                                    ensureActive()
+                                    val outcome = runCatching {
+                                        core.downloadTrack(
+                                            trackId = trackId,
+                                            profile = profile,
+                                            pinned = false,
+                                            pinSource = label,
+                                        )
+                                    }
+                                    outcome.exceptionOrNull()?.let { err ->
+                                        if (err is CancellationException) throw err
+                                    }
+                                    val succeeded = outcome.isSuccess
+                                    if (succeeded) {
+                                        succeededCount.incrementAndGet()
+                                    } else {
+                                        failedCount.incrementAndGet()
+                                    }
+                                    val done = completedCount.incrementAndGet()
+                                    _uiState.update { state ->
+                                        val nextOffline = if (succeeded) {
+                                            state.offlineTrackIds + trackId
+                                        } else {
+                                            state.offlineTrackIds
+                                        }
+                                        val nextPinning = if (state.pinningTargets.containsKey(target)) {
+                                            state.pinningTargets + (target to PinDownloadProgress(done, batchTotal))
+                                        } else {
+                                            state.pinningTargets
+                                        }
+                                        state.copy(
+                                            offlineTrackIds = nextOffline,
+                                            pinningTargets = nextPinning,
+                                        )
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+
+                val succeeded = succeededCount.get()
+                val failed = failedCount.get()
+                when {
+                    succeeded == 0 && failed > 0 -> {
+                        showNotice("Failed to download $label for offline", isError = true)
+                    }
+                    failed > 0 -> {
+                        showNotice(
+                            "Downloaded $succeeded of $batchTotal tracks for $label ($failed failed)",
+                            isError = true,
+                        )
+                    }
+                    missing.size > IMMEDIATE_PIN_DOWNLOAD_CAP -> {
+                        enqueueImmediateAutoCache(_uiState.value.config.qualityProfileKey)
+                        showNotice("Downloaded $batchTotal tracks for $label · caching remaining in background")
+                    }
+                    else -> {
+                        showNotice("$label is ready offline")
+                    }
+                }
+            } catch (ce: CancellationException) {
+                cancelledByUser = true
+                throw ce
+            } finally {
+                if (pinOperationJobs[target] === downloadJob) {
+                    pinOperationJobs.remove(target)
+                    _uiState.update { it.copy(pinningTargets = it.pinningTargets - target) }
+                    if (!cancelledByUser) {
+                        refreshLibrarySnapshot()
+                    }
+                }
+            }
+        }
+        pinOperationJobs[target] = downloadJob
+        downloadJob.start()
     }
 
     private fun enqueueImmediateAutoCache(qualityProfile: String) {
@@ -2389,7 +2631,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (containerDetailGeneration.get() != gen) return@launch
             val target = FfiPinTarget.Playlist(playlist.id)
-            val isStaticUser = playlist.kind == "user" && !playlist.isSmart
+            val isStaticUser = isOwnedStaticUserPlaylist(playlist, _uiState.value.config.username)
             _uiState.update { state ->
                 if (containerDetailGeneration.get() != gen) return@update state
                 state.copy(
@@ -2510,12 +2752,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) {
-            showNotice("Playlist name cannot be empty")
+            showNotice("Playlist name cannot be empty", isError = true)
             return
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to create a playlist")
+            showNotice("Connect online to create a playlist", isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -2544,7 +2786,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         showNotice(msg)
                     },
                     onFailure = { err ->
-                        showNotice(err.localizedMessage ?: "Failed to create playlist")
+                        showNotice(err.localizedMessage ?: "Failed to create playlist", isError = true)
                     },
                 )
             } finally {
@@ -2556,12 +2798,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updatePlaylist(playlistId: String, name: String, comment: String?) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) {
-            showNotice("Playlist name cannot be empty")
+            showNotice("Playlist name cannot be empty", isError = true)
             return
         }
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit playlists")
+            showNotice("Connect online to edit playlists", isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -2605,7 +2847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         showNotice("Updated \"$resolvedName\"")
                     },
                     onFailure = { err ->
-                        showNotice(err.localizedMessage ?: "Failed to update playlist")
+                        showNotice(err.localizedMessage ?: "Failed to update playlist", isError = true)
                     },
                 )
             } finally {
@@ -2614,18 +2856,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deletePlaylist(playlistId: String, playlistName: String) {
+    fun deletePlaylist(playlistId: String, playlistName: String): Boolean {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to delete playlists")
-            return
+            showNotice("Connect online to delete playlists", isError = true)
+            return false
         }
-        if (!tryAcquirePlaylistMutation()) return
+        if (!tryAcquirePlaylistMutation()) return false
+        _uiState.update { it.copy(deletingPlaylistId = playlistId) }
         viewModelScope.launch {
             try {
                 val result = apiClient.deletePlaylist(cfg, playlistId)
                 result.fold(
                     onSuccess = {
+                        val pinTarget = FfiPinTarget.Playlist(playlistId)
+                        val activePinJob = pinOperationJobs.remove(pinTarget)
+                        activePinJob?.cancel()
+                        if (activePinJob != null) {
+                            withTimeoutOrNull(1_500L) {
+                                runCatching { activePinJob.join() }
+                            }
+                        }
+                        val core = SoulbeetCoreProvider.getOrNull()
+                        if (core != null) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { core.deletePlaylistLocal(playlistId) }
+                            }
+                        }
                         if (_uiState.value.selectedContainer?.id == playlistId) {
                             containerDetailJob?.cancel()
                             containerDetailJob = null
@@ -2639,26 +2896,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             state.copy(
                                 playlists = state.playlists.filterNot { it.id == playlistId },
+                                quickResume = state.quickResume.filterNot { it.id == "pl:$playlistId" },
+                                pinnedTargets = state.pinnedTargets.filterNot { it.target == pinTarget },
+                                pinningTargets = state.pinningTargets - pinTarget,
+                                unpinningTargets = state.unpinningTargets - pinTarget,
                                 selectedContainer = nextContainer,
+                                playlistMutationInFlight = false,
+                                deletingPlaylistId = if (state.deletingPlaylistId == playlistId) null else state.deletingPlaylistId,
                             )
                         }
-                        syncAndRefreshPlaylists()
                         showNotice("Deleted playlist \"$playlistName\"")
+                        viewModelScope.launch {
+                            syncAndRefreshPlaylists()
+                        }
                     },
                     onFailure = { err ->
-                        showNotice(err.localizedMessage ?: "Failed to delete playlist")
+                        showNotice(err.localizedMessage ?: "Failed to delete playlist", isError = true)
                     },
                 )
             } finally {
-                _uiState.update { it.copy(playlistMutationInFlight = false) }
+                _uiState.update { state ->
+                    state.copy(
+                        playlistMutationInFlight = false,
+                        deletingPlaylistId = if (state.deletingPlaylistId == playlistId) null else state.deletingPlaylistId,
+                    )
+                }
             }
         }
+        return true
     }
 
     fun addTrackToPlaylist(playlist: FfiPlaylist, track: FfiTrack) {
         val cfg = _uiState.value.config
+        if (!isOwnedStaticUserPlaylist(playlist, cfg.username)) {
+            showNotice("Only playlists you own can be edited", isError = true)
+            return
+        }
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to add tracks to playlists")
+            showNotice("Connect online to add tracks to playlists", isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -2672,7 +2947,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         showNotice("Added \"${track.title}\" to \"${playlist.name}\"")
                     },
                     onFailure = { err ->
-                        showNotice(err.localizedMessage ?: "Failed to add track to playlist")
+                        showNotice(err.localizedMessage ?: "Failed to add track to playlist", isError = true)
                     },
                 )
             } finally {
@@ -2688,7 +2963,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeTrackFromPlaylist(playlistId: String, track: FfiTrack) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit playlist tracks")
+            showNotice("Connect online to edit playlist tracks", isError = true)
             return
         }
         if (!tryAcquirePlaylistMutation()) return
@@ -2745,7 +3020,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                         }
-                        showNotice(err.localizedMessage ?: "Failed to remove track from playlist")
+                        showNotice(err.localizedMessage ?: "Failed to remove track from playlist", isError = true)
                     },
                 )
             } finally {
@@ -2866,7 +3141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure { err ->
                 withContext(Dispatchers.Main) {
-                    showNotice(err.localizedMessage ?: "Transfer failed")
+                    showNotice(err.localizedMessage ?: "Transfer failed", isError = true)
                 }
             }
         }
@@ -3033,7 +3308,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onFailure { err ->
                 android.util.Log.w("SoulbeetConnect", "Failed to connect Soulbeet Connect WebSocket", err)
                 if (force) {
-                    showNotice("Could not reconnect to Soulbeet Connect")
+                    showNotice("Could not reconnect to Soulbeet Connect", isError = true)
                 }
             }
             val liveState = withContext(Dispatchers.IO) {
@@ -3128,6 +3403,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .take(12)
 
             _uiState.update { state ->
+                val mergedPins = buildList {
+                    for (pin in pins) {
+                        if (pin.target !in state.unpinningTargets) {
+                            add(pin)
+                        }
+                    }
+                    val existing = mapTo(HashSet()) { it.target }
+                    val nowSecs = System.currentTimeMillis() / 1000L
+                    for (activeTarget in state.pinningTargets.keys) {
+                        if (activeTarget !in existing && activeTarget !in state.unpinningTargets) {
+                            add(FfiPinState(target = activeTarget, pinnedAt = nowSecs))
+                        }
+                    }
+                }
+                val nextContainer = state.selectedContainer?.let { cur ->
+                    val target = cur.pinTarget
+                    if (target != null &&
+                        !state.pinningTargets.containsKey(target) &&
+                        target !in state.unpinningTargets
+                    ) {
+                        cur.copy(isPinned = mergedPins.any { it.target == target })
+                    } else {
+                        cur
+                    }
+                }
                 state.copy(
                     quickResume = quickItems,
                     playlists = playlists,
@@ -3138,7 +3438,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     triageDeck = deck,
                     offlineTrackIds = offlineIds,
                     offlineTracks = offlineTrackObjs,
-                    pinnedTargets = pins,
+                    pinnedTargets = mergedPins,
+                    selectedContainer = nextContainer,
                     cacheStats = cacheStats,
                     outboxSummary = outboxSummary,
                     recentTracks = recent,
@@ -3258,17 +3559,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun showNotice(message: String) {
+    fun dismissNotice() {
         bannerClearJob?.cancel()
-        _uiState.update { it.copy(snackbarMessage = message) }
+        bannerClearJob = null
+        _uiState.update { it.copy(notice = null) }
+    }
+
+    private fun showNotice(message: String, isError: Boolean = false) {
+        bannerClearJob?.cancel()
+        val next = UiNotice(message = message, isError = isError)
+        _uiState.update { it.copy(notice = next) }
+        val durationMs = if (isError) ERROR_NOTICE_DURATION_MS else INFO_NOTICE_DURATION_MS
         bannerClearJob = viewModelScope.launch {
-            delay(3_000L)
-            _uiState.update { if (it.snackbarMessage == message) it.copy(snackbarMessage = null) else it }
+            delay(durationMs)
+            _uiState.update { if (it.notice == next) it.copy(notice = null) else it }
         }
     }
 
     companion object {
         private const val IMMEDIATE_PIN_DOWNLOAD_CAP = 25
+        private const val INFO_NOTICE_DURATION_MS = 3_000L
+        private const val ERROR_NOTICE_DURATION_MS = 4_500L
         private const val WORK_IMMEDIATE_AUTO_CACHE = "soulbeet_immediate_auto_cache"
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L

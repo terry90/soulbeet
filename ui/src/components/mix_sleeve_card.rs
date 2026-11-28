@@ -51,7 +51,7 @@ pub fn format_mix_sleeve_tag(summary: &ContextualMixSummary) -> &'static str {
         "decade_2000s" => "2000S",
         "forgotten_gems" => "VAULT",
         "fresh_arrivals" => "NEW",
-        "friday_night" => "FRIDAY",
+        "friday_night" => "WEEKEND",
         "sunday_morning" => "SUNDAY",
         _ if summary.offline_priority => "OFFLINE PRIORITY",
         _ => match summary.kind {
@@ -158,7 +158,7 @@ pub fn resolve_playlist_mix_sleeve_slug(
         "snow day" => Some("snow_day"),
         "storm & thunder" | "storm night" => Some("storm_night"),
         "sunny vibes" | "sunny day" => Some("sunny_day"),
-        "friday night warmup" | "friday night" => Some("friday_night"),
+        "weekend warmup" | "friday night warmup" | "friday night" => Some("friday_night"),
         "sunday morning coffee" | "sunday morning" => Some("sunday_morning"),
         "80s wave" | "80s mix" => Some("decade_80s"),
         "90s mix" => Some("decade_90s"),
@@ -2352,7 +2352,7 @@ mod tests {
                 ContextualMixKind::Moment,
                 false
             )),
-            "FRIDAY"
+            "WEEKEND"
         );
         assert_eq!(
             format_mix_sleeve_tag(&make_summary(
@@ -2635,6 +2635,14 @@ mod tests {
         assert_eq!(
             resolve_playlist_mix_sleeve_slug(None, "[T] 3+ Stars - Rotation 2 days", None),
             None
+        );
+        assert_eq!(
+            resolve_playlist_mix_sleeve_slug(None, "Weekend Warmup", None).as_deref(),
+            Some("friday_night")
+        );
+        assert_eq!(
+            resolve_playlist_mix_sleeve_slug(None, "Friday Night Warmup", None).as_deref(),
+            Some("friday_night")
         );
         assert_eq!(
             resolve_playlist_mix_sleeve_slug(None, "Weekend Roadtrip", Some("Personal mix")),

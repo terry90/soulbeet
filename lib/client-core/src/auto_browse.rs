@@ -2277,7 +2277,7 @@ fn resolve_playlist_sleeve_slug(pl: &LocalPlaylist) -> Option<String> {
         Some("sunny_day".to_string())
     } else if lower.contains("evening") || lower.contains("unwind") {
         Some("evening_unwind".to_string())
-    } else if lower.contains("friday") {
+    } else if lower.contains("friday") || lower.contains("weekend warmup") {
         Some("friday_night".to_string())
     } else if lower.contains("sunday") {
         Some("sunday_morning".to_string())

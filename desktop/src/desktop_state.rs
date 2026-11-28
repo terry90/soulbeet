@@ -4390,8 +4390,11 @@ impl DesktopStudio {
                             .peek()
                             .as_ref()
                             .is_some_and(|active| Arc::ptr_eq(active, &core));
-                        if same && !core.is_offline_only() {
-                            let _ = core.sync_now(false).await;
+                        if same {
+                            let _ = core.delete_playlist_local(&playlist_id).await;
+                            if !core.is_offline_only() {
+                                let _ = core.sync_now(false).await;
+                            }
                             studio.refresh_cache_and_playlists().await;
                             studio.bump_library();
                         }

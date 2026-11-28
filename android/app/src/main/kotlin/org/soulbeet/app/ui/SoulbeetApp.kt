@@ -167,19 +167,24 @@ private fun MainStudioShell(
                         onUndo = viewModel::undoPendingDrop,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
-                } else if (!state.snackbarMessage.isNullOrBlank()) {
+                } else if (state.notice != null) {
+                    val notice = state.notice
                     Surface(
-                        color = colors.surfaceHigh,
+                        onClick = viewModel::dismissNotice,
+                        color = if (notice.isError) colors.crimsonSurface else colors.surfaceHigh,
                         shape = SoulbeetShapes.md,
-                        border = BorderStroke(1.dp, colors.borderDefault),
+                        border = BorderStroke(
+                            1.dp,
+                            if (notice.isError) colors.crimsonText.copy(alpha = 0.5f) else colors.borderDefault,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = state.snackbarMessage,
+                            text = notice.message,
                             style = type.bodySm,
-                            color = colors.textPrimary,
+                            color = if (notice.isError) colors.crimsonText else colors.textPrimary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
@@ -422,6 +427,7 @@ private fun MainStudioShell(
             onClaimActiveDevice = viewModel::claimActiveConnectDevice,
             onTransferPlayback = viewModel::transferPlaybackToDevice,
             onUndoPendingDrop = viewModel::undoPendingDrop,
+            onDismissNotice = viewModel::dismissNotice,
         )
     }
 
@@ -442,6 +448,8 @@ private fun MainStudioShell(
         MixDetailSheet(
             detail = mixDetail,
             state = state,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::closeMixDetail,
             onPlayAll = {
@@ -464,6 +472,10 @@ private fun MainStudioShell(
         ContainerDetailSheet(
             detail = detail,
             state = state,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            playlistMutationInFlight = state.playlistMutationInFlight,
+            deletingPlaylistId = state.deletingPlaylistId,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::closeContainerDetail,
             onPlayAll = { viewModel.playQueue(detail.tracks, 0, detail.title) },
@@ -491,9 +503,11 @@ private fun MainStudioShell(
     state.addToPlaylistTrack?.let { track ->
         AddToPlaylistSheet(
             track = track,
-            playlists = state.userPlaylists,
+            playlists = state.editableUserPlaylists,
             artAuthority = viewModel.artAuthority,
             isBusy = state.playlistMutationInFlight,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
             onDismiss = viewModel::dismissAddToPlaylist,
             onSelectPlaylist = { playlist -> viewModel.addTrackToPlaylist(playlist, track) },
             onCreatePlaylistWithTrack = { name, comment ->

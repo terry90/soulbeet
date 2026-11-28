@@ -235,6 +235,39 @@ impl SoulbeetCore {
         db::list_playlists(&self.pool).await
     }
 
+    /// Removes a user playlist from the local SQLite mirror, including its track memberships
+    /// and any playlist offline pin. Rejects empty IDs and synthetic `mix:*` playlists.
+    pub async fn delete_playlist_local(&self, playlist_id: &str) -> CoreResult<bool> {
+        let (deleted, _) = self.delete_playlist_local_with_pin_status(playlist_id).await?;
+        Ok(deleted)
+    }
+
+    pub(crate) async fn delete_playlist_local_with_pin_status(
+        &self,
+        playlist_id: &str,
+    ) -> CoreResult<(bool, bool)> {
+        let trimmed = playlist_id.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "playlist_id must not be empty".into(),
+            ));
+        }
+        if trimmed
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mix:"))
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "cannot delete synthetic contextual mix playlist '{trimmed}'"
+            )));
+        }
+
+        let (deleted, pin_removed) = db::delete_playlist_local(&self.pool, trimmed).await?;
+        if pin_removed {
+            self.cache.reconcile_after_pin_removal().await?;
+        }
+        Ok((deleted, pin_removed))
+    }
+
     pub async fn list_starred_tracks(&self) -> CoreResult<Vec<LocalTrack>> {
         db::list_starred_tracks(&self.pool).await
     }

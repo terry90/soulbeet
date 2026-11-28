@@ -177,7 +177,7 @@ internal fun formatMixSleeveTag(mix: ContextualMixUi): String {
         slug == "decade_2000s" -> "2000S"
         slug == "forgotten_gems" -> "VAULT"
         slug == "fresh_arrivals" -> "NEW"
-        slug == "friday_night" -> "FRIDAY"
+        slug == "friday_night" -> "WEEKEND"
         slug == "sunday_morning" -> "SUNDAY"
         mix.offlinePriority -> "OFFLINE PRIORITY"
         kind == "seasonal" -> "SEASONAL"

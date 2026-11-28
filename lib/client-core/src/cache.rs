@@ -233,6 +233,14 @@ impl CacheManager {
         self.enforce_budget_locked(None).await
     }
 
+    /// Recomputes `offline_downloads.pinned` flags after an external `offline_pins` deletion
+    /// and enforces the disk budget if newly unpinned files exceed `max_bytes`.
+    pub async fn reconcile_after_pin_removal(&self) -> CoreResult<usize> {
+        let _guard = self.cache_lock.lock().await;
+        self.recompute_pin_flags_locked().await?;
+        self.enforce_budget_locked(None).await
+    }
+
     /// Downloads a track according to the active audio quality profile (`FLAC Direct` or `Opus 160`).
     /// Rejects HTTP 200 Subsonic JSON/XML/plain-text error envelopes and empty payloads so error
     /// responses are never persisted as audio files.

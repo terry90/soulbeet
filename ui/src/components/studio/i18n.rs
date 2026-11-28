@@ -100,7 +100,7 @@ pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
             "Bright funk, soul, indie pop, and sun-drenched grooves for clear skies.".to_string()
         }
         "mix.moment.friday_night" => {
-            "Upbeat electro, disco, and indie energy to kick off the weekend.".to_string()
+            "Upbeat electro, disco, and indie energy for Friday and Saturday nights.".to_string()
         }
         "mix.moment.sunday_morning" => {
             "Unrushed jazz, warm soul, and acoustic favorites for a slow start.".to_string()
@@ -549,8 +549,8 @@ mod tests {
                 "friday_night",
                 ContextualMixKind::Moment,
                 "mix.moment.friday_night",
-                "Friday Night Warmup",
-                "Upbeat electro, disco, and indie energy to kick off the weekend.",
+                "Weekend Warmup",
+                "Upbeat electro, disco, and indie energy for Friday and Saturday nights.",
             ),
             (
                 "sunday_morning",

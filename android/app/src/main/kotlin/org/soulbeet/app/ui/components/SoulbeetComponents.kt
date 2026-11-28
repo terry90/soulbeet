@@ -37,16 +37,18 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -88,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
+import org.soulbeet.app.PinDownloadProgress
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
@@ -208,7 +212,7 @@ internal fun resolvePlaylistSleeveSlug(
         lowerName.contains("forgotten gems") -> "forgotten_gems"
         lowerName.contains("drive mix") -> "drive"
         lowerName.contains("evening unwind") -> "evening_unwind"
-        lowerName.contains("friday night") -> "friday_night"
+        lowerName.contains("friday night") || lowerName.contains("weekend warmup") -> "friday_night"
         lowerName.contains("sunday morning") -> "sunday_morning"
         lowerName.contains("morning boost") || lowerName == "morning" -> "morning"
         lowerName.contains("deep focus") || lowerName == "focus" -> "focus"
@@ -938,8 +942,213 @@ internal fun seasonalHeroScrimSpec(hasPhotoArt: Boolean, isOled: Boolean): HeroS
     }
 
 /**
+ * Reusable 3-state offline download icon button for playlist, mix, artist, and album rows:
+ * - Downloading: determinate (or indeterminate while resolving) circular progress ring.
+ * - Downloaded/Pinned: filled green check circle.
+ * - Idle: outlined download circle.
+ */
+@Composable
+fun OfflineDownloadIconButton(
+    isPinned: Boolean,
+    downloadProgress: PinDownloadProgress?,
+    onClick: () -> Unit,
+    contentDescriptionTarget: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    IconButton(
+        onClick = onClick,
+        modifier = modifier.size(48.dp),
+    ) {
+        when {
+            downloadProgress != null -> {
+                val cd = "Cancel offline download for $contentDescriptionTarget"
+                val progressFraction = downloadProgress.fraction
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.semantics { contentDescription = cd },
+                ) {
+                    if (progressFraction != null) {
+                        CircularProgressIndicator(
+                            progress = { progressFraction },
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.leafText,
+                            trackColor = colors.surfaceHighest,
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.leafText,
+                            trackColor = colors.surfaceHighest,
+                        )
+                    }
+                }
+            }
+
+            isPinned -> {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Remove offline download for $contentDescriptionTarget",
+                    tint = colors.leafText,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            else -> {
+                Icon(
+                    imageVector = Icons.Outlined.ArrowCircleDown,
+                    contentDescription = "Download $contentDescriptionTarget for offline",
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Pill-shaped 3-state offline download action button used in hero cards and detail sheets.
+ */
+@Composable
+fun OfflineDownloadActionButton(
+    isPinned: Boolean,
+    downloadProgress: PinDownloadProgress?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    downloadedLabel: String = "Downloaded",
+    idleLabel: String = "Download",
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val isActive = downloadProgress != null || isPinned
+    OutlinedButton(
+        onClick = onClick,
+        shape = SoulbeetShapes.full,
+        border = BorderStroke(
+            1.dp,
+            if (isActive) colors.leafText.copy(alpha = 0.5f) else colors.borderDefault,
+        ),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (isActive) colors.leafSurface else Color.Transparent,
+            contentColor = if (isActive) colors.leafText else colors.textPrimary,
+        ),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) {
+        when {
+            downloadProgress != null -> {
+                val fraction = downloadProgress.fraction
+                if (fraction != null) {
+                    CircularProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.leafText,
+                        trackColor = colors.surfaceHighest,
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.leafText,
+                        trackColor = colors.surfaceHighest,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (downloadProgress.total > 0) {
+                        "Downloading ${downloadProgress.completed}/${downloadProgress.total}"
+                    } else {
+                        "Downloading..."
+                    },
+                    style = type.bodySm,
+                    color = colors.leafText,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            isPinned -> {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = colors.leafText,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = downloadedLabel,
+                    style = type.bodySm,
+                    color = colors.leafText,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            else -> {
+                Icon(
+                    imageVector = Icons.Outlined.ArrowCircleDown,
+                    contentDescription = null,
+                    tint = colors.textPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = idleLabel,
+                    style = type.bodySm,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * In-sheet floating notice/error banner for ModalBottomSheet overlays, since ModalBottomSheet
+ * renders in a separate Dialog window above Scaffold's snackbar host. Tapping the banner
+ * dismisses it immediately.
+ */
+@Composable
+fun SheetNoticeBanner(
+    notice: UiNotice?,
+    onDismiss: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    if (notice == null || notice.message.isBlank()) return
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val isError = notice.isError
+    Surface(
+        onClick = onDismiss,
+        color = if (isError) colors.crimsonSurface else colors.surfaceHigh,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(
+            1.dp,
+            if (isError) colors.crimsonText.copy(alpha = 0.5f) else colors.borderDefault,
+        ),
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = notice.message,
+            style = type.bodySm,
+            color = if (isError) colors.crimsonText else colors.textPrimary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+    }
+}
+
+/**
  * Seasonal / Contextual Hero Card with adaptive OLED-aware scrim, live Culture Ratio Steering chips,
- * primary Play CTA, and Pin Offline toggle.
+ * primary Play CTA, and offline download toggle.
  */
 @Composable
 fun SeasonalHeroCard(
@@ -950,6 +1159,7 @@ fun SeasonalHeroCard(
     onTogglePin: () -> Unit,
     onSteer: (CultureSteeringOption) -> Unit,
     modifier: Modifier = Modifier,
+    downloadProgress: PinDownloadProgress? = null,
     onOpenDetail: (() -> Unit)? = null,
     artworkUrl: String? = null,
 ) {
@@ -1130,6 +1340,9 @@ fun SeasonalHeroCard(
                 }
 
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1152,30 +1365,13 @@ fun SeasonalHeroCard(
                         Text(text = "Play Mix", style = type.body)
                     }
 
-                    OutlinedButton(
+                    OfflineDownloadActionButton(
+                        isPinned = isPinned,
+                        downloadProgress = downloadProgress,
                         onClick = onTogglePin,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isPinned) colors.leafText.copy(alpha = 0.5f) else colors.borderDefault,
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (isPinned) colors.leafSurface else Color.Transparent,
-                            contentColor = if (isPinned) colors.leafText else colors.textPrimary,
-                        ),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.OfflinePin,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isPinned) "Pinned Offline" else "Pin Offline",
-                            style = type.bodySm,
-                        )
-                    }
+                        downloadedLabel = "Offline",
+                        idleLabel = "Download",
+                    )
                 }
 
                 if (mix.excludeFromCoreTaste) {

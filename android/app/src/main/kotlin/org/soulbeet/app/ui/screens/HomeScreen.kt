@@ -134,6 +134,7 @@ fun HomeScreen(
                 SeasonalHeroCard(
                     mix = hero,
                     isPinned = isPinned,
+                    downloadProgress = state.pinningTargets[pinTarget],
                     steeringInFlight = state.steeringInFlight,
                     onOpenDetail = { onOpenMix(hero) },
                     onPlay = { onPlayMix(hero) },

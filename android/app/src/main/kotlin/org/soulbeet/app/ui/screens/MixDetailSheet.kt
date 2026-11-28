@@ -21,10 +21,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,12 +51,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MixDetailUi
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
+import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
+import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.formatMixSleeveMeta
 import org.soulbeet.app.ui.components.formatMixSleeveTag
@@ -85,6 +86,8 @@ internal fun MixDetailSheet(
     onTogglePin: (FfiPinTarget, String) -> Unit,
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
+    notice: UiNotice? = state.notice,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -103,6 +106,7 @@ internal fun MixDetailSheet(
         }
     }
     val isPinned = state.pinnedTargets.any { it.target == pinTarget }
+    val downloadProgress = state.pinningTargets[pinTarget]
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -111,13 +115,14 @@ internal fun MixDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             // Mix Sleeve Header Card
             Surface(
                 shape = SoulbeetShapes.lg,
@@ -234,30 +239,13 @@ internal fun MixDetailSheet(
                     Text("Shuffle", style = type.bodySm, color = colors.textPrimary, maxLines = 1, softWrap = false)
                 }
 
-                OutlinedButton(
+                OfflineDownloadActionButton(
+                    isPinned = isPinned,
+                    downloadProgress = downloadProgress,
                     onClick = { onTogglePin(pinTarget, mix.title) },
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isPinned) colors.leafText.copy(alpha = 0.5f) else colors.borderDefault,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isPinned) Icons.Filled.OfflinePin else Icons.Outlined.OfflinePin,
-                        contentDescription = null,
-                        tint = if (isPinned) colors.leafText else colors.textPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (isPinned) "Pinned" else "Pin Offline",
-                        style = type.bodySm,
-                        color = if (isPinned) colors.leafText else colors.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                    downloadedLabel = "Downloaded",
+                    idleLabel = "Download",
+                )
             }
 
             // Seasonal Culture Steering Pills
@@ -384,6 +372,13 @@ internal fun MixDetailSheet(
                     }
                 }
             }
+            }
+
+            SheetNoticeBanner(
+                notice = notice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
@@ -401,6 +396,8 @@ internal fun AddToPlaylistSheet(
     onDismiss: () -> Unit,
     onSelectPlaylist: (FfiPlaylist) -> Unit,
     onCreatePlaylistWithTrack: (name: String, comment: String?) -> Unit,
+    notice: UiNotice? = null,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -414,13 +411,14 @@ internal fun AddToPlaylistSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = "Add to Playlist",
@@ -527,6 +525,13 @@ internal fun AddToPlaylistSheet(
                     }
                 }
             }
+            }
+
+            SheetNoticeBanner(
+                notice = notice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 

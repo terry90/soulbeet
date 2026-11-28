@@ -346,6 +346,30 @@ pub async fn replace_playlist_tracks(
     Ok(())
 }
 
+/// Deletes a playlist, its track memberships, and its playlist offline pin inside a single
+/// SQLite transaction. Returns `(playlist_deleted, pin_removed)`.
+pub async fn delete_playlist_local(
+    pool: &SqlitePool,
+    playlist_id: &str,
+) -> CoreResult<(bool, bool)> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await?;
+    let pin_res =
+        sqlx::query("DELETE FROM offline_pins WHERE target_kind = 'playlist' AND target_id = ?")
+            .bind(playlist_id)
+            .execute(&mut *tx)
+            .await?;
+    let pl_res = sqlx::query("DELETE FROM playlists WHERE id = ?")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((pl_res.rows_affected() > 0, pin_res.rows_affected() > 0))
+}
+
 pub async fn upsert_discovery_track_tx(
     tx: &mut Transaction<'_, Sqlite>,
     track: &LocalDiscoveryTrack,
