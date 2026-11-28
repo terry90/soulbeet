@@ -193,9 +193,11 @@ pub fn FolderAdminPanel() -> Element {
         let mut legacy_error = legacy_error;
         let mut legacy_reports = legacy_reports;
         let mut legacy_resource = legacy_resource;
+        // Set busy state synchronously before spawning so rapid double clicks
+        // cannot dispatch duplicate start requests before the task is polled.
+        busy_path.set(Some(p.clone()));
+        legacy_error.set(String::new());
         spawn(async move {
-            busy_path.set(Some(p.clone()));
-            legacy_error.set(String::new());
             match auth
                 .call(migrate_legacy_folder_fn(p.clone(), rm, false))
                 .await

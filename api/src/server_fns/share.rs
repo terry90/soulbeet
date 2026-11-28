@@ -318,7 +318,7 @@ pub async fn migrate_legacy_folder_fn(
     Ok(state.into())
 }
 
-#[get("/api/admin/folders/legacy/status", _: AdminSession)]
+#[get("/api/admin/folders/legacy/status?legacy_path", _: AdminSession)]
 pub async fn get_legacy_migration_status(
     legacy_path: String,
 ) -> Result<LegacyMigrationStatusDto, ServerFnError> {

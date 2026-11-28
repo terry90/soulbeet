@@ -15,7 +15,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use soulbeet::navidrome::models::NativeSong;
-use soulbeet::{ImportMode, ImportOutcome, ImportedItem};
+use soulbeet::{ImportMode, ImportOutcome, ImportedItem, SkipReason};
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
@@ -116,9 +116,9 @@ fn tracker_key(legacy_path: &str) -> String {
     }
 }
 
-fn already_running_failure(legacy_path: &str) -> Failure {
+pub(crate) fn already_running_failure(legacy_path: &str) -> Failure {
     Failure::new(
-        FailureCode::ShareFailed,
+        FailureCode::AlreadyRunning,
         Stage::Share,
         RetryAdvice::SameSourceLater,
         format!("A migration for '{legacy_path}' is already running"),
@@ -828,7 +828,22 @@ pub(crate) async fn migrate_legacy_folder(
                 .register_in_place_batch(&target_root, chunk.to_vec(), ImportMode::Singleton)
                 .await;
             match result.outcome {
-                ImportOutcome::Imported { .. } | ImportOutcome::Skipped(_) => {}
+                ImportOutcome::Imported {
+                    warnings: batch_warnings,
+                    ..
+                } => {
+                    for w in batch_warnings {
+                        warn!("Beets batch registration warning for {owner}: {w}");
+                        warnings.push(format!("Beets registration warning for {owner}: {w}"));
+                    }
+                }
+                ImportOutcome::Skipped(SkipReason::NothingToImport) => {
+                    warn!("Beets batch registration found nothing to import for {owner}");
+                    warnings.push(format!(
+                        "Beets registration found nothing to import for {owner}"
+                    ));
+                }
+                ImportOutcome::Skipped(_) => {}
                 ImportOutcome::Refused { issue } => {
                     warn!("Beets batch registration refused for {owner}: {issue}");
                     warnings.push(format!(
@@ -1053,7 +1068,7 @@ pub(crate) async fn migrate_legacy_folder(
         warnings.push(format!("Navidrome annotation restoration incomplete: {detail}"));
     }
 
-    if failed_count == 0 && !removal_refused {
+    if failed_count == 0 && !removal_refused && annotation_failure_detail.is_none() {
         if let Err(e) = LegacyFolder::mark_path_migrated_in(guard.db, &req.legacy_path).await {
             warn!("Could not mark legacy path '{}' migrated: {e}", req.legacy_path);
         }
@@ -1442,6 +1457,7 @@ mod tests {
             )
             .await
             .unwrap_err();
+            assert_eq!(err.code, FailureCode::AlreadyRunning);
             assert!(
                 err.message.contains("already running"),
                 "expected already running error, got: {}",
@@ -1732,5 +1748,183 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining.len(), 1, "legacy folder must remain unmigrated for retry");
+    }
+
+    #[tokio::test]
+    async fn keeps_legacy_folder_unmigrated_when_remove_source_is_false_and_annotations_incomplete()
+    {
+        use crate::test_navidrome::{subsonic_failed, subsonic_ok, user_body, NavidromeStub};
+
+        let lib = Library::new().await;
+        let (acq, _effects) = Acquire::for_test(lib.db.clone());
+        let navi = NavidromeStub::start();
+
+        let shared_dir = lib.root.join("music/shared_keep_retryable");
+        std::fs::create_dir_all(shared_dir.join("Artist")).unwrap();
+        let src_file = shared_dir.join("Artist/01.flac");
+        std::fs::write(&src_file, b"RETRYABLE_TRACK").unwrap();
+
+        let canon_src = std::fs::canonicalize(&src_file).unwrap();
+        let rel_src = canon_src
+            .strip_prefix(std::fs::canonicalize(&lib.root).unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        navi.answer("/rest/getUser", &[&user_body(false)]);
+        navi.answer(
+            "/rest/startScan",
+            &[&subsonic_failed(50, "User is not authorized")],
+        );
+        navi.answer(
+            "/rest/getScanStatus",
+            &[&subsonic_ok(
+                r#""scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-14T21:00:00Z"}"#,
+            )],
+        );
+        let song_json = serde_json::json!([{
+            "id": "legacy-retryable",
+            "title": "Retryable Track",
+            "artist": "Artist",
+            "album": "Album",
+            "albumArtist": "Artist",
+            "path": rel_src,
+            "size": 15,
+            "libraryId": 1,
+            "libraryPath": lib.root.to_string_lossy(),
+            "missing": false,
+            "updatedAt": "2026-11-14T21:00:00Z",
+            "rating": 5,
+            "starred": true
+        }])
+        .to_string();
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&song_json]);
+        navi.answer("/api/song/legacy-retryable/playlists", &["[]"]);
+
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-keep-retry", "bob", &shared_dir, &bob_folder_id).await;
+
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), Some(lib.root.as_path()));
+        let legacy_path = shared_dir.to_string_lossy().into_owned();
+
+        let report = migrate_legacy_folder(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: legacy_path.clone(),
+                remove_source_after: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.linked_count, 1);
+        assert_eq!(report.annotations_restored, 0);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Navidrome annotation restoration incomplete") && w.contains("0/1")),
+            "expected incomplete annotation warning, got: {:?}",
+            report.warnings
+        );
+
+        let migrated_at: Option<String> =
+            sqlx::query_scalar("SELECT migrated_at FROM legacy_folders WHERE id = 'leg-keep-retry'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        assert!(
+            migrated_at.is_none(),
+            "migrated_at must remain NULL when annotation restoration is incomplete"
+        );
+        let remaining = LegacyFolder::list_unmigrated_for_path_in(&lib.db, &legacy_path)
+            .await
+            .unwrap();
+        assert_eq!(remaining.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn surfaces_batch_registration_warnings_and_nothing_to_import() {
+        let lib = Library::new().await;
+        let (acq, effects) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let shared_dir = lib.root.join("music/shared_batch_warn");
+        std::fs::create_dir_all(shared_dir.join("Band")).unwrap();
+        std::fs::write(shared_dir.join("Band/01.flac"), b"WARN_TRACK").unwrap();
+
+        let alice_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'alice'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-bw-a", "alice", &shared_dir, &alice_folder_id).await;
+        insert_legacy(&lib.db, "leg-bw-b", "bob", &shared_dir, &bob_folder_id).await;
+
+        effects.importer().script(soulbeet::ImportResult {
+            outcome: ImportOutcome::Imported {
+                untagged: true,
+                warnings: vec!["could not read tag on 01.flac".into()],
+                items: vec![],
+                failure: None,
+            },
+            output_tail: String::new(),
+            tasks: soulbeet::TaskCount {
+                imported: 1,
+                total: 1,
+            },
+            choices: None,
+            user_action: None,
+            removals: vec![],
+            files: vec![],
+        });
+        effects.importer().script(soulbeet::ImportResult::nothing_to_import());
+
+        let report = migrate_legacy_folder(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: shared_dir.to_string_lossy().into_owned(),
+                remove_source_after: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("could not read tag on 01.flac")),
+            "expected partial batch warning in report, got: {:?}",
+            report.warnings
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("found nothing to import")),
+            "expected NothingToImport warning in report, got: {:?}",
+            report.warnings
+        );
     }
 }

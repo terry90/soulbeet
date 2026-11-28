@@ -21,8 +21,8 @@ use crate::core::delete_guard::Guard;
 use crate::core::folders;
 use crate::core::time;
 use crate::core::tracks::migrate_legacy::{
-    legacy_migration_tracker, list_legacy_groups_in, migrate_legacy_folder,
-    validate_legacy_migration, MigrateLegacyReport, MigrateLegacyRequest,
+    already_running_failure, legacy_migration_tracker, list_legacy_groups_in,
+    migrate_legacy_folder, validate_legacy_migration, MigrateLegacyReport, MigrateLegacyRequest,
 };
 use crate::core::tracks::share::{
     list_recipients_in, resolve_recipient_ids_in, share_tracks as core_share_tracks,
@@ -555,13 +555,11 @@ async fn migrate_legacy_folders(
     let work = async move {
         let tracker = legacy_migration_tracker();
         if tracker.is_running(&req.legacy_path) {
-            let f = Failure::new(
-                FailureCode::ShareFailed,
-                Stage::Share,
-                RetryAdvice::SameSourceLater,
-                format!("A migration for '{}' is already running", req.legacy_path),
-            );
-            return Keyed::Released(failed(upstream_error(f, Map::new(), same_call)));
+            return Keyed::Released(failed(upstream_error(
+                already_running_failure(&req.legacy_path),
+                Map::new(),
+                same_call,
+            )));
         }
         if let Err(f) = validate_legacy_migration(&db, &req.legacy_path).await {
             return Keyed::Released(failed(upstream_error(f, Map::new(), same_call)));
