@@ -302,4 +302,73 @@ mod tests {
             assert_eq!(parsed.to_string(), path);
         }
     }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn share_history_server_fn_parses_query_params_on_get() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{Method, Request, StatusCode};
+        use axum::Router;
+        use dioxus::server::{DioxusRouterExt, FullstackState, ServerFunction};
+        use tower::ServiceExt;
+
+        let registered = ServerFunction::collect()
+            .into_iter()
+            .any(|sf| sf.method() == Method::GET && sf.path() == "/api/shares/history");
+        assert!(
+            registered,
+            "expected GET /api/shares/history to be registered as a Dioxus server function"
+        );
+
+        let app = Router::new()
+            .register_server_functions()
+            .with_state(FullstackState::headless());
+
+        // Valid query parameters and omitted query parameters must both pass
+        // query extraction on GET with an empty body and reach AuthSession (401).
+        for uri in [
+            "/api/shares/history?direction=incoming&limit=10&offset=0",
+            "/api/shares/history?direction=outgoing&limit=25&offset=5",
+            "/api/shares/history?direction=all",
+            "/api/shares/history",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert_eq!(
+                status, StatusCode::UNAUTHORIZED,
+                "expected {uri} to pass query extraction and reach AuthSession (401), got {status}: {text}"
+            );
+        }
+
+        // Invalid query parameters must fail query extraction before AuthSession,
+        // proving direction/limit/offset are extracted from the URL query string.
+        for uri in [
+            "/api/shares/history?direction=bogus",
+            "/api/shares/history?limit=notanumber",
+            "/api/shares/history?offset=notanumber",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert_ne!(
+                status, StatusCode::UNAUTHORIZED,
+                "expected {uri} to fail query deserialization before AuthSession, got {status}: {text}"
+            );
+            assert!(
+                !status.is_success(),
+                "expected {uri} to fail query deserialization, got {status}: {text}"
+            );
+        }
+    }
 }
