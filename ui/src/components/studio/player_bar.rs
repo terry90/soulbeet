@@ -13,6 +13,8 @@ use crate::{
     IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
     IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar, IconThumbsDown,
     IconTrash2, IconVolume1, IconVolume2, IconVolumeX, PlayerTrack, RepeatMode,
+    AUTOPLAY_BLOCKED_RESUME_LABEL, AUTOPLAY_BLOCKED_RESUME_TOOLTIP, DISCOVERY_PREVIEW_BADGE_LABEL,
+    DISCOVERY_PREVIEW_BADGE_TOOLTIP,
 };
 
 use super::DrawerTab;
@@ -474,6 +476,7 @@ pub fn StudioPlayerBar(
     let current = state.current_track.clone();
     let has_track = current.is_some();
     let is_playing = state.status.is_playing();
+    let show_autoplay_resume = state.autoplay_blocked && has_track && !is_playing;
     let is_busy = state.status.is_busy() || acquiring_in_flight;
     let error_msg = match &state.status {
         crate::PlaybackStatus::Error(msg) => Some(msg.clone()),
@@ -501,6 +504,34 @@ pub fn StudioPlayerBar(
                 div {
                     class: "beet-seam-light absolute inset-x-0 top-0 pointer-events-none",
                     aria_hidden: "true",
+                }
+            }
+
+            // Desktop (md+): floating centered one-click pill when browser blocked reload autoplay
+            if show_autoplay_resume {
+                button {
+                    r#type: "button",
+                    title: AUTOPLAY_BLOCKED_RESUME_TOOLTIP,
+                    aria_label: AUTOPLAY_BLOCKED_RESUME_LABEL,
+                    class: "hidden md:inline-flex items-center gap-1.5 absolute -top-9 left-1/2 -translate-x-1/2 z-40 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shadow-lg ring-1 ring-beet-leaf-glow/40 hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] whitespace-nowrap",
+                    onclick: move |_| player.toggle_play_pause(),
+                    IconPlay { size: 12, filled: true }
+                    span { "{AUTOPLAY_BLOCKED_RESUME_LABEL}" }
+                }
+            }
+
+            // Mobile (< md): compact centered one-click pill when browser blocked reload autoplay
+            if show_autoplay_resume {
+                div { class: "w-full flex justify-center md:hidden pb-0.5",
+                    button {
+                        r#type: "button",
+                        title: AUTOPLAY_BLOCKED_RESUME_TOOLTIP,
+                        aria_label: AUTOPLAY_BLOCKED_RESUME_LABEL,
+                        class: "inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shadow-sm hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] whitespace-nowrap",
+                        onclick: move |_| player.toggle_play_pause(),
+                        IconPlay { size: 12, filled: true }
+                        span { "{AUTOPLAY_BLOCKED_RESUME_LABEL}" }
+                    }
                 }
             }
 
@@ -600,9 +631,19 @@ pub fn StudioPlayerBar(
                                         "{track.title}"
                                     }
                                     if track.is_discovery {
-                                        span { class: "hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold tracking-wider shrink-0",
+                                        span {
+                                            title: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                            aria_label: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                            class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text text-[10px] font-semibold tracking-wide shrink-0",
                                             IconSparkles { size: 10 }
-                                            "{format_discovery_badge(track.days_remaining)}"
+                                            "{DISCOVERY_PREVIEW_BADGE_LABEL}"
+                                        }
+                                        if track.days_remaining.is_some() {
+                                            span {
+                                                title: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                                class: "hidden xl:inline-flex items-center px-1.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold tracking-wider shrink-0",
+                                                "{format_discovery_badge(track.days_remaining)}"
+                                            }
                                         }
                                     }
                                     if track.rating > 0 {

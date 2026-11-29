@@ -56,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -860,6 +862,25 @@ private fun FloatingMiniPlayer(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (pb.isPendingDiscovery) {
+                            Surface(
+                                color = colors.accentSurface,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.4f)),
+                                modifier = Modifier.semantics {
+                                    contentDescription = "Preview, not scrobbled until kept"
+                                },
+                            ) {
+                                Text(
+                                    text = "PREVIEW",
+                                    style = type.monoXs,
+                                    color = colors.accentText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
                         if (pb.userRating > 0) {
                             CompactStarBadge(rating = pb.userRating)
                         }

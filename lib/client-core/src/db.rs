@@ -175,7 +175,18 @@ where
             starred, user_rating, play_count, last_played_at, musicbrainz_id,
             is_discovery, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            CASE
+                WHEN ? OR EXISTS (
+                    SELECT 1 FROM discovery_tracks
+                    WHERE song_id = ? AND LOWER(status) = 'pending'
+                )
+                THEN 1
+                ELSE 0
+            END,
+            ?, ?
+        )
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             artist_id = COALESCE(excluded.artist_id, tracks.artist_id),
@@ -218,7 +229,12 @@ where
                     WHERE song_id = tracks.id AND dead_letter = 0
                 )
                 THEN tracks.is_discovery
-                ELSE excluded.is_discovery
+                WHEN excluded.is_discovery = 1 OR EXISTS (
+                    SELECT 1 FROM discovery_tracks
+                    WHERE song_id = tracks.id AND LOWER(status) = 'pending'
+                )
+                THEN 1
+                ELSE 0
             END,
             created_at = COALESCE(excluded.created_at, tracks.created_at),
             updated_at = excluded.updated_at
@@ -247,6 +263,7 @@ where
     .bind(track.last_played_at)
     .bind(&track.musicbrainz_id)
     .bind(track.is_discovery)
+    .bind(&track.id)
     .bind(&track.created_at)
     .bind(track.updated_at)
     .bind(preserve_pending_curation)
@@ -474,11 +491,160 @@ pub async fn pending_outbox_song_ids(pool: &SqlitePool) -> CoreResult<HashSet<St
     Ok(ids.into_iter().collect())
 }
 
+/// Returns true when `song_id` is currently a pending discovery track according to local SQLite
+/// (`tracks.is_discovery`, `discovery_tracks.status = 'pending'`, or a staged `Discovery/` path
+/// that has not been optimistically promoted, starred, or removed).
+pub async fn is_song_pending_discovery_exec<'e, E>(
+    executor: E,
+    song_id: &str,
+) -> CoreResult<bool>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let trimmed = song_id.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+
+    let row: (Option<bool>, Option<String>, Option<bool>, i64, i64, i64) = sqlx::query_as(
+        r#"
+        SELECT
+            (SELECT is_discovery FROM tracks WHERE id = ?1 LIMIT 1),
+            (SELECT path FROM tracks WHERE id = ?1 LIMIT 1),
+            (SELECT starred FROM tracks WHERE id = ?1 LIMIT 1),
+            (SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ?1 AND LOWER(status) = 'pending'),
+            (SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ?1 AND LOWER(status) != 'pending'),
+            (SELECT COUNT(1) FROM mutation_outbox WHERE song_id = ?1 AND dead_letter = 0 AND kind IN ('keep', 'drop'))
+        "#,
+    )
+    .bind(trimmed)
+    .fetch_one(executor)
+    .await?;
+
+    let (track_is_discovery, track_path, track_starred, pending_dt, resolved_dt, live_keep_drop) =
+        row;
+    if track_is_discovery.unwrap_or(false) || pending_dt > 0 {
+        return Ok(true);
+    }
+    if !track_starred.unwrap_or(false)
+        && resolved_dt == 0
+        && live_keep_drop == 0
+        && track_path
+            .as_deref()
+            .is_some_and(crate::sync::is_discovery_path)
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Pool convenience wrapper around [`is_song_pending_discovery_exec`].
+pub async fn is_song_pending_discovery(pool: &SqlitePool, song_id: &str) -> CoreResult<bool> {
+    is_song_pending_discovery_exec(pool, song_id).await
+}
+
+/// Hydrates `LocalTrack.is_discovery` across all read paths so pending discovery tracks are
+/// consistently flagged even when `tracks.is_discovery` was not yet set (for example when
+/// Navidrome reports fake metadata paths or a cached row predates nested `Discovery/` path
+/// detection), while preserving optimistic local Keep / Star / Drop state.
+pub async fn hydrate_tracks_discovery_flags(
+    pool: &SqlitePool,
+    tracks: &mut [LocalTrack],
+) -> CoreResult<()> {
+    let mut unchecked_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for track in tracks.iter() {
+        if !track.is_discovery && seen.insert(track.id.as_str()) {
+            unchecked_ids.push(track.id.clone());
+        }
+    }
+    if unchecked_ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut pending_dt_ids: HashSet<String> = HashSet::new();
+    let mut resolved_dt_ids: HashSet<String> = HashSet::new();
+    for chunk in unchecked_ids.chunks(TRACK_ID_BATCH_SIZE) {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT song_id, LOWER(status) FROM discovery_tracks WHERE song_id IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(id);
+        }
+        sep.push_unseparated(")");
+        let rows: Vec<(Option<String>, String)> = qb.build_query_as().fetch_all(pool).await?;
+        for (song_id_opt, status) in rows {
+            if let Some(sid) = song_id_opt {
+                if status == "pending" {
+                    pending_dt_ids.insert(sid);
+                } else {
+                    resolved_dt_ids.insert(sid);
+                }
+            }
+        }
+    }
+
+    let mut path_candidates: Vec<String> = Vec::new();
+    let mut seen_path: HashSet<&str> = HashSet::new();
+    for track in tracks.iter() {
+        if !track.is_discovery
+            && !track.starred
+            && !pending_dt_ids.contains(&track.id)
+            && !resolved_dt_ids.contains(&track.id)
+            && track
+                .path
+                .as_deref()
+                .is_some_and(crate::sync::is_discovery_path)
+            && seen_path.insert(track.id.as_str())
+        {
+            path_candidates.push(track.id.clone());
+        }
+    }
+
+    let mut live_keep_drop_ids: HashSet<String> = HashSet::new();
+    if !path_candidates.is_empty() {
+        for chunk in path_candidates.chunks(TRACK_ID_BATCH_SIZE) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT DISTINCT song_id FROM mutation_outbox WHERE dead_letter = 0 AND kind IN ('keep', 'drop') AND song_id IN (",
+            );
+            let mut sep = qb.separated(", ");
+            for id in chunk {
+                sep.push_bind(id);
+            }
+            sep.push_unseparated(")");
+            let rows: Vec<String> = qb.build_query_scalar().fetch_all(pool).await?;
+            live_keep_drop_ids.extend(rows);
+        }
+    }
+
+    for track in tracks.iter_mut() {
+        if track.is_discovery {
+            continue;
+        }
+        if pending_dt_ids.contains(&track.id)
+            || (!track.starred
+                && !resolved_dt_ids.contains(&track.id)
+                && !live_keep_drop_ids.contains(&track.id)
+                && track
+                    .path
+                    .as_deref()
+                    .is_some_and(crate::sync::is_discovery_path))
+        {
+            track.is_discovery = true;
+        }
+    }
+    Ok(())
+}
+
 pub async fn get_track(pool: &SqlitePool, track_id: &str) -> CoreResult<Option<LocalTrack>> {
-    let row = sqlx::query_as::<_, LocalTrack>("SELECT * FROM tracks WHERE id = ?")
+    let mut row = sqlx::query_as::<_, LocalTrack>("SELECT * FROM tracks WHERE id = ?")
         .bind(track_id)
         .fetch_optional(pool)
         .await?;
+    if let Some(ref mut track) = row {
+        hydrate_tracks_discovery_flags(pool, std::slice::from_mut(track)).await?;
+    }
     Ok(row)
 }
 
@@ -507,7 +673,8 @@ pub async fn get_tracks_by_ids(pool: &SqlitePool, ids: &[String]) -> CoreResult<
             sep.push_bind(*id);
         }
         sep.push_unseparated(")");
-        let rows = qb.build_query_as::<LocalTrack>().fetch_all(pool).await?;
+        let mut rows = qb.build_query_as::<LocalTrack>().fetch_all(pool).await?;
+        hydrate_tracks_discovery_flags(pool, &mut rows).await?;
         for row in rows {
             by_id.insert(row.id.clone(), row);
         }
@@ -526,7 +693,7 @@ pub async fn list_tracks_for_playlist(
     pool: &SqlitePool,
     playlist_id: &str,
 ) -> CoreResult<Vec<LocalTrack>> {
-    let rows = sqlx::query_as::<_, LocalTrack>(
+    let mut rows = sqlx::query_as::<_, LocalTrack>(
         r#"
         SELECT t.*
         FROM playlist_tracks pt
@@ -538,6 +705,7 @@ pub async fn list_tracks_for_playlist(
     .bind(playlist_id)
     .fetch_all(pool)
     .await?;
+    hydrate_tracks_discovery_flags(pool, &mut rows).await?;
     Ok(rows)
 }
 
@@ -588,7 +756,7 @@ pub async fn list_tracks_by_album(
     pool: &SqlitePool,
     album_id: &str,
 ) -> CoreResult<Vec<LocalTrack>> {
-    let rows = sqlx::query_as::<_, LocalTrack>(
+    let mut rows = sqlx::query_as::<_, LocalTrack>(
         r#"
         SELECT * FROM tracks
         WHERE album_id = ?
@@ -598,6 +766,7 @@ pub async fn list_tracks_by_album(
     .bind(album_id)
     .fetch_all(pool)
     .await?;
+    hydrate_tracks_discovery_flags(pool, &mut rows).await?;
     Ok(rows)
 }
 
@@ -739,12 +908,14 @@ pub async fn list_tracks(pool: &SqlitePool, q: &TrackListQuery) -> CoreResult<Tr
     data_qb.push(" OFFSET ");
     data_qb.push_bind(offset);
 
-    let tracks = data_qb
+    let mut tracks = data_qb
         .build_query_as::<LocalTrack>()
         .fetch_all(&mut *tx)
         .await?;
 
     tx.commit().await?;
+
+    hydrate_tracks_discovery_flags(pool, &mut tracks).await?;
 
     Ok(TrackPage {
         tracks,
@@ -785,11 +956,12 @@ pub async fn list_playlists(pool: &SqlitePool) -> CoreResult<Vec<LocalPlaylist>>
 }
 
 pub async fn list_starred_tracks(pool: &SqlitePool) -> CoreResult<Vec<LocalTrack>> {
-    let rows = sqlx::query_as::<_, LocalTrack>(
+    let mut rows = sqlx::query_as::<_, LocalTrack>(
         "SELECT * FROM tracks WHERE starred = 1 ORDER BY updated_at DESC, title COLLATE NOCASE ASC",
     )
     .fetch_all(pool)
     .await?;
+    hydrate_tracks_discovery_flags(pool, &mut rows).await?;
     Ok(rows)
 }
 
@@ -799,7 +971,7 @@ pub async fn list_discovery_triage(
 ) -> CoreResult<Vec<LocalDiscoveryTrack>> {
     let rows = if pending_only {
         sqlx::query_as::<_, LocalDiscoveryTrack>(
-            "SELECT * FROM discovery_tracks WHERE status = 'pending' ORDER BY updated_at DESC",
+            "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' ORDER BY updated_at DESC",
         )
         .fetch_all(pool)
         .await?
@@ -829,7 +1001,7 @@ pub async fn library_stats(pool: &SqlitePool) -> CoreResult<LibraryStats> {
         .fetch_one(pool)
         .await?;
     let pending_discovery_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE status = 'pending'")
+        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending'")
             .fetch_one(pool)
             .await?;
 

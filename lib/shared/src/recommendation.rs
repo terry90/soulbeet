@@ -2298,6 +2298,53 @@ pub struct SeedRadioResponse {
     pub prefetch_candidates: Vec<Candidate>,
 }
 
+fn is_disc_subfolder(seg: &str) -> bool {
+    let lower = seg.trim().to_ascii_lowercase();
+    for prefix in ["disc", "disk", "cd"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let trimmed = rest.trim_start_matches([' ', '-', '_', '.']);
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns true when `path` points to a file inside a Soulbeet `Discovery/` staging folder.
+///
+/// Recognizes both library-root relative paths (`Discovery/Balanced/track.flac`,
+/// `/Discovery/Seasonal/winter/01.flac`, `./Discovery/track.flac`) and user/mount-prefixed paths
+/// (`alice/Discovery/Balanced/Artist/01.flac`, `/music/alice/Discovery/Explore/01.flac`, and
+/// Windows backslash variants), while avoiding false positives on owned albums titled `Discovery`
+/// such as `Daft Punk/Discovery/01 One More Time.flac` or `Daft Punk/Discovery/Disc 1/01.flac`.
+pub fn is_discovery_path(path: &str) -> bool {
+    let segments: Vec<&str> = path
+        .split(['/', '\\'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if segments.len() < 2 {
+        return false;
+    }
+    if segments[0].eq_ignore_ascii_case("discovery") {
+        return true;
+    }
+    // Under a user or mount prefix (e.g. `alice/Discovery/Balanced/01.flac`), Soulbeet always
+    // stages tracks inside a profile or seasonal subdirectory under `Discovery/`, so there are
+    // at least two segments after `Discovery` (staging subdir + file/nested path), and the
+    // immediate child is not a multi-disc album folder like `Disc 1` or `CD2`.
+    for (idx, seg) in segments.iter().enumerate().skip(1) {
+        if seg.eq_ignore_ascii_case("discovery")
+            && idx + 2 < segments.len()
+            && !is_disc_subfolder(segments[idx + 1])
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2609,5 +2656,29 @@ mod tests {
             canonical_album_name("Discovery (2011 Remaster)"),
             canonical_album_name("Discovery")
         );
+    }
+
+    #[test]
+    fn is_discovery_path_distinguishes_staged_discovery_from_owned_albums() {
+        assert!(is_discovery_path("Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("/Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("./Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("alice/Discovery/Balanced/Artist/01.flac"));
+        assert!(is_discovery_path(
+            "/music/alice/Discovery/Seasonal/winter_holiday/01.flac"
+        ));
+        assert!(is_discovery_path("alice\\Discovery\\Explore\\track.flac"));
+
+        assert!(!is_discovery_path("Daft Punk/Discovery/01 One More Time.flac"));
+        assert!(!is_discovery_path(
+            "alice/Daft Punk/Discovery/01 One More Time.flac"
+        ));
+        assert!(!is_discovery_path(
+            "Daft Punk/Discovery/Disc 1/01 One More Time.flac"
+        ));
+        assert!(!is_discovery_path("Daft Punk/Discovery/CD2/01.flac"));
+        assert!(!is_discovery_path("Discovery"));
+        assert!(!is_discovery_path("Discovery/"));
+        assert!(!is_discovery_path(""));
     }
 }

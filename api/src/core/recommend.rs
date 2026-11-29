@@ -116,56 +116,194 @@ pub(crate) async fn due_in(db: &SqlitePool) -> Result<Vec<(User, Vec<DiscoveryPr
     Ok(due)
 }
 
-/// Tracks excluded from core taste profile building (e.g. seasonal packs with
-/// `exclude_from_core_taste = 1` or staged under `Discovery/Seasonal/`).
-#[derive(Default)]
-struct CoreTasteExclusions {
+/// Tracks excluded from core taste profile building and listening insights: every non-promoted
+/// row in `discovery_tracks` (`status != 'promoted'`, including pending, promoting, removing,
+/// removed, and expired) and any song staged under a `Discovery/` folder segment.
+///
+/// Tracks whose status is `Promoted` and whose path is outside `Discovery/` are NOT excluded,
+/// even when an earlier `Removed` or `Expired` row exists for the same song. Likewise, historical
+/// `Removed`/`Expired` rows never exclude an owned library song outside `Discovery/` via
+/// `(artist, title)` fallback, so a track the user later acquires counts normally in both
+/// Navidrome and ListenBrainz histories.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CoreTasteExclusions {
     song_ids: HashSet<String>,
+    paths: HashSet<String>,
+    /// Accent-folded `CandidateSet::key(artist, title)` for active staged rows
+    /// (`Pending`, `Promoting`, `Removing`) minus promoted track keys.
+    active_track_keys: HashSet<String>,
+    /// Accent-folded `CandidateSet::key(artist, title)` for all non-promoted rows
+    /// (active staged + historical `Removed`/`Expired`) minus promoted track keys.
     track_keys: HashSet<String>,
 }
 
+fn is_promoted_status(status: &str) -> bool {
+    status.trim().eq_ignore_ascii_case("promoted")
+}
+
+fn is_active_staged_status(status: &str) -> bool {
+    let trimmed = status.trim();
+    trimmed.eq_ignore_ascii_case("pending")
+        || trimmed.eq_ignore_ascii_case("promoting")
+        || trimmed.eq_ignore_ascii_case("removing")
+}
+
 impl CoreTasteExclusions {
-    fn from_tracks(tracks: &[shared::navidrome::DiscoveryTrack]) -> Self {
-        let mut song_ids = HashSet::new();
-        let mut track_keys = HashSet::new();
-        for t in tracks {
-            if let Some(ref sid) = t.song_id {
+    /// Loads all `discovery_tracks` rows (promoted and non-promoted) for `user_id` from SQLite.
+    pub(crate) async fn load_in(db: &SqlitePool, user_id: &str) -> Result<Self, String> {
+        let rows = DiscoveryTrackRow::all_rows_for_user_in(db, user_id).await?;
+        Ok(Self::from_rows(&rows))
+    }
+
+    pub(crate) fn from_rows(rows: &[DiscoveryTrackRow]) -> Self {
+        let mut promoted_song_ids = HashSet::new();
+        let mut promoted_paths = HashSet::new();
+        let mut promoted_keys = HashSet::new();
+        for row in rows {
+            if !is_promoted_status(&row.status) {
+                continue;
+            }
+            if let Some(ref sid) = row.song_id {
                 if !sid.is_empty() {
+                    promoted_song_ids.insert(sid.clone());
+                }
+            }
+            let norm_path = normalize_path_for_matching(&row.path);
+            if !norm_path.is_empty() {
+                promoted_paths.insert(norm_path);
+            }
+            promoted_keys.insert(CandidateSet::key(&row.artist, &row.title));
+        }
+
+        let mut song_ids = HashSet::new();
+        let mut paths = HashSet::new();
+        let mut active_track_keys = HashSet::new();
+        let mut track_keys = HashSet::new();
+        for row in rows {
+            if is_promoted_status(&row.status) {
+                continue;
+            }
+            if let Some(ref sid) = row.song_id {
+                if !sid.is_empty() && !promoted_song_ids.contains(sid) {
                     song_ids.insert(sid.clone());
                 }
             }
-            track_keys.insert(CandidateSet::key(&t.artist, &t.title));
+            let norm_path = normalize_path_for_matching(&row.path);
+            if !norm_path.is_empty() && !promoted_paths.contains(&norm_path) {
+                paths.insert(norm_path);
+            }
+            let key = CandidateSet::key(&row.artist, &row.title);
+            if !promoted_keys.contains(&key) {
+                if is_active_staged_status(&row.status) {
+                    active_track_keys.insert(key.clone());
+                }
+                track_keys.insert(key);
+            }
         }
         Self {
             song_ids,
+            paths,
+            active_track_keys,
             track_keys,
         }
     }
 
-    fn matches(&self, song: &soulbeet::navidrome::models::NativeSong) -> bool {
-        if is_seasonal_discovery_path(&song.path) {
+    /// True when `song` should be excluded from core taste profile building and insights.
+    pub(crate) fn matches_song(&self, song: &soulbeet::navidrome::models::NativeSong) -> bool {
+        if is_discovery_path(&song.path) {
             return true;
         }
         if self.song_ids.contains(&song.id) {
             return true;
         }
+        if !self.paths.is_empty() && self.matches_song_path(&song.library_path, &song.path) {
+            return true;
+        }
+        // `(artist, title)` fallback outside `Discovery/` applies ONLY against active staged rows
+        // (`Pending`/`Promoting`/`Removing`) to cover `ReportRealPath=false` before `song_id`
+        // reconciliation. Historical `Removed`/`Expired` rows must never exclude an owned track.
+        if self.matches_active_track(&song.artist, &song.title) {
+            return true;
+        }
+        if let Some(main) = song.participants.artist.first() {
+            if self.matches_active_track(&main.name, &song.title) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn matches_active_track(&self, artist: &str, title: &str) -> bool {
+        self.active_track_keys
+            .contains(&CandidateSet::key(artist, title))
+    }
+
+    /// True when `(artist, title)` matches an excluded non-promoted discovery track (minus
+    /// promoted keys) under accent-folded `CandidateSet::key` normalization.
+    #[cfg(test)]
+    pub(crate) fn matches_track(&self, artist: &str, title: &str) -> bool {
+        self.track_keys.contains(&CandidateSet::key(artist, title))
+    }
+
+    /// Records the accent-folded `(artist, title)` key(s) of an owned (non-excluded) Navidrome
+    /// song so `listenbrainz_track_keys` does not exclude tracks the user later acquired.
+    pub(crate) fn record_owned_song(
+        owned_keys: &mut HashSet<String>,
+        song: &soulbeet::navidrome::models::NativeSong,
+    ) {
+        owned_keys.insert(CandidateSet::key(&song.artist, &song.title));
+        if let Some(main) = song.participants.artist.first() {
+            owned_keys.insert(CandidateSet::key(&main.name, &song.title));
+        }
+    }
+
+    /// Pre-normalized `CandidateSet::key(artist, title)` set for external histories (such as
+    /// ListenBrainz) that do not carry Navidrome song IDs or file paths. Subtracts `owned_keys`
+    /// (in addition to promoted keys already subtracted during load) so acquired or promoted
+    /// library tracks count even if an earlier discovery preview expired or was removed.
+    pub(crate) fn listenbrainz_track_keys(&self, owned_keys: &HashSet<String>) -> HashSet<String> {
+        if owned_keys.is_empty() {
+            return self.track_keys.clone();
+        }
         self.track_keys
-            .contains(&CandidateSet::key(&song.artist, &song.title))
+            .iter()
+            .filter(|k| !owned_keys.contains(*k))
+            .cloned()
+            .collect()
+    }
+
+    fn matches_song_path(&self, library_path: &str, song_path: &str) -> bool {
+        let rel = normalize_path_for_matching(song_path);
+        if !rel.is_empty() && self.paths.contains(&rel) {
+            return true;
+        }
+        if !library_path.trim().is_empty() && !song_path.trim().is_empty() {
+            let joined = format!(
+                "{}/{}",
+                library_path.trim_end_matches(['/', '\\']),
+                song_path.trim_start_matches(['/', '\\'])
+            );
+            let full = normalize_path_for_matching(&joined);
+            if !full.is_empty() && self.paths.contains(&full) {
+                return true;
+            }
+        }
+        false
     }
 }
 
-fn is_seasonal_discovery_path(path: &str) -> bool {
-    let mut segs = path.split(['/', '\\']).filter(|s| !s.is_empty()).peekable();
-    while let Some(seg) = segs.next() {
-        if seg.eq_ignore_ascii_case("discovery")
-            && segs
-                .peek()
-                .is_some_and(|next| next.eq_ignore_ascii_case("seasonal"))
-        {
-            return true;
-        }
-    }
-    false
+/// True when `path` contains a `Discovery` directory segment (case-insensitive, matching
+/// `Discovery/...`, `<user>/Discovery/...`, and absolute paths like `/music/<user>/Discovery/...`).
+pub(crate) fn is_discovery_path(path: &str) -> bool {
+    shared::recommendation::is_discovery_path(path)
+}
+
+fn normalize_path_for_matching(path: &str) -> String {
+    path.split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Builds the user's profile once, then stores each of `profiles`' candidates and report.
@@ -184,10 +322,9 @@ pub(crate) async fn generate_in(
     let settings = UserSettings::get_in(db, &user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    let excluded_tracks = DiscoveryTrackRow::excluded_from_core_taste_for_user_in(db, &user_id)
+    let exclusions = CoreTasteExclusions::load_in(db, &user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    let exclusions = CoreTasteExclusions::from_tracks(&excluded_tracks);
     let rejected_keys = DiscoveryRejectionRow::keys_for_user_in(db, &user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
@@ -251,25 +388,10 @@ pub(crate) struct RunSources {
     pub(crate) errors: SourceErrors,
 }
 
-/// Reads the Navidrome library and sets up the remote clients `plan` turns on. Fails with
-/// the name of the source that could not be read or set up.
-pub(crate) async fn sources_of(
-    navidrome: &dyn NavidromeOf,
-    services: &DiscoveryServices,
-    user: &UserId,
-    plan: SourcePlan,
-) -> Result<RunSources, (&'static str, Failure)> {
-    sources_of_with_exclusions(
-        navidrome,
-        services,
-        user,
-        plan,
-        &CoreTasteExclusions::default(),
-    )
-    .await
-}
-
-async fn sources_of_with_exclusions(
+/// Reads the Navidrome library and sets up the remote clients `plan` turns on, applying
+/// `exclusions` to both Navidrome and ListenBrainz listening histories. Fails with the name
+/// of the source that could not be read or set up.
+pub(crate) async fn sources_of_with_exclusions(
     navidrome: &dyn NavidromeOf,
     services: &DiscoveryServices,
     user: &UserId,
@@ -283,10 +405,18 @@ async fn sources_of_with_exclusions(
         );
         ("Navidrome", failure)
     })?;
+    let owned_keys = std::cell::RefCell::new(HashSet::new());
     let library = soulbeet::history::navidrome::read(&navi)
         .await
         .map_err(library_failure)?
-        .exclude_from_core_taste(|song| exclusions.matches(song));
+        .exclude_from_core_taste(|song| {
+            let excluded = exclusions.matches_song(song);
+            if !excluded {
+                CoreTasteExclusions::record_owned_song(&mut owned_keys.borrow_mut(), song);
+            }
+            excluded
+        });
+    let owned_keys = owned_keys.into_inner();
 
     let (listenbrainz, errors) = listenbrainz_for(services, plan.listenbrainz_token)
         .await
@@ -305,10 +435,10 @@ async fn sources_of_with_exclusions(
     let mut generators: Vec<Arc<dyn CandidateGenerator>> =
         vec![Arc::new(CatalogGenerator::new(knowledge.clone()))];
     if let Some(lb_user) = &plan.listenbrainz_user {
-        histories.push(Arc::new(ListenBrainzHistory::new(
-            listenbrainz.clone(),
-            lb_user.clone(),
-        )));
+        histories.push(Arc::new(
+            ListenBrainzHistory::new(listenbrainz.clone(), lb_user.clone())
+                .with_excluded_track_keys(exclusions.listenbrainz_track_keys(&owned_keys)),
+        ));
         generators.push(Arc::new(ListenBrainzAccountGenerator::new(
             listenbrainz.clone(),
             lb_user.clone(),
@@ -1211,5 +1341,463 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tracks(stored), ["Maritime"]);
+    }
+
+    #[test]
+    fn is_discovery_path_matches_discovery_folder_segments_case_insensitively() {
+        for yes in [
+            "Discovery/Balanced/Artist/01.flac",
+            "discovery/explore/track.mp3",
+            "alice/Discovery/Balanced/Artist/01.flac",
+            "/music/alice/Discovery/Seasonal/winter/01.flac",
+            "alice\\DISCOVERY\\Adventurous\\01.flac",
+        ] {
+            assert!(is_discovery_path(yes), "expected true for {yes}");
+        }
+        for no in [
+            "alice/Static Harbor/Northern Line.flac",
+            "Static Harbor/Northern Line.flac",
+            "alice/MyDiscovery/01.flac",
+            "alice/Artist/Discovery.flac",
+            "alice/Artist/Discovery",
+            "",
+        ] {
+            assert!(!is_discovery_path(no), "expected false for {no}");
+        }
+    }
+
+    #[tokio::test]
+    async fn all_non_promoted_discovery_tracks_are_excluded_while_promoted_tracks_count() {
+        let db = test_db::migrated().await;
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+
+        // Non-promoted tracks (all with exclude_from_core_taste = 0): Pending, Promoting, Removed, Expired
+        for (id, song_id, title, artist, path, status) in [
+            (
+                "dt-pending",
+                Some("s-pending"),
+                "Pending Track",
+                "Pending Artist",
+                "/music/alice/Pending Artist/01.flac",
+                "Pending",
+            ),
+            (
+                "dt-promoting",
+                Some("s-promoting"),
+                "Promoting Track",
+                "Promoting Artist",
+                "/music/alice/Promoting Artist/01.flac",
+                "Promoting",
+            ),
+            (
+                "dt-removed",
+                None,
+                "Removed Track",
+                "Removed Artist",
+                "/music/alice/Discovery/Balanced/03.flac",
+                "Removed",
+            ),
+            (
+                "dt-expired",
+                None,
+                "Expired Track",
+                "Expired Artist",
+                "/music/alice/Discovery/Explore/04.flac",
+                "Expired",
+            ),
+            // Promoted track moved out of Discovery/ into the main library: MUST NOT be excluded!
+            (
+                "dt-promoted",
+                Some("s-promoted"),
+                "Kept Track",
+                "Kept Artist",
+                "/music/alice/Kept Artist/05.flac",
+                "Promoted",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                    (id, song_id, title, artist, album, path, folder_id, profile, status, \
+                     exclude_from_core_taste) \
+                 VALUES (?, ?, ?, ?, 'Album', ?, ?, 'Balanced', ?, 0)",
+            )
+            .bind(id)
+            .bind(song_id)
+            .bind(title)
+            .bind(artist)
+            .bind(path)
+            .bind(&folder_id)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let exclusions = CoreTasteExclusions::load_in(&db, "alice").await.unwrap();
+        assert!(exclusions.matches_track("Pending Artist", "Pending Track"));
+        assert!(exclusions.matches_track("Promoting Artist", "Promoting Track"));
+        assert!(exclusions.matches_track("Removed Artist", "Removed Track"));
+        assert!(exclusions.matches_track("Expired Artist", "Expired Track"));
+        assert!(!exclusions.matches_track("Kept Artist", "Kept Track"));
+
+        let navi = NavidromeStub::start();
+        let songs = serde_json::json!([
+            {
+                "id": "s-pending",
+                "path": "alice/Pending Artist/01.flac",
+                "title": "Pending Track",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Pending Artist",
+                "album": "Album", "albumArtist": "Pending Artist",
+                "playCount": 20, "playDate": "2026-11-18T10:00:00Z", "rating": 5, "starred": true
+            },
+            {
+                "id": "s-promoting",
+                "path": "alice/Promoting Artist/01.flac",
+                "title": "Promoting Track",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Promoting Artist",
+                "album": "Album", "albumArtist": "Promoting Artist",
+                "playCount": 15, "playDate": "2026-11-18T10:00:00Z", "rating": 5, "starred": true
+            },
+            {
+                "id": "s-discovery-folder",
+                "path": "Discovery/Explore/Unlisted Artist/02.flac",
+                "title": "Unlisted Staged",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Unlisted Artist",
+                "album": "Album", "albumArtist": "Unlisted Artist",
+                "playCount": 30, "playDate": "2026-11-18T10:00:00Z", "rating": 5, "starred": true
+            },
+            {
+                "id": "s-promoted",
+                "path": "alice/Kept Artist/05.flac",
+                "title": "Kept Track",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Kept Artist",
+                "album": "Album", "albumArtist": "Kept Artist",
+                "playCount": 8, "playDate": "2026-11-18T10:00:00Z", "rating": 4, "starred": true
+            }
+        ]);
+        navi.answer("/api/song", &[&songs.to_string()]);
+        navi.header("/api/song", "X-Total-Count", "4");
+        navi.answer("/api/artist", &["[]"]);
+
+        let plan = SourcePlan {
+            listenbrainz_user: None,
+            listenbrainz_token: None,
+            deezer: false,
+        };
+        let sources = sources_of_with_exclusions(
+            &NavidromeFor(Ok(navi.client())),
+            &services_at(&db, UNREACHED),
+            &UserId::new("alice"),
+            plan,
+            &exclusions,
+        )
+        .await
+        .ok()
+        .unwrap();
+
+        let nav_history = &sources.histories[0];
+        let top = nav_history
+            .top_tracks(shared::recommendation::TimePeriod::AllTime, 10)
+            .await
+            .unwrap();
+        let top_titles: Vec<&str> = top.iter().map(|t| t.track.title.as_str()).collect();
+        assert_eq!(top_titles, ["Kept Track"]);
+
+        // Staged discovery tracks remain in `known()` so they are not re-recommended while on disk.
+        let known = nav_history.known().await.unwrap();
+        assert!(known.knows_track(&shared::recommendation::TrackRef {
+            artist: shared::recommendation::ArtistRef {
+                name: "Unlisted Artist".into(),
+                mbid: None,
+            },
+            title: "Unlisted Staged".into(),
+            mbid: None,
+        }));
+    }
+
+    #[tokio::test]
+    async fn listenbrainz_history_receives_core_taste_exclusions() {
+        let db = test_db::migrated().await;
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-lb', NULL, 'Ódinn', 'SKÁLD', 'Vikings', \
+                     '/music/alice/Discovery/Balanced/odinn.flac', ?, 'Balanced', 'Removed')",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let exclusions = CoreTasteExclusions::load_in(&db, "alice").await.unwrap();
+
+        let navi = NavidromeStub::start();
+        navi.answer("/api/song", &["[]"]);
+        navi.header("/api/song", "X-Total-Count", "0");
+        navi.answer("/api/artist", &["[]"]);
+
+        let lb = NavidromeStub::start();
+        lb.answer(
+            "/1/user/alice_lb/listens",
+            &[&serde_json::json!({
+                "payload": {
+                    "listens": [
+                        {
+                            "listened_at": 1700000100,
+                            "track_metadata": {
+                                "artist_name": "SKALD",
+                                "track_name": "Odinn"
+                            }
+                        },
+                        {
+                            "listened_at": 1700000200,
+                            "track_metadata": {
+                                "artist_name": "Static Harbor",
+                                "track_name": "Northern Line"
+                            }
+                        }
+                    ]
+                }
+            })
+            .to_string()],
+        );
+        lb.answer(
+            "/1/stats/user/alice_lb/recordings",
+            &[&serde_json::json!({
+                "payload": {
+                    "recordings": [
+                        {
+                            "artist_name": "SKALD",
+                            "artist_mbids": [],
+                            "track_name": "Odinn",
+                            "listen_count": 9
+                        },
+                        {
+                            "artist_name": "Static Harbor",
+                            "artist_mbids": [],
+                            "track_name": "Northern Line",
+                            "listen_count": 4
+                        }
+                    ]
+                }
+            })
+            .to_string()],
+        );
+
+        let plan = SourcePlan {
+            listenbrainz_user: Some("alice_lb".into()),
+            listenbrainz_token: None,
+            deezer: false,
+        };
+        let sources = sources_of_with_exclusions(
+            &NavidromeFor(Ok(navi.client())),
+            &services_at(&db, &lb.url),
+            &UserId::new("alice"),
+            plan,
+            &exclusions,
+        )
+        .await
+        .ok()
+        .unwrap();
+
+        // ListenBrainz is inserted first in `sources.histories`.
+        let lb_history = &sources.histories[0];
+        assert_eq!(lb_history.name(), "ListenBrainz");
+        let listens = lb_history.listens(10).await.unwrap();
+        assert_eq!(listens.len(), 1);
+        assert_eq!(listens[0].track, "Northern Line");
+
+        let top = lb_history
+            .top_tracks(shared::recommendation::TimePeriod::AllTime, 10)
+            .await
+            .unwrap();
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].track.title, "Northern Line");
+    }
+
+    #[tokio::test]
+    async fn expired_or_removed_discovery_track_later_acquired_or_promoted_is_not_excluded() {
+        let db = test_db::migrated().await;
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+
+        for (id, song_id, title, artist, path, status) in [
+            // Historical Expired row for a track later acquired directly into the owned library.
+            (
+                "dt-old-expired",
+                Some("s-old-expired"),
+                "Reclaimed Song",
+                "Late Bloomer",
+                "/music/alice/Discovery/Balanced/reclaimed.flac",
+                "Expired",
+            ),
+            // Historical Removed row + newer Promoted row sharing the same song_id.
+            (
+                "dt-old-removed",
+                Some("s-repromoted"),
+                "Kept Again",
+                "Second Chance",
+                "/music/alice/Discovery/Balanced/kept_again.flac",
+                "Removed",
+            ),
+            (
+                "dt-new-promoted",
+                Some("s-repromoted"),
+                "Kept Again",
+                "Second Chance",
+                "/music/alice/Second Chance/Kept Again.flac",
+                "Promoted",
+            ),
+            // Active Pending row with no song_id (ReportRealPath=false fallback must still catch it).
+            (
+                "dt-active-pending",
+                None,
+                "Preview Song",
+                "Still Staged",
+                "/music/alice/Discovery/Balanced/preview.flac",
+                "Pending",
+            ),
+            // Un-acquired Expired row (must remain excluded in ListenBrainz).
+            (
+                "dt-gone-expired",
+                None,
+                "Gone Track",
+                "Never Kept",
+                "/music/alice/Discovery/Explore/gone.flac",
+                "Expired",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                    (id, song_id, title, artist, album, path, folder_id, profile, status) \
+                 VALUES (?, ?, ?, ?, 'Album', ?, ?, 'Balanced', ?)",
+            )
+            .bind(id)
+            .bind(song_id)
+            .bind(title)
+            .bind(artist)
+            .bind(path)
+            .bind(&folder_id)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let exclusions = CoreTasteExclusions::load_in(&db, "alice").await.unwrap();
+        assert!(
+            !exclusions.matches_track("Second Chance", "Kept Again"),
+            "promoted track key must be subtracted from excluded track keys"
+        );
+        assert!(exclusions.matches_track("Never Kept", "Gone Track"));
+
+        let navi = NavidromeStub::start();
+        let songs = serde_json::json!([
+            {
+                "id": "s-owned-acquired",
+                "path": "alice/Late Bloomer/Reclaimed Song.flac",
+                "title": "Reclaimed Song",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Late Bloomer",
+                "album": "Album", "albumArtist": "Late Bloomer",
+                "playCount": 12, "playDate": "2026-11-18T10:00:00Z", "rating": 5, "starred": true
+            },
+            {
+                "id": "s-repromoted",
+                "path": "alice/Second Chance/Kept Again.flac",
+                "title": "Kept Again",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Second Chance",
+                "album": "Album", "albumArtist": "Second Chance",
+                "playCount": 9, "playDate": "2026-11-18T10:00:00Z", "rating": 4, "starred": true
+            },
+            // ReportRealPath=false fake path for active Pending track without song_id
+            {
+                "id": "s-pending-unreconciled",
+                "path": "Still Staged/Album/Preview Song.flac",
+                "title": "Preview Song",
+                "size": 1000, "libraryId": 1, "libraryPath": "/music", "missing": false,
+                "updatedAt": "2026-11-18T10:00:00Z", "artist": "Still Staged",
+                "album": "Album", "albumArtist": "Still Staged",
+                "playCount": 25, "playDate": "2026-11-18T10:00:00Z", "rating": 5, "starred": true
+            }
+        ]);
+        navi.answer("/api/song", &[&songs.to_string()]);
+        navi.header("/api/song", "X-Total-Count", "3");
+        navi.answer("/api/artist", &["[]"]);
+
+        let lb = NavidromeStub::start();
+        lb.answer(
+            "/1/user/alice_lb/listens",
+            &[&serde_json::json!({
+                "payload": {
+                    "listens": [
+                        {
+                            "listened_at": 1700000400,
+                            "track_metadata": {
+                                "artist_name": "Late Bloomer",
+                                "track_name": "Reclaimed Song"
+                            }
+                        },
+                        {
+                            "listened_at": 1700000300,
+                            "track_metadata": {
+                                "artist_name": "Second Chance",
+                                "track_name": "Kept Again"
+                            }
+                        },
+                        {
+                            "listened_at": 1700000200,
+                            "track_metadata": {
+                                "artist_name": "Still Staged",
+                                "track_name": "Preview Song"
+                            }
+                        },
+                        {
+                            "listened_at": 1700000100,
+                            "track_metadata": {
+                                "artist_name": "Never Kept",
+                                "track_name": "Gone Track"
+                            }
+                        }
+                    ]
+                }
+            })
+            .to_string()],
+        );
+
+        let plan = SourcePlan {
+            listenbrainz_user: Some("alice_lb".into()),
+            listenbrainz_token: None,
+            deezer: false,
+        };
+        let sources = sources_of_with_exclusions(
+            &NavidromeFor(Ok(navi.client())),
+            &services_at(&db, &lb.url),
+            &UserId::new("alice"),
+            plan,
+            &exclusions,
+        )
+        .await
+        .ok()
+        .unwrap();
+
+        let lb_history = &sources.histories[0];
+        let nav_history = &sources.histories[1];
+
+        let nav_top = nav_history
+            .top_tracks(shared::recommendation::TimePeriod::AllTime, 10)
+            .await
+            .unwrap();
+        let nav_titles: Vec<&str> = nav_top.iter().map(|t| t.track.title.as_str()).collect();
+        assert_eq!(nav_titles, ["Reclaimed Song", "Kept Again"]);
+
+        let lb_listens = lb_history.listens(10).await.unwrap();
+        let lb_titles: Vec<&str> = lb_listens.iter().map(|l| l.track.as_str()).collect();
+        assert_eq!(lb_titles, ["Reclaimed Song", "Kept Again"]);
     }
 }

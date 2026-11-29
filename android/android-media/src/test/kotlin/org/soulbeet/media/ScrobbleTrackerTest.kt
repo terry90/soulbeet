@@ -180,4 +180,72 @@ class ScrobbleTrackerTest {
         assertNotNull(replay)
         assertEquals(1_700_002_500L, replay!!.playedAtUnixSec)
     }
+
+    @Test
+    fun skipsScrobbleForPendingDiscoveryTracks() {
+        var epochSec = 1_700_003_000L
+        var monoMs = 0L
+        val tracker = ScrobbleTracker(
+            clockEpochSeconds = { epochSec },
+            monotonicClockMs = { monoMs },
+        )
+
+        tracker.onTrackStarted(
+            trackId = "disc-preview-1",
+            durationMs = 200_000L,
+            isPlaying = true,
+            isPendingDiscovery = true,
+        )
+        assertTrue(tracker.isCurrentTrackDiscovery())
+
+        // Listening well past both 50% (100s) and 240s thresholds must never scrobble
+        monoMs += 300_000L
+        assertNull(tracker.onTick(isPlaying = true, durationMs = 200_000L))
+        assertNull(tracker.onPlayingStateChanged(isPlaying = false, durationMs = 200_000L))
+        assertFalse(tracker.hasScrobbled())
+        assertEquals(0L, tracker.accumulatedPlayMs())
+
+        // Transitioning to an owned track resumes normal permanent scrobbling
+        epochSec = 1_700_003_500L
+        tracker.onTrackStarted(
+            trackId = "owned-1",
+            durationMs = 120_000L,
+            isPlaying = true,
+            isPendingDiscovery = false,
+        )
+        assertFalse(tracker.isCurrentTrackDiscovery())
+        monoMs += 60_000L
+        val ownedEvent = tracker.onTick(isPlaying = true, durationMs = 120_000L)
+        assertNotNull(ownedEvent)
+        assertEquals("owned-1", ownedEvent!!.songId)
+        assertTrue(tracker.hasScrobbled())
+    }
+
+    @Test
+    fun markPendingDiscoverySuppressesLateRefreshedDiscoveryTrack() {
+        var monoMs = 0L
+        val tracker = ScrobbleTracker(
+            clockEpochSeconds = { 1_700_004_000L },
+            monotonicClockMs = { monoMs },
+        )
+
+        // Track initially starts before background SQLite refresh confirms discovery status
+        tracker.onTrackStarted(
+            trackId = "late-disc-1",
+            durationMs = 180_000L,
+            isPlaying = true,
+            isPendingDiscovery = false,
+        )
+        monoMs += 5_000L
+        assertNull(tracker.onTick(isPlaying = true, durationMs = 180_000L))
+
+        // Background refresh marks track as pending discovery
+        tracker.markPendingDiscovery("late-disc-1")
+        assertTrue(tracker.isCurrentTrackDiscovery())
+
+        // Even after crossing 50% (90s), no scrobble fires
+        monoMs += 150_000L
+        assertNull(tracker.onTick(isPlaying = true, durationMs = 180_000L))
+        assertFalse(tracker.hasScrobbled())
+    }
 }

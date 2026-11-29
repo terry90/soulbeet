@@ -46,6 +46,14 @@ impl SubsonicPlaylistSummary {
     }
 }
 
+/// Returns `true` when a Navidrome song path sits inside a staged `Discovery/` directory
+/// (case-insensitive check for a `discovery` directory segment, e.g. `Discovery/...` or
+/// `user/Discovery/...`, supporting both `/` and `\` separators).
+#[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
+pub fn is_discovery_path(path: &str) -> bool {
+    shared::recommendation::is_discovery_path(path)
+}
+
 /// Detects whether a Navidrome playlist is smart or Soulbeet-managed from its comment.
 /// Only matches explicit Soulbeet management prefixes or explicit smart-playlist markers
 /// so normal personal playlists (e.g. "My Discovery Gems" or "Smart Indie") remain editable.
@@ -333,6 +341,8 @@ mod wire {
         pub(super) bit_depth: Option<u32>,
         #[serde(rename = "samplingRate", default)]
         pub(super) sampling_rate: Option<u32>,
+        #[serde(default)]
+        pub(super) path: Option<String>,
     }
 
     impl RawSong {
@@ -345,6 +355,7 @@ mod wire {
                 self.bit_depth,
                 self.sampling_rate,
             );
+            let is_discovery = self.path.as_deref().is_some_and(is_discovery_path);
             PlayerTrack {
                 id: self.id,
                 title: self.title,
@@ -353,7 +364,7 @@ mod wire {
                 cover_art_url,
                 cover_art_id: Some(cover_id),
                 duration_secs: self.duration,
-                is_discovery: false,
+                is_discovery,
                 discovery_track_id: None,
                 days_remaining: None,
                 starred: self.starred.is_some(),
@@ -1031,5 +1042,26 @@ mod tests {
         assert!(is_subsonic_auth_error("Navidrome error 40: Wrong username or password"));
         assert!(!is_subsonic_auth_error("Navidrome error 70: Song not found"));
         assert!(!is_subsonic_auth_error("Request timed out"));
+    }
+
+    #[test]
+    fn is_discovery_path_matches_staged_discovery_segments_case_insensitively() {
+        assert!(is_discovery_path("Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("/Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("discovery/adventurous/track.mp3"));
+        assert!(is_discovery_path("alice/Discovery/Balanced/01.flac"));
+        assert!(is_discovery_path("/music/alice/DISCOVERY/Seasonal/summer/01.flac"));
+        assert!(is_discovery_path("alice\\Discovery\\Balanced\\01.flac"));
+
+        assert!(!is_discovery_path(""));
+        assert!(!is_discovery_path("Discovery"));
+        assert!(!is_discovery_path("Discovery/"));
+        assert!(!is_discovery_path("Daft Punk/Discovery/01 One More Time.flac"));
+        assert!(!is_discovery_path("Daft Punk/Discovery/Disc 1/01 One More Time.flac"));
+        assert!(!is_discovery_path("Artist/Album/Discovery.flac"));
+        assert!(!is_discovery_path("Artist/Album/Discovery"));
+        assert!(!is_discovery_path("Artist/My Discovery Album/01.flac"));
+        assert!(!is_discovery_path("MyDiscovery/Balanced/01.flac"));
+        assert!(!is_discovery_path("Daft Punk/Homework/01 Daftendirekt.flac"));
     }
 }

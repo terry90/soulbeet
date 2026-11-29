@@ -533,6 +533,8 @@ fn default_app_dirs() -> (PathBuf, PathBuf) {
 
 /// Deterministic monotonic listening-time scrobbler following OpenSubsonic / Last.fm rules:
 /// - Tracks shorter than 30 seconds are never submitted as scrobbles.
+/// - Pending discovery preview tracks (`is_discovery == true`) never emit Now Playing
+///   (`submission = false`) or permanent scrobble (`submission = true`) mutations.
 /// - Threshold is `clamp(duration / 2.0, 30.0, 240.0)`.
 /// - Accumulates ONLY real monotonic wall-clock time elapsed while actively playing
 ///   (seeking forward or pausing never inflates elapsed listening time).
@@ -543,6 +545,7 @@ pub struct ScrobbleTracker {
     accumulated_secs: f64,
     last_playing_tick: Option<Instant>,
     started_at_unix: i64,
+    is_discovery: bool,
     submitted: bool,
 }
 
@@ -560,6 +563,7 @@ impl ScrobbleTracker {
             accumulated_secs: 0.0,
             last_playing_tick: None,
             started_at_unix: 0,
+            is_discovery: false,
             submitted: false,
         }
     }
@@ -571,12 +575,14 @@ impl ScrobbleTracker {
         Some((duration_secs * 0.5).clamp(30.0, 240.0))
     }
 
-    /// Starts tracking a new song and returns a `NowPlaying` (`submission: false`) mutation.
+    /// Starts tracking a new song and returns a `NowPlaying` (`submission: false`) mutation,
+    /// or `None` when the song is a pending discovery preview track or has an empty ID.
     pub fn start_track(
         &mut self,
         song_id: String,
         duration_secs: f64,
         started_at_unix: i64,
+        is_discovery: bool,
     ) -> Option<OutboxMutation> {
         if song_id.trim().is_empty() {
             self.reset();
@@ -591,7 +597,12 @@ impl ScrobbleTracker {
         self.accumulated_secs = 0.0;
         self.last_playing_tick = None;
         self.started_at_unix = started_at_unix;
+        self.is_discovery = is_discovery;
         self.submitted = false;
+
+        if is_discovery {
+            return None;
+        }
 
         Some(OutboxMutation::Scrobble {
             song_id,
@@ -601,7 +612,8 @@ impl ScrobbleTracker {
     }
 
     /// Advances monotonic elapsed time on state / progress ticks.
-    /// Returns `Some(OutboxMutation::Scrobble { submission: true, .. })` at most once per track.
+    /// Returns `Some(OutboxMutation::Scrobble { submission: true, .. })` at most once per track,
+    /// and never for pending discovery preview tracks.
     pub fn tick(
         &mut self,
         now: Instant,
@@ -610,6 +622,11 @@ impl ScrobbleTracker {
     ) -> Option<OutboxMutation> {
         if observed_duration_secs.is_finite() && observed_duration_secs > 0.0 {
             self.duration_secs = observed_duration_secs;
+        }
+
+        if self.is_discovery {
+            self.last_playing_tick = None;
+            return None;
         }
 
         if !is_playing {
@@ -656,6 +673,7 @@ impl ScrobbleTracker {
         self.duration_secs = 0.0;
         self.accumulated_secs = 0.0;
         self.last_playing_tick = None;
+        self.is_discovery = false;
         self.submitted = false;
     }
 }
@@ -846,7 +864,8 @@ pub fn local_track_to_player_track(
     discovery_by_song: &HashMap<String, LocalDiscoveryTrack>,
 ) -> PlayerTrack {
     let disc = discovery_by_song.get(&track.id);
-    let is_discovery = track.is_discovery || disc.is_some_and(|d| d.status == "pending");
+    let is_discovery =
+        track.is_discovery || disc.is_some_and(|d| d.status.eq_ignore_ascii_case("pending"));
     let days_remaining = disc.and_then(|d| {
         compute_discovery_days_remaining(d.expires_at.as_deref(), d.created_at.as_deref())
     });
@@ -898,7 +917,7 @@ pub fn discovery_to_player_track(
         cover_art_url: desktop_cover_art_url(cover_art_id.as_deref()),
         cover_art_id,
         duration_secs: local_track.and_then(|t| u32::try_from(t.duration_secs.max(0)).ok()),
-        is_discovery: disc.status == "pending",
+        is_discovery: disc.status.eq_ignore_ascii_case("pending"),
         discovery_track_id: Some(disc.id.clone()),
         days_remaining: compute_discovery_days_remaining(
             disc.expires_at.as_deref(),
@@ -994,7 +1013,7 @@ pub async fn load_pending_discovery_map(
     core: &SoulbeetCore,
 ) -> HashMap<String, LocalDiscoveryTrack> {
     let rows = sqlx::query_as::<_, LocalDiscoveryTrack>(
-        "SELECT * FROM discovery_tracks WHERE status = 'pending' ORDER BY updated_at DESC",
+        "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' ORDER BY updated_at DESC",
     )
     .fetch_all(core.pool())
     .await
@@ -1052,7 +1071,7 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
         .unwrap_or_default()
     };
 
-    let starred_rows = if offline_only {
+    let mut starred_rows = if offline_only {
         sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.* FROM tracks t
@@ -1073,8 +1092,9 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
         .await
         .unwrap_or_default()
     };
+    let _ = client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut starred_rows).await;
 
-    let recent_rows = if offline_only {
+    let mut recent_rows = if offline_only {
         sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.* FROM tracks t
@@ -1094,13 +1114,14 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
         .await
         .unwrap_or_default()
     };
+    let _ = client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut recent_rows).await;
 
     let total_track_count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM tracks")
         .fetch_one(core.pool())
         .await
         .unwrap_or(0);
     let pending_discovery_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(1) FROM discovery_tracks WHERE status = 'pending'",
+        "SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending'",
     )
     .fetch_one(core.pool())
     .await
@@ -1128,7 +1149,7 @@ pub async fn load_pending_discovery_tracks(
 ) -> Vec<PlayerTrack> {
     let cached_ids = load_cached_track_ids(core).await;
     let rows = sqlx::query_as::<_, LocalDiscoveryTrack>(
-        "SELECT * FROM discovery_tracks WHERE status = 'pending' ORDER BY updated_at DESC LIMIT 100",
+        "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' ORDER BY updated_at DESC LIMIT 100",
     )
     .fetch_all(core.pool())
     .await
@@ -1323,13 +1344,9 @@ pub async fn load_library_tracks(core: &SoulbeetCore, offline_only: bool) -> Vec
 pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<PlayerTrack> {
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
-    let rows = sqlx::query_as::<_, LocalTrack>(
-        "SELECT * FROM tracks WHERE album_id = ? ORDER BY COALESCE(disc_number, 1) ASC, COALESCE(track_number, 0) ASC",
-    )
-    .bind(album_id)
-    .fetch_all(core.pool())
-    .await
-    .unwrap_or_default();
+    let rows = client_core::db::list_tracks_by_album(core.pool(), album_id)
+        .await
+        .unwrap_or_default();
 
     rows.iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
@@ -1426,7 +1443,7 @@ pub async fn load_artist_detail(
         })
         .collect();
 
-    let track_rows = if offline_only {
+    let mut track_rows = if offline_only {
         sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.* FROM tracks t
@@ -1449,6 +1466,7 @@ pub async fn load_artist_detail(
         .await
         .unwrap_or_default()
     };
+    let _ = client_core::db::hydrate_tracks_discovery_flags(core.pool(), &mut track_rows).await;
     let tracks = track_rows
         .iter()
         .map(|t| local_track_to_player_track(t, &cached_ids, &disc_map))
@@ -2203,7 +2221,8 @@ impl DesktopStudio {
             .map(|s| (s * 1000.0) as u64)
             .unwrap_or(0);
 
-        // Start monotonic scrobbler for this track (skip NowPlaying if loading paused on restore)
+        // Start monotonic scrobbler for this track (skip NowPlaying if loading paused on restore
+        // or when previewing a pending discovery track)
         let now_playing = {
             let sc_arc = self.scrobbler.peek().clone();
             let mut sc = sc_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -2211,8 +2230,9 @@ impl DesktopStudio {
                 track.id.clone(),
                 track.duration_secs.map(f64::from).unwrap_or(0.0),
                 Utc::now().timestamp(),
+                track.is_discovery,
             );
-            if start_paused {
+            if start_paused || track.is_discovery {
                 None
             } else {
                 np
@@ -2503,6 +2523,7 @@ impl DesktopStudio {
                     track.id.clone(),
                     track.duration_secs.map(f64::from).unwrap_or(0.0),
                     Utc::now().timestamp(),
+                    track.is_discovery,
                 )
             };
             let core_opt = self.core.peek().clone();
@@ -3465,15 +3486,39 @@ impl DesktopStudio {
                                 ..
                             } => {
                                 studio.acquiring_tracks.write().remove(&row_key);
-                                let track = PlayerTrack {
-                                    id: navidrome_song_id,
-                                    title: remote.title.clone(),
-                                    artist: remote.artist.clone(),
-                                    album: album_opt.clone(),
-                                    cover_art_url: remote.cover_url.clone(),
-                                    duration_secs: duration_opt,
-                                    codec_badge: codec,
-                                    ..Default::default()
+                                let track = if let Some(ref core) = core_opt {
+                                    if let Ok(Some(local)) = core.get_track(&navidrome_song_id).await {
+                                        let cached = load_cached_track_ids(core).await;
+                                        let disc = load_pending_discovery_map(core).await;
+                                        let mut pt =
+                                            local_track_to_player_track(&local, &cached, &disc);
+                                        if pt.codec_badge.is_none() {
+                                            pt.codec_badge = codec;
+                                        }
+                                        pt
+                                    } else {
+                                        PlayerTrack {
+                                            id: navidrome_song_id,
+                                            title: remote.title.clone(),
+                                            artist: remote.artist.clone(),
+                                            album: album_opt.clone(),
+                                            cover_art_url: remote.cover_url.clone(),
+                                            duration_secs: duration_opt,
+                                            codec_badge: codec,
+                                            ..Default::default()
+                                        }
+                                    }
+                                } else {
+                                    PlayerTrack {
+                                        id: navidrome_song_id,
+                                        title: remote.title.clone(),
+                                        artist: remote.artist.clone(),
+                                        album: album_opt.clone(),
+                                        cover_art_url: remote.cover_url.clone(),
+                                        duration_secs: duration_opt,
+                                        codec_badge: codec,
+                                        ..Default::default()
+                                    }
                                 };
                                 player.play_track(track);
                                 studio.status_toast.set(Some(format!(
@@ -4949,7 +4994,7 @@ async fn apply_connect_command(
                 .unwrap_or_default();
             let by_id: HashMap<String, LocalTrack> =
                 rows.into_iter().map(|t| (t.id.clone(), t)).collect();
-            let queue: Vec<PlayerTrack> = snapshot
+            let mut queue: Vec<PlayerTrack> = snapshot
                 .queue_song_ids
                 .iter()
                 .filter_map(|id| by_id.get(id))
@@ -4957,6 +5002,15 @@ async fn apply_connect_command(
                 .collect();
             if !queue.is_empty() {
                 let idx = snapshot.queue_index.min(queue.len() - 1);
+                if snapshot.is_pending_discovery {
+                    if let Some(cur) = queue.get_mut(idx) {
+                        if snapshot.song_id.is_none()
+                            || snapshot.song_id.as_deref() == Some(cur.id.as_str())
+                        {
+                            cur.is_discovery = true;
+                        }
+                    }
+                }
                 let current = queue.get(idx).cloned();
                 let start_pos = snapshot.position_ms as f64 / 1000.0;
                 let dur = if snapshot.duration_ms > 0 {
@@ -5264,13 +5318,22 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                         duration_secs: dur,
                     } => {
                         p_ctx.set_progress(pos, dur);
-                        let is_playing = player_state.peek().status.is_playing();
-                        let scrobble_due = st
-                            .scrobbler
-                            .peek()
-                            .lock()
-                            .ok()
-                            .and_then(|mut sc| sc.tick(Instant::now(), is_playing, dur));
+                        let (is_playing, is_discovery) = {
+                            let st_now = player_state.peek();
+                            (
+                                st_now.status.is_playing(),
+                                st_now.current_track.as_ref().is_some_and(|t| t.is_discovery),
+                            )
+                        };
+                        let scrobble_due = if is_discovery {
+                            None
+                        } else {
+                            st.scrobbler
+                                .peek()
+                                .lock()
+                                .ok()
+                                .and_then(|mut sc| sc.tick(Instant::now(), is_playing, dur))
+                        };
                         if let Some(mutation) = scrobble_due {
                             if let Some(c) = st.core.peek().clone() {
                                 spawn(async move {
@@ -5514,7 +5577,7 @@ mod tests {
         let mut tracker = ScrobbleTracker::new();
         let t0 = Instant::now();
 
-        let np_short = tracker.start_track("short-1".into(), 22.0, 1_700_000_000);
+        let np_short = tracker.start_track("short-1".into(), 22.0, 1_700_000_000, false);
         assert!(matches!(
             np_short,
             Some(OutboxMutation::Scrobble {
@@ -5529,7 +5592,7 @@ mod tests {
         }
         assert!(!tracker.is_submitted());
 
-        let _ = tracker.start_track("song-200".into(), 200.0, 1_700_000_100);
+        let _ = tracker.start_track("song-200".into(), 200.0, 1_700_000_100, false);
         assert_eq!(ScrobbleTracker::scrobble_threshold_secs(200.0), Some(100.0));
         assert_eq!(ScrobbleTracker::scrobble_threshold_secs(900.0), Some(240.0));
         assert_eq!(ScrobbleTracker::scrobble_threshold_secs(45.0), Some(30.0));
@@ -5555,6 +5618,131 @@ mod tests {
 
         cursor += Duration::from_secs(4);
         assert!(tracker.tick(cursor, true, 200.0).is_none());
+    }
+
+    #[test]
+    fn scrobble_tracker_suppresses_now_playing_and_scrobble_for_discovery_tracks() {
+        let mut tracker = ScrobbleTracker::new();
+        let t0 = Instant::now();
+
+        // Pending discovery preview must NOT emit NowPlaying (submission = false)
+        let np_disc = tracker.start_track("disc-1".into(), 200.0, 1_700_000_000, true);
+        assert!(np_disc.is_none());
+
+        // Listening well past the 50% (100s) and 240s thresholds must NOT emit submission = true
+        let mut cursor = t0;
+        for _ in 0..80 {
+            cursor += Duration::from_secs(4);
+            assert!(tracker.tick(cursor, true, 200.0).is_none());
+        }
+        assert!(!tracker.is_submitted());
+        assert_eq!(tracker.accumulated_secs(), 0.0);
+
+        // Transitioning to an owned track must resume normal NowPlaying + permanent scrobbling
+        let np_owned = tracker.start_track("owned-1".into(), 120.0, 1_700_000_500, false);
+        assert!(matches!(
+            np_owned,
+            Some(OutboxMutation::Scrobble {
+                ref song_id,
+                submission: false,
+                played_at_unix: 1_700_000_500,
+            }) if song_id == "owned-1"
+        ));
+
+        assert!(tracker.tick(cursor, true, 120.0).is_none());
+        let mut submitted = None;
+        for _ in 0..20 {
+            cursor += Duration::from_secs(4);
+            if let Some(m) = tracker.tick(cursor, true, 120.0) {
+                submitted = Some(m);
+            }
+        }
+        assert!(tracker.is_submitted());
+        assert!(matches!(
+            submitted,
+            Some(OutboxMutation::Scrobble {
+                ref song_id,
+                submission: true,
+                played_at_unix: 1_700_000_500,
+            }) if song_id == "owned-1"
+        ));
+    }
+
+    #[test]
+    fn local_track_to_player_track_preserves_discovery_status_across_sources() {
+        let cached = HashSet::new();
+        let mut disc_map = HashMap::new();
+        disc_map.insert(
+            "triage-song".to_string(),
+            LocalDiscoveryTrack {
+                id: "dt-1".to_string(),
+                song_id: Some("triage-song".to_string()),
+                artist: "Artist".to_string(),
+                title: "Pending Track".to_string(),
+                album: Some("Album".to_string()),
+                folder_path: None,
+                profile_slug: Some("Balanced".to_string()),
+                mix_slug: None,
+                status: "Pending".to_string(),
+                created_at: None,
+                expires_at: None,
+                reason_json: None,
+                exclude_from_core_taste: false,
+                updated_at: 0,
+            },
+        );
+        disc_map.insert(
+            "promoted-song".to_string(),
+            LocalDiscoveryTrack {
+                id: "dt-2".to_string(),
+                song_id: Some("promoted-song".to_string()),
+                artist: "Artist".to_string(),
+                title: "Promoted Track".to_string(),
+                album: None,
+                folder_path: None,
+                profile_slug: None,
+                mix_slug: None,
+                status: "promoted".to_string(),
+                created_at: None,
+                expires_at: None,
+                reason_json: None,
+                exclude_from_core_taste: false,
+                updated_at: 0,
+            },
+        );
+
+        let make_local = |id: &str, is_discovery: bool| LocalTrack {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist_id: None,
+            artist_name: "Artist".to_string(),
+            album_id: None,
+            album_name: "Album".to_string(),
+            track_number: None,
+            disc_number: None,
+            duration_secs: 180,
+            year: None,
+            genre: None,
+            bit_rate: None,
+            suffix: Some("flac".to_string()),
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: false,
+            user_rating: 0,
+            play_count: 0,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery,
+            created_at: None,
+            updated_at: 0,
+        };
+
+        assert!(local_track_to_player_track(&make_local("flag-only", true), &cached, &disc_map).is_discovery);
+        assert!(local_track_to_player_track(&make_local("triage-song", false), &cached, &disc_map).is_discovery);
+        assert!(!local_track_to_player_track(&make_local("promoted-song", false), &cached, &disc_map).is_discovery);
+        assert!(!local_track_to_player_track(&make_local("owned-song", false), &cached, &disc_map).is_discovery);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
-use crate::db::{load_playback_session, save_playback_session};
+use crate::db::{hydrate_tracks_discovery_flags, load_playback_session, save_playback_session};
 use crate::error::CoreResult;
 use crate::models::{
     AutoBrowseKind, AutoBrowseNode, LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack,
@@ -719,7 +719,7 @@ impl AutoBrowseEngine {
     }
 
     async fn offline_track_nodes(&self) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = sqlx::query_as::<_, LocalTrack>(
+        let mut tracks = sqlx::query_as::<_, LocalTrack>(
             r#"
             SELECT t.*
             FROM offline_downloads od
@@ -730,6 +730,7 @@ impl AutoBrowseEngine {
         )
         .fetch_all(&self.pool)
         .await?;
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
 
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
@@ -800,7 +801,8 @@ impl AutoBrowseEngine {
     }
 
     async fn drive_mix_track_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = self.drive_mix_tracks(offline_only).await?;
+        let mut tracks = self.drive_mix_tracks(offline_only).await?;
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;
@@ -817,7 +819,7 @@ impl AutoBrowseEngine {
     }
 
     async fn starred_track_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = if offline_only {
+        let mut tracks = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -842,6 +844,7 @@ impl AutoBrowseEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;
@@ -858,7 +861,7 @@ impl AutoBrowseEngine {
     }
 
     async fn shuffle_track_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = if offline_only {
+        let mut tracks = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -883,6 +886,7 @@ impl AutoBrowseEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;
@@ -943,6 +947,7 @@ impl AutoBrowseEngine {
         }
         // Keep deterministic non-empty list
         tracks.truncate(50);
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;
@@ -963,7 +968,7 @@ impl AutoBrowseEngine {
         genre: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = if offline_only {
+        let mut tracks = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -990,6 +995,7 @@ impl AutoBrowseEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;
@@ -1507,14 +1513,14 @@ impl AutoBrowseEngine {
     }
 
     async fn pending_triage_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = if offline_only {
+        let mut tracks = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
                 FROM discovery_tracks dt
                 INNER JOIN tracks t ON t.id = dt.song_id
                 INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE dt.status = 'pending'
+                WHERE LOWER(dt.status) = 'pending'
                 ORDER BY dt.updated_at DESC
                 LIMIT 25
                 "#,
@@ -1527,7 +1533,7 @@ impl AutoBrowseEngine {
                 SELECT t.*
                 FROM discovery_tracks dt
                 INNER JOIN tracks t ON t.id = dt.song_id
-                WHERE dt.status = 'pending'
+                WHERE LOWER(dt.status) = 'pending'
                 ORDER BY dt.updated_at DESC
                 LIMIT 25
                 "#,
@@ -1535,6 +1541,7 @@ impl AutoBrowseEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
 
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
@@ -1556,7 +1563,7 @@ impl AutoBrowseEngine {
         playlist_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = if offline_only {
+        let mut tracks = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -1586,6 +1593,7 @@ impl AutoBrowseEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;
@@ -1669,7 +1677,7 @@ impl AutoBrowseEngine {
         album_id: &str,
         offline_only: bool,
     ) -> CoreResult<Vec<AutoBrowseNode>> {
-        let tracks = if offline_only {
+        let mut tracks = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -1696,6 +1704,7 @@ impl AutoBrowseEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
         let art_map = self
             .cover_art_map_for(tracks.iter().filter_map(|t| t.cover_art_id.as_deref()))
             .await?;

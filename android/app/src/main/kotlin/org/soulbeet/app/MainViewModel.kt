@@ -1144,7 +1144,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             .associateBy { it.id }
                     }
                     val resolved = mixTracks.map { mt ->
-                        localById[mt.songId] ?: FfiTrack(
+                        localById[mt.songId]?.let { local ->
+                            if (!mt.owned && !local.isDiscovery && !local.starred) {
+                                local.copy(isDiscovery = true)
+                            } else {
+                                local
+                            }
+                        } ?: FfiTrack(
                             id = mt.songId,
                             title = mt.title,
                             artistId = null,
@@ -1289,7 +1295,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     emptyMap()
                 }
                 val tracks = mixTracks.map { mt ->
-                    localById[mt.songId] ?: FfiTrack(
+                    localById[mt.songId]?.let { local ->
+                        if (!mt.owned && !local.isDiscovery && !local.starred) {
+                            local.copy(isDiscovery = true)
+                        } else {
+                            local
+                        }
+                    } ?: FfiTrack(
                         id = mt.songId,
                         title = mt.title,
                         artistId = null,
@@ -3505,6 +3517,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startPositionMs: Long,
         autoPlay: Boolean,
         sourceLabel: String,
+        activeSongId: String? = null,
+        activeIsPendingDiscovery: Boolean = false,
     ) {
         if (songIds.isEmpty()) return
         val core = SoulbeetCoreProvider.getOrNull() ?: return
@@ -3513,6 +3527,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .getOrDefault(emptyList())
                 .associateBy { it.id }
             songIds.mapNotNull { byId[it] }
+        }.let { hydrated ->
+            if (!activeIsPendingDiscovery || hydrated.isEmpty()) {
+                hydrated
+            } else {
+                val safeIdx = startIndex.coerceIn(0, hydrated.lastIndex)
+                hydrated.mapIndexed { idx, track ->
+                    if (idx == safeIdx &&
+                        (activeSongId.isNullOrBlank() || activeSongId == track.id) &&
+                        !track.isDiscovery
+                    ) {
+                        track.copy(isDiscovery = true)
+                    } else {
+                        track
+                    }
+                }
+            }
         }
         if (tracks.isEmpty()) return
         withContext(Dispatchers.Main) {
@@ -3577,6 +3607,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                         startPositionMs = snap.positionMs.toLong(),
                                         autoPlay = snap.isPlaying,
                                         sourceLabel = "Transferred",
+                                        activeSongId = snap.songId,
+                                        activeIsPendingDiscovery = snap.isPendingDiscovery,
                                     )
                                 }
                                 else -> Unit
@@ -3683,7 +3715,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         (!d.songId.isNullOrBlank() && hidden.contains(d.songId))
                 }
                 .map { d ->
-                    val tr = d.songId?.let { triageTrackMap[it] }
+                    val tr = d.songId?.let { triageTrackMap[it] }?.let { local ->
+                        if (!local.isDiscovery && d.status.equals("pending", ignoreCase = true)) {
+                            local.copy(isDiscovery = true)
+                        } else {
+                            local
+                        }
+                    }
                     TriageCardItem(
                         discovery = d,
                         track = tr,

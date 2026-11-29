@@ -352,10 +352,11 @@ fn normalized_rating(raw: Option<u8>) -> Option<u8> {
     raw.filter(|&r| (1..=5).contains(&r))
 }
 
-/// True when `path` sits inside a staged `Discovery/` directory.
+/// True when `path` sits inside a staged `Discovery/` directory (delegates to the shared
+/// path classifier so owned albums titled `Discovery`, such as
+/// `Daft Punk/Discovery/01 One More Time.flac`, are never misclassified as staged).
 fn is_staged_discovery_path(path: &str) -> bool {
-    path.split(['/', '\\'])
-        .any(|seg| seg.eq_ignore_ascii_case("discovery"))
+    shared::recommendation::is_discovery_path(path)
 }
 
 /// Hydrates `DiscoveryTrack.rating` from Navidrome songs when `song_id` matches,
@@ -408,15 +409,49 @@ fn normalize_slash_path(raw: &str) -> String {
     out
 }
 
-/// Extracts the subpath starting at the `Discovery` segment (case-insensitive), e.g.
-/// `"/music/alice/Discovery/Balanced/01.flac"` -> `Some("Discovery/Balanced/01.flac")`.
+fn is_disc_subfolder(seg: &str) -> bool {
+    let lower = seg.trim().to_ascii_lowercase();
+    for prefix in ["disc", "disk", "cd"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let trimmed = rest.trim_start_matches([' ', '-', '_', '.']);
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Extracts the subpath starting at the matching `Discovery` staging segment (case-insensitive),
+/// e.g. `"/music/alice/Discovery/Balanced/01.flac"` -> `Some("Discovery/Balanced/01.flac")`.
+/// Returns `None` for owned albums named `Discovery` (such as
+/// `"Daft Punk/Discovery/01 One More Time.flac"`).
 fn discovery_suffix(norm_path: &str) -> Option<&str> {
+    if !shared::recommendation::is_discovery_path(norm_path) {
+        return None;
+    }
+    let mut non_empty: Vec<(usize, &str)> = Vec::new();
     let mut offset = 0usize;
     for seg in norm_path.split('/') {
-        if seg.eq_ignore_ascii_case("discovery") {
-            return Some(&norm_path[offset..]);
+        let trimmed = seg.trim();
+        if !trimmed.is_empty() && trimmed != "." {
+            non_empty.push((offset, trimmed));
         }
         offset += seg.len() + 1;
+    }
+    if non_empty.len() < 2 {
+        return None;
+    }
+    if non_empty[0].1.eq_ignore_ascii_case("discovery") {
+        return Some(&norm_path[non_empty[0].0..]);
+    }
+    for (idx, &(byte_offset, seg)) in non_empty.iter().enumerate().skip(1) {
+        if seg.eq_ignore_ascii_case("discovery")
+            && idx + 2 < non_empty.len()
+            && !is_disc_subfolder(non_empty[idx + 1].1)
+        {
+            return Some(&norm_path[byte_offset..]);
+        }
     }
     None
 }
@@ -6158,5 +6193,174 @@ mod tests {
         assert!(all_genres.contains(&"Jazz"));
         assert!(all_genres.contains(&"Late Night Piano"));
         assert_eq!(waltz.created.as_deref(), Some("2026-12-12T10:00:00+00:00"));
+    }
+
+    #[tokio::test]
+    async fn owned_album_named_discovery_is_not_staged_and_does_not_break_report_real_path_false() {
+        let owned_path = "Daft Punk/Discovery/01 One More Time.flac";
+        assert!(!is_staged_discovery_path(owned_path));
+        assert_eq!(discovery_suffix(owned_path), None);
+        assert_eq!(
+            discovery_suffix("Daft Punk/Discovery/Disc 1/01 One More Time.flac"),
+            None
+        );
+        assert_eq!(
+            discovery_suffix("/music/alice/Discovery/Balanced/01.flac"),
+            Some("Discovery/Balanced/01.flac")
+        );
+        assert_eq!(
+            discovery_suffix("/music/Discovery/Disc 1/Discovery/Balanced/01.flac"),
+            Some("Discovery/Balanced/01.flac")
+        );
+
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-pending-1', NULL, 'Midnight Echo', 'Solar Flare', 'Echoes', \
+                     '/music/alice/Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending')",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Simulate Navidrome with ReportRealPath=false: synthetic `{Artist}/{Album}/{Title}` paths,
+        // including an owned album literally named `Discovery`.
+        let library = vec![
+            SubsonicSong {
+                id: "nd-daft-1".into(),
+                title: "One More Time".into(),
+                artist: Some("Daft Punk".into()),
+                album: Some("Discovery".into()),
+                album_id: None,
+                genre: Some("French House".into()),
+                genres: vec![SubsonicNamedGenre {
+                    name: "French House".into(),
+                }],
+                duration: Some(320),
+                user_rating: Some(5),
+                play_count: Some(14),
+                created: Some("2026-12-10T10:00:00Z".into()),
+                played: None,
+                starred: None,
+                music_brainz_id: None,
+                suffix: Some("flac".into()),
+                bit_rate: None,
+                size: None,
+                year: Some(2001),
+                track: Some(1),
+                path: Some(owned_path.into()),
+            },
+            SubsonicSong {
+                id: "nd-pending-1".into(),
+                title: "Midnight Echo".into(),
+                artist: Some("Solar Flare".into()),
+                album: Some("Echoes".into()),
+                album_id: None,
+                genre: Some("Electronic".into()),
+                genres: vec![],
+                duration: Some(210),
+                user_rating: None,
+                play_count: None,
+                created: Some("2026-12-10T10:00:00Z".into()),
+                played: None,
+                starred: None,
+                music_brainz_id: None,
+                suffix: Some("flac".into()),
+                bit_rate: None,
+                size: None,
+                year: Some(2025),
+                track: Some(1),
+                path: Some("Solar Flare/Echoes/Midnight Echo.flac".into()),
+            },
+        ];
+
+        // 1. ReportRealPath=false fallback reconciliation must still reconcile dt-pending-1.
+        let mut tracks = DiscoveryTrackRow::pending_for_user_in(&db, "alice")
+            .await
+            .unwrap();
+        let reconciled = reconcile_discovery_song_ids_in(&db, &library, None, &mut tracks).await;
+        assert_eq!(
+            reconciled, 1,
+            "owned Daft Punk/Discovery album must not disable ReportRealPath=false fallback"
+        );
+        assert_eq!(tracks[0].song_id.as_deref(), Some("nd-pending-1"));
+
+        // 2. Contextual mix must treat Daft Punk/Discovery/01 One More Time.flac as an owned song.
+        let mix_req = UpsertContextualMixRequest {
+            slug: "french_house_owned".into(),
+            kind: ContextualMixKind::Moment,
+            custom_name: Some("French House Owned".into()),
+            custom_description: None,
+            global: false,
+            enabled: Some(true),
+            theme_tags: vec!["french house".into()],
+            international_queries: vec![],
+            calendar_window: None,
+            hour_window: None,
+            days_of_week: vec![],
+            weather_conditions: vec![],
+            always_surfaced: true,
+            countries: vec![],
+            owned_ratio: 1.0,
+            default_local_ratio: None,
+            exclude_from_core_taste: false,
+            offline_priority: false,
+            target_tracks: 10,
+            sync_to_navidrome: false,
+            selection_rules: Some(MixSelectionRules {
+                strict_match: true,
+                ..MixSelectionRules::default()
+            }),
+        };
+        upsert_mix_definition_in(&db, &ctx, mix_req).await.unwrap();
+
+        let stub = NavidromeStub::start();
+        let native_songs = serde_json::json!([
+            {
+                "id": "nd-daft-1",
+                "path": owned_path,
+                "title": "One More Time",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-12-10T10:00:00Z",
+                "createdAt": "2026-12-10T10:00:00Z",
+                "artist": "Daft Punk",
+                "album": "Discovery",
+                "albumArtist": "Daft Punk",
+                "genre": "French House",
+                "genres": [{"id": "g-fh", "name": "French House"}],
+                "playCount": 14,
+                "rating": 5,
+                "starred": false,
+                "duration": 320.0,
+                "suffix": "flac"
+            }
+        ]);
+        stub.answer("/api/song", &[&native_songs.to_string()]);
+        stub.header("/api/song", "X-Total-Count", "1");
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 15, 19, 0, 0).unwrap();
+        let playlist = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            Some(Path::new("/music")),
+            &ctx,
+            "french_house_owned",
+            true,
+            now,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(playlist.tracks.len(), 1);
+        assert_eq!(playlist.tracks[0].song_id, "nd-daft-1");
+        assert!(playlist.tracks[0].owned);
     }
 }

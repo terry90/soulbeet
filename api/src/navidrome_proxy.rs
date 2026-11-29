@@ -14,6 +14,7 @@
 //! - Media responses stream zero-buffer via `Body::from_stream` with `Range` support and no
 //!   overall request timeout so lossless FLAC streams never truncate.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -100,6 +101,9 @@ static PROXY_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("navidrome proxy HTTP client")
 });
 
+const SCROBBLE_OK_JSON: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","openSubsonic":true}}"#;
+const SCROBBLE_OK_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?><subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.16.1"/>"#;
+
 #[derive(Clone)]
 enum UpstreamSource {
     Config,
@@ -117,21 +121,108 @@ impl UpstreamSource {
     }
 }
 
+#[derive(Clone)]
+enum DiscoverySongLookup {
+    /// Production lookup against Soulbeet's SQLite `discovery_tracks` table.
+    Database,
+    #[cfg(test)]
+    Sqlite(sqlx::SqlitePool),
+    #[cfg(test)]
+    Static(std::sync::Arc<HashSet<String>>),
+    #[cfg(test)]
+    Failing,
+}
+
+impl DiscoverySongLookup {
+    async fn find_non_promoted(
+        &self,
+        song_ids: &[String],
+        navidrome_username: Option<&str>,
+    ) -> Result<HashSet<String>, String> {
+        if song_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        match self {
+            Self::Database => {
+                crate::models::discovery_playlist::DiscoveryTrackRow::non_promoted_song_ids_in(
+                    &crate::db::DB,
+                    song_ids,
+                    navidrome_username,
+                )
+                .await
+            }
+            #[cfg(test)]
+            Self::Sqlite(pool) => {
+                crate::models::discovery_playlist::DiscoveryTrackRow::non_promoted_song_ids_in(
+                    pool,
+                    song_ids,
+                    navidrome_username,
+                )
+                .await
+            }
+            #[cfg(test)]
+            Self::Static(ids) => Ok(song_ids
+                .iter()
+                .filter(|id| ids.contains(id.as_str()))
+                .cloned()
+                .collect()),
+            #[cfg(test)]
+            Self::Failing => Err("simulated database lookup error".into()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ProxyState {
+    upstream: UpstreamSource,
+    discovery: DiscoverySongLookup,
+}
+
 /// Builds the Subsonic proxy router using `CONFIG.navidrome_url()`.
 pub fn router() -> Router {
-    router_with_source(UpstreamSource::Config)
+    router_with_state(ProxyState {
+        upstream: UpstreamSource::Config,
+        discovery: DiscoverySongLookup::Database,
+    })
 }
 
-/// Builds the Subsonic proxy router pinned to an explicit upstream URL (for tests).
+/// Builds the Subsonic proxy router pinned to an explicit upstream URL (for tests without a DB).
 #[cfg(test)]
 pub(crate) fn router_with_upstream(upstream_url: Option<String>) -> Router {
-    router_with_source(UpstreamSource::Fixed(upstream_url))
+    router_with_state(ProxyState {
+        upstream: UpstreamSource::Fixed(upstream_url),
+        discovery: DiscoverySongLookup::Static(std::sync::Arc::new(HashSet::new())),
+    })
 }
 
-fn router_with_source(source: UpstreamSource) -> Router {
+#[cfg(test)]
+fn router_with_discovery_ids(upstream_url: Option<String>, ids: HashSet<String>) -> Router {
+    router_with_state(ProxyState {
+        upstream: UpstreamSource::Fixed(upstream_url),
+        discovery: DiscoverySongLookup::Static(std::sync::Arc::new(ids)),
+    })
+}
+
+#[cfg(test)]
+fn router_with_db(upstream_url: Option<String>, db: sqlx::SqlitePool) -> Router {
+    router_with_state(ProxyState {
+        upstream: UpstreamSource::Fixed(upstream_url),
+        discovery: DiscoverySongLookup::Sqlite(db),
+    })
+}
+
+#[cfg(test)]
+fn router_with_failing_discovery_lookup(upstream_url: Option<String>) -> Router {
+    router_with_state(ProxyState {
+        upstream: UpstreamSource::Fixed(upstream_url),
+        discovery: DiscoverySongLookup::Failing,
+    })
+}
+
+fn router_with_state(state: ProxyState) -> Router {
     Router::new()
         .route(ROUTE_PATH, get(proxy_subsonic).head(proxy_subsonic))
-        .with_state(source)
+        .with_state(state)
 }
 
 /// Validates a Subsonic endpoint path segment (accepting an optional `.view` suffix)
@@ -204,6 +295,221 @@ fn build_upstream_url(
     Ok(url)
 }
 
+enum ScrobbleDecision {
+    /// Every `id` in the scrobble request belongs to a non-promoted discovery track:
+    /// return a synthetic HTTP 200 OpenSubsonic `ok` response without contacting Navidrome.
+    ShortCircuit,
+    /// Forward the (possibly stripped) query pairs to upstream Navidrome.
+    Forward(Vec<(String, String)>),
+}
+
+fn filter_scrobble_query_pairs(
+    query_pairs: Vec<(String, String)>,
+    excluded_ids: &HashSet<String>,
+) -> ScrobbleDecision {
+    if excluded_ids.is_empty() {
+        return ScrobbleDecision::Forward(query_pairs);
+    }
+
+    let mut total_ids = 0usize;
+    let mut excluded_indices = HashSet::new();
+    for (k, v) in &query_pairs {
+        if k == "id" {
+            if excluded_ids.contains(v.as_str()) {
+                excluded_indices.insert(total_ids);
+            }
+            total_ids += 1;
+        }
+    }
+
+    if total_ids == 0 || excluded_indices.is_empty() {
+        return ScrobbleDecision::Forward(query_pairs);
+    }
+    if excluded_indices.len() == total_ids {
+        return ScrobbleDecision::ShortCircuit;
+    }
+
+    let mut id_idx = 0usize;
+    let mut time_idx = 0usize;
+    let filtered = query_pairs
+        .into_iter()
+        .filter(|(k, _)| match k.as_str() {
+            "id" => {
+                let keep = !excluded_indices.contains(&id_idx);
+                id_idx += 1;
+                keep
+            }
+            "time" => {
+                let keep = !excluded_indices.contains(&time_idx);
+                time_idx += 1;
+                keep
+            }
+            _ => true,
+        })
+        .collect();
+    ScrobbleDecision::Forward(filtered)
+}
+
+fn subsonic_username(query_pairs: &[(String, String)]) -> Option<&str> {
+    query_pairs
+        .iter()
+        .rev()
+        .find(|(k, v)| k == "u" && !v.trim().is_empty())
+        .map(|(_, v)| v.as_str())
+}
+
+enum SubsonicResponseFormat<'a> {
+    Json,
+    Jsonp(&'a str),
+    Xml,
+}
+
+fn is_valid_jsonp_callback(callback: &str) -> bool {
+    !callback.is_empty()
+        && callback
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.')
+}
+
+fn subsonic_response_format(query_pairs: &[(String, String)]) -> SubsonicResponseFormat<'_> {
+    let format = query_pairs
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "f")
+        .map(|(_, v)| v.as_str());
+    match format {
+        Some(f) if f.eq_ignore_ascii_case("json") => SubsonicResponseFormat::Json,
+        Some(f) if f.eq_ignore_ascii_case("jsonp") => {
+            let callback = query_pairs
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "callback")
+                .map(|(_, v)| v.as_str())
+                .filter(|cb| is_valid_jsonp_callback(cb));
+            match callback {
+                Some(cb) => SubsonicResponseFormat::Jsonp(cb),
+                None => SubsonicResponseFormat::Json,
+            }
+        }
+        _ => SubsonicResponseFormat::Xml,
+    }
+}
+
+fn subsonic_scrobble_ok_response(query_pairs: &[(String, String)], method: &Method) -> Response {
+    let (content_type, payload): (&'static str, String) =
+        match subsonic_response_format(query_pairs) {
+            SubsonicResponseFormat::Json => ("application/json", SCROBBLE_OK_JSON.to_string()),
+            SubsonicResponseFormat::Jsonp(callback) => (
+                "application/javascript; charset=utf-8",
+                format!("{callback}({SCROBBLE_OK_JSON});"),
+            ),
+            SubsonicResponseFormat::Xml => ("application/xml", SCROBBLE_OK_XML.to_string()),
+        };
+    let len = payload.len();
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(payload)
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_LENGTH, len.to_string())
+        .header(CACHE_CONTROL, "no-store")
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(CONTENT_SECURITY_POLICY, PROXY_CSP)
+        .body(body)
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+fn ping_auth_query_pairs(query_pairs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = query_pairs
+        .iter()
+        .filter(|(k, _)| matches!(k.as_str(), "u" | "t" | "s" | "p" | "v" | "c"))
+        .cloned()
+        .collect();
+    pairs.push(("f".to_string(), "json".to_string()));
+    pairs
+}
+
+/// Verifies the caller's Subsonic credentials against upstream `/rest/ping` (which never mutates
+/// play counts) before short-circuiting a discovery scrobble. Returns `Ok(())` only when upstream
+/// responds HTTP 2xx with a Subsonic JSON envelope whose `status == "ok"`. Otherwise returns the
+/// upstream error response so callers with bogus credentials cannot probe discovery song IDs.
+async fn verify_subsonic_auth_via_ping(
+    upstream_base: &str,
+    query_pairs: &[(String, String)],
+    method: &Method,
+) -> Result<(), Response> {
+    let ping_pairs = ping_auth_query_pairs(query_pairs);
+    let ping_url =
+        build_upstream_url(upstream_base, "ping", &ping_pairs).map_err(error_response)?;
+
+    let upstream_resp = PROXY_CLIENT
+        .get(ping_url)
+        .header(ACCEPT_ENCODING, "identity")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|err| {
+            let sanitized = err.without_url();
+            let status = if sanitized.is_timeout() {
+                StatusCode::GATEWAY_TIMEOUT
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            tracing::warn!(
+                endpoint = "ping",
+                "Navidrome Subsonic auth verification failed: {sanitized}"
+            );
+            error_response(status)
+        })?;
+
+    let status = upstream_resp.status();
+    let content_type = upstream_resp.headers().get(CONTENT_TYPE).cloned();
+    let body_bytes = upstream_resp.bytes().await.map_err(|err| {
+        let sanitized = err.without_url();
+        tracing::warn!(
+            endpoint = "ping",
+            "Navidrome Subsonic auth verification body read failed: {sanitized}"
+        );
+        error_response(StatusCode::BAD_GATEWAY)
+    })?;
+
+    if status.is_success() {
+        let is_ok = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+            .ok()
+            .and_then(|v| {
+                v.get("subsonic-response")
+                    .and_then(|r| r.get("status"))
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.eq_ignore_ascii_case("ok"))
+            })
+            .unwrap_or(false);
+        if is_ok {
+            return Ok(());
+        }
+    }
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(CONTENT_LENGTH, body_bytes.len().to_string())
+        .header(CACHE_CONTROL, "no-store")
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(CONTENT_SECURITY_POLICY, PROXY_CSP);
+    if let Some(ct) = content_type {
+        builder = builder.header(CONTENT_TYPE, ct);
+    }
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(body_bytes)
+    };
+    Err(builder
+        .body(body)
+        .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR)))
+}
+
 fn error_response(status: StatusCode) -> Response {
     (
         status,
@@ -213,7 +519,7 @@ fn error_response(status: StatusCode) -> Response {
 }
 
 async fn proxy_subsonic(
-    State(source): State<UpstreamSource>,
+    State(state): State<ProxyState>,
     method: Method,
     uri: Uri,
     req_headers: HeaderMap,
@@ -230,7 +536,7 @@ async fn proxy_subsonic(
     };
 
     let raw_query = uri.query().unwrap_or("");
-    let query_pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
+    let mut query_pairs: Vec<(String, String)> = url::form_urlencoded::parse(raw_query.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
@@ -238,19 +544,71 @@ async fn proxy_subsonic(
         return error_response(StatusCode::UNAUTHORIZED);
     }
 
-    let Some(upstream_base) = source.base_url().map(str::trim).filter(|u| !u.is_empty()) else {
+    let Some(upstream_base) = state
+        .upstream
+        .base_url()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    else {
         return error_response(StatusCode::SERVICE_UNAVAILABLE);
-    };
-
-    let upstream_url = match build_upstream_url(upstream_base, raw_endpoint, &query_pairs) {
-        Ok(url) => url,
-        Err(status) => return error_response(status),
     };
 
     let upstream_method = match method {
         Method::HEAD => reqwest::Method::HEAD,
         Method::GET => reqwest::Method::GET,
         _ => return error_response(StatusCode::METHOD_NOT_ALLOWED),
+    };
+
+    // Intercept `/rest/scrobble` (both NowPlaying `submission=false` and permanent scrobbles
+    // `submission=true`) for non-promoted discovery tracks so preview plays never inflate
+    // Navidrome play counts or leak out to ListenBrainz.
+    //
+    // On transient SQLite lookup errors we intentionally fail-open (log a warning and forward
+    // upstream) so normal owned-library scrobbling is never dropped during a DB hiccup;
+    // `CoreTasteExclusions` still filters discovery tracks server-side as defense in depth.
+    if canonical == "scrobble" {
+        let scrobble_ids: Vec<String> = query_pairs
+            .iter()
+            .filter(|(k, v)| k == "id" && !v.is_empty())
+            .map(|(_, v)| v.clone())
+            .collect();
+        if !scrobble_ids.is_empty() {
+            let username = subsonic_username(&query_pairs).map(str::to_string);
+            match state
+                .discovery
+                .find_non_promoted(&scrobble_ids, username.as_deref())
+                .await
+            {
+                Ok(excluded_ids) if !excluded_ids.is_empty() => {
+                    let format_ref = query_pairs.clone();
+                    match filter_scrobble_query_pairs(query_pairs, &excluded_ids) {
+                        ScrobbleDecision::ShortCircuit => {
+                            if let Err(err_resp) =
+                                verify_subsonic_auth_via_ping(upstream_base, &format_ref, &method)
+                                    .await
+                            {
+                                return err_resp;
+                            }
+                            return subsonic_scrobble_ok_response(&format_ref, &method);
+                        }
+                        ScrobbleDecision::Forward(filtered) => {
+                            query_pairs = filtered;
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        "Discovery scrobble guard DB lookup failed, failing open: {err}"
+                    );
+                }
+            }
+        }
+    }
+
+    let upstream_url = match build_upstream_url(upstream_base, raw_endpoint, &query_pairs) {
+        Ok(url) => url,
+        Err(status) => return error_response(status),
     };
 
     // Request identity encoding from upstream so Navidrome preserves exact Content-Length and
@@ -355,7 +713,7 @@ mod tests {
                           Path(endpoint): Path<String>,
                           uri: Uri,
                           headers: HeaderMap,
-                          Query(_q): Query<Vec<(String, String)>>| {
+                          Query(q): Query<Vec<(String, String)>>| {
                         let rec = rec.clone();
                         async move {
                             rec.lock().await.push(RecordedRequest {
@@ -382,12 +740,38 @@ mod tests {
 
                             let canonical = endpoint.strip_suffix(".view").unwrap_or(&endpoint);
                             match canonical {
-                                "ping" => (
-                                    StatusCode::OK,
-                                    [(CONTENT_TYPE, "application/json")],
-                                    r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#,
-                                )
-                                    .into_response(),
+                                "ping" | "scrobble" => {
+                                    let is_http_err = q
+                                        .iter()
+                                        .any(|(k, v)| k == "u" && v == "upstream_500");
+                                    if is_http_err {
+                                        return (
+                                            StatusCode::INTERNAL_SERVER_ERROR,
+                                            [(CONTENT_TYPE, "text/plain")],
+                                            "upstream boom",
+                                        )
+                                            .into_response();
+                                    }
+                                    let bad_auth = q.iter().any(|(k, v)| {
+                                        (k == "u" && v == "intruder")
+                                            || (k == "p" && v == "wrong")
+                                            || (k == "t" && v == "invalid")
+                                    });
+                                    if bad_auth {
+                                        return (
+                                            StatusCode::OK,
+                                            [(CONTENT_TYPE, "application/json")],
+                                            r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#,
+                                        )
+                                            .into_response();
+                                    }
+                                    (
+                                        StatusCode::OK,
+                                        [(CONTENT_TYPE, "application/json")],
+                                        r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#,
+                                    )
+                                        .into_response()
+                                }
                                 "getAlbumList2" => (
                                     StatusCode::OK,
                                     [(CONTENT_TYPE, "application/json")],
@@ -844,5 +1228,480 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn scrobble_rejects_unauthenticated_discovery_request_with_401() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(Some(base), HashSet::from(["disc-1".into()]));
+
+        let resp = app
+            .oneshot(
+                Request::get("/api/navidrome-proxy/rest/scrobble?id=disc-1&submission=true&f=json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(recorded.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scrobble_short_circuits_all_discovery_ids_in_json_and_xml_after_ping_auth() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(
+            Some(base),
+            HashSet::from(["disc-1".into(), "disc-2".into()]),
+        );
+
+        // submission=true (permanent scrobble) with f=json
+        let json_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&id=disc-2&time=1000&time=2000&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(json_resp.status(), StatusCode::OK);
+        assert_eq!(json_resp.headers()[CONTENT_TYPE], "application/json");
+        assert_eq!(json_resp.headers()[CACHE_CONTROL], "no-store");
+        assert_eq!(json_resp.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let body = to_bytes(json_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(std::str::from_utf8(&body).unwrap(), SCROBBLE_OK_JSON);
+
+        // submission=false (NowPlaying) with .view and f=xml
+        let xml_resp = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble.view?id=disc-1&submission=false&u=alice&t=deadbeef&s=salt123&v=1.16.1&c=Soulbeet&f=xml",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(xml_resp.status(), StatusCode::OK);
+        assert_eq!(xml_resp.headers()[CONTENT_TYPE], "application/xml");
+        let xml_body = to_bytes(xml_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(std::str::from_utf8(&xml_body).unwrap(), SCROBBLE_OK_XML);
+
+        // Omitted f defaults to XML
+        let default_xml_resp = app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-2&u=alice&t=deadbeef&s=salt123&v=1.16.1&c=Soulbeet",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(default_xml_resp.status(), StatusCode::OK);
+        assert_eq!(default_xml_resp.headers()[CONTENT_TYPE], "application/xml");
+        let default_xml_body = to_bytes(default_xml_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&default_xml_body).unwrap(),
+            SCROBBLE_OK_XML
+        );
+
+        // Valid credentials must verify via /rest/ping and NEVER hit /rest/scrobble.
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 3);
+        assert!(log.iter().all(|r| r.path == "/rest/ping"));
+        assert!(log
+            .iter()
+            .all(|r| r.query.as_deref().unwrap_or("").contains("f=json")));
+    }
+
+    #[tokio::test]
+    async fn scrobble_strips_only_discovery_ids_and_paired_times_in_mixed_batches() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(
+            Some(base),
+            HashSet::from(["disc-1".into(), "disc-2".into()]),
+        );
+
+        // Interleaved id/time pairs: disc-1 (1000), lib-1 (2000), disc-2 (3000), lib-2 (4000)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&time=1000&id=lib-1&time=2000&id=disc-2&time=3000&id=lib-2&time=4000&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Grouped id...&time... pairs: disc-1, lib-3 with times 5000, 6000
+        let resp2 = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&id=lib-3&time=5000&time=6000&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 2);
+
+        let pairs1: Vec<(String, String)> = url::form_urlencoded::parse(
+            log[0].query.as_deref().unwrap_or("").as_bytes(),
+        )
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+        let ids1: Vec<&str> = pairs1
+            .iter()
+            .filter(|(k, _)| k == "id")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        let times1: Vec<&str> = pairs1
+            .iter()
+            .filter(|(k, _)| k == "time")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(ids1, ["lib-1", "lib-2"]);
+        assert_eq!(times1, ["2000", "4000"]);
+
+        let pairs2: Vec<(String, String)> = url::form_urlencoded::parse(
+            log[1].query.as_deref().unwrap_or("").as_bytes(),
+        )
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+        let ids2: Vec<&str> = pairs2
+            .iter()
+            .filter(|(k, _)| k == "id")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        let times2: Vec<&str> = pairs2
+            .iter()
+            .filter(|(k, _)| k == "time")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(ids2, ["lib-3"]);
+        assert_eq!(times2, ["6000"]);
+    }
+
+    #[tokio::test]
+    async fn scrobble_forwards_owned_library_tracks_unchanged() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(Some(base), HashSet::from(["disc-1".into()]));
+
+        let resp = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=lib-1&time=12345&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 1);
+        assert!(log[0].query.as_deref().unwrap().contains("id=lib-1"));
+        assert!(log[0].query.as_deref().unwrap().contains("time=12345"));
+    }
+
+    #[tokio::test]
+    async fn scrobble_checks_sqlite_discovery_tracks_blocking_non_promoted_and_allowing_promoted() {
+        let db = crate::db::test_db::migrated().await;
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+        for (id, song_id, status) in [
+            ("dt-pending", "s-pending", "Pending"),
+            ("dt-promoting", "s-promoting", "Promoting"),
+            ("dt-removing", "s-removing", "Removing"),
+            ("dt-removed", "s-removed", "Removed"),
+            ("dt-expired", "s-expired", "Expired"),
+            ("dt-promoted", "s-promoted", "Promoted"),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                    (id, song_id, title, artist, album, path, folder_id, profile, status) \
+                 VALUES (?, ?, 'Title', 'Artist', 'Album', '/music/alice/01.flac', ?, 'Balanced', ?)",
+            )
+            .bind(id)
+            .bind(song_id)
+            .bind(&folder_id)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_db(Some(base), db);
+
+        for blocked in [
+            "s-pending",
+            "s-promoting",
+            "s-removing",
+            "s-removed",
+            "s-expired",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(format!(
+                        "/api/navidrome-proxy/rest/scrobble?id={blocked}&submission=true&{AUTH_QS}"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "blocked={blocked}");
+        }
+        {
+            let log = recorded.lock().await;
+            assert_eq!(log.len(), 5);
+            assert!(
+                log.iter().all(|r| r.path == "/rest/ping"),
+                "non-promoted discovery tracks must only hit /rest/ping for auth, never /rest/scrobble"
+            );
+        }
+
+        // Promoted track MUST forward upstream to /rest/scrobble.
+        let promoted_resp = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=s-promoted&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(promoted_resp.status(), StatusCode::OK);
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 6);
+        assert_eq!(log[5].path, "/rest/scrobble");
+        assert!(log[5].query.as_deref().unwrap().contains("id=s-promoted"));
+    }
+
+    #[tokio::test]
+    async fn scrobble_fails_open_when_discovery_db_lookup_errors() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_failing_discovery_lookup(Some(base));
+
+        let resp = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=lib-1&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 1);
+        assert!(log[0].query.as_deref().unwrap().contains("id=lib-1"));
+    }
+
+    #[tokio::test]
+    async fn scrobble_rejects_bogus_credentials_on_discovery_id_without_oracle_leak() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(Some(base), HashSet::from(["disc-1".into()]));
+
+        // Bogus password on a discovery song_id must return Navidrome's error code 40, not synthetic ok.
+        let bad_pass = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&submission=true&u=intruder&p=wrong&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_pass.status(), StatusCode::OK);
+        let body = to_bytes(bad_pass.into_body(), usize::MAX).await.unwrap();
+        let body_str = std::str::from_utf8(&body).unwrap();
+        assert!(
+            body_str.contains("\"status\":\"failed\"") && body_str.contains("\"code\":40"),
+            "expected Navidrome auth error 40, got: {body_str}"
+        );
+
+        // Bogus token on a discovery song_id also returns Navidrome's error code 40.
+        let bad_token = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&submission=true&u=alice&t=invalid&s=salt123&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body2 = to_bytes(bad_token.into_body(), usize::MAX).await.unwrap();
+        let body2_str = std::str::from_utf8(&body2).unwrap();
+        assert!(
+            body2_str.contains("\"status\":\"failed\"") && body2_str.contains("\"code\":40"),
+            "expected Navidrome auth error 40, got: {body2_str}"
+        );
+
+        // Upstream HTTP 500 on /rest/ping propagates HTTP 500 rather than synthetic ok.
+        let http_err = app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&submission=true&u=upstream_500&p=ok&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(http_err.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        // Every auth verification hit /rest/ping and NEVER /rest/scrobble.
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 3);
+        assert!(log.iter().all(|r| r.path == "/rest/ping"));
+    }
+
+    #[tokio::test]
+    async fn scrobble_short_circuit_supports_jsonp_and_guards_invalid_callback() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_discovery_ids(Some(base), HashSet::from(["disc-1".into()]));
+
+        let jsonp_resp = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&submission=true&u=alice&t=deadbeef&s=salt123&v=1.16.1&c=Soulbeet&f=jsonp&callback=myApp.cb_1$",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(jsonp_resp.status(), StatusCode::OK);
+        assert_eq!(
+            jsonp_resp.headers()[CONTENT_TYPE],
+            "application/javascript; charset=utf-8"
+        );
+        let body = to_bytes(jsonp_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            format!("myApp.cb_1$({SCROBBLE_OK_JSON});")
+        );
+
+        // Malicious callback characters must NOT be echoed into executable JavaScript.
+        let bad_cb_resp = app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=disc-1&submission=true&u=alice&t=deadbeef&s=salt123&v=1.16.1&c=Soulbeet&f=jsonp&callback=cb()%3Balert(1)",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_cb_resp.status(), StatusCode::OK);
+        assert_eq!(bad_cb_resp.headers()[CONTENT_TYPE], "application/json");
+        let bad_cb_body = to_bytes(bad_cb_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(std::str::from_utf8(&bad_cb_body).unwrap(), SCROBBLE_OK_JSON);
+
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 2);
+        assert!(log.iter().all(|r| r.path == "/rest/ping"));
+    }
+
+    #[tokio::test]
+    async fn scrobble_allows_repromoted_song_id_and_scopes_lookup_by_subsonic_user() {
+        let db = crate::db::test_db::migrated().await;
+        let alice_folder = crate::core::folder_of(&db, "alice").await;
+        let bob_folder = crate::core::folder_of(&db, "bob").await;
+
+        // s-repromoted has BOTH an old Expired row and a newer Promoted row for alice -> MUST NOT be suppressed.
+        for (id, song_id, folder_id, status) in [
+            ("dt-old-exp", "s-repromoted", alice_folder.as_str(), "Expired"),
+            ("dt-new-pro", "s-repromoted", alice_folder.as_str(), "Promoted"),
+            ("dt-bob-pend", "s-bob-only", bob_folder.as_str(), "Pending"),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                    (id, song_id, title, artist, album, path, folder_id, profile, status) \
+                 VALUES (?, ?, 'Title', 'Artist', 'Album', '/music/01.flac', ?, 'Balanced', ?)",
+            )
+            .bind(id)
+            .bind(song_id)
+            .bind(folder_id)
+            .bind(status)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let (base, recorded) = start_mock_navidrome().await;
+        let app = router_with_db(Some(base), db);
+
+        // 1. Re-promoted song_id (old Expired + newer Promoted) must forward to /rest/scrobble.
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=s-repromoted&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+
+        // 2. alice scrobbling s-bob-only (pending only in bob's folder) must forward to /rest/scrobble.
+        let r2 = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/scrobble?id=s-bob-only&submission=true&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::OK);
+
+        // 3. bob scrobbling s-bob-only MUST be suppressed (hits /rest/ping, never /rest/scrobble).
+        let r3 = app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=s-bob-only&submission=true&u=bob&t=deadbeef&s=salt123&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::OK);
+
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].path, "/rest/scrobble");
+        assert!(log[0].query.as_deref().unwrap().contains("id=s-repromoted"));
+        assert_eq!(log[1].path, "/rest/scrobble");
+        assert!(log[1].query.as_deref().unwrap().contains("id=s-bob-only"));
+        assert_eq!(log[2].path, "/rest/ping");
     }
 }

@@ -75,6 +75,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -141,6 +143,7 @@ fun NowPlayingSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var showCodecInfo by remember { mutableStateOf(false) }
+    var showPreviewInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableFloatStateOf(0f) }
 
@@ -294,16 +297,32 @@ fun NowPlayingSheet(
                                 shape = SoulbeetShapes.lg,
                             )
                             if (pb.isPendingDiscovery) {
-                                Surface(
-                                    color = colors.accentSurface,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    Surface(
+                                        onClick = { showPreviewInfo = !showPreviewInfo },
+                                        color = colors.accentSurface,
+                                        shape = SoulbeetShapes.full,
+                                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Preview, not scrobbled until kept"
+                                        },
+                                    ) {
+                                        Text(
+                                            text = expiryPill?.let { "PREVIEW · $it" } ?: "PREVIEW",
+                                            style = type.monoXs,
+                                            color = colors.accentText,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                        )
+                                    }
                                     Text(
-                                        text = expiryPill?.let { "DISCOVERY · $it" } ?: "PENDING DISCOVERY",
+                                        text = "Preview · Not scrobbled until kept",
                                         style = type.monoXs,
-                                        color = colors.accentText,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -342,6 +361,24 @@ fun NowPlayingSheet(
                                     .clickable(enabled = pb.artist.isNotBlank(), onClick = onClickArtist)
                                     .padding(vertical = 1.dp),
                             )
+                            if (pb.isPendingDiscovery && state.showLyricsPanel) {
+                                Surface(
+                                    onClick = { showPreviewInfo = !showPreviewInfo },
+                                    color = colors.accentSurface,
+                                    shape = SoulbeetShapes.full,
+                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Preview, not scrobbled until kept"
+                                    },
+                                ) {
+                                    Text(
+                                        text = "PREVIEW",
+                                        style = type.monoXs,
+                                        color = colors.accentText,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             if (pb.isOfflineCached) {
                                 Surface(
                                     color = colors.leafSurface,
@@ -377,6 +414,24 @@ fun NowPlayingSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (pb.isPendingDiscovery && showPreviewInfo) {
+                            Surface(
+                                onClick = { showPreviewInfo = false },
+                                color = colors.surface,
+                                shape = SoulbeetShapes.sm,
+                                border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                            ) {
+                                Text(
+                                    text = "PREVIEW: Not scrobbled or added to listening history until you tap Keep.",
+                                    style = type.monoXs,
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
                         }
                     }
 
