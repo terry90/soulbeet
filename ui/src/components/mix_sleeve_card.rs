@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dioxus::prelude::*;
 use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
 
-use crate::{format_mix_subtitle, format_mix_title, IconPlay};
+use crate::{format_mix_subtitle, format_mix_title};
 
 static NEXT_SVG_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -426,14 +426,33 @@ pub fn mix_sleeve_theme(slug: &str) -> MixSleeveTheme {
     }
 }
 
-/// Renders minimal Midnight Studio inline SVG artwork for a mix slug.
+/// Renders minimal Midnight Studio inline SVG artwork for a mix slug in wide layout.
 ///
 /// Every `<defs>` gradient/pattern/clipPath ID is scoped with `id_prefix` (sanitized to
 /// ASCII alphanumeric + `-`) so multiple cards or hero+card on the same page never
 /// collide on duplicate DOM SVG IDs.
 pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
+    render_mix_sleeve_art_for_layout(slug, id_prefix, MixSleeveLayout::Wide)
+}
+
+/// Renders minimal Midnight Studio inline SVG artwork tailored to the given card layout.
+///
+/// Wide sleeves anchor geometric motifs along the right edge to leave clean space for
+/// left-aligned editorial copy. Square sleeves center both the background glow and the
+/// geometric motif inside a 1:1 composition.
+pub fn render_mix_sleeve_art_for_layout(
+    slug: &str,
+    id_prefix: &str,
+    layout: MixSleeveLayout,
+) -> Element {
     let p = sanitize_svg_id_prefix(id_prefix);
     let key = normalize_slug(slug);
+    let is_square = layout == MixSleeveLayout::Square;
+    let motif_par = if is_square {
+        "xMidYMid meet"
+    } else {
+        "xMaxYMid meet"
+    };
 
     match key.as_str() {
         "rainy_day" => {
@@ -441,14 +460,28 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let fade = format!("ms-{p}-rain-fade");
             let rg_url = format!("url(#{rg})");
             let fade_url = format!("url(#{fade})");
+            let vb = if is_square {
+                "200 0 200 200"
+            } else {
+                "0 0 400 200"
+            };
+            let par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid slice"
+            };
+            let bg_cx = if is_square { "50%" } else { "76%" };
+            let bg_cy = if is_square { "50%" } else { "22%" };
+            let bg_x = if is_square { "200" } else { "0" };
+            let bg_w = if is_square { "200" } else { "400" };
             rsx! {
                 svg {
-                    view_box: "0 0 400 200",
-                    preserve_aspect_ratio: "xMaxYMid slice",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{rg}", cx: "76%", cy: "22%", r: "60%",
+                        radialGradient { id: "{rg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
                             stop { offset: "0%", stop_color: "#60a5fa", stop_opacity: "0.24" }
                             stop { offset: "60%", stop_color: "#38bdf8", stop_opacity: "0.06" }
                             stop { offset: "100%", stop_color: "#60a5fa", stop_opacity: "0" }
@@ -459,7 +492,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                             stop { offset: "100%", stop_color: "#e0f2fe", stop_opacity: "0.85" }
                         }
                     }
-                    rect { width: "400", height: "200", fill: "{rg_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "200", fill: "{rg_url}" }
                     ellipse { cx: "322", cy: "178", rx: "44", ry: "7", fill: "none", stroke: "#93c5fd", stroke_opacity: "0.16", stroke_width: "1" }
                     ellipse { cx: "322", cy: "178", rx: "22", ry: "3.5", fill: "none", stroke: "#bae6fd", stroke_opacity: "0.22", stroke_width: "1" }
                     g { stroke: "{fade_url}", stroke_linecap: "round",
@@ -479,20 +512,34 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "snow_day" => {
             let sg = format!("ms-{p}-snow-rg");
             let sg_url = format!("url(#{sg})");
+            let vb = if is_square {
+                "154 0 180 180"
+            } else {
+                "0 0 320 180"
+            };
+            let par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid slice"
+            };
+            let bg_cx = if is_square { "50%" } else { "76%" };
+            let bg_cy = if is_square { "50%" } else { "24%" };
+            let bg_x = if is_square { "154" } else { "0" };
+            let bg_w = if is_square { "180" } else { "320" };
             rsx! {
                 svg {
-                    view_box: "0 0 320 180",
-                    preserve_aspect_ratio: "xMaxYMid slice",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{sg}", cx: "76%", cy: "24%", r: "62%",
+                        radialGradient { id: "{sg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "62%",
                             stop { offset: "0%", stop_color: "#e0f2fe", stop_opacity: "0.24" }
                             stop { offset: "55%", stop_color: "#7dd3fc", stop_opacity: "0.08" }
                             stop { offset: "100%", stop_color: "#7dd3fc", stop_opacity: "0" }
                         }
                     }
-                    rect { width: "320", height: "180", fill: "{sg_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "180", fill: "{sg_url}" }
                     g { stroke: "#e0f2fe", stroke_linecap: "round", fill: "none",
                         g { transform: "translate(238,54) scale(0.95)", opacity: "0.42", stroke_width: "1.2",
                             line { x1: "0", y1: "-14", x2: "0", y2: "14" }
@@ -530,14 +577,28 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let st1_url = format!("url(#{st1})");
             let st2_url = format!("url(#{st2})");
             let bolt_url = format!("url(#{bolt})");
+            let vb = if is_square {
+                "136 0 180 180"
+            } else {
+                "0 0 320 180"
+            };
+            let par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid slice"
+            };
+            let bg_cx = if is_square { "50%" } else { "72%" };
+            let bg_cy = if is_square { "50%" } else { "38%" };
+            let bg_x = if is_square { "136" } else { "0" };
+            let bg_w = if is_square { "180" } else { "320" };
             rsx! {
                 svg {
-                    view_box: "0 0 320 180",
-                    preserve_aspect_ratio: "xMaxYMid slice",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{st1}", cx: "72%", cy: "38%", r: "54%",
+                        radialGradient { id: "{st1}", cx: "{bg_cx}", cy: "{bg_cy}", r: "54%",
                             stop { offset: "0%", stop_color: "#8b5cf6", stop_opacity: "0.34" }
                             stop { offset: "50%", stop_color: "#38bdf8", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -553,8 +614,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                             stop { offset: "100%", stop_color: "#38bdf8", stop_opacity: "0" }
                         }
                     }
-                    rect { width: "320", height: "180", fill: "{st1_url}" }
-                    rect { width: "320", height: "180", fill: "{st2_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "180", fill: "{st1_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "180", fill: "{st2_url}" }
                     path {
                         d: "M242 20 L220 74 L240 74 L210 154",
                         fill: "none",
@@ -590,14 +651,28 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let rays = format!("ms-{p}-sun-rays");
             let core_url = format!("url(#{core})");
             let rays_url = format!("url(#{rays})");
+            let vb = if is_square {
+                "148 0 180 180"
+            } else {
+                "0 0 320 180"
+            };
+            let par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid slice"
+            };
+            let bg_cx = if is_square { "50%" } else { "76%" };
+            let bg_cy = if is_square { "50%" } else { "38%" };
+            let bg_x = if is_square { "148" } else { "0" };
+            let bg_w = if is_square { "180" } else { "320" };
             rsx! {
                 svg {
-                    view_box: "0 0 320 180",
-                    preserve_aspect_ratio: "xMaxYMid slice",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{core}", cx: "76%", cy: "38%", r: "64%",
+                        radialGradient { id: "{core}", cx: "{bg_cx}", cy: "{bg_cy}", r: "64%",
                             stop { offset: "0%", stop_color: "#fde68a", stop_opacity: "0.40" }
                             stop { offset: "30%", stop_color: "#fbbf24", stop_opacity: "0.22" }
                             stop { offset: "65%", stop_color: "#fb923c", stop_opacity: "0.09" }
@@ -608,7 +683,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                             stop { offset: "100%", stop_color: "#fb923c", stop_opacity: "0" }
                         }
                     }
-                    rect { width: "320", height: "180", fill: "{core_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "180", fill: "{core_url}" }
                     g { fill: "{rays_url}",
                         polygon { points: "236,64 128,18 144,4 238,60", opacity: "0.26" }
                         polygon { points: "236,66 112,72 116,54 236,63", opacity: "0.34" }
@@ -626,20 +701,32 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "drive" => {
             let drg = format!("ms-{p}-drive-rg");
             let drg_url = format!("url(#{drg})");
+            let vb = if is_square {
+                "190 10 210 210"
+            } else {
+                "0 0 400 220"
+            };
+            let par = if is_square { "xMidYMid slice" } else { "none" };
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let bg_x = if is_square { "190" } else { "0" };
+            let bg_y = if is_square { "10" } else { "0" };
+            let bg_w = if is_square { "210" } else { "400" };
+            let bg_h = if is_square { "210" } else { "220" };
             rsx! {
                 svg {
-                    view_box: "0 0 400 220",
-                    preserve_aspect_ratio: "none",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{drg}", cx: "78%", cy: "48%", r: "55%",
+                        radialGradient { id: "{drg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "55%",
                             stop { offset: "0%", stop_color: "#00ff9d", stop_opacity: "0.14" }
                             stop { offset: "50%", stop_color: "#ff00ff", stop_opacity: "0.08" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
                         }
                     }
-                    rect { width: "400", height: "220", fill: "{drg_url}" }
+                    rect { x: "{bg_x}", y: "{bg_y}", width: "{bg_w}", height: "{bg_h}", fill: "{drg_url}" }
                     g { stroke: "#33ffb0", stroke_opacity: "0.18", stroke_width: "1",
                         line { x1: "180", y1: "125", x2: "400", y2: "125" }
                         line { x1: "295", y1: "125", x2: "195", y2: "220" }
@@ -658,14 +745,28 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let band = format!("ms-{p}-ev-band");
             let evg_url = format!("url(#{evg})");
             let band_url = format!("url(#{band})");
+            let vb = if is_square {
+                "210 0 200 200"
+            } else {
+                "0 0 400 200"
+            };
+            let par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid slice"
+            };
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "46%" };
+            let bg_x = if is_square { "210" } else { "0" };
+            let bg_w = if is_square { "200" } else { "400" };
             rsx! {
                 svg {
-                    view_box: "0 0 400 200",
-                    preserve_aspect_ratio: "xMaxYMid slice",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{evg}", cx: "78%", cy: "46%", r: "58%",
+                        radialGradient { id: "{evg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#f97316", stop_opacity: "0.24" }
                             stop { offset: "48%", stop_color: "#e879f9", stop_opacity: "0.09" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -676,7 +777,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                             stop { offset: "100%", stop_color: "#f472b6", stop_opacity: "0.06" }
                         }
                     }
-                    rect { width: "400", height: "200", fill: "{evg_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "200", fill: "{evg_url}" }
                     path { d: "M312 62 A24 24 0 1 0 338 94 A19 19 0 1 1 312 62 Z", fill: "#fed7aa", opacity: "0.28" }
                     g { fill: "#fde68a",
                         circle { cx: "268", cy: "54", r: "1.4", opacity: "0.45" }
@@ -695,20 +796,34 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "friday_night" => {
             let sbase = format!("ms-{p}-fri-base");
             let sbase_url = format!("url(#{sbase})");
+            let vb = if is_square {
+                "216 0 184 184"
+            } else {
+                "0 0 400 184"
+            };
+            let par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid slice"
+            };
+            let bg_cx = if is_square { "50%" } else { "84%" };
+            let bg_cy = if is_square { "50%" } else { "32%" };
+            let bg_x = if is_square { "216" } else { "0" };
+            let bg_w = if is_square { "184" } else { "400" };
             rsx! {
                 svg {
-                    view_box: "0 0 400 184",
-                    preserve_aspect_ratio: "xMaxYMid slice",
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
                     class: "w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{sbase}", cx: "84%", cy: "32%", r: "60%",
+                        radialGradient { id: "{sbase}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
                             stop { offset: "0%", stop_color: "#f472f4", stop_opacity: "0.30" }
                             stop { offset: "52%", stop_color: "#38bdf8", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
                         }
                     }
-                    rect { width: "400", height: "184", fill: "{sbase_url}" }
+                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "184", fill: "{sbase_url}" }
                     path { d: "M318 76 l2.8 8.2 8.2 2.8-8.2 2.8-2.8 8.2-2.8-8.2-8.2-2.8 8.2-2.8Z", fill: "#f5d0fe", opacity: "0.62" }
                     path { d: "M276 112 l1.8 5.2 5.2 1.8-5.2 1.8-1.8 5.2-1.8-5.2-5.2-1.8 5.2-1.8Z", fill: "#33ffb0", opacity: "0.46" }
                     path { d: "M352 124 l1.6 4.4 4.4 1.6-4.4 1.6-1.6 4.4-1.6-4.4-4.4-1.6 4.4-1.6Z", fill: "#f472f4", opacity: "0.52" }
@@ -723,6 +838,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "forgotten_gems" => {
             let fgg = format!("ms-{p}-fg-rg");
             let fgg_url = format!("url(#{fgg})");
+            let bg_cx = if is_square { "50%" } else { "84%" };
+            let bg_cy = if is_square { "50%" } else { "32%" };
+            let motif_vb = if is_square {
+                "126 -10 192 192"
+            } else {
+                "0 0 260 260"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
@@ -730,7 +852,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{fgg}", cx: "84%", cy: "32%", r: "64%",
+                        radialGradient { id: "{fgg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "64%",
                             stop { offset: "0%", stop_color: "#ffd166", stop_opacity: "0.22" }
                             stop { offset: "100%", stop_color: "#ffd166", stop_opacity: "0" }
                         }
@@ -738,8 +860,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "260", height: "260", fill: "{fgg_url}" }
                 }
                 svg {
-                    view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { fill: "none", stroke: "#ffd166",
@@ -758,6 +880,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "fresh_arrivals" => {
             let fag = format!("ms-{p}-fa-rg");
             let fag_url = format!("url(#{fag})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "32%" };
+            let motif_vb = if is_square {
+                "107 17 144 144"
+            } else {
+                "0 0 260 260"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
@@ -765,7 +894,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{fag}", cx: "80%", cy: "32%", r: "64%",
+                        radialGradient { id: "{fag}", cx: "{bg_cx}", cy: "{bg_cy}", r: "64%",
                             stop { offset: "0%", stop_color: "#00ff9d", stop_opacity: "0.22" }
                             stop { offset: "100%", stop_color: "#00ff9d", stop_opacity: "0" }
                         }
@@ -773,8 +902,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "260", height: "260", fill: "{fag_url}" }
                 }
                 svg {
-                    view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { fill: "#33ffb0", opacity: "0.28",
@@ -796,6 +925,11 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "decade_80s" => {
             let g80 = format!("ms-{p}-d80-lg");
             let g80_url = format!("url(#{g80})");
+            let scan_par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid meet"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
@@ -812,7 +946,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                 }
                 svg {
                     view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    preserve_aspect_ratio: "{scan_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { stroke: "#22d3ee", stroke_opacity: "0.22", stroke_width: "1",
@@ -821,10 +955,31 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                         line { x1: "0", y1: "238", x2: "260", y2: "238" }
                     }
                 }
-                div {
-                    "aria-hidden": "true",
-                    style: "position:absolute;right:12px;top:56px;font-family:var(--beet-font-display);font-weight:700;font-size:68px;line-height:1;letter-spacing:-0.045em;font-variant-numeric:lining-nums tabular-nums;pointer-events:none;user-select:none;color:rgba(244,114,244,0.20);",
-                    "80s"
+                if is_square {
+                    svg {
+                        view_box: "0 0 260 260",
+                        preserve_aspect_ratio: "xMidYMid meet",
+                        class: "absolute inset-0 w-full h-full pointer-events-none select-none",
+                        "aria-hidden": "true",
+                        text {
+                            x: "130",
+                            y: "130",
+                            text_anchor: "middle",
+                            dominant_baseline: "central",
+                            fill: "rgba(244,114,244,0.22)",
+                            font_size: "92",
+                            font_weight: "800",
+                            letter_spacing: "-4",
+                            style: "font-family:var(--beet-font-display);font-variant-numeric:lining-nums tabular-nums;",
+                            "80s"
+                        }
+                    }
+                } else {
+                    div {
+                        "aria-hidden": "true",
+                        style: "position:absolute;right:12px;top:56px;font-family:var(--beet-font-display);font-weight:700;font-size:68px;line-height:1;letter-spacing:-0.045em;font-variant-numeric:lining-nums tabular-nums;pointer-events:none;user-select:none;color:rgba(244,114,244,0.20);",
+                        "80s"
+                    }
                 }
             }
         }
@@ -832,10 +987,15 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "decade_90s" => {
             let dots = format!("ms-{p}-d90-dots");
             let dots_url = format!("url(#{dots})");
+            let (rx, ry, rw, rh) = if is_square {
+                ("30", "30", "200", "200")
+            } else {
+                ("96", "0", "164", "156")
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -843,12 +1003,28 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                             circle { cx: "4", cy: "4", r: "1.15", fill: "#fda4af", fill_opacity: "0.16" }
                         }
                     }
-                    rect { x: "96", y: "0", width: "164", height: "156", fill: "{dots_url}" }
+                    rect { x: "{rx}", y: "{ry}", width: "{rw}", height: "{rh}", fill: "{dots_url}" }
+                    if is_square {
+                        text {
+                            x: "130",
+                            y: "130",
+                            text_anchor: "middle",
+                            dominant_baseline: "central",
+                            fill: "rgba(253,164,175,0.22)",
+                            font_size: "92",
+                            font_weight: "800",
+                            letter_spacing: "-4",
+                            style: "font-family:var(--beet-font-display);font-variant-numeric:lining-nums tabular-nums;",
+                            "90s"
+                        }
+                    }
                 }
-                div {
-                    "aria-hidden": "true",
-                    style: "position:absolute;right:12px;top:56px;font-family:var(--beet-font-display);font-weight:700;font-size:68px;line-height:1;letter-spacing:-0.045em;font-variant-numeric:lining-nums tabular-nums;pointer-events:none;user-select:none;color:rgba(253,164,175,0.20);",
-                    "90s"
+                if !is_square {
+                    div {
+                        "aria-hidden": "true",
+                        style: "position:absolute;right:12px;top:56px;font-family:var(--beet-font-display);font-weight:700;font-size:68px;line-height:1;letter-spacing:-0.045em;font-variant-numeric:lining-nums tabular-nums;pointer-events:none;user-select:none;color:rgba(253,164,175,0.20);",
+                        "90s"
+                    }
                 }
             }
         }
@@ -856,10 +1032,20 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "decade_2000s" => {
             let g00 = format!("ms-{p}-d00-lg");
             let g00_url = format!("url(#{g00})");
+            let prism_par = if is_square {
+                "xMidYMid slice"
+            } else {
+                "xMaxYMid meet"
+            };
+            let prism_points = if is_square {
+                "0,0 260,0 260,260"
+            } else {
+                "88,0 260,0 260,172"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    preserve_aspect_ratio: "{prism_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -869,12 +1055,33 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
                         }
                     }
-                    polygon { points: "88,0 260,0 260,172", fill: "{g00_url}" }
+                    polygon { points: "{prism_points}", fill: "{g00_url}" }
                 }
-                div {
-                    "aria-hidden": "true",
-                    style: "position:absolute;right:12px;top:56px;font-family:var(--beet-font-display);font-weight:700;font-size:68px;line-height:1;letter-spacing:-0.045em;font-variant-numeric:lining-nums tabular-nums;pointer-events:none;user-select:none;color:rgba(125,211,252,0.20);",
-                    "00s"
+                if is_square {
+                    svg {
+                        view_box: "0 0 260 260",
+                        preserve_aspect_ratio: "xMidYMid meet",
+                        class: "absolute inset-0 w-full h-full pointer-events-none select-none",
+                        "aria-hidden": "true",
+                        text {
+                            x: "130",
+                            y: "130",
+                            text_anchor: "middle",
+                            dominant_baseline: "central",
+                            fill: "rgba(125,211,252,0.22)",
+                            font_size: "92",
+                            font_weight: "800",
+                            letter_spacing: "-4",
+                            style: "font-family:var(--beet-font-display);font-variant-numeric:lining-nums tabular-nums;",
+                            "00s"
+                        }
+                    }
+                } else {
+                    div {
+                        "aria-hidden": "true",
+                        style: "position:absolute;right:12px;top:56px;font-family:var(--beet-font-display);font-weight:700;font-size:68px;line-height:1;letter-spacing:-0.045em;font-variant-numeric:lining-nums tabular-nums;pointer-events:none;user-select:none;color:rgba(125,211,252,0.20);",
+                        "00s"
+                    }
                 }
             }
         }
@@ -887,6 +1094,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let mg_url = format!("url(#{mg})");
             let sun_url = format!("url(#{sun})");
             let bar_url = format!("url(#{bar})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "62%" };
+            let motif_vb = if is_square {
+                "52 14 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -894,7 +1108,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{mg}", cx: "80%", cy: "62%", r: "58%",
+                        radialGradient { id: "{mg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#fb923c", stop_opacity: "0.28" }
                             stop { offset: "48%", stop_color: "#fda4af", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -903,8 +1117,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{mg_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -937,6 +1151,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "focus" => {
             let fg = format!("ms-{p}-focus-rg");
             let fg_url = format!("url(#{fg})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = "50%";
+            let motif_vb = if is_square {
+                "50 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -944,7 +1165,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{fg}", cx: "78%", cy: "50%", r: "56%",
+                        radialGradient { id: "{fg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "56%",
                             stop { offset: "0%", stop_color: "#2dd4bf", stop_opacity: "0.24" }
                             stop { offset: "55%", stop_color: "#38bdf8", stop_opacity: "0.08" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -953,8 +1174,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{fg_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { fill: "#5eead4", opacity: "0.18",
@@ -992,6 +1213,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let dg_url = format!("url(#{dg})");
             let col_url = format!("url(#{col})");
             let col_warm_url = format!("url(#{col_warm})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "58%" };
+            let motif_vb = if is_square {
+                "54 2 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -999,7 +1227,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{dg}", cx: "80%", cy: "58%", r: "58%",
+                        radialGradient { id: "{dg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#f59e0b", stop_opacity: "0.28" }
                             stop { offset: "52%", stop_color: "#fb7185", stop_opacity: "0.11" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1008,8 +1236,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{dg_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1045,6 +1273,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let wave = format!("ms-{p}-ln-wave");
             let sky_url = format!("url(#{sky})");
             let wave_url = format!("url(#{wave})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "36 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1052,7 +1287,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{sky}", cx: "78%", cy: "48%", r: "58%",
+                        radialGradient { id: "{sky}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#a855f7", stop_opacity: "0.28" }
                             stop { offset: "52%", stop_color: "#38bdf8", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1061,8 +1296,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{sky_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1110,6 +1345,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let slat = format!("ms-{p}-sunm-slat");
             let smg_url = format!("url(#{smg})");
             let slat_url = format!("url(#{slat})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "38%" };
+            let motif_vb = if is_square {
+                "56 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1117,7 +1359,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{smg}", cx: "80%", cy: "38%", r: "60%",
+                        radialGradient { id: "{smg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
                             stop { offset: "0%", stop_color: "#f59e0b", stop_opacity: "0.26" }
                             stop { offset: "55%", stop_color: "#fed7aa", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1126,8 +1368,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{smg_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1141,7 +1383,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                         polygon { points: "152,0 178,0 82,200 56,200", opacity: "0.42" }
                         polygon { points: "186,0 208,0 112,200 90,200", opacity: "0.68" }
                         polygon { points: "216,0 232,0 140,200 124,200", opacity: "0.52" }
-                        polygon { points: "240,18 240,56 174,200 156,200", opacity: "0.34" }
+                        polygon { points: "252,0 270,0 174,200 156,200", opacity: "0.34" }
                     }
                     circle { cx: "142", cy: "72", r: "1.8", fill: "#fef3c7", opacity: "0.56" }
                     circle { cx: "174", cy: "108", r: "1.4", fill: "#fed7aa", opacity: "0.46" }
@@ -1154,6 +1396,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "conservative" | "comfort" => {
             let cg = format!("ms-{p}-cons-rg");
             let cg_url = format!("url(#{cg})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "34%" };
+            let motif_vb = if is_square {
+                "104 4 180 180"
+            } else {
+                "0 0 260 260"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
@@ -1161,7 +1410,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{cg}", cx: "80%", cy: "34%", r: "62%",
+                        radialGradient { id: "{cg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "62%",
                             stop { offset: "0%", stop_color: "#33ffb0", stop_opacity: "0.24" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
                         }
@@ -1169,15 +1418,15 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "260", height: "260", fill: "{cg_url}" }
                 }
                 svg {
-                    view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     circle { cx: "194", cy: "94", r: "26", fill: "none", stroke: "#33ffb0", stroke_opacity: "0.18", stroke_width: "1" }
                     g { fill: "none", stroke: "#33ffb0", stroke_linecap: "round",
-                        path { d: "M96 86 Q146 60 196 86 T260 86", stroke_opacity: "0.34", stroke_width: "1.3" }
-                        path { d: "M84 102 Q140 76 196 102 T260 102", stroke_opacity: "0.24", stroke_width: "1.1" }
-                        path { d: "M108 118 Q158 94 208 118 T260 118", stroke_opacity: "0.15", stroke_width: "1" }
+                        path { d: "M96 86 Q146 60 196 86 T296 86", stroke_opacity: "0.34", stroke_width: "1.3" }
+                        path { d: "M84 102 Q140 76 196 102 T308 102", stroke_opacity: "0.24", stroke_width: "1.1" }
+                        path { d: "M108 118 Q158 94 208 118 T308 118", stroke_opacity: "0.15", stroke_width: "1" }
                     }
                     circle { cx: "194", cy: "94", r: "3.5", fill: "#33ffb0", opacity: "0.68" }
                 }
@@ -1187,6 +1436,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "balanced" | "weekly_radar" => {
             let bg = format!("ms-{p}-bal-rg");
             let bg_url = format!("url(#{bg})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "34%" };
+            let motif_vb = if is_square {
+                "124 14 160 160"
+            } else {
+                "0 0 260 260"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
@@ -1194,7 +1450,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{bg}", cx: "78%", cy: "34%", r: "62%",
+                        radialGradient { id: "{bg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "62%",
                             stop { offset: "0%", stop_color: "#f472f4", stop_opacity: "0.24" }
                             stop { offset: "55%", stop_color: "#33ffb0", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1203,8 +1459,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "260", height: "260", fill: "{bg_url}" }
                 }
                 svg {
-                    view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     path { d: "M204 94 L242 68 A46 46 0 0 1 248 106 Z", fill: "#33ffb0", opacity: "0.08" }
@@ -1223,6 +1479,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "adventurous" | "deep_cuts" => {
             let ag = format!("ms-{p}-adv-rg");
             let ag_url = format!("url(#{ag})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "34%" };
+            let motif_vb = if is_square {
+                "122 14 160 160"
+            } else {
+                "0 0 260 260"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 260 260",
@@ -1230,7 +1493,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{ag}", cx: "80%", cy: "34%", r: "60%",
+                        radialGradient { id: "{ag}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
                             stop { offset: "0%", stop_color: "#e879f9", stop_opacity: "0.26" }
                             stop { offset: "55%", stop_color: "#6366f1", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1239,8 +1502,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "260", height: "260", fill: "{ag_url}" }
                 }
                 svg {
-                    view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { fill: "none", stroke: "#f0abfc",
@@ -1271,6 +1534,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let bokeh_url = format!("url(#{bokeh})");
             let vbeam_url = format!("url(#{vbeam})");
             let hbeam_url = format!("url(#{hbeam})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "44%" };
+            let motif_vb = if is_square {
+                "56 -18 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1278,7 +1548,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{wh}", cx: "78%", cy: "44%", r: "58%",
+                        radialGradient { id: "{wh}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#ffd166", stop_opacity: "0.28" }
                             stop { offset: "52%", stop_color: "#34d399", stop_opacity: "0.11" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1287,8 +1557,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{wh_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1328,6 +1598,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let bk = format!("ms-{p}-nye-bk");
             let nye_url = format!("url(#{nye})");
             let bk_url = format!("url(#{bk})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "52 -2 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1335,7 +1612,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{nye}", cx: "78%", cy: "48%", r: "58%",
+                        radialGradient { id: "{nye}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#fde047", stop_opacity: "0.28" }
                             stop { offset: "52%", stop_color: "#f472f4", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1344,8 +1621,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{nye_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1384,6 +1661,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let band = format!("ms-{p}-cw-band");
             let cw_url = format!("url(#{cw})");
             let band_url = format!("url(#{band})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "66%" };
+            let motif_vb = if is_square {
+                "42 14 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1391,7 +1675,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{cw}", cx: "78%", cy: "66%", r: "60%",
+                        radialGradient { id: "{cw}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
                             stop { offset: "0%", stop_color: "#fb923c", stop_opacity: "0.30" }
                             stop { offset: "50%", stop_color: "#93c5fd", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1400,8 +1684,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{cw_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1429,6 +1713,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let disc = format!("ms-{p}-lny-disc");
             let lny_url = format!("url(#{lny})");
             let disc_url = format!("url(#{disc})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = "50%";
+            let motif_vb = if is_square {
+                "54 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1436,7 +1727,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{lny}", cx: "78%", cy: "50%", r: "58%",
+                        radialGradient { id: "{lny}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#fb7185", stop_opacity: "0.28" }
                             stop { offset: "52%", stop_color: "#fbbf24", stop_opacity: "0.14" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1445,8 +1736,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{lny_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1475,6 +1766,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let val_url = format!("url(#{val})");
             let orb_a_url = format!("url(#{orb_a})");
             let orb_b_url = format!("url(#{orb_b})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = "50%";
+            let motif_vb = if is_square {
+                "52 2 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1482,7 +1780,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{val}", cx: "78%", cy: "50%", r: "56%",
+                        radialGradient { id: "{val}", cx: "{bg_cx}", cy: "{bg_cy}", r: "56%",
                             stop { offset: "0%", stop_color: "#f472b6", stop_opacity: "0.26" }
                             stop { offset: "54%", stop_color: "#c084fc", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1491,8 +1789,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{val_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1527,6 +1825,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "carnival" => {
             let crn = format!("ms-{p}-crn-rg");
             let crn_url = format!("url(#{crn})");
+            let bg_cx = if is_square { "50%" } else { "80%" };
+            let bg_cy = if is_square { "50%" } else { "46%" };
+            let motif_vb = if is_square {
+                "46 10 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1534,7 +1839,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{crn}", cx: "80%", cy: "46%", r: "58%",
+                        radialGradient { id: "{crn}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#fde047", stop_opacity: "0.24" }
                             stop { offset: "48%", stop_color: "#33ffb0", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1543,8 +1848,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{crn_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { fill: "none", stroke_linecap: "round",
@@ -1563,6 +1868,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "celtic_spring" => {
             let cs = format!("ms-{p}-celt-rg");
             let cs_url = format!("url(#{cs})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = "50%";
+            let motif_vb = if is_square {
+                "54 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1570,7 +1882,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{cs}", cx: "78%", cy: "50%", r: "56%",
+                        radialGradient { id: "{cs}", cx: "{bg_cx}", cy: "{bg_cy}", r: "56%",
                             stop { offset: "0%", stop_color: "#34d399", stop_opacity: "0.26" }
                             stop { offset: "55%", stop_color: "#10b981", stop_opacity: "0.08" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1579,8 +1891,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{cs_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     circle { cx: "154", cy: "100", r: "56", fill: "none", stroke: "#6ee7b7", stroke_opacity: "0.18", stroke_width: "1" }
@@ -1599,6 +1911,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "spring" => {
             let sp = format!("ms-{p}-spr-rg");
             let sp_url = format!("url(#{sp})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "54 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1606,7 +1925,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{sp}", cx: "78%", cy: "48%", r: "58%",
+                        radialGradient { id: "{sp}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#6ee7b7", stop_opacity: "0.24" }
                             stop { offset: "52%", stop_color: "#f9a8d4", stop_opacity: "0.11" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1615,8 +1934,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{sp_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { transform: "translate(154 100)",
@@ -1644,6 +1963,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let sun = format!("ms-{p}-sum-sun");
             let sm_url = format!("url(#{sm})");
             let sun_url = format!("url(#{sun})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "44%" };
+            let motif_vb = if is_square {
+                "54 -10 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1651,7 +1977,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{sm}", cx: "78%", cy: "44%", r: "58%",
+                        radialGradient { id: "{sm}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#fb923c", stop_opacity: "0.30" }
                             stop { offset: "50%", stop_color: "#fde047", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1660,8 +1986,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{sm_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1686,6 +2012,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "summer_solstice" => {
             let ss = format!("ms-{p}-sol-rg");
             let ss_url = format!("url(#{ss})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "54 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1693,7 +2026,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{ss}", cx: "78%", cy: "48%", r: "58%",
+                        radialGradient { id: "{ss}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#fde047", stop_opacity: "0.28" }
                             stop { offset: "48%", stop_color: "#f472b6", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1702,8 +2035,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{ss_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     circle {
@@ -1741,6 +2074,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let dusk = format!("ms-{p}-lsr-dusk");
             let lsr_url = format!("url(#{lsr})");
             let dusk_url = format!("url(#{dusk})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "54 6 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1748,7 +2088,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{lsr}", cx: "78%", cy: "48%", r: "56%",
+                        radialGradient { id: "{lsr}", cx: "{bg_cx}", cy: "{bg_cy}", r: "56%",
                             stop { offset: "0%", stop_color: "#f0abfc", stop_opacity: "0.26" }
                             stop { offset: "50%", stop_color: "#fb923c", stop_opacity: "0.12" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1757,8 +2097,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{lsr_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1787,6 +2127,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         "autumn" => {
             let aut = format!("ms-{p}-aut-rg");
             let aut_url = format!("url(#{aut})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "56 2 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1794,7 +2141,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{aut}", cx: "78%", cy: "48%", r: "58%",
+                        radialGradient { id: "{aut}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#f59e0b", stop_opacity: "0.26" }
                             stop { offset: "52%", stop_color: "#ea580c", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1803,8 +2150,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{aut_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     path {
@@ -1837,6 +2184,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
             let cor = format!("ms-{p}-hal-cor");
             let hal_url = format!("url(#{hal})");
             let cor_url = format!("url(#{cor})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "48%" };
+            let motif_vb = if is_square {
+                "56 -2 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1844,7 +2198,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{hal}", cx: "78%", cy: "48%", r: "56%",
+                        radialGradient { id: "{hal}", cx: "{bg_cx}", cy: "{bg_cy}", r: "56%",
                             stop { offset: "0%", stop_color: "#f97316", stop_opacity: "0.28" }
                             stop { offset: "52%", stop_color: "#a855f7", stop_opacity: "0.14" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1853,8 +2207,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{hal_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
@@ -1878,6 +2232,13 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
         _ => {
             let def = format!("ms-{p}-def-rg");
             let def_url = format!("url(#{def})");
+            let bg_cx = if is_square { "50%" } else { "78%" };
+            let bg_cy = if is_square { "50%" } else { "46%" };
+            let motif_vb = if is_square {
+                "54 0 200 200"
+            } else {
+                "0 0 240 200"
+            };
             rsx! {
                 svg {
                     view_box: "0 0 400 200",
@@ -1885,7 +2246,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     defs {
-                        radialGradient { id: "{def}", cx: "78%", cy: "46%", r: "58%",
+                        radialGradient { id: "{def}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
                             stop { offset: "0%", stop_color: "#f472f4", stop_opacity: "0.24" }
                             stop { offset: "52%", stop_color: "#a855f7", stop_opacity: "0.10" }
                             stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
@@ -1894,8 +2255,8 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
                     rect { width: "400", height: "200", fill: "{def_url}" }
                 }
                 svg {
-                    view_box: "0 0 240 200",
-                    preserve_aspect_ratio: "xMaxYMid meet",
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
                     class: "absolute inset-0 w-full h-full",
                     "aria-hidden": "true",
                     g { fill: "none", stroke: "#f472f4",
@@ -1943,36 +2304,77 @@ pub fn MixSleeveCard(
     let art_prefix = format!("{base_prefix}-{instance_id}-{}", mix.slug);
     let slug_for_open = mix.slug.clone();
     let slug_for_key = mix.slug.clone();
-    let slug_for_play = mix.slug.clone();
-
-    let (card_padding, card_extra_style, play_size, play_icon_size, scrim_gradient) = match layout {
-        MixSleeveLayout::Wide => (
-            "p-5",
-            "min-height:172px;",
-            "w-[34px] h-[34px]",
-            13u32,
-            "linear-gradient(95deg, rgba(11, 4, 20, 0.56) 0%, rgba(11, 4, 20, 0.24) 56%, rgba(11, 4, 20, 0.04) 100%)",
-        ),
-        MixSleeveLayout::Square => (
-            "p-4",
-            "min-height:208px;",
-            "w-[30px] h-[30px]",
-            11u32,
-            "linear-gradient(180deg, rgba(11, 4, 20, 0.08) 0%, rgba(11, 4, 20, 0.22) 48%, rgba(11, 4, 20, 0.68) 100%)",
-        ),
+    let card_aria_label = if on_open.is_some() {
+        format!("Open {title}")
+    } else {
+        format!("Play {title}")
     };
+
+    if layout == MixSleeveLayout::Square {
+        return rsx! {
+            div {
+                role: "button",
+                tabindex: "0",
+                aria_label: "{card_aria_label}",
+                class: "group relative w-full h-[164px] sm:h-[176px] overflow-hidden rounded-[14px] border text-left flex flex-col justify-end transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                style: "background:{theme.background};border-color:{theme.border};",
+                onclick: move |_| {
+                    if let Some(open_cb) = &on_open {
+                        open_cb.call(slug_for_open.clone());
+                    } else {
+                        on_play.call(slug_for_open.clone());
+                    }
+                },
+                onkeydown: move |evt: KeyboardEvent| {
+                    if !evt.is_auto_repeating()
+                        && (matches!(evt.key(), Key::Enter)
+                            || matches!(evt.key(), Key::Character(ref s) if s == " "))
+                    {
+                        evt.prevent_default();
+                        if let Some(open_cb) = &on_open {
+                            open_cb.call(slug_for_key.clone());
+                        } else {
+                            on_play.call(slug_for_key.clone());
+                        }
+                    }
+                },
+
+                // Full-bleed centered procedural sleeve art (inset-0 so gradients never cut off at the bottom)
+                div {
+                    class: "absolute inset-0 pointer-events-none",
+                    "aria-hidden": "true",
+                    {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Square)}
+                }
+
+                // Soft bottom scrim grounding crisp typography without dulling the centered graphic
+                div {
+                    class: "absolute inset-0 pointer-events-none",
+                    aria_hidden: "true",
+                    style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.0) 0%, rgba(11, 4, 20, 0.06) 52%, rgba(11, 4, 20, 0.68) 100%);",
+                }
+
+                // Minimal unified title + Commit Mono track count (zero buttons, zero top chips)
+                div { class: "relative z-10 px-3.5 pb-3.5 pt-5 min-w-0",
+                    h3 { class: "text-[15px] font-bold tracking-[-0.02em] leading-tight text-beet-text-primary truncate",
+                        "{title}"
+                    }
+                    p {
+                        class: "mt-1 tabular-nums-mono text-[11px] tracking-[0.04em] truncate",
+                        style: "color:rgba(216,194,245,0.72);",
+                        "{mix.track_count} {track_word}"
+                    }
+                }
+            }
+        };
+    }
 
     rsx! {
         div {
             role: "button",
             tabindex: "0",
-            aria_label: if on_open.is_some() {
-                format!("Open {title}")
-            } else {
-                format!("Play {title}")
-            },
-            class: "group relative w-full h-full overflow-hidden rounded-[14px] border text-left flex flex-col justify-between transition-[transform,filter] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid {card_padding}",
-            style: "background:{theme.background};border-color:{theme.border};{card_extra_style}",
+            aria_label: "{card_aria_label}",
+            class: "group relative w-full h-full overflow-hidden rounded-[14px] border text-left flex flex-col justify-between p-5 transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+            style: "background:{theme.background};border-color:{theme.border};min-height:164px;",
             onclick: move |_| {
                 if let Some(open_cb) = &on_open {
                     open_cb.call(slug_for_open.clone());
@@ -1981,7 +2383,10 @@ pub fn MixSleeveCard(
                 }
             },
             onkeydown: move |evt: KeyboardEvent| {
-                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
+                if !evt.is_auto_repeating()
+                    && (matches!(evt.key(), Key::Enter)
+                        || matches!(evt.key(), Key::Character(ref s) if s == " "))
+                {
                     evt.prevent_default();
                     if let Some(open_cb) = &on_open {
                         open_cb.call(slug_for_key.clone());
@@ -1991,84 +2396,47 @@ pub fn MixSleeveCard(
                 }
             },
 
-            // Procedural vector sleeve layer
+            // Procedural vector sleeve layer breathing unobstructed on the right
             div {
                 class: "absolute inset-0 pointer-events-none",
                 "aria-hidden": "true",
-                {render_mix_sleeve_art(&mix.slug, &art_prefix)}
+                {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide)}
             }
 
-            // Subtle directional contrast scrim preserving readability over bright sleeves
+            // Original luminous directional left scrim so the artwork shines cleanly
             div {
                 class: "absolute inset-0 pointer-events-none",
                 aria_hidden: "true",
-                style: "background:{scrim_gradient};",
+                style: "background:linear-gradient(95deg, rgba(11, 4, 20, 0.56) 0%, rgba(11, 4, 20, 0.24) 56%, rgba(11, 4, 20, 0.04) 100%);",
             }
 
-            // Foreground copy & play trigger
+            // Original balanced typography & Commit Mono telemetry without the redundant play button
             div { class: "relative z-10 flex flex-col justify-between h-full w-full",
-                div { class: "flex items-center justify-between gap-2 min-w-0",
+                div { class: "flex items-center gap-2 min-w-0",
                     span {
                         class: "min-w-0 truncate tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] px-2.5 py-[3px] rounded-full inline-flex items-center border",
                         style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
                         "{tag}"
                     }
-                    button {
-                        r#type: "button",
-                        aria_label: format!("Play {title}"),
-                        title: format!("Play {title}"),
-                        class: "{play_size} rounded-full bg-beet-leaf-solid text-beet-leaf-ink inline-flex items-center justify-center shrink-0 hover:scale-105 group-hover:scale-105 active:scale-95 transition-transform duration-150 cursor-pointer",
-                        style: "box-shadow:0 4px 14px rgba(0,229,141,0.24);",
-                        onclick: move |evt: MouseEvent| {
-                            evt.stop_propagation();
-                            on_play.call(slug_for_play.clone());
-                        },
-                        onkeydown: move |evt: KeyboardEvent| {
-                            if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                evt.stop_propagation();
-                            }
-                        },
-                        IconPlay { size: play_icon_size, filled: true, class: "ml-0.5".to_string() }
+                }
+
+                div { class: "mt-4", style: "max-width:68%;",
+                    h3 { class: "text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
+                        "{title}"
+                    }
+                    p {
+                        class: "text-[13px] leading-[1.42] mt-1 line-clamp-2",
+                        style: "color:rgba(235,228,246,0.80);min-height:2.84em;",
+                        "{subtitle}"
                     }
                 }
 
-                if layout == MixSleeveLayout::Wide {
-                    div { class: "mt-4", style: "max-width:68%;",
-                        h3 { class: "text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                            "{title}"
-                        }
-                        p {
-                            class: "text-[13px] leading-[1.42] mt-1 line-clamp-2",
-                            style: "color:rgba(235,228,246,0.80);min-height:2.84em;",
-                            "{subtitle}"
-                        }
-                    }
-                    div {
-                        class: "mt-3.5 flex flex-wrap items-center gap-1.5 tabular-nums-mono text-[11px] tracking-[0.04em]",
-                        style: "color:rgba(216,194,245,0.68);",
-                        span { class: "whitespace-nowrap", "{mix.track_count} {track_word}" }
-                        if show_owned_pct && mix.owned_pct > 0 {
-                            span { class: "whitespace-nowrap", "· {mix.owned_pct}% LIBRARY" }
-                        }
-                    }
-                } else {
-                    div { class: "mt-auto pt-6",
-                        h3 { class: "text-[17px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                            "{title}"
-                        }
-                        p {
-                            class: "text-[12px] leading-[1.42] mt-1 line-clamp-2",
-                            style: "color:rgba(235,228,246,0.78);min-height:2.84em;",
-                            "{subtitle}"
-                        }
-                        div {
-                            class: "mt-2.5 flex items-center gap-1.5 tabular-nums-mono text-[11px] tracking-[0.04em]",
-                            style: "color:rgba(216,194,245,0.68);",
-                            span { class: "whitespace-nowrap", "{mix.track_count} {track_word}" }
-                            if show_owned_pct && mix.owned_pct > 0 {
-                                span { class: "whitespace-nowrap", "· {mix.owned_pct}% LIBRARY" }
-                            }
-                        }
+                div {
+                    class: "mt-3.5 flex flex-wrap items-center gap-1.5 tabular-nums-mono text-[11px] tracking-[0.04em]",
+                    style: "color:rgba(216,194,245,0.68);",
+                    span { class: "whitespace-nowrap", "{mix.track_count} {track_word}" }
+                    if show_owned_pct && mix.owned_pct > 0 {
+                        span { class: "whitespace-nowrap", "· {mix.owned_pct}% LIBRARY" }
                     }
                 }
             }
@@ -2158,7 +2526,7 @@ pub fn MixSleeveShelves(
                             {action}
                         }
                     }
-                    div { class: "grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3.5",
+                    div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3 sm:gap-3.5",
                         for (idx, mix) in collection.into_iter().enumerate() {
                             MixSleeveCard {
                                 key: "{id_prefix}-col-{idx}-{mix.slug}",
@@ -2648,5 +3016,80 @@ mod tests {
             resolve_playlist_mix_sleeve_slug(None, "Weekend Roadtrip", Some("Personal mix")),
             None
         );
+    }
+
+    #[test]
+    fn square_layout_centers_all_sleeve_motifs_and_decade_watermarks() {
+        let slugs = [
+            // Collection & decades
+            "forgotten_gems",
+            "fresh_arrivals",
+            "decade_80s",
+            "decade_90s",
+            "decade_2000s",
+            // Rolling
+            "conservative",
+            "balanced",
+            "adventurous",
+            // Single-SVG wide moments
+            "rainy_day",
+            "snow_day",
+            "storm_night",
+            "sunny_day",
+            "drive",
+            "evening_unwind",
+            "friday_night",
+            // Dual-SVG moments & seasonal
+            "morning",
+            "focus",
+            "dinner_groove",
+            "late_night",
+            "sunday_morning",
+            "winter_holiday",
+            "new_years_eve",
+            "cozy_winter",
+            "lunar_new_year",
+            "valentines",
+            "carnival",
+            "celtic_spring",
+            "spring",
+            "summer",
+            "summer_solstice",
+            "late_summer_reset",
+            "autumn",
+            "halloween",
+            // Fallback
+            "custom_unknown_slug",
+        ];
+
+        for slug in slugs {
+            let slug_owned = slug.to_string();
+            let mut dom = VirtualDom::new_with_props(
+                |s: String| render_mix_sleeve_art_for_layout(&s, "sq", MixSleeveLayout::Square),
+                slug_owned,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+
+            assert!(
+                html.contains("preserveAspectRatio=\"xMidYMid"),
+                "expected centered preserveAspectRatio=\"xMidYMid...\" for square sleeve `{slug}`: {html}"
+            );
+            assert!(
+                !html.contains("xMaxYMid"),
+                "square sleeve `{slug}` must not right-anchor with xMaxYMid: {html}"
+            );
+
+            if matches!(slug, "decade_80s" | "decade_90s" | "decade_2000s") {
+                assert!(
+                    !html.contains("right:12px"),
+                    "square decade watermark `{slug}` must be centered without right:12px: {html}"
+                );
+                assert!(
+                    html.contains("text-anchor=\"middle\""),
+                    "square decade watermark `{slug}` should use proportional centered SVG text: {html}"
+                );
+            }
+        }
     }
 }

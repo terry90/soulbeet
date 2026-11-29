@@ -10,11 +10,10 @@ use shared::recommendation::{
 };
 use shared::system::NavidromeStatus;
 use ui::{
-    format_discovery_badge, format_mix_subtitle, format_mix_title, format_mix_window_badge,
-    friendly_error, use_player, web_cover_art_url, ArtFallbackKind, CoverImage, IconCheck,
-    IconHeart, IconLoader, IconPause, IconPlay, IconRadio, IconRefreshCw, IconSkipForward,
-    IconSparkles, IconThumbsDown, MixSleeveShelves, PlayerTrack, SeasonalHeroCard, StarStrip,
-    StarStripSize, TasteDnaBar, TrackRow, TrackRowState,
+    format_mix_subtitle, format_mix_title, format_mix_window_badge, friendly_error, use_player,
+    web_cover_art_url, ArtFallbackKind, CoverImage, IconCheck, IconLoader, IconPause, IconPlay,
+    IconRadio, IconRefreshCw, IconSkipForward, IconSparkles, IconThumbsDown, MixSleeveShelves,
+    PlayerTrack, SeasonalHeroCard, TasteDnaBar, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -613,23 +612,28 @@ pub fn DiscoverPage() -> Element {
                         }
                     }
 
-                    div { class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-surface-low border border-beet-border-subtle",
+                    div {
+                        role: "group",
+                        aria_label: "Triage layout",
+                        class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-surface-low border border-beet-border-subtle",
                         button {
                             r#type: "button",
+                            aria_pressed: if triage_layout() == TriageLayout::Deck { "true" } else { "false" },
                             class: if triage_layout() == TriageLayout::Deck {
-                                "h-7 px-3 rounded-full bg-beet-surface-high text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "h-9 px-3.5 rounded-full bg-beet-surface-high text-beet-text-primary text-[12px] font-medium cursor-pointer"
                             } else {
-                                "h-7 px-3 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "h-9 px-3.5 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
                             },
                             onclick: move |_| triage_layout.set(TriageLayout::Deck),
                             "Card Deck"
                         }
                         button {
                             r#type: "button",
+                            aria_pressed: if triage_layout() == TriageLayout::List { "true" } else { "false" },
                             class: if triage_layout() == TriageLayout::List {
-                                "h-7 px-3 rounded-full bg-beet-surface-high text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "h-9 px-3.5 rounded-full bg-beet-surface-high text-beet-text-primary text-[12px] font-medium cursor-pointer"
                             } else {
-                                "h-7 px-3 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "h-9 px-3.5 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
                             },
                             onclick: move |_| triage_layout.set(TriageLayout::List),
                             "List"
@@ -658,136 +662,112 @@ pub fn DiscoverPage() -> Element {
                         let triage_for_skip = visible_triage.clone();
                         let t_play = track.clone();
                         let t_keep = track.clone();
-                        let t_star = track.clone();
                         let t_drop = track.clone();
-                        let t_rate = track.clone();
-                        let t_inspect = track.clone();
+                        let days_text = track.days_remaining.map(|d| match d {
+                            0 => "Expires today".to_string(),
+                            1 => "1 day left".to_string(),
+                            n => format!("{n} days left"),
+                        });
+                        let verdict_grid_class = if deck_len > 1 {
+                            "grid grid-cols-3 sm:flex items-center gap-2.5 shrink-0"
+                        } else {
+                            "grid grid-cols-2 sm:flex items-center gap-2.5 shrink-0"
+                        };
                         rsx! {
-                            div { class: "rounded-[16px] bg-beet-surface border border-beet-border-default p-5 sm:p-6 flex flex-col md:flex-row items-center gap-6",
-                                // Artwork + Play/Pause Trigger (enqueues full pending triage list)
-                                button {
-                                    r#type: "button",
-                                    aria_label: if is_playing { "Pause triage track" } else { "Play triage queue" },
-                                    class: "relative w-36 h-36 sm:w-44 sm:h-44 rounded-[12px] overflow-hidden bg-beet-surface-low border border-beet-border-subtle hover:border-beet-border-default shrink-0 flex items-center justify-center group cursor-pointer transition-colors",
-                                    onclick: move |_| {
-                                        studio.play_or_toggle_triage(
-                                            player,
-                                            &triage_for_play,
-                                            &t_play,
-                                            true,
-                                        )
-                                    },
-                                    CoverImage {
-                                        src: track.cover_art_url.clone(),
-                                        alt: track.title.clone(),
-                                        kind: ArtFallbackKind::Track,
-                                        icon_size: 36,
-                                    }
-                                    span { class: "absolute inset-0 bg-beet-canvas/55 flex items-center justify-center opacity-90 group-hover:opacity-100 transition-opacity",
-                                        span { class: "w-12 h-12 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform",
-                                            if is_playing {
-                                                IconPause { size: 20 }
-                                            } else {
-                                                IconPlay { size: 20, filled: true, class: "ml-0.5".to_string() }
-                                            }
+                            div { class: "rounded-[16px] bg-beet-surface border border-beet-border-default p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4",
+                                // Left: Artwork (tap to play/pause) + calm track identity
+                                div { class: "flex items-center gap-4 min-w-0 flex-1",
+                                    button {
+                                        r#type: "button",
+                                        aria_label: if is_playing { "Pause triage track" } else { "Play triage queue" },
+                                        class: "relative w-20 h-20 sm:w-24 sm:h-24 rounded-[12px] overflow-hidden bg-beet-surface-low border border-beet-border-subtle hover:border-beet-border-default shrink-0 flex items-center justify-center group cursor-pointer transition-colors",
+                                        onclick: move |_| {
+                                            studio.play_or_toggle_triage(
+                                                player,
+                                                &triage_for_play,
+                                                &t_play,
+                                                true,
+                                            )
+                                        },
+                                        CoverImage {
+                                            src: track.cover_art_url.clone(),
+                                            alt: track.title.clone(),
+                                            kind: ArtFallbackKind::Track,
+                                            icon_size: 28,
                                         }
-                                    }
-                                }
-
-                                // Track Details & 1-Tap Verdict Row
-                                div { class: "flex-1 min-w-0 space-y-4 text-center md:text-left",
-                                    div { class: "flex flex-wrap items-center justify-center md:justify-start gap-2",
-                                        span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                            IconSparkles { size: 12 }
-                                            "{format_discovery_badge(track.days_remaining)}"
-                                        }
-                                        if let Some(ref reason) = track.reason_label {
-                                            span { class: "px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary text-[12px]",
-                                                "{reason}"
-                                            }
-                                        }
-                                        if is_playing {
-                                            span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text",
-                                                "NOW PLAYING"
+                                        span { class: "absolute inset-0 bg-beet-canvas/40 group-hover:bg-beet-canvas/50 flex items-center justify-center transition-colors",
+                                            span { class: "w-10 h-10 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center group-hover:scale-105 transition-transform",
+                                                if is_playing {
+                                                    IconPause { size: 16 }
+                                                } else {
+                                                    IconPlay { size: 16, filled: true, class: "ml-0.5".to_string() }
+                                                }
                                             }
                                         }
                                     }
 
-                                    div { class: "space-y-1",
-                                        h3 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight",
+                                    div { class: "flex-1 min-w-0 space-y-1 text-left",
+                                        h3 { class: "text-[18px] sm:text-[20px] font-bold tracking-[-0.02em] text-beet-text-primary leading-tight truncate",
                                             "{track.title}"
                                         }
-                                        p { class: "text-[15px] text-beet-text-secondary",
+                                        p { class: "text-[13px] sm:text-[14px] text-beet-text-secondary truncate",
                                             "{track.artist}"
                                             if let Some(ref alb) = track.album {
                                                 span { class: "text-beet-text-tertiary", " · {alb}" }
                                             }
                                         }
-                                    }
-
-                                    div { class: "flex flex-wrap items-center justify-center md:justify-start gap-2.5",
-                                        span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                            "Rate"
-                                        }
-                                        StarStrip {
-                                            rating: track.rating,
-                                            size: StarStripSize::Compact,
-                                            on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
-                                            aria_label: format!("Rate {}", track.title),
-                                        }
-                                    }
-
-                                    // 1-Tap Verdict Controls (with >= 8px gap between Drop and Keep!)
-                                    div { class: "flex flex-wrap items-center justify-center md:justify-start gap-3 pt-1",
-                                        button {
-                                            r#type: "button",
-                                            class: "inline-flex items-center gap-2 h-10 px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[13px] font-semibold cursor-pointer transition-colors",
-                                            onclick: move |_| studio.drop_track(auth, player, t_drop.clone()),
-                                            IconThumbsDown { size: 15 }
-                                            span { "Drop (5s Undo)" }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "inline-flex items-center gap-2 h-10 px-4 rounded-full bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:brightness-110 text-[13px] font-semibold cursor-pointer transition-[filter]",
-                                            onclick: move |_| studio.star_track(auth, player, t_star.clone(), true),
-                                            IconHeart { size: 15, filled: true }
-                                            span { "Favorite & Keep" }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[14px] font-semibold cursor-pointer transition-[filter]",
-                                            onclick: move |_| studio.keep_track(auth, player, t_keep.clone()),
-                                            IconCheck { size: 16 }
-                                            span { "Keep in Library" }
-                                        }
-                                        if deck_len > 1 {
-                                            button {
-                                                r#type: "button",
-                                                class: "inline-flex items-center gap-1.5 h-10 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    let next_idx = (active_idx + 1) % deck_len;
-                                                    deck_cursor.set(next_idx);
-                                                    if is_playing {
-                                                        if let Some(next_dt) = triage_for_skip.get(next_idx) {
-                                                            let next_track = studio.track_from_discovery(next_dt);
-                                                            studio.play_or_toggle_triage(
-                                                                player,
-                                                                &triage_for_skip,
-                                                                &next_track,
-                                                                false,
-                                                            );
-                                                        }
-                                                    }
-                                                },
-                                                IconSkipForward { size: 14 }
-                                                span { "Skip for now" }
+                                        div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 text-[12px] text-beet-text-tertiary",
+                                            if is_playing {
+                                                span { class: "font-medium text-beet-leaf-text", "Now playing" }
+                                            }
+                                            if let Some(ref reason) = track.reason_label {
+                                                span { class: "truncate", "{reason}" }
+                                            }
+                                            if let Some(ref days) = days_text {
+                                                span { class: "tabular-nums text-beet-text-tertiary/80", "{days}" }
                                             }
                                         }
+                                    }
+                                }
+
+                                // Right / Bottom: 3 calm, tactile 44px verdict controls (Drop, Keep, Skip)
+                                div { class: "{verdict_grid_class}",
+                                    button {
+                                        r#type: "button",
+                                        title: "Drop track (5s undo)",
+                                        class: "inline-flex items-center justify-center gap-1.5 h-11 px-3 sm:px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/25 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[13px] font-semibold cursor-pointer transition-colors",
+                                        onclick: move |_| studio.drop_track(auth, player, t_drop.clone()),
+                                        IconThumbsDown { size: 15 }
+                                        span { "Drop" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center justify-center gap-1.5 h-11 px-3 sm:px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[13px] font-semibold cursor-pointer transition-[filter]",
+                                        onclick: move |_| studio.keep_track(auth, player, t_keep.clone()),
+                                        IconCheck { size: 15 }
+                                        span { "Keep" }
+                                    }
+                                    if deck_len > 1 {
                                         button {
                                             r#type: "button",
-                                            class: "h-10 px-3 rounded-full text-[12px] text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",
-                                            onclick: move |_| studio.inspect_track(auth, t_inspect.clone()),
-                                            "Inspect"
+                                            class: "inline-flex items-center justify-center gap-1.5 h-11 px-3 sm:px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[13px] font-medium cursor-pointer transition-colors",
+                                            onclick: move |_| {
+                                                let next_idx = (active_idx + 1) % deck_len;
+                                                deck_cursor.set(next_idx);
+                                                if is_playing {
+                                                    if let Some(next_dt) = triage_for_skip.get(next_idx) {
+                                                        let next_track = studio.track_from_discovery(next_dt);
+                                                        studio.play_or_toggle_triage(
+                                                            player,
+                                                            &triage_for_skip,
+                                                            &next_track,
+                                                            false,
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                            IconSkipForward { size: 14 }
+                                            span { "Skip" }
                                         }
                                     }
                                 }

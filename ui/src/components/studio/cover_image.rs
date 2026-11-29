@@ -4,7 +4,8 @@
 use dioxus::prelude::*;
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_art, IconDisc3, IconListMusic, IconMusic, IconUser,
+    mix_sleeve_theme, render_mix_sleeve_art_for_layout, IconDisc3, IconListMusic, IconMusic,
+    IconUser, MixSleeveLayout,
 };
 
 /// Semantic entity type controlling the icon shown inside [`CoverImage`]'s
@@ -97,7 +98,7 @@ pub fn PlaylistArtwork(
             div {
                 class: "relative w-full h-full overflow-hidden flex items-center justify-center",
                 style: "background: {theme.background};",
-                {render_mix_sleeve_art(slug, &svg_id_prefix)}
+                {render_mix_sleeve_art_for_layout(slug, &svg_id_prefix, MixSleeveLayout::Square)}
             }
         }
     } else {
