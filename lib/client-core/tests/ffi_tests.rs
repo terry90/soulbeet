@@ -1449,10 +1449,16 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
     let app = Router::new()
         .route(
             "/api/shares/recipients",
-            get(|| async {
-                Json(json!([
-                    { "user_id": "u-bob", "username": "bob" }
-                ]))
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                if params.get("song_id").map(String::as_str) == Some("trk-1") {
+                    Json(json!([
+                        { "user_id": "u-bob", "username": "bob", "owned_track_count": 1, "total_track_count": 1 }
+                    ]))
+                } else {
+                    Json(json!([
+                        { "user_id": "u-bob", "username": "bob" }
+                    ]))
+                }
             }),
         )
         .route(
@@ -1555,9 +1561,14 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
         .await
         .unwrap();
 
-    let recipients = handle.list_share_recipients().await.unwrap();
+    let recipients = handle
+        .list_share_recipients(Some("trk-1".into()), None)
+        .await
+        .unwrap();
     assert_eq!(recipients.len(), 1);
     assert_eq!(recipients[0].username, "bob");
+    assert_eq!(recipients[0].owned_track_count, Some(1));
+    assert_eq!(recipients[0].total_track_count, Some(1));
 
     let shared = handle
         .share_tracks(FfiShareTracksRequest {
@@ -1600,7 +1611,10 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
 
     handle.set_offline_only(true);
     assert!(matches!(
-        handle.list_share_recipients().await.unwrap_err(),
+        handle
+            .list_share_recipients(None, None)
+            .await
+            .unwrap_err(),
         FfiError::Offline { .. }
     ));
 

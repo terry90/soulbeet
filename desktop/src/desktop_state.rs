@@ -1947,9 +1947,13 @@ impl DesktopStudio {
         Ok(core)
     }
 
-    pub async fn list_share_recipients(&self) -> Result<Vec<ShareRecipient>, String> {
+    pub async fn list_share_recipients(
+        &self,
+        song_id: Option<String>,
+        album_id: Option<String>,
+    ) -> Result<Vec<ShareRecipient>, String> {
         let core = self.require_online_share_core()?;
-        core.list_share_recipients()
+        core.list_share_recipients(song_id.as_deref(), album_id.as_deref())
             .await
             .map_err(|e| format_core_share_error(&e))
     }

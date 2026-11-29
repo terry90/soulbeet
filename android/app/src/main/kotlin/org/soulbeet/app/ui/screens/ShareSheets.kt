@@ -49,7 +49,9 @@ import org.soulbeet.app.ShareHistoryUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.alreadyHasAll
 import org.soulbeet.app.data.formatShareTimestamp
+import org.soulbeet.app.data.hasPartial
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -243,10 +245,12 @@ internal fun ShareBottomSheet(
                     }
 
                     else -> {
-                        val allSelected = shareState.recipients.isNotEmpty() &&
-                            shareState.selectedRecipientIds.size == shareState.recipients.size
+                        val shareableRecipients = shareState.recipients.filter { !it.alreadyHasAll() }
+                        val allSelected = shareableRecipients.isNotEmpty() &&
+                            shareableRecipients.all { it.userId in shareState.selectedRecipientIds }
+                        val everyoneHasIt = shareableRecipients.isEmpty()
 
-                        if (shareState.recipients.size > 1) {
+                        if (shareableRecipients.size > 1) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -280,11 +284,21 @@ internal fun ShareBottomSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(shareState.recipients, key = { "share_rec_${it.userId}" }) { recipient ->
-                                val isSelected = recipient.userId in shareState.selectedRecipientIds
+                                val alreadyHas = recipient.alreadyHasAll()
+                                val partialLabel = if (recipient.hasPartial()) {
+                                    "Has ${recipient.ownedTrackCount} of ${recipient.totalTrackCount}"
+                                } else {
+                                    null
+                                }
+                                val isSelected = !alreadyHas && recipient.userId in shareState.selectedRecipientIds
                                 Surface(
                                     onClick = { onToggleRecipient(recipient.userId) },
-                                    enabled = !shareState.isSubmitting,
-                                    color = if (isSelected) colors.leafSurface else colors.surface,
+                                    enabled = !shareState.isSubmitting && !alreadyHas,
+                                    color = when {
+                                        alreadyHas -> colors.surface.copy(alpha = 0.7f)
+                                        isSelected -> colors.leafSurface
+                                        else -> colors.surface
+                                    },
                                     shape = SoulbeetShapes.md,
                                     border = BorderStroke(
                                         1.dp,
@@ -301,16 +315,30 @@ internal fun ShareBottomSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Checkbox(
-                                            checked = isSelected,
-                                            onCheckedChange = null,
-                                            enabled = !shareState.isSubmitting,
-                                            colors = CheckboxDefaults.colors(
-                                                checkedColor = colors.leafSolid,
-                                                checkmarkColor = colors.leafInk,
-                                                uncheckedColor = colors.borderStrong,
-                                            ),
-                                        )
+                                        if (alreadyHas) {
+                                            Box(
+                                                modifier = Modifier.size(24.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Already in library",
+                                                    tint = colors.leafText,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            Checkbox(
+                                                checked = isSelected,
+                                                onCheckedChange = null,
+                                                enabled = !shareState.isSubmitting,
+                                                colors = CheckboxDefaults.colors(
+                                                    checkedColor = colors.leafSolid,
+                                                    checkmarkColor = colors.leafInk,
+                                                    uncheckedColor = colors.borderStrong,
+                                                ),
+                                            )
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .size(32.dp)
@@ -330,70 +358,126 @@ internal fun ShareBottomSheet(
                                         Text(
                                             text = recipient.username,
                                             style = type.body,
-                                            color = colors.textPrimary,
+                                            color = if (alreadyHas) colors.textSecondary else colors.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
+                                        if (alreadyHas) {
+                                            Surface(
+                                                color = colors.surfaceHigh,
+                                                shape = SoulbeetShapes.full,
+                                                border = BorderStroke(1.dp, colors.borderDefault),
+                                            ) {
+                                                Text(
+                                                    text = "Already in library",
+                                                    style = type.monoXs,
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        } else if (partialLabel != null) {
+                                            Surface(
+                                                color = colors.goldSurface,
+                                                shape = SoulbeetShapes.full,
+                                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.4f)),
+                                            ) {
+                                                Text(
+                                                    text = partialLabel,
+                                                    style = type.monoXs,
+                                                    color = colors.gold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        if (shareState.submitError != null) {
-                            Surface(
-                                color = colors.crimsonSurface,
-                                shape = SoulbeetShapes.md,
-                                border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth(),
+                        if (everyoneHasIt) {
+                            Text(
+                                text = when (shareState.target) {
+                                    is ShareTarget.Album -> "Everyone already has all tracks of this album in their library."
+                                    is ShareTarget.Track -> "Everyone already has this track in their library."
+                                },
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.borderDefault),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
                             ) {
                                 Text(
-                                    text = shareState.submitError,
-                                    style = type.bodySm,
-                                    color = colors.crimsonText,
-                                    modifier = Modifier.padding(12.dp),
+                                    text = "Close",
+                                    style = type.body,
+                                    color = colors.textPrimary,
                                 )
                             }
-                        }
+                        } else {
+                            if (shareState.submitError != null) {
+                                Surface(
+                                    color = colors.crimsonSurface,
+                                    shape = SoulbeetShapes.md,
+                                    border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = shareState.submitError,
+                                        style = type.bodySm,
+                                        color = colors.crimsonText,
+                                        modifier = Modifier.padding(12.dp),
+                                    )
+                                }
+                            }
 
-                        val selectedCount = shareState.selectedRecipientIds.size
-                        val ctaLabel = when {
-                            selectedCount == 0 -> "Share"
-                            selectedCount == 1 -> "Share with 1 user"
-                            else -> "Share with $selectedCount users"
-                        }
+                            val selectedCount = shareState.selectedRecipientIds.size
+                            val ctaLabel = when {
+                                selectedCount == 0 -> "Share"
+                                selectedCount == 1 -> "Share with 1 user"
+                                else -> "Share with $selectedCount users"
+                            }
 
-                        Button(
-                            onClick = onSubmitShare,
-                            enabled = selectedCount > 0 && !shareState.isSubmitting,
-                            shape = SoulbeetShapes.full,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.leafSolid,
-                                contentColor = colors.leafInk,
-                                disabledContainerColor = colors.surface,
-                                disabledContentColor = colors.textDisabled,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                        ) {
-                            if (shareState.isSubmitting) {
-                                CircularProgressIndicator(
-                                    color = colors.leafInk,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(text = "Sharing...", style = type.body)
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Share,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(text = ctaLabel, style = type.body)
+                            Button(
+                                onClick = onSubmitShare,
+                                enabled = selectedCount > 0 && !shareState.isSubmitting,
+                                shape = SoulbeetShapes.full,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.leafSolid,
+                                    contentColor = colors.leafInk,
+                                    disabledContainerColor = colors.surface,
+                                    disabledContentColor = colors.textDisabled,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                if (shareState.isSubmitting) {
+                                    CircularProgressIndicator(
+                                        color = colors.leafInk,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(text = "Sharing...", style = type.body)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(text = ctaLabel, style = type.body)
+                                }
                             }
                         }
                     }

@@ -5010,6 +5010,7 @@ async fn start_share_stub_server(state: Arc<ShareStubState>) -> String {
     async fn handle_recipients(
         State(st): State<Arc<ShareStubState>>,
         headers: HeaderMap,
+        uri: axum::http::Uri,
     ) -> impl IntoResponse {
         if !auth_ok(&st, &headers).await {
             return (
@@ -5017,13 +5018,21 @@ async fn start_share_stub_server(state: Arc<ShareStubState>) -> String {
                 Json(json!({ "message": "unauthorized" })),
             );
         }
-        (
-            StatusCode::OK,
-            Json(json!([
+        let body = match uri.query() {
+            Some("song_id=s1") => json!([
+                { "user_id": "u-bob", "username": "bob", "owned_track_count": 1, "total_track_count": 1 },
+                { "user_id": "u-carol", "username": "carol", "owned_track_count": 0, "total_track_count": 1 }
+            ]),
+            Some("album_id=alb-9") => json!([
+                { "user_id": "u-bob", "username": "bob", "owned_track_count": 10, "total_track_count": 10 },
+                { "user_id": "u-carol", "username": "carol", "owned_track_count": 3, "total_track_count": 10 }
+            ]),
+            _ => json!([
                 { "user_id": "u-bob", "username": "bob" },
                 { "user_id": "u-carol", "username": "carol" }
-            ])),
-        )
+            ]),
+        };
+        (StatusCode::OK, Json(body))
     }
 
     async fn handle_share_tracks(
@@ -5228,19 +5237,43 @@ async fn share_recipients_tracks_history_and_settings_wire_contracts() {
         .await
         .unwrap();
 
-    // 1. list_share_recipients: Bearer auth success, cookie auth success, missing auth -> 401, offline -> Offline
-    let recipients = core.list_share_recipients().await.unwrap();
+    // 1. list_share_recipients: untargeted, song_id, album_id, cookie auth, missing auth -> 401, offline -> Offline
+    let recipients = core.list_share_recipients(None, None).await.unwrap();
     assert_eq!(recipients.len(), 2);
     assert_eq!(recipients[0].user_id, "u-bob");
     assert_eq!(recipients[0].username, "bob");
+    assert_eq!(recipients[0].owned_track_count, None);
+    assert!(!recipients[0].already_has_all());
     assert_eq!(recipients[1].user_id, "u-carol");
+
+    let song_recipients = core.list_share_recipients(Some("s1"), None).await.unwrap();
+    assert_eq!(song_recipients[0].owned_track_count, Some(1));
+    assert_eq!(song_recipients[0].total_track_count, Some(1));
+    assert!(song_recipients[0].already_has_all());
+    assert!(!song_recipients[0].has_partial());
+    assert_eq!(song_recipients[1].owned_track_count, Some(0));
+    assert_eq!(song_recipients[1].total_track_count, Some(1));
+    assert!(!song_recipients[1].already_has_all());
+
+    let album_recipients = core
+        .list_share_recipients(None, Some("alb-9"))
+        .await
+        .unwrap();
+    assert!(album_recipients[0].already_has_all());
+    assert!(!album_recipients[1].already_has_all());
+    assert!(album_recipients[1].has_partial());
+    assert_eq!(album_recipients[1].owned_track_count, Some(3));
+    assert_eq!(album_recipients[1].total_track_count, Some(10));
 
     core.set_soulbeet_auth(Some(SoulbeetAuth::SessionCookie("test-token".into())))
         .await;
-    assert_eq!(core.list_share_recipients().await.unwrap().len(), 2);
+    assert_eq!(
+        core.list_share_recipients(None, None).await.unwrap().len(),
+        2
+    );
 
     core.set_soulbeet_auth(None).await;
-    let unauth_err = core.list_share_recipients().await.unwrap_err();
+    let unauth_err = core.list_share_recipients(None, None).await.unwrap_err();
     assert!(matches!(
         unauth_err,
         CoreError::ServerHttp { status: 401, .. }
@@ -5250,7 +5283,7 @@ async fn share_recipients_tracks_history_and_settings_wire_contracts() {
         .await;
     core.set_offline_only(true);
     assert!(matches!(
-        core.list_share_recipients().await.unwrap_err(),
+        core.list_share_recipients(None, None).await.unwrap_err(),
         CoreError::Offline(_)
     ));
     assert!(matches!(

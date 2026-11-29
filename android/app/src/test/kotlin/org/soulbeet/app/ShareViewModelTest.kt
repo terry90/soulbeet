@@ -166,8 +166,8 @@ class ShareViewModelTest {
         val h = Harness(this)
         h.core.shareRecipients.addAll(
             listOf(
-                FfiShareRecipient(userId = "u-bob", username = "bob"),
-                FfiShareRecipient(userId = "u-claire", username = "claire"),
+                FfiShareRecipient(userId = "u-bob", username = "bob", ownedTrackCount = null, totalTrackCount = null),
+                FfiShareRecipient(userId = "u-claire", username = "claire", ownedTrackCount = null, totalTrackCount = null),
             ),
         )
 
@@ -206,13 +206,53 @@ class ShareViewModelTest {
         assertFalse(sheet.isLoadingRecipients)
         assertNull(sheet.recipientsError)
         assertEquals(2, sheet.recipients.size)
+        assertEquals(listOf("song-1" to null), h.core.recipientQueries)
+    }
+
+    @Test
+    fun openShareTrackAndAlbumRespectRecipientOwnershipStatus() = runTest {
+        val h = Harness(this)
+        h.core.shareRecipients.addAll(
+            listOf(
+                FfiShareRecipient("u-bob", "bob", ownedTrackCount = 2u, totalTrackCount = 2u),
+                FfiShareRecipient("u-claire", "claire", ownedTrackCount = 1u, totalTrackCount = 2u),
+                FfiShareRecipient("u-dave", "dave", ownedTrackCount = 0u, totalTrackCount = 2u),
+            ),
+        )
+
+        h.controller.openShareAlbum(sampleAlbumDetail(albumId = "album-7"))
+        advanceUntilIdle()
+        assertEquals(listOf(null to "album-7"), h.core.recipientQueries)
+
+        // Toggling a recipient who already owns all tracks is ignored
+        h.controller.toggleShareRecipient("u-bob")
+        assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
+
+        // Select all selects partial + non-owning recipients only
+        h.controller.selectAllShareRecipients()
+        assertEquals(
+            setOf("u-claire", "u-dave"),
+            h.state.value.shareSheet!!.selectedRecipientIds,
+        )
+
+        // Reload failure clears stale selections and blocks submission
+        h.core.listShareRecipientsHandler = { _, _ ->
+            throw FfiException.ServerHttp(500u, """{"message":"boom"}""")
+        }
+        h.controller.retryLoadShareRecipients()
+        assertTrue(h.state.value.shareSheet!!.isLoadingRecipients)
+        h.controller.submitShare()
+        assertTrue(h.core.shareRequests.isEmpty())
+        advanceUntilIdle()
+        assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
+        assertEquals("boom", h.state.value.shareSheet!!.recipientsError)
     }
 
     @Test
     fun openShareTrackIgnoresStaleRecipientResponseAfterClose() = runTest {
         val h = Harness(this)
         val pending = CompletableDeferred<List<FfiShareRecipient>>()
-        h.core.listShareRecipientsHandler = { pending.await() }
+        h.core.listShareRecipientsHandler = { _, _ -> pending.await() }
 
         h.controller.openShareTrack(sampleTrack("song-1"))
         runCurrent()
@@ -221,7 +261,7 @@ class ShareViewModelTest {
         h.controller.closeShareSheet()
         assertNull(h.state.value.shareSheet)
 
-        pending.complete(listOf(FfiShareRecipient("u-bob", "bob")))
+        pending.complete(listOf(FfiShareRecipient("u-bob", "bob", null, null)))
         advanceUntilIdle()
         assertNull(h.state.value.shareSheet)
     }
@@ -229,7 +269,7 @@ class ShareViewModelTest {
     @Test
     fun openShareAlbumSendsAlbumIdWithEmptySongIds() = runTest {
         val h = Harness(this)
-        h.core.shareRecipients.add(FfiShareRecipient("u-bob", "bob"))
+        h.core.shareRecipients.add(FfiShareRecipient("u-bob", "bob", null, null))
 
         // Non-album container is ignored
         h.controller.openShareAlbum(sampleAlbumDetail(kind = ContainerKind.USER_PLAYLIST))
@@ -277,8 +317,8 @@ class ShareViewModelTest {
         val h = Harness(this)
         h.core.shareRecipients.addAll(
             listOf(
-                FfiShareRecipient("u-bob", "bob"),
-                FfiShareRecipient("u-claire", "claire"),
+                FfiShareRecipient("u-bob", "bob", null, null),
+                FfiShareRecipient("u-claire", "claire", null, null),
             ),
         )
 
@@ -649,8 +689,9 @@ class ShareViewModelTest {
         val shareRecipients: MutableList<FfiShareRecipient> = mutableListOf()
         val shareHistoryEntries: MutableList<FfiShareHistoryEntry> = mutableListOf()
         val shareRequests: MutableList<FfiShareTracksRequest> = mutableListOf()
+        val recipientQueries: MutableList<Pair<String?, String?>> = mutableListOf()
         var acceptSharesFlag: Boolean = true
-        var listShareRecipientsHandler: (suspend () -> List<FfiShareRecipient>)? = null
+        var listShareRecipientsHandler: (suspend (String?, String?) -> List<FfiShareRecipient>)? = null
         var shareTracksHandler: (suspend (FfiShareTracksRequest) -> FfiShareTracksResponse)? = null
         var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
         var getAcceptSharesHandler: (suspend () -> Boolean)? = null
@@ -659,8 +700,13 @@ class ShareViewModelTest {
         override fun isOfflineOnly(): Boolean = offlineOnlyFlag
         override fun setOfflineOnly(offlineOnly: Boolean) { offlineOnlyFlag = offlineOnly }
 
-        override suspend fun listShareRecipients(): List<FfiShareRecipient> =
-            listShareRecipientsHandler?.invoke() ?: shareRecipients.toList()
+        override suspend fun listShareRecipients(
+            songId: String?,
+            albumId: String?,
+        ): List<FfiShareRecipient> {
+            recipientQueries.add(songId to albumId)
+            return listShareRecipientsHandler?.invoke(songId, albumId) ?: shareRecipients.toList()
+        }
 
         override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse {
             shareRequests.add(request)

@@ -77,7 +77,7 @@ open class FakeCoreClient : CoreClient {
     val shareHistoryEntries: MutableList<FfiShareHistoryEntry> = mutableListOf()
     val shareRequests: MutableList<FfiShareTracksRequest> = mutableListOf()
     var acceptSharesFlag: Boolean = true
-    var listShareRecipientsHandler: (suspend () -> List<FfiShareRecipient>)? = null
+    var listShareRecipientsHandler: (suspend (String?, String?) -> List<FfiShareRecipient>)? = null
     var shareTracksHandler: (suspend (FfiShareTracksRequest) -> FfiShareTracksResponse)? = null
     var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
     var getAcceptSharesHandler: (suspend () -> Boolean)? = null
@@ -331,8 +331,11 @@ open class FakeCoreClient : CoreClient {
 
     // --- Track & Album Sharing ---
 
-    override suspend fun listShareRecipients(): List<FfiShareRecipient> =
-        listShareRecipientsHandler?.invoke() ?: shareRecipients.toList()
+    override suspend fun listShareRecipients(
+        songId: String?,
+        albumId: String?,
+    ): List<FfiShareRecipient> =
+        listShareRecipientsHandler?.invoke(songId, albumId) ?: shareRecipients.toList()
 
     override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse {
         shareRequests.add(request)

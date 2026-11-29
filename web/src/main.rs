@@ -371,4 +371,48 @@ mod tests {
             );
         }
     }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn share_recipients_endpoint_accepts_optional_target_query_params() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{Method, Request, StatusCode};
+        use axum::Router;
+        use dioxus::server::{DioxusRouterExt, FullstackState, ServerFunction};
+        use tower::ServiceExt;
+
+        let registered = ServerFunction::collect()
+            .into_iter()
+            .any(|sf| sf.method() == Method::GET && sf.path() == "/api/shares/recipients");
+        assert!(
+            registered,
+            "expected GET /api/shares/recipients to be registered as a Dioxus server function"
+        );
+
+        let app = Router::new()
+            .register_server_functions()
+            .with_state(FullstackState::headless());
+
+        for uri in [
+            "/api/shares/recipients",
+            "/api/shares/recipients?song_id=s-123",
+            "/api/shares/recipients?album_id=alb-456",
+            "/api/shares/recipients?song_id=s-123&album_id=alb-456",
+            "/api/shares/recipients?song_id=&album_id=",
+            "/api/shares/recipients?song_id=s-123&album_id=",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let text = String::from_utf8_lossy(&body);
+            assert_eq!(
+                status, StatusCode::UNAUTHORIZED,
+                "expected {uri} to pass query extraction and reach AuthSession (401), got {status}: {text}"
+            );
+        }
+    }
 }

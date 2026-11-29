@@ -15,6 +15,7 @@ import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiShareDirection
+import org.soulbeet.core.FfiShareRecipient
 import org.soulbeet.core.FfiShareTracksRequest
 import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiTrack
@@ -103,7 +104,7 @@ internal class ShareController(
                 ),
             )
         }
-        loadRecipients(gen)
+        loadRecipients(gen, target)
     }
 
     fun closeShareSheet() {
@@ -141,10 +142,10 @@ internal class ShareController(
                 ),
             )
         }
-        loadRecipients(gen)
+        loadRecipients(gen, current.target)
     }
 
-    private fun loadRecipients(gen: Long) {
+    private fun loadRecipients(gen: Long, target: ShareTarget) {
         val core = coreProvider()
         if (core == null) {
             if (shareSheetGen.get() == gen) {
@@ -161,11 +162,20 @@ internal class ShareController(
             return
         }
 
+        val (songId, albumId) = when (target) {
+            is ShareTarget.Track -> target.songId to null
+            is ShareTarget.Album -> null to target.albumId
+        }
+
         recipientsJob = scope.launch {
             try {
-                val recipients = withContext(ioDispatcher) { core.listShareRecipients() }
+                val recipients = withContext(ioDispatcher) {
+                    core.listShareRecipients(songId = songId, albumId = albumId)
+                }
                 if (shareSheetGen.get() != gen) return@launch
-                val validIds = recipients.mapTo(HashSet()) { it.userId }
+                val validIds = recipients
+                    .filter { !it.alreadyHasAll() }
+                    .mapTo(HashSet()) { it.userId }
                 updateState { state ->
                     val sheet = state.shareSheet ?: return@updateState state
                     state.copy(
@@ -186,6 +196,7 @@ internal class ShareController(
                     val sheet = state.shareSheet ?: return@updateState state
                     state.copy(
                         shareSheet = sheet.copy(
+                            selectedRecipientIds = emptySet(),
                             isLoadingRecipients = false,
                             recipientsError = msg,
                         ),
@@ -199,6 +210,9 @@ internal class ShareController(
         updateState { state ->
             val sheet = state.shareSheet ?: return@updateState state
             if (sheet.isSubmitting || sheet.result != null) return@updateState state
+            val recipient = sheet.recipients.firstOrNull { it.userId == userId }
+                ?: return@updateState state
+            if (recipient.alreadyHasAll()) return@updateState state
             val next = if (userId in sheet.selectedRecipientIds) {
                 sheet.selectedRecipientIds - userId
             } else {
@@ -219,7 +233,9 @@ internal class ShareController(
             if (sheet.isSubmitting || sheet.result != null) return@updateState state
             state.copy(
                 shareSheet = sheet.copy(
-                    selectedRecipientIds = sheet.recipients.mapTo(LinkedHashSet()) { it.userId },
+                    selectedRecipientIds = sheet.recipients
+                        .filter { !it.alreadyHasAll() }
+                        .mapTo(LinkedHashSet()) { it.userId },
                     submitError = null,
                 ),
             )
@@ -241,7 +257,11 @@ internal class ShareController(
 
     fun submitShare() {
         val sheet = readState().shareSheet ?: return
-        if (sheet.isSubmitting || sheet.result != null || sheet.selectedRecipientIds.isEmpty()) return
+        if (sheet.isLoadingRecipients || sheet.isSubmitting || sheet.result != null) return
+        val orderedRecipients = sheet.recipients
+            .filter { !it.alreadyHasAll() && it.userId in sheet.selectedRecipientIds }
+            .map { it.userId }
+        if (orderedRecipients.isEmpty()) return
         if (isOfflineOnly()) {
             updateState { state ->
                 val cur = state.shareSheet ?: return@updateState state
@@ -262,10 +282,6 @@ internal class ShareController(
         }
 
         val gen = shareSheetGen.get()
-        val orderedRecipients = sheet.recipients
-            .map { it.userId }
-            .filter { it in sheet.selectedRecipientIds }
-            .ifEmpty { sheet.selectedRecipientIds.toList() }
 
         val request = when (val target = sheet.target) {
             is ShareTarget.Track -> FfiShareTracksRequest(
@@ -711,6 +727,18 @@ private fun extractJsonStringField(json: String, fieldName: String): String? {
         }
     }
     return sb.toString()
+}
+
+internal fun FfiShareRecipient.alreadyHasAll(): Boolean {
+    val owned = ownedTrackCount ?: return false
+    val total = totalTrackCount ?: return false
+    return total > 0u && owned >= total
+}
+
+internal fun FfiShareRecipient.hasPartial(): Boolean {
+    val owned = ownedTrackCount ?: return false
+    val total = totalTrackCount ?: return false
+    return owned > 0u && owned < total
 }
 
 private val SHARE_TIMESTAMP_FORMATTER: DateTimeFormatter =

@@ -142,16 +142,46 @@ fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
 }
 
 /// Modal dialog for sharing a track or album with other Soulbeet users.
+///
+/// Callers should mount this with a `key` derived from `target` (e.g.
+/// `"track-{song_id}"` / `"album-{album_id}"`) so switching targets resets
+/// local selection state and re-queries recipient ownership cleanly.
 #[component]
 pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Element {
     let auth = use_auth();
 
-    let mut recipients_res =
-        use_resource(move || async move { auth.call(api::get_share_recipients()).await });
+    let (query_song_id, query_album_id) = match &target {
+        ShareModalTarget::Track { song_id, .. } => (Some(song_id.clone()), None),
+        ShareModalTarget::Album { album_id, .. } => (None, Some(album_id.clone())),
+    };
+    let mut recipients_res = use_resource(move || {
+        let song_id = query_song_id.clone();
+        let album_id = query_album_id.clone();
+        async move { auth.call(api::get_share_recipients(song_id, album_id)).await }
+    });
     let mut selected_ids = use_signal(HashSet::<String>::new);
     let mut sharing = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut response = use_signal(|| None::<ShareTracksResponseDto>);
+
+    // Drop any selected IDs that are no longer shareable after recipients reload.
+    use_effect(move || match &*recipients_res.read() {
+        Some(Ok(recipients)) => {
+            let valid_ids: HashSet<String> = recipients
+                .iter()
+                .filter(|r| !r.already_has_all())
+                .map(|r| r.user_id.clone())
+                .collect();
+            let has_stale = selected_ids.peek().iter().any(|id| !valid_ids.contains(id));
+            if has_stale {
+                selected_ids.write().retain(|id| valid_ids.contains(id));
+            }
+        }
+        Some(Err(_)) if !selected_ids.peek().is_empty() => {
+            selected_ids.write().clear();
+        }
+        _ => {}
+    });
 
     let target_for_submit = target.clone();
     let is_album = matches!(target, ShareModalTarget::Album { .. });
@@ -180,11 +210,39 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
         }
     };
 
-    let selected_count = selected_ids.read().len();
+    let available_recipient_ids: Vec<String> = match &*recipients_res.read() {
+        Some(Ok(recipients)) => recipients
+            .iter()
+            .filter(|r| !r.already_has_all())
+            .map(|r| r.user_id.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    let selected_count = {
+        let sel = selected_ids.read();
+        available_recipient_ids
+            .iter()
+            .filter(|id| sel.contains(*id))
+            .count()
+    };
     let can_share = selected_count > 0 && !sharing() && response.read().is_none();
 
     let run_share = move |_| {
-        let recipient_user_ids: Vec<String> = selected_ids.peek().iter().cloned().collect();
+        let current_available: Vec<String> = match &*recipients_res.peek() {
+            Some(Ok(recipients)) => recipients
+                .iter()
+                .filter(|r| !r.already_has_all())
+                .map(|r| r.user_id.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let recipient_user_ids: Vec<String> = {
+            let sel = selected_ids.peek();
+            current_available
+                .into_iter()
+                .filter(|id| sel.contains(id))
+                .collect()
+        };
         if recipient_user_ids.is_empty() || *sharing.peek() {
             return;
         }
@@ -231,7 +289,11 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     r#type: "button",
                     disabled: sharing(),
                     class: "h-9 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
-                    onclick: move |_| on_close.call(()),
+                    onclick: move |_| {
+                        if !*sharing.peek() {
+                            on_close.call(());
+                        }
+                    },
                     "Cancel"
                 }
                 button {
@@ -257,7 +319,11 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
 
     rsx! {
         Modal {
-            on_close,
+            on_close: move |_| {
+                if !*sharing.peek() {
+                    on_close.call(());
+                }
+            },
             header: rsx! {
                 div { class: "space-y-0.5",
                     h2 { class: "text-[16px] font-semibold text-beet-text-primary flex items-center gap-2",
@@ -413,23 +479,33 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             }
                         },
                         Some(Ok(recipients)) => {
-                            let all_ids: Vec<String> = recipients.iter().map(|r| r.user_id.clone()).collect();
-                            let all_selected = !all_ids.is_empty() && selected_ids.read().len() == all_ids.len();
+                            let shareable_ids: Vec<String> = recipients
+                                .iter()
+                                .filter(|r| !r.already_has_all())
+                                .map(|r| r.user_id.clone())
+                                .collect();
+                            let all_selected = !shareable_ids.is_empty()
+                                && shareable_ids.iter().all(|id| selected_ids.read().contains(id));
+                            let everyone_has_it = shareable_ids.is_empty();
                             rsx! {
                                 div { class: "space-y-2.5",
                                     div { class: "flex items-center justify-between text-[12px]",
                                         span { class: "font-medium text-beet-text-secondary",
                                             "Share with"
                                         }
-                                        if recipients.len() > 1 {
+                                        if shareable_ids.len() > 1 {
                                             button {
                                                 r#type: "button",
-                                                class: "text-beet-accent-text hover:underline cursor-pointer text-[11px]",
+                                                disabled: sharing(),
+                                                class: "text-beet-accent-text hover:underline cursor-pointer text-[11px] disabled:opacity-45 disabled:cursor-not-allowed",
                                                 onclick: move |_| {
+                                                    if *sharing.peek() {
+                                                        return;
+                                                    }
                                                     if all_selected {
                                                         selected_ids.write().clear();
                                                     } else {
-                                                        selected_ids.set(all_ids.iter().cloned().collect());
+                                                        selected_ids.set(shareable_ids.iter().cloned().collect());
                                                     }
                                                 },
                                                 if all_selected { "Clear all" } else { "Select all" }
@@ -441,40 +517,84 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                         for recip in recipients.iter() {
                                             {
                                                 let uid = recip.user_id.clone();
-                                                let is_checked = selected_ids.read().contains(&uid);
-                                                let row_cls = if is_checked {
-                                                    "bg-beet-leaf-surface/50 border-beet-leaf-solid/40 text-beet-text-primary"
+                                                let already_has = recip.already_has_all();
+                                                let partial_label = if recip.has_partial() {
+                                                    recip
+                                                        .owned_track_count
+                                                        .zip(recip.total_track_count)
+                                                        .map(|(o, t)| format!("Has {o} of {t}"))
                                                 } else {
-                                                    "bg-beet-surface hover:bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary"
+                                                    None
                                                 };
-                                                rsx! {
-                                                    label {
-                                                        key: "share-recip-{recip.user_id}",
-                                                        class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border transition-colors cursor-pointer {row_cls}",
-                                                        div { class: "flex items-center gap-2.5 min-w-0",
-                                                            input {
-                                                                r#type: "checkbox",
-                                                                class: "rounded accent-beet-leaf-solid cursor-pointer shrink-0",
-                                                                checked: is_checked,
-                                                                disabled: sharing(),
-                                                                onchange: move |_| {
-                                                                    let mut set = selected_ids.write();
-                                                                    if set.contains(&uid) {
-                                                                        set.remove(&uid);
-                                                                    } else {
-                                                                        set.insert(uid.clone());
-                                                                    }
-                                                                },
+                                                if already_has {
+                                                    rsx! {
+                                                        div {
+                                                            key: "share-recip-{recip.user_id}",
+                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border bg-beet-surface/60 border-beet-border-subtle text-beet-text-tertiary opacity-75 cursor-default",
+                                                            div { class: "flex items-center gap-2.5 min-w-0",
+                                                                IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
+                                                                span { class: "text-[13px] font-medium truncate",
+                                                                    "{recip.username}"
+                                                                }
                                                             }
-                                                            span { class: "text-[13px] font-medium truncate",
-                                                                "{recip.username}"
+                                                            span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] font-medium text-beet-text-secondary shrink-0",
+                                                                "Already in library"
                                                             }
                                                         }
-                                                        if is_checked {
-                                                            IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
+                                                    }
+                                                } else {
+                                                    let is_checked = selected_ids.read().contains(&uid);
+                                                    let row_cls = if is_checked {
+                                                        "bg-beet-leaf-surface/50 border-beet-leaf-solid/40 text-beet-text-primary"
+                                                    } else {
+                                                        "bg-beet-surface hover:bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary"
+                                                    };
+                                                    rsx! {
+                                                        label {
+                                                            key: "share-recip-{recip.user_id}",
+                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border transition-colors cursor-pointer {row_cls}",
+                                                            div { class: "flex items-center gap-2.5 min-w-0",
+                                                                input {
+                                                                    r#type: "checkbox",
+                                                                    class: "rounded accent-beet-leaf-solid cursor-pointer shrink-0",
+                                                                    checked: is_checked,
+                                                                    disabled: sharing(),
+                                                                    onchange: move |_| {
+                                                                        let mut set = selected_ids.write();
+                                                                        if set.contains(&uid) {
+                                                                            set.remove(&uid);
+                                                                        } else {
+                                                                            set.insert(uid.clone());
+                                                                        }
+                                                                    },
+                                                                }
+                                                                span { class: "text-[13px] font-medium truncate",
+                                                                    "{recip.username}"
+                                                                }
+                                                            }
+                                                            div { class: "flex items-center gap-2 shrink-0",
+                                                                if let Some(partial) = partial_label {
+                                                                    span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold/10 border border-beet-gold/30 text-[11px] font-medium text-beet-gold tabular-nums-mono",
+                                                                        "{partial}"
+                                                                    }
+                                                                }
+                                                                if is_checked {
+                                                                    IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    if everyone_has_it {
+                                        p { class: "text-[12px] text-beet-text-tertiary",
+                                            if is_album {
+                                                "Everyone already has all tracks of this album in their library."
+                                            } else {
+                                                "Everyone already has this track in their library."
                                             }
                                         }
                                     }
