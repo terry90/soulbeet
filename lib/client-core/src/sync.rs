@@ -1003,7 +1003,7 @@ impl SyncEngine {
             if res.rows_affected() > 0 {
                 if let Some(sid) = song_id {
                     let still_pending: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ? AND status = 'pending'",
+                        "SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ? AND LOWER(status) = 'pending'",
                     )
                     .bind(&sid)
                     .fetch_one(&mut *tx)
@@ -1208,6 +1208,27 @@ impl SyncEngine {
                         false,
                     )
                     .await?;
+                } else if !mt.owned {
+                    sqlx::query(
+                        r#"
+                        UPDATE tracks
+                        SET is_discovery = 1, updated_at = ?
+                        WHERE id = ?
+                          AND starred = 0
+                          AND NOT EXISTS (
+                              SELECT 1 FROM mutation_outbox
+                              WHERE song_id = tracks.id AND dead_letter = 0
+                          )
+                          AND NOT EXISTS (
+                              SELECT 1 FROM discovery_tracks
+                              WHERE song_id = tracks.id AND LOWER(status) != 'pending'
+                          )
+                        "#,
+                    )
+                    .bind(now)
+                    .bind(&mt.song_id)
+                    .execute(&mut *tx)
+                    .await?;
                 }
                 protected_track_ids.insert(mt.song_id.clone());
                 track_ids.push(mt.song_id);
@@ -1329,12 +1350,9 @@ fn is_timestamp_newer(candidate: &str, baseline: &str) -> bool {
     }
 }
 
-fn is_discovery_path(path: &str) -> bool {
-    let normalized = path.replace('\\', "/");
-    let trimmed = normalized.trim_start_matches('/');
-    trimmed
-        .get(.."discovery/".len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("discovery/"))
+/// Returns true when `path` points to a file inside a Soulbeet `Discovery/` staging folder.
+pub fn is_discovery_path(path: &str) -> bool {
+    shared::recommendation::is_discovery_path(path)
 }
 
 fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
@@ -1541,4 +1559,43 @@ fn slugify(input: &str) -> String {
         }
     }
     out.trim_end_matches('-').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_discovery_path;
+
+    #[test]
+    fn is_discovery_path_matches_staged_layouts_and_ignores_owned_discovery_albums() {
+        // Staged Discovery paths (root, leading slash, dot-relative, user-prefixed, full mount, Windows)
+        assert!(is_discovery_path("Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("/Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("./Discovery/Balanced/Justice - DANCE.flac"));
+        assert!(is_discovery_path("discovery/explore/track.mp3"));
+        assert!(is_discovery_path("Discovery/track.flac"));
+        assert!(is_discovery_path("alice/Discovery/Balanced/Artist/Album/01.flac"));
+        assert!(is_discovery_path(
+            "/music/alice/Discovery/Seasonal/winter_holiday/01.flac"
+        ));
+        assert!(is_discovery_path("alice\\Discovery\\Explore\\track.flac"));
+        assert!(is_discovery_path("C:\\Music\\alice\\Discovery\\Balanced\\01.flac"));
+
+        // Non-discovery paths (owned albums named "Discovery", multi-disc sets, filenames, empty)
+        assert!(!is_discovery_path("Daft Punk/Discovery/01 One More Time.flac"));
+        assert!(!is_discovery_path(
+            "alice/Daft Punk/Discovery/01 One More Time.flac"
+        ));
+        assert!(!is_discovery_path(
+            "/music/alice/Daft Punk/Discovery/01 One More Time.flac"
+        ));
+        assert!(!is_discovery_path(
+            "Daft Punk/Discovery/Disc 1/01 One More Time.flac"
+        ));
+        assert!(!is_discovery_path("Daft Punk/Discovery/CD2/01.flac"));
+        assert!(!is_discovery_path("Artist/My Discovery/Album/01.flac"));
+        assert!(!is_discovery_path("Artist/Album/Discovery.flac"));
+        assert!(!is_discovery_path("Discovery"));
+        assert!(!is_discovery_path("Discovery/"));
+        assert!(!is_discovery_path(""));
+    }
 }

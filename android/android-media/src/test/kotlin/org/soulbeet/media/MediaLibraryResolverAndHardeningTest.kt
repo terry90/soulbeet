@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -26,6 +27,7 @@ import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiAutoNodeKind
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
@@ -580,4 +582,151 @@ class MediaLibraryResolverAndHardeningTest {
         assertEquals(2uL, starredByYearDesc.totalCount)
         assertEquals(listOf("t1", "t3"), starredByYearDesc.tracks.map { it.id })
     }
+
+    @Test
+    fun refreshTrackActionContextPreservesPendingDiscoveryUnlessStarredOrResolved() = runTest {
+        val core = FakeCoreClient()
+        val unflaggedTrack = FakeCoreClient.sampleTrack(
+            id = "mix-preview-1",
+            title = "Preview Song",
+            starred = false,
+            userRating = 0L,
+            isDiscovery = false,
+        )
+        val basePreviewContext = TrackActionContext(
+            trackId = "mix-preview-1",
+            isPendingDiscovery = true,
+            isStarred = false,
+            userRating = 0,
+        )
+
+        // 1. Contextual Mix / Connect transfer before local discovery_tracks synced (or ReportRealPath=false)
+        val preserved = MediaLibraryResolver.refreshTrackActionContext(
+            core = core,
+            baseContext = basePreviewContext,
+            freshTrack = unflaggedTrack,
+        )
+        assertTrue(preserved.isPendingDiscovery)
+        assertFalse(preserved.isStarred)
+
+        // 2. Pending row in SQLite discovery_tracks preserves preview and attaches discoveryTrackId
+        core.discoveryTracks.add(sampleDiscoveryTrack(id = "dt-pending", songId = "mix-preview-1", status = "pending"))
+        val withPendingRow = MediaLibraryResolver.refreshTrackActionContext(
+            core = core,
+            baseContext = basePreviewContext,
+            freshTrack = unflaggedTrack,
+        )
+        assertTrue(withPendingRow.isPendingDiscovery)
+        assertEquals("dt-pending", withPendingRow.discoveryTrackId)
+
+        // 3. Explicit promoted status in SQLite clears stale pending-discovery flag
+        core.discoveryTracks.clear()
+        core.discoveryTracks.add(sampleDiscoveryTrack(id = "dt-promoted", songId = "mix-preview-1", status = "promoted"))
+        val afterPromote = MediaLibraryResolver.refreshTrackActionContext(
+            core = core,
+            baseContext = basePreviewContext,
+            freshTrack = unflaggedTrack,
+        )
+        assertFalse(afterPromote.isPendingDiscovery)
+        assertNull(afterPromote.discoveryTrackId)
+
+        // 4. Explicit removed status in SQLite clears stale pending-discovery flag
+        core.discoveryTracks.clear()
+        core.discoveryTracks.add(sampleDiscoveryTrack(id = "dt-removed", songId = "mix-preview-1", status = "removed"))
+        val afterRemove = MediaLibraryResolver.refreshTrackActionContext(
+            core = core,
+            baseContext = basePreviewContext,
+            freshTrack = unflaggedTrack,
+        )
+        assertFalse(afterRemove.isPendingDiscovery)
+
+        // 5. Starred track in SQLite clears pending-discovery flag even without discovery_tracks rows
+        core.discoveryTracks.clear()
+        val afterStar = MediaLibraryResolver.refreshTrackActionContext(
+            core = core,
+            baseContext = basePreviewContext,
+            freshTrack = unflaggedTrack.copy(starred = true, userRating = 5L),
+        )
+        assertFalse(afterStar.isPendingDiscovery)
+        assertTrue(afterStar.isStarred)
+        assertEquals(5, afterStar.userRating)
+
+        // 6. Late SQLite confirmation upgrades non-discovery base context to pending discovery
+        val lateConfirmed = MediaLibraryResolver.refreshTrackActionContext(
+            core = core,
+            baseContext = TrackActionContext(
+                trackId = "late-disc",
+                isPendingDiscovery = false,
+                isStarred = false,
+            ),
+            freshTrack = FakeCoreClient.sampleTrack(
+                id = "late-disc",
+                isDiscovery = true,
+            ),
+        )
+        assertTrue(lateConfirmed.isPendingDiscovery)
+    }
+
+    @Test
+    fun hydrateMediaItemsRespectsRequestedDiscoveryAndExplicitlyResolvedTriageStatus() = runTest {
+        val core = FakeCoreClient()
+        core.tracksById["preview-unsynced"] = FakeCoreClient.sampleTrack("preview-unsynced", isDiscovery = false, starred = false)
+        core.tracksById["preview-promoted"] = FakeCoreClient.sampleTrack("preview-promoted", isDiscovery = false, starred = false)
+        core.tracksById["preview-starred"] = FakeCoreClient.sampleTrack("preview-starred", isDiscovery = false, starred = true)
+        core.discoveryTracks.add(
+            sampleDiscoveryTrack(id = "dt-p", songId = "preview-promoted", status = "promoted"),
+        )
+
+        fun requestedPreviewItem(trackId: String): MediaItem =
+            MediaItem.Builder()
+                .setMediaId(trackId)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setExtras(Bundle().apply { putBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, true) })
+                        .build(),
+                )
+                .build()
+
+        val hydrated = MediaLibraryResolver.hydrateMediaItems(
+            core = core,
+            requestedItems = listOf(
+                requestedPreviewItem("preview-unsynced"),
+                requestedPreviewItem("preview-promoted"),
+                requestedPreviewItem("preview-starred"),
+            ),
+            artAuthority = authority,
+        )
+
+        assertEquals(3, hydrated.size)
+        assertTrue(
+            hydrated[0].mediaMetadata.extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) == true,
+        )
+        assertFalse(
+            hydrated[1].mediaMetadata.extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) == true,
+        )
+        assertFalse(
+            hydrated[2].mediaMetadata.extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) == true,
+        )
+    }
+
+    private fun sampleDiscoveryTrack(
+        id: String,
+        songId: String,
+        status: String,
+    ): FfiDiscoveryTrack = FfiDiscoveryTrack(
+        id = id,
+        songId = songId,
+        artist = "Preview Artist",
+        title = "Preview Song",
+        album = "Preview Album",
+        folderPath = "Discovery/Balanced",
+        profileSlug = "balanced",
+        mixSlug = null,
+        status = status,
+        createdAt = null,
+        expiresAt = null,
+        reasonJson = null,
+        excludeFromCoreTaste = true,
+        updatedAt = 1_700_000_000L,
+    )
 }

@@ -133,6 +133,8 @@ pub struct PlayerState {
     pub repeat: RepeatMode,
     pub offline_only: bool,
     pub active_device_name: Option<String>,
+    /// True when browser autoplay policy blocked auto-resume after reload until user interaction.
+    pub autoplay_blocked: bool,
     /// Deterministic shuffled index order (`0..queue.len()`) when `shuffle` is enabled.
     shuffle_order: Vec<usize>,
     /// Current cursor inside `shuffle_order`.
@@ -152,6 +154,7 @@ impl Default for PlayerState {
             repeat: RepeatMode::Off,
             offline_only: false,
             active_device_name: None,
+            autoplay_blocked: false,
             shuffle_order: Vec::new(),
             shuffle_cursor: None,
         }
@@ -159,6 +162,32 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
+    /// Hydrates a restored playback session (e.g. from browser `sessionStorage` on reload),
+    /// rebuilding the deterministic shuffle order when `self.shuffle` is enabled.
+    pub fn hydrate_restored_session(
+        &mut self,
+        queue: Vec<PlayerTrack>,
+        queue_index: usize,
+        status: PlaybackStatus,
+    ) {
+        if queue.is_empty() {
+            self.queue.clear();
+            self.queue_index = None;
+            self.current_track = None;
+            self.status = PlaybackStatus::Idle;
+            self.autoplay_blocked = false;
+            self.shuffle_order.clear();
+            self.shuffle_cursor = None;
+            return;
+        }
+        let idx = queue_index.min(queue.len() - 1);
+        self.current_track = Some(queue[idx].clone());
+        self.queue = queue;
+        self.queue_index = Some(idx);
+        self.status = status;
+        self.autoplay_blocked = false;
+        self.sync_shuffle_order();
+    }
     /// Applies deterministic queue, transport, and preference transitions locally.
     /// Concrete backends (`web` HTML5 `<audio>`, `desktop` `libmpv`) can call this alongside
     /// their clock signals to keep UI state synchronized immediately while issuing side effects
@@ -171,6 +200,7 @@ impl PlayerState {
     ) {
         match command {
             PlayerCommand::PlayTrack(track) => {
+                self.autoplay_blocked = false;
                 let dur = track.duration_secs.map(f64::from).unwrap_or(0.0);
                 self.queue = vec![track.clone()];
                 self.queue_index = Some(0);
@@ -184,6 +214,7 @@ impl PlayerState {
                 tracks,
                 start_index,
             } => {
+                self.autoplay_blocked = false;
                 if tracks.is_empty() {
                     self.clear_playback(position_secs, duration_secs);
                     return;
@@ -198,6 +229,7 @@ impl PlayerState {
                 start_index,
                 autoplay,
             } => {
+                self.autoplay_blocked = false;
                 if tracks.is_empty() {
                     self.clear_playback(position_secs, duration_secs);
                     return;
@@ -212,36 +244,46 @@ impl PlayerState {
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
                 self.sync_shuffle_order();
             }
-            PlayerCommand::TogglePlayPause => match self.status {
-                PlaybackStatus::Playing => self.status = PlaybackStatus::Paused,
-                PlaybackStatus::Paused => self.status = PlaybackStatus::Playing,
-                PlaybackStatus::Error(_) => {
-                    if self.current_track.is_some() {
-                        self.status = PlaybackStatus::Loading;
+            PlayerCommand::TogglePlayPause => {
+                self.autoplay_blocked = false;
+                match self.status {
+                    PlaybackStatus::Playing => self.status = PlaybackStatus::Paused,
+                    PlaybackStatus::Loading | PlaybackStatus::Buffering => {
+                        if self.current_track.is_some() {
+                            self.status = PlaybackStatus::Paused;
+                        }
+                    }
+                    PlaybackStatus::Paused => self.status = PlaybackStatus::Playing,
+                    PlaybackStatus::Error(_) => {
+                        if self.current_track.is_some() {
+                            self.status = PlaybackStatus::Loading;
+                        }
+                    }
+                    PlaybackStatus::Idle => {
+                        if self.current_track.is_some() {
+                            self.status = PlaybackStatus::Loading;
+                        } else if !self.queue.is_empty() {
+                            self.select_queue_index(
+                                0,
+                                PlaybackStatus::Loading,
+                                position_secs,
+                                duration_secs,
+                            );
+                            self.sync_shuffle_order();
+                        }
                     }
                 }
-                PlaybackStatus::Idle => {
-                    if self.current_track.is_some() {
-                        self.status = PlaybackStatus::Loading;
-                    } else if !self.queue.is_empty() {
-                        self.select_queue_index(
-                            0,
-                            PlaybackStatus::Loading,
-                            position_secs,
-                            duration_secs,
-                        );
-                        self.sync_shuffle_order();
-                    }
-                }
-                _ => {}
-            },
+            }
             PlayerCommand::Next => {
+                self.autoplay_blocked = false;
                 self.advance_next(false, position_secs, duration_secs);
             }
             PlayerCommand::TrackEnded => {
+                self.autoplay_blocked = false;
                 self.advance_next(true, position_secs, duration_secs);
             }
             PlayerCommand::Previous => {
+                self.autoplay_blocked = false;
                 if self.queue.is_empty() {
                     return;
                 }
@@ -516,6 +558,7 @@ impl PlayerState {
         if idx < cur {
             self.queue_index = Some(cur - 1);
         } else if idx == cur {
+            self.autoplay_blocked = false;
             let next_status = if self.status.is_active() {
                 PlaybackStatus::Loading
             } else if matches!(self.status, PlaybackStatus::Error(_)) {
@@ -689,6 +732,7 @@ impl PlayerState {
         self.current_track = None;
         self.shuffle_order.clear();
         self.shuffle_cursor = None;
+        self.autoplay_blocked = false;
         *position_secs = 0.0;
         *duration_secs = 0.0;
         self.status = PlaybackStatus::Idle;
@@ -938,6 +982,17 @@ impl PlayerContext {
 
     pub fn active_device_name(&self) -> Option<String> {
         self.state.read().active_device_name.clone()
+    }
+
+    pub fn autoplay_blocked(&self) -> bool {
+        self.state.read().autoplay_blocked
+    }
+
+    pub fn set_autoplay_blocked(&self, blocked: bool) {
+        let mut state = self.state;
+        if state.peek().autoplay_blocked != blocked {
+            state.write().autoplay_blocked = blocked;
+        }
     }
 
     pub fn dispatch(&self, command: PlayerCommand) {
@@ -1652,5 +1707,110 @@ mod tests {
         assert_eq!(state.queue_index, Some(0));
         assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("a"));
         assert_eq!(state.status, PlaybackStatus::Playing);
+    }
+
+    #[test]
+    fn autoplay_blocked_resets_on_user_playback_transitions_and_preserves_on_prefs() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        assert!(!state.autoplay_blocked);
+
+        // Hydrate restored session and simulate browser autoplay rejection
+        state.shuffle = true;
+        state.hydrate_restored_session(
+            vec![track("a", 120), track("b", 180), track("c", 200)],
+            1,
+            PlaybackStatus::Paused,
+        );
+        assert_eq!(state.queue_index, Some(1));
+        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("b"));
+        assert!(!state.autoplay_blocked);
+        assert_eq!(state.shuffle_order.len(), 3);
+        assert_eq!(state.shuffle_order[0], 1);
+
+        state.autoplay_blocked = true;
+
+        // Adjusting volume or mute does not dismiss the blocked banner prematurely
+        state.apply_local_command(&PlayerCommand::SetVolume(0.5), &mut pos, &mut dur);
+        assert!(state.autoplay_blocked);
+        state.apply_local_command(&PlayerCommand::ToggleMute, &mut pos, &mut dur);
+        assert!(state.autoplay_blocked);
+
+        // TogglePlayPause resumes and clears autoplay_blocked
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert!(!state.autoplay_blocked);
+        assert_eq!(state.status, PlaybackStatus::Playing);
+
+        // PlayTrack, PlayQueue, LoadQueue, Next, Previous, ClearQueue all clear autoplay_blocked
+        for cmd in [
+            PlayerCommand::PlayTrack(track("x", 100)),
+            PlayerCommand::PlayQueue {
+                tracks: vec![track("a", 100), track("b", 120)],
+                start_index: 0,
+            },
+            PlayerCommand::LoadQueue {
+                tracks: vec![track("a", 100), track("b", 120)],
+                start_index: 0,
+                autoplay: false,
+            },
+            PlayerCommand::Next,
+            PlayerCommand::Previous,
+            PlayerCommand::ClearQueue,
+        ] {
+            state.autoplay_blocked = true;
+            state.apply_local_command(&cmd, &mut pos, &mut dur);
+            assert!(
+                !state.autoplay_blocked,
+                "expected autoplay_blocked to clear on {cmd:?}"
+            );
+        }
+
+        // Removing the active track clears autoplay_blocked
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("a", 100), track("b", 120)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.status = PlaybackStatus::Paused;
+        state.autoplay_blocked = true;
+        state.apply_local_command(&PlayerCommand::RemoveFromQueue(0), &mut pos, &mut dur);
+        assert!(!state.autoplay_blocked);
+    }
+
+    #[test]
+    fn toggle_play_pause_transitions_loading_and_buffering_to_paused() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (42.0, 180.0);
+
+        // Loading with an active track -> Paused (preserving position and clearing autoplay_blocked)
+        state.hydrate_restored_session(vec![track("a", 180)], 0, PlaybackStatus::Loading);
+        state.autoplay_blocked = true;
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.status, PlaybackStatus::Paused);
+        assert!(!state.autoplay_blocked);
+        assert_eq!(pos, 42.0);
+
+        // Buffering with an active track -> Paused (preserving position and clearing autoplay_blocked)
+        state.status = PlaybackStatus::Buffering;
+        state.autoplay_blocked = true;
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.status, PlaybackStatus::Paused);
+        assert!(!state.autoplay_blocked);
+        assert_eq!(pos, 42.0);
+
+        // Loading/Buffering without a current track does not invent a Paused trackless state
+        let mut empty = PlayerState {
+            status: PlaybackStatus::Loading,
+            ..Default::default()
+        };
+        empty.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(empty.status, PlaybackStatus::Loading);
+
+        empty.status = PlaybackStatus::Buffering;
+        empty.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(empty.status, PlaybackStatus::Buffering);
     }
 }

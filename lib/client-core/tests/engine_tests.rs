@@ -5410,3 +5410,335 @@ async fn share_recipients_tracks_history_and_settings_wire_contracts() {
     );
     assert!(!core.get_accept_shares().await.unwrap());
 }
+
+#[tokio::test]
+async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scrobbles() {
+    use client_core::db::{
+        get_track, list_tracks, list_tracks_by_album, list_tracks_for_playlist,
+        replace_playlist_tracks, upsert_album, upsert_discovery_track, upsert_playlist,
+        upsert_track,
+    };
+    use client_core::models::{
+        LocalAlbum, LocalDiscoveryTrack, LocalPlaylist, LocalTrack, TrackListQuery,
+    };
+
+    let state = Arc::new(StubState::default());
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, Some(base_url.clone()), 10_000_000);
+    cfg.navidrome = Some(NavidromeCredentials {
+        base_url: base_url.clone(),
+        username: "doc".into(),
+        subsonic_salt: "salt".into(),
+        subsonic_token: "token".into(),
+        api_version: "1.16.1".into(),
+        client_name: "Soulbeet".into(),
+    });
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+    let now = now_unix();
+
+    let make_track = |id: &str, title: &str, path: Option<&str>, is_discovery: bool| LocalTrack {
+        id: id.to_string(),
+        title: title.to_string(),
+        artist_id: Some("ar-1".to_string()),
+        artist_name: "Test Artist".to_string(),
+        album_id: Some("al-mix".to_string()),
+        album_name: "Mixed Album".to_string(),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_secs: 210,
+        year: Some(2025),
+        genre: Some("Electronic".to_string()),
+        bit_rate: Some(900),
+        suffix: Some("flac".to_string()),
+        content_type: Some("audio/flac".to_string()),
+        size_bytes: Some(20_000_000),
+        cover_art_id: None,
+        path: path.map(ToString::to_string),
+        starred: false,
+        user_rating: 0,
+        play_count: 0,
+        last_played_at: None,
+        musicbrainz_id: None,
+        is_discovery,
+        created_at: None,
+        updated_at: now,
+    };
+
+    upsert_album(
+        core.pool(),
+        &LocalAlbum {
+            id: "al-mix".to_string(),
+            name: "Mixed Album".to_string(),
+            artist_id: Some("ar-1".to_string()),
+            artist_name: "Test Artist".to_string(),
+            year: Some(2025),
+            genre: Some("Electronic".to_string()),
+            song_count: 4,
+            duration_secs: 840,
+            cover_art_id: None,
+            starred: false,
+            created_at: None,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Owned library track (including Daft Punk / Discovery album path)
+    upsert_track(
+        core.pool(),
+        &make_track(
+            "owned-1",
+            "One More Time",
+            Some("Daft Punk/Discovery/01 One More Time.flac"),
+            false,
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+
+    // 2. Explicit is_discovery = true track
+    upsert_track(
+        core.pool(),
+        &make_track(
+            "disc-flag",
+            "Flagged Preview",
+            Some("Discovery/Balanced/Flagged Preview.flac"),
+            true,
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+
+    // 3. Stale cached row where is_discovery = 0 in tracks, but path is user-prefixed Discovery/
+    upsert_track(
+        core.pool(),
+        &make_track(
+            "disc-path",
+            "Nested Path Preview",
+            Some("alice/Discovery/Balanced/Nested Path Preview.flac"),
+            false,
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+
+    // 4. Fake-path track (ReportRealPath=false) whose is_discovery = 0 in tracks, but pending in discovery_tracks
+    upsert_track(
+        core.pool(),
+        &make_track(
+            "disc-triage",
+            "Triage Table Preview",
+            Some("Test Artist/Mixed Album/Triage Table Preview.flac"),
+            false,
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO discovery_tracks (id, song_id, artist, title, status, updated_at) VALUES ('dt-triage', 'disc-triage', 'Test Artist', 'Triage Table Preview', 'pending', ?)",
+    )
+    .bind(now)
+    .execute(core.pool())
+    .await
+    .unwrap();
+
+    upsert_playlist(
+        core.pool(),
+        &LocalPlaylist {
+            id: "pl-mixed".to_string(),
+            name: "Mixed Playlist".to_string(),
+            comment: None,
+            owner: Some("doc".to_string()),
+            song_count: 4,
+            duration_secs: 840,
+            cover_art_id: None,
+            is_smart: false,
+            kind: "user".to_string(),
+            slug: None,
+            changed_at: None,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    replace_playlist_tracks(
+        core.pool(),
+        "pl-mixed",
+        &[
+            "owned-1".to_string(),
+            "disc-flag".to_string(),
+            "disc-path".to_string(),
+            "disc-triage".to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Verify ALL read paths hydrate is_discovery accurately
+    assert!(!get_track(core.pool(), "owned-1").await.unwrap().unwrap().is_discovery);
+    assert!(get_track(core.pool(), "disc-flag").await.unwrap().unwrap().is_discovery);
+    assert!(get_track(core.pool(), "disc-path").await.unwrap().unwrap().is_discovery);
+    assert!(get_track(core.pool(), "disc-triage").await.unwrap().unwrap().is_discovery);
+
+    let pl_tracks = list_tracks_for_playlist(core.pool(), "pl-mixed").await.unwrap();
+    assert_eq!(pl_tracks.len(), 4);
+    assert!(!pl_tracks[0].is_discovery);
+    assert!(pl_tracks[1].is_discovery);
+    assert!(pl_tracks[2].is_discovery);
+    assert!(pl_tracks[3].is_discovery);
+
+    let alb_tracks = list_tracks_by_album(core.pool(), "al-mix").await.unwrap();
+    let alb_map: HashMap<String, bool> = alb_tracks
+        .into_iter()
+        .map(|t| (t.id, t.is_discovery))
+        .collect();
+    assert_eq!(alb_map.get("owned-1"), Some(&false));
+    assert_eq!(alb_map.get("disc-flag"), Some(&true));
+    assert_eq!(alb_map.get("disc-path"), Some(&true));
+    assert_eq!(alb_map.get("disc-triage"), Some(&true));
+
+    let page = list_tracks(core.pool(), &TrackListQuery::default()).await.unwrap();
+    let page_map: HashMap<String, bool> = page
+        .tracks
+        .into_iter()
+        .map(|t| (t.id, t.is_discovery))
+        .collect();
+    assert_eq!(page_map.get("owned-1"), Some(&false));
+    assert_eq!(page_map.get("disc-flag"), Some(&true));
+    assert_eq!(page_map.get("disc-path"), Some(&true));
+    assert_eq!(page_map.get("disc-triage"), Some(&true));
+
+    let search_res = core.search_local("Preview", 20).await.unwrap();
+    assert_eq!(search_res.local_tracks.len(), 3);
+    assert!(search_res.local_tracks.iter().all(|t| t.is_discovery));
+
+    // Verify OutboxMutation::Scrobble suppression at ENQUEUE time for both submission=false and submission=true
+    for disc_id in ["disc-flag", "disc-path", "disc-triage"] {
+        let seq_np = core
+            .enqueue_mutation(OutboxMutation::Scrobble {
+                song_id: disc_id.to_string(),
+                submission: false,
+                played_at_unix: now,
+            })
+            .await
+            .unwrap();
+        let seq_sub = core
+            .enqueue_mutation(OutboxMutation::Scrobble {
+                song_id: disc_id.to_string(),
+                submission: true,
+                played_at_unix: now,
+            })
+            .await
+            .unwrap();
+        assert_eq!(seq_np, 0, "NowPlaying scrobble must be suppressed for {disc_id}");
+        assert_eq!(seq_sub, 0, "Permanent scrobble must be suppressed for {disc_id}");
+        assert_eq!(
+            get_track(core.pool(), disc_id).await.unwrap().unwrap().play_count,
+            0,
+            "play_count must not increment for suppressed discovery scrobble on {disc_id}"
+        );
+    }
+    assert!(core.pending_outbox().await.unwrap().is_empty());
+
+    // Verify defense-in-depth at DRAIN time: pre-queued scrobble rows (both submission=false and true)
+    // for a pending discovery track are dropped without hitting /rest/scrobble.
+    for (key, sub) in [("legacy-np", false), ("legacy-sub", true)] {
+        let payload = serde_json::to_string(&OutboxMutation::Scrobble {
+            song_id: "disc-triage".to_string(),
+            submission: sub,
+            played_at_unix: now,
+        })
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at, attempts, next_retry_at, dead_letter)
+            VALUES (?, 'scrobble', 'disc-triage', ?, ?, 0, 0, 0)
+            "#,
+        )
+        .bind(key)
+        .bind(payload)
+        .bind(now)
+        .execute(core.pool())
+        .await
+        .unwrap();
+    }
+
+    // Owned library track MUST still scrobble normally (both submission=false and submission=true).
+    let owned_np = core
+        .enqueue_mutation(OutboxMutation::Scrobble {
+            song_id: "owned-1".to_string(),
+            submission: false,
+            played_at_unix: now,
+        })
+        .await
+        .unwrap();
+    let owned_sub = core
+        .enqueue_mutation(OutboxMutation::Scrobble {
+            song_id: "owned-1".to_string(),
+            submission: true,
+            played_at_unix: now,
+        })
+        .await
+        .unwrap();
+    assert!(owned_np > 0);
+    assert!(owned_sub > 0);
+    assert_eq!(
+        get_track(core.pool(), "owned-1").await.unwrap().unwrap().play_count,
+        1
+    );
+
+    let report = core.drain_outbox().await.unwrap();
+    assert_eq!(report.replayed, 2);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.remaining, 0);
+    assert!(core.pending_outbox().await.unwrap().is_empty());
+
+    let log = state.curation_log.lock().await.clone();
+    assert_eq!(
+        log,
+        vec!["scrobble:owned-1".to_string(), "scrobble:owned-1".to_string()]
+    );
+
+    // Syncing a non-discovery album update must NOT clobber is_discovery while discovery_tracks is pending.
+    upsert_discovery_track(
+        core.pool(),
+        &LocalDiscoveryTrack {
+            id: "dt-triage".to_string(),
+            song_id: Some("disc-triage".to_string()),
+            artist: "Test Artist".to_string(),
+            title: "Triage Table Preview".to_string(),
+            album: Some("Mixed Album".to_string()),
+            folder_path: None,
+            profile_slug: Some("Balanced".to_string()),
+            mix_slug: None,
+            status: "pending".to_string(),
+            created_at: None,
+            expires_at: None,
+            reason_json: None,
+            exclude_from_core_taste: false,
+            updated_at: now,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    upsert_track(
+        core.pool(),
+        &make_track(
+            "disc-triage",
+            "Triage Table Preview",
+            Some("Test Artist/Mixed Album/Triage Table Preview.flac"),
+            false,
+        ),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(get_track(core.pool(), "disc-triage").await.unwrap().unwrap().is_discovery);
+}

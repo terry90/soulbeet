@@ -42,11 +42,13 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.soulbeet.core.FfiAutoNodeKind
+import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
+import java.util.Locale
 
 /**
  * Hydrated queue resolution result produced for Media3 `onSetMediaItems` / voice playback.
@@ -372,6 +374,7 @@ internal object MediaLibraryResolver {
         val offlineIds = runCatching {
             core.listOfflineTracks().mapTo(HashSet()) { it.trackId }
         }.getOrDefault(emptySet())
+        var cachedDiscoveryTracks: List<FfiDiscoveryTrack>? = null
 
         val resolvedTracks = mutableListOf<Pair<FfiTrack, String?>>()
 
@@ -418,8 +421,27 @@ internal object MediaLibraryResolver {
                     val trackId = AutoBrowseTree.extractTrackId(mediaId)
                     val track = runCatching { core.getTrack(trackId) }.getOrNull()
                     if (track != null) {
+                        val requestedDiscovery =
+                            item.mediaMetadata.extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) ?: false
+                        val effectiveDiscovery = if (requestedDiscovery && !track.isDiscovery && !track.starred) {
+                            val triageRows = cachedDiscoveryTracks ?: runCatching {
+                                core.listDiscoveryTriage(pendingOnly = false)
+                            }.getOrDefault(emptyList()).also { cachedDiscoveryTracks = it }
+                            resolvePendingDiscovery(
+                                requestedPendingDiscovery = true,
+                                freshTrack = track,
+                                discoveryTracks = triageRows,
+                            )
+                        } else {
+                            track.isDiscovery
+                        }
+                        val effectiveTrack = if (effectiveDiscovery != track.isDiscovery) {
+                            track.copy(isDiscovery = effectiveDiscovery)
+                        } else {
+                            track
+                        }
                         val label = item.mediaMetadata.extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
-                        resolvedTracks.add(track to label)
+                        resolvedTracks.add(effectiveTrack to label)
                     }
                 }
             }
@@ -435,6 +457,72 @@ internal object MediaLibraryResolver {
                 isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
             )
         }
+    }
+
+    /**
+     * Resolves the effective pending-discovery state for [freshTrack] given an existing or
+     * requested [requestedPendingDiscovery] flag (for example from a Contextual Mix `!mt.owned`
+     * item or a Connect `TransferPlayback` payload before local `discovery_tracks` synced, or
+     * under `ReportRealPath=false`).
+     *
+     * Rules:
+     * - If SQLite marks `freshTrack.isDiscovery == true`, returns `true`.
+     * - If `requestedPendingDiscovery == false` or `freshTrack.starred == true`, returns `false`.
+     * - Otherwise preserves `requestedPendingDiscovery == true` unless SQLite `discovery_tracks`
+     *   explicitly records a resolved status (`promoted` or `removed`) for `freshTrack.id` with no
+     *   active `pending` row.
+     */
+    internal fun resolvePendingDiscovery(
+        requestedPendingDiscovery: Boolean,
+        freshTrack: FfiTrack,
+        discoveryTracks: List<FfiDiscoveryTrack> = emptyList(),
+    ): Boolean {
+        if (freshTrack.isDiscovery) return true
+        if (!requestedPendingDiscovery || freshTrack.starred) return false
+        val matchingStatuses = discoveryTracks
+            .asSequence()
+            .filter { it.songId == freshTrack.id }
+            .map { it.status.trim().lowercase(Locale.US) }
+            .toList()
+        if (matchingStatuses.isEmpty()) return true
+        if (matchingStatuses.any { it == "pending" }) return true
+        return matchingStatuses.none { it == "promoted" || it == "removed" }
+    }
+
+    /**
+     * Builds the refreshed [TrackActionContext] after loading [freshTrack] from SQLite, preserving
+     * [baseContext.isPendingDiscovery] whenever the track has not been starred or explicitly
+     * resolved (`promoted`/`removed`) in `discovery_tracks`.
+     */
+    internal suspend fun refreshTrackActionContext(
+        core: CoreClient,
+        baseContext: TrackActionContext,
+        freshTrack: FfiTrack,
+    ): TrackActionContext {
+        val discoveryTracks = if (baseContext.isPendingDiscovery && !freshTrack.isDiscovery && !freshTrack.starred) {
+            runCatching { core.listDiscoveryTriage(pendingOnly = false) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val isPendingDiscovery = resolvePendingDiscovery(
+            requestedPendingDiscovery = baseContext.isPendingDiscovery,
+            freshTrack = freshTrack,
+            discoveryTracks = discoveryTracks,
+        )
+        val pendingDiscoveryId = if (isPendingDiscovery) {
+            baseContext.discoveryTrackId ?: discoveryTracks.firstOrNull {
+                it.songId == freshTrack.id && it.status.trim().equals("pending", ignoreCase = true)
+            }?.id
+        } else {
+            null
+        }
+        return TrackActionContext(
+            trackId = freshTrack.id,
+            isPendingDiscovery = isPendingDiscovery,
+            isStarred = freshTrack.starred,
+            userRating = freshTrack.userRating.toInt(),
+            discoveryTrackId = pendingDiscoveryId,
+        )
     }
 
     suspend fun executeVoiceSearch(
@@ -1089,6 +1177,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             trackId = baseContext.trackId,
             durationMs = durationMs,
             isPlaying = currentPlayer.isPlaying,
+            isPendingDiscovery = baseContext.isPendingDiscovery,
         )
 
         repository.updateActiveTrack(
@@ -1128,17 +1217,19 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         trackRefreshJob = serviceScope.launch(Dispatchers.IO) {
             val freshTrack = runCatching { core.getTrack(baseContext.trackId) }.getOrNull()
             if (freshTrack != null) {
-                val refreshedContext = TrackActionContext(
-                    trackId = freshTrack.id,
-                    isPendingDiscovery = freshTrack.isDiscovery,
-                    isStarred = freshTrack.starred,
-                    userRating = freshTrack.userRating.toInt(),
+                val refreshedContext = MediaLibraryResolver.refreshTrackActionContext(
+                    core = core,
+                    baseContext = baseContext,
+                    freshTrack = freshTrack,
                 )
                 withContext(Dispatchers.Main.immediate) {
                     if (trackContextGeneration == expectedGeneration &&
                         currentTrackContext?.trackId == refreshedContext.trackId
                     ) {
                         currentTrackContext = refreshedContext
+                        if (refreshedContext.isPendingDiscovery) {
+                            scrobbleTracker.markPendingDiscovery(refreshedContext.trackId)
+                        }
                         repository.updateTrackContext(refreshedContext)
                         mediaLibrarySession?.setCustomLayout(
                             AutoCustomActions.buildCustomLayout(
@@ -1209,6 +1300,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     private fun dispatchScrobbleEvent(event: ScrobbleEvent) {
+        val activeCtx = currentTrackContext
+        if (activeCtx?.trackId == event.songId && activeCtx.isPendingDiscovery) return
         val core = coreOrNull() ?: return
         serviceScope.launch(Dispatchers.IO) {
             runCatching {

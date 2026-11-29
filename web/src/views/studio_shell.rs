@@ -19,8 +19,8 @@ use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
 use crate::views::{SettingsTab, SettingsTabRequest, SsoLinkNotice};
 use crate::web_player::{
-    build_connect_snapshot, use_studio, ManualChoiceModalState, PlaylistModalState,
-    WebStudioProvider,
+    build_connect_snapshot, clear_persisted_web_session, persist_web_session_paused, use_studio,
+    ManualChoiceModalState, PlaylistModalState, WebStudioProvider,
 };
 use crate::Route;
 
@@ -120,6 +120,9 @@ fn StudioShellContent() -> Element {
             // Flush any staged pending-discovery drop before ending the session.
             studio.flush_pending_drops_now(auth).await;
             let failed = auth.logout().await.err();
+            if failed.is_none() {
+                clear_persisted_web_session();
+            }
             logout_error.set(failed.map(|e| {
                 format!(
                     "Sign-out failed, you are still signed in. {}",
@@ -361,6 +364,7 @@ fn StudioShellContent() -> Element {
                     if player.is_playing() {
                         player.toggle_play_pause();
                     }
+                    persist_web_session_paused(player, auth.peek_user_id().as_deref());
                     if has_track {
                         studio.show_toast("Playback handed off to remote device");
                     } else {

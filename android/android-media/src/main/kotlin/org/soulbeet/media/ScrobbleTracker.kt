@@ -23,6 +23,8 @@ data class ScrobbleEvent(
  *
  * Enforces the standard OpenSubsonic / Last.fm scrobble rule:
  * - Track duration must be at least 30 seconds ([MIN_SCROBBLE_DURATION_MS]).
+ * - Pending discovery preview tracks (`isPendingDiscovery == true`) never emit permanent scrobble
+ *   (`submission = true`) mutations.
  * - Fires **at most once per play** once real accumulated listening time reaches
  *   `min(ceil(duration / 2), 240s)`.
  * - Resets automatically on track transition (including replaying the same track).
@@ -36,13 +38,17 @@ class ScrobbleTracker(
     private var startedAtUnixSec: Long = 0L
     private var accumulatedPlayMs: Long = 0L
     private var playingSinceMonotonicMs: Long? = null
+    private var isCurrentTrackDiscovery: Boolean = false
     private var hasScrobbledCurrentPlay: Boolean = false
 
     fun activeTrackId(): String? = currentTrackId
 
     fun hasScrobbled(): Boolean = hasScrobbledCurrentPlay
 
+    fun isCurrentTrackDiscovery(): Boolean = isCurrentTrackDiscovery
+
     fun accumulatedPlayMs(): Long {
+        if (isCurrentTrackDiscovery) return 0L
         val base = accumulatedPlayMs
         val since = playingSinceMonotonicMs ?: return base
         val delta = (monotonicClockMs() - since).coerceAtLeast(0L)
@@ -57,13 +63,27 @@ class ScrobbleTracker(
         trackId: String,
         durationMs: Long = 0L,
         isPlaying: Boolean = false,
+        isPendingDiscovery: Boolean = false,
     ) {
         currentTrackId = trackId
         currentDurationMs = durationMs.coerceAtLeast(0L)
         startedAtUnixSec = clockEpochSeconds()
         accumulatedPlayMs = 0L
-        playingSinceMonotonicMs = if (isPlaying) monotonicClockMs() else null
+        isCurrentTrackDiscovery = isPendingDiscovery
+        playingSinceMonotonicMs = if (isPlaying && !isPendingDiscovery) monotonicClockMs() else null
         hasScrobbledCurrentPlay = false
+    }
+
+    /**
+     * Marks the active play as a pending discovery preview if a background SQLite refresh
+     * discovers that the playing track is pending discovery after [onTrackStarted] ran.
+     */
+    fun markPendingDiscovery(trackId: String) {
+        if (currentTrackId == trackId) {
+            isCurrentTrackDiscovery = true
+            accumulatedPlayMs = 0L
+            playingSinceMonotonicMs = null
+        }
     }
 
     /**
@@ -77,7 +97,8 @@ class ScrobbleTracker(
 
     /**
      * Advances accumulated listening time if [isPlaying] is true and evaluates the scrobble
-     * threshold. Seeks never artificially advance accumulated listening time.
+     * threshold. Seeks never artificially advance accumulated listening time, and pending
+     * discovery previews never emit a scrobble.
      */
     fun onTick(
         isPlaying: Boolean = (playingSinceMonotonicMs != null),
@@ -86,6 +107,11 @@ class ScrobbleTracker(
         val trackId = currentTrackId ?: return null
         if (durationMs > 0L) {
             currentDurationMs = durationMs
+        }
+
+        if (isCurrentTrackDiscovery) {
+            playingSinceMonotonicMs = null
+            return null
         }
 
         val nowMs = monotonicClockMs()
@@ -117,6 +143,7 @@ class ScrobbleTracker(
         startedAtUnixSec = 0L
         accumulatedPlayMs = 0L
         playingSinceMonotonicMs = null
+        isCurrentTrackDiscovery = false
         hasScrobbledCurrentPlay = false
     }
 

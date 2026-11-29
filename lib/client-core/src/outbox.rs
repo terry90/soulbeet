@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
-use crate::db::now_unix;
+use crate::db::{is_song_pending_discovery, is_song_pending_discovery_exec, now_unix};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
@@ -84,6 +84,25 @@ impl MutationOutbox {
         let song_id = mutation.song_id().to_string();
 
         let mut tx = self.pool.begin().await?;
+
+        // Defense-in-depth: never enqueue or locally increment play counts for pending discovery
+        // preview tracks (both Now Playing submission=false and permanent submission=true).
+        if let OutboxMutation::Scrobble {
+            song_id,
+            submission,
+            ..
+        } = &mutation
+        {
+            if is_song_pending_discovery_exec(&mut *tx, song_id).await? {
+                tracing::debug!(
+                    song_id = %song_id,
+                    submission = *submission,
+                    "suppressing scrobble for pending discovery track at outbox enqueue"
+                );
+                tx.commit().await?;
+                return Ok(0);
+            }
+        }
 
         let res = sqlx::query(
             r#"
@@ -379,6 +398,29 @@ impl MutationOutbox {
                     continue;
                 }
             };
+
+            // Defense-in-depth at drain time: if a queued scrobble targets a track that is now
+            // known to be a pending discovery preview, drop it cleanly without sending /rest/scrobble.
+            if let OutboxMutation::Scrobble {
+                song_id,
+                submission,
+                ..
+            } = &mutation
+            {
+                if is_song_pending_discovery(&self.pool, song_id).await? {
+                    tracing::debug!(
+                        seq = row.seq,
+                        song_id = %song_id,
+                        submission = *submission,
+                        "dropping queued scrobble for pending discovery track during outbox drain"
+                    );
+                    sqlx::query("DELETE FROM mutation_outbox WHERE seq = ?")
+                        .bind(row.seq)
+                        .execute(&self.pool)
+                        .await?;
+                    continue;
+                }
+            }
 
             match self.dispatch(&row.idempotency_key, &mutation).await {
                 Ok(()) => {

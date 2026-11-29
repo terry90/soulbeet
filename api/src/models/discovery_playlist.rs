@@ -189,21 +189,100 @@ impl DiscoveryTrackRow {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    /// Discovery tracks for `user_id` flagged `exclude_from_core_taste = 1` (e.g. seasonal packs)
-    /// so core recommendation runs keep seasonal listening isolated from the user's taste profile.
-    pub(crate) async fn excluded_from_core_taste_for_user_in(
+    /// All discovery track rows (both promoted and non-promoted) across every folder of `user_id`,
+    /// preserving the raw SQLite `status` string (including `'Expired'` and any case variants) so
+    /// core taste exclusion logic can distinguish active staged rows, historical rows, and promoted
+    /// rows without lossy enum conversion.
+    pub(crate) async fn all_rows_for_user_in(
         db: &sqlx::SqlitePool,
         user_id: &str,
-    ) -> Result<Vec<DiscoveryTrack>, String> {
-        let rows = sqlx::query_as::<_, DiscoveryTrackRow>(
+    ) -> Result<Vec<DiscoveryTrackRow>, String> {
+        sqlx::query_as::<_, DiscoveryTrackRow>(
             "SELECT t.* FROM discovery_tracks t JOIN folders f ON f.id = t.folder_id \
-             WHERE f.user_id = ? AND t.exclude_from_core_taste = 1",
+             WHERE f.user_id = ?",
         )
         .bind(user_id)
         .fetch_all(db)
         .await
-        .map_err(|e| e.to_string())?;
-        Ok(rows.into_iter().map(Into::into).collect())
+        .map_err(|e| e.to_string())
+    }
+
+    /// Returns the subset of `song_ids` that belong to non-promoted discovery tracks
+    /// (`LOWER(status) != 'promoted' AND song_id IS NOT NULL`), excluding any `song_id` that
+    /// also has a `Promoted` row.
+    ///
+    /// When `navidrome_username` matches a Soulbeet user (`users.username`, case-insensitive),
+    /// the lookup is scoped to that user's folders; otherwise it falls back to all folders.
+    pub(crate) async fn non_promoted_song_ids_in(
+        db: &sqlx::SqlitePool,
+        song_ids: &[String],
+        navidrome_username: Option<&str>,
+    ) -> Result<std::collections::HashSet<String>, String> {
+        let unique: Vec<&str> = {
+            let mut seen = std::collections::HashSet::new();
+            song_ids
+                .iter()
+                .map(String::as_str)
+                .filter(|s| !s.is_empty() && seen.insert(*s))
+                .collect()
+        };
+        if unique.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+
+        let scoped_user_id: Option<String> = match navidrome_username
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            Some(username) => match crate::models::user::User::find_by_name_in(db, username).await?
+            {
+                crate::models::user::NameMatch::One(user) => Some(user.id),
+                crate::models::user::NameMatch::None | crate::models::user::NameMatch::Several => {
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let mut matched = std::collections::HashSet::new();
+        for chunk in unique.chunks(500) {
+            let mut qb = sqlx::QueryBuilder::new(
+                "SELECT DISTINCT song_id FROM discovery_tracks \
+                 WHERE LOWER(status) != 'promoted' \
+                   AND song_id IS NOT NULL ",
+            );
+            if let Some(ref user_id) = scoped_user_id {
+                qb.push("AND folder_id IN (SELECT id FROM folders WHERE user_id = ");
+                qb.push_bind(user_id.as_str());
+                qb.push(") ");
+            }
+            qb.push(
+                "AND NOT EXISTS ( \
+                    SELECT 1 FROM discovery_tracks d2 \
+                    WHERE d2.song_id = discovery_tracks.song_id \
+                      AND LOWER(d2.status) = 'promoted'",
+            );
+            if let Some(ref user_id) = scoped_user_id {
+                qb.push(" AND d2.folder_id IN (SELECT id FROM folders WHERE user_id = ");
+                qb.push_bind(user_id.as_str());
+                qb.push(")");
+            }
+            qb.push(") AND song_id IN (");
+            let mut separated = qb.separated(", ");
+            for id in chunk {
+                separated.push_bind(*id);
+            }
+            separated.push_unseparated(")");
+            let rows: Vec<(String,)> = qb
+                .build_query_as()
+                .fetch_all(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            for (song_id,) in rows {
+                matched.insert(song_id);
+            }
+        }
+        Ok(matched)
     }
 
     pub async fn get_pending_by_folder_and_profile(

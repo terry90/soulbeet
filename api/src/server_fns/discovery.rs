@@ -1970,27 +1970,15 @@ async fn generate_seasonal_packs_with_work(
         .await
     {
         Ok(navi) => {
-            let excluded_tracks =
-                DiscoveryTrackRow::excluded_from_core_taste_for_user_in(&crate::db::DB, user_id)
+            let exclusions =
+                crate::core::recommend::CoreTasteExclusions::load_in(&crate::db::DB, user_id)
                     .await
                     .unwrap_or_default();
-            let excluded_song_ids: std::collections::HashSet<String> = excluded_tracks
-                .iter()
-                .filter_map(|t| t.song_id.clone().filter(|s| !s.is_empty()))
-                .collect();
-            let excluded_keys: std::collections::HashSet<String> = excluded_tracks
-                .iter()
-                .map(|t| CandidateSet::key(&t.artist, &t.title))
-                .collect();
 
             match soulbeet::history::navidrome::read(&navi).await {
                 Ok(lib) => {
                     let filtered = lib.exclude_from_core_taste(move |song| {
-                        let lower_path = song.path.replace('\\', "/").to_ascii_lowercase();
-                        lower_path.contains("/discovery/seasonal/")
-                            || lower_path.starts_with("discovery/seasonal/")
-                            || excluded_song_ids.contains(&song.id)
-                            || excluded_keys.contains(&CandidateSet::key(&song.artist, &song.title))
+                        exclusions.matches_song(song)
                     });
                     let histories: Vec<Arc<dyn soulbeet::ListeningHistory>> =
                         vec![Arc::new(filtered)];

@@ -65,6 +65,10 @@ impl Auth {
         self.state.read().as_ref().map(|a| a.user_id.clone())
     }
 
+    pub fn peek_user_id(&self) -> Option<String> {
+        self.state.peek().as_ref().map(|a| a.user_id.clone())
+    }
+
     pub fn username(&self) -> Option<String> {
         self.state.read().as_ref().map(|a| a.username.clone())
     }

@@ -25,6 +25,15 @@ pub fn AuthProvider(children: Element) -> Element {
 
     let auth = use_context_provider(|| Auth::new(auth_signal));
 
+    // Clear per-tab playback session whenever auth finishes resolving as signed out
+    // (explicit sign-out, 401 session expiry, or landing on login) so another user
+    // signing into this tab never inherits the previous user's playback queue.
+    use_effect(move || {
+        if *initialized.read() && !auth.is_logged_in() {
+            crate::web_player::clear_persisted_web_session();
+        }
+    });
+
     if !*initialized.read() {
         return rsx! {
             div { class: "flex flex-col items-center justify-center h-screen",

@@ -1,11 +1,12 @@
 //! Listening history read from a ListenBrainz account. Statistics, listens and loved tracks of a
 //! public profile need no token.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use shared::recommendation::{
-    ArtistRef, KnownMusic, Listen, PlayedArtist, PlayedTrack, TimePeriod, TrackRef,
+    ArtistRef, CandidateSet, KnownMusic, Listen, PlayedArtist, PlayedTrack, TimePeriod, TrackRef,
 };
 
 use super::HistoryError;
@@ -16,6 +17,9 @@ use crate::traits::ListeningHistory;
 pub struct ListenBrainzHistory {
     client: Arc<ListenBrainzClient>,
     user: String,
+    /// Normalized `CandidateSet::key(artist, title)` keys excluded from core taste queries
+    /// (`listens`, `top_tracks`, `favourites`), while `known()` still includes them.
+    excluded_track_keys: HashSet<String>,
 }
 
 impl ListenBrainzHistory {
@@ -23,7 +27,37 @@ impl ListenBrainzHistory {
         Self {
             client,
             user: user.into(),
+            excluded_track_keys: HashSet::new(),
         }
+    }
+
+    /// Excludes pre-normalized `CandidateSet::key(artist, title)` keys from core taste queries
+    /// (`listens`, `top_tracks`, `favourites`), while leaving `known()` untouched.
+    pub fn with_excluded_track_keys(mut self, keys: HashSet<String>) -> Self {
+        self.excluded_track_keys = keys;
+        self
+    }
+
+    /// Excludes `(artist, title)` pairs from core taste queries using accent-folded
+    /// `CandidateSet::key` normalization, while leaving `known()` untouched.
+    pub fn exclude_tracks<I, A, T>(mut self, tracks: I) -> Self
+    where
+        I: IntoIterator<Item = (A, T)>,
+        A: AsRef<str>,
+        T: AsRef<str>,
+    {
+        for (artist, title) in tracks {
+            self.excluded_track_keys
+                .insert(CandidateSet::key(artist.as_ref(), title.as_ref()));
+        }
+        self
+    }
+
+    fn is_track_excluded(&self, artist: &str, title: &str) -> bool {
+        !self.excluded_track_keys.is_empty()
+            && self
+                .excluded_track_keys
+                .contains(&CandidateSet::key(artist, title))
     }
 
     async fn artists(
@@ -94,7 +128,11 @@ impl ListeningHistory for ListenBrainzHistory {
         period: TimePeriod,
         count: usize,
     ) -> Result<Vec<PlayedTrack>, HistoryError> {
-        self.tracks(period, count).await
+        let tracks = self.tracks(period, count).await?;
+        Ok(tracks
+            .into_iter()
+            .filter(|t| !self.is_track_excluded(&t.track.artist.name, &t.track.title))
+            .collect())
     }
 
     async fn listens(&self, count: usize) -> Result<Vec<Listen>, HistoryError> {
@@ -103,6 +141,12 @@ impl ListeningHistory for ListenBrainzHistory {
             .user_listens(&self.user, count)
             .await?
             .into_iter()
+            .filter(|l| {
+                !self.is_track_excluded(
+                    &l.track_metadata.artist_name,
+                    &l.track_metadata.track_name,
+                )
+            })
             .map(|l| Listen {
                 artist: l.track_metadata.artist_name,
                 track: l.track_metadata.track_name,
@@ -120,6 +164,9 @@ impl ListeningHistory for ListenBrainzHistory {
             .into_iter()
             .filter_map(|f| {
                 let meta = f.track_metadata?;
+                if self.is_track_excluded(&meta.artist_name, &meta.track_name) {
+                    return None;
+                }
                 let mapping = meta.mbid_mapping;
                 Some(TrackRef {
                     artist: ArtistRef {
@@ -267,5 +314,106 @@ mod tests {
             })
         ));
         assert_eq!(err.service(), "ListenBrainz");
+    }
+
+    #[tokio::test]
+    async fn excluded_tracks_are_filtered_from_listens_top_tracks_and_favourites_with_accent_folding(
+    ) {
+        let listens_body = serde_json::json!({
+            "payload": {
+                "listens": [
+                    {
+                        "listened_at": 1700000100,
+                        "track_metadata": {
+                            "artist_name": "Sigur Rós",
+                            "track_name": "Hoppípolla",
+                            "release_name": "Takk..."
+                        }
+                    },
+                    {
+                        "listened_at": 1700000200,
+                        "track_metadata": {
+                            "artist_name": "Static Harbor",
+                            "track_name": "Northern Line",
+                            "release_name": "Winter Songs"
+                        }
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        let top_recordings_body = serde_json::json!({
+            "payload": {
+                "recordings": [
+                    {
+                        "artist_name": "Sigur Rós",
+                        "artist_mbids": ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+                        "track_name": "Hoppípolla",
+                        "recording_mbid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                        "listen_count": 42
+                    },
+                    {
+                        "artist_name": "Static Harbor",
+                        "artist_mbids": [],
+                        "track_name": "Northern Line",
+                        "recording_mbid": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+                        "listen_count": 10
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        let loved_body = serde_json::json!({
+            "feedback": [
+                {
+                    "track_metadata": {
+                        "artist_name": "Sigur Rós",
+                        "track_name": "Hoppípolla"
+                    }
+                },
+                {
+                    "track_metadata": {
+                        "artist_name": "Static Harbor",
+                        "track_name": "Northern Line"
+                    }
+                }
+            ]
+        })
+        .to_string();
+
+        let artists_body = r#"{"payload":{"artists":[]}}"#;
+
+        let (base, _) = serve(vec![
+            ok(&listens_body),
+            ok(&top_recordings_body),
+            ok(&loved_body),
+            ok(artists_body),
+            ok(&top_recordings_body),
+        ]);
+        let client = ListenBrainzClient::new(&base, None, Pace::immediate()).unwrap();
+        // Accent-stripped and differently-cased exclusion key must still match "Sigur Rós" / "Hoppípolla".
+        let h = ListenBrainzHistory::new(Arc::new(client), "rob")
+            .exclude_tracks([("sigur ros", "Hoppipolla!")]);
+
+        let listens = h.listens(10).await.unwrap();
+        assert_eq!(listens.len(), 1);
+        assert_eq!(listens[0].artist, "Static Harbor");
+        assert_eq!(listens[0].track, "Northern Line");
+
+        let top = h.top_tracks(TimePeriod::AllTime, 10).await.unwrap();
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].track.title, "Northern Line");
+
+        let favs = h.favourites().await.unwrap();
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].title, "Northern Line");
+
+        // `known()` still retains excluded tracks so staged discovery tracks are not re-recommended.
+        let known = h.known().await.unwrap();
+        assert!(known
+            .recording_mbids
+            .contains("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
     }
 }

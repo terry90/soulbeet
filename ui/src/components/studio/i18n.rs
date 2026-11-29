@@ -7,6 +7,21 @@ use shared::recommendation::{
     ContextualMixSummary,
 };
 
+/// Label for the subtle Discovery Preview pill shown on the player bar while previewing
+/// a staged discovery track.
+pub const DISCOVERY_PREVIEW_BADGE_LABEL: &str = "Preview";
+
+/// Tooltip explaining why plays of staged discovery tracks are not scrobbled.
+pub const DISCOVERY_PREVIEW_BADGE_TOOLTIP: &str =
+    "Discovery preview: plays are not scrobbled until you keep this track";
+
+/// Label for the one-click resume pill shown when browser autoplay policy blocks reload resume.
+pub const AUTOPLAY_BLOCKED_RESUME_LABEL: &str = "Resume playback";
+
+/// Tooltip for the one-click autoplay resume button on the player bar.
+pub const AUTOPLAY_BLOCKED_RESUME_TOOLTIP: &str =
+    "Browser paused autoplay after reload. Click to resume from your saved position.";
+
 /// Formats a human-readable title for a [`ContextualMixSummary`].
 /// Uses canonical neutral titles (no country-specific title overrides or country suffixes);
 /// regional blend ratios are surfaced via badges and steering controls instead.

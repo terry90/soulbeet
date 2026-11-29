@@ -423,7 +423,7 @@ impl SearchEngine {
             return Ok(Vec::new());
         };
 
-        let rows = if offline_only {
+        let mut rows = if offline_only {
             sqlx::query_as::<_, LocalTrack>(
                 r#"
                 SELECT t.*
@@ -455,6 +455,7 @@ impl SearchEngine {
             .fetch_all(&self.pool)
             .await?
         };
+        crate::db::hydrate_tracks_discovery_flags(&self.pool, &mut rows).await?;
         Ok(rows)
     }
 

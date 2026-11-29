@@ -18,8 +18,8 @@ use crate::traits::ListeningHistory;
 /// The library's songs with this user's annotations, read once.
 pub struct NavidromeHistory {
     songs: Vec<NativeSong>,
-    /// Songs excluded from core taste profile building (e.g. seasonal packs) but still owned
-    /// in the library so `known()` keeps them out of future recommendations.
+    /// Songs excluded from core taste profile building (non-promoted discovery tracks)
+    /// but still present on disk so `known()` keeps them out of future recommendations.
     excluded_from_taste: Vec<NativeSong>,
     /// The MusicBrainz id of each artist row that has one, by Navidrome artist id.
     artist_mbids: HashMap<String, String>,
@@ -79,10 +79,9 @@ impl NavidromeHistory {
         }
     }
 
-    /// Excludes songs matching `is_excluded` (such as seasonal discovery tracks with
-    /// `exclude_from_core_taste = true`) from core taste seed queries (`top_artists`,
-    /// `top_tracks`, `listens`, `favourites`), while retaining them in `known()` so owned
-    /// seasonal files are still recognized as already in the library.
+    /// Excludes songs matching `is_excluded` (such as non-promoted discovery tracks) from core
+    /// taste seed queries (`top_artists`, `top_tracks`, `listens`, `favourites`), while retaining
+    /// them in `known()` so staged discovery files are still recognized as already on disk.
     pub fn exclude_from_core_taste<F>(mut self, is_excluded: F) -> Self
     where
         F: Fn(&NativeSong) -> bool,
@@ -790,5 +789,56 @@ mod tests {
         let top = h.top_artists(TimePeriod::AllTime, 10).await.unwrap();
         assert_eq!(top[0].artist.mbid.as_deref(), Some(SH));
         assert_eq!(seen.lock().unwrap()[2].target, "/api/artist");
+    }
+
+    #[tokio::test]
+    async fn exclude_from_core_taste_hides_tracks_from_seeds_but_keeps_them_in_known() {
+        let mut staged = song(
+            "disc-1",
+            "Preview Artist",
+            "Staged Song",
+            12,
+            Some("2026-11-18T22:00:00Z"),
+            5,
+            true,
+        );
+        staged.path = "alice/Discovery/Balanced/Preview Artist/Staged Song.flac".into();
+        let owned = song(
+            "lib-1",
+            "Static Harbor",
+            "Northern Line",
+            3,
+            Some("2026-11-18T20:00:00Z"),
+            4,
+            true,
+        );
+
+        let h = history(vec![staged, owned])
+            .exclude_from_core_taste(|s| s.path.contains("/Discovery/"));
+
+        let artists = h.top_artists(TimePeriod::AllTime, 10).await.unwrap();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].artist.name, "Static Harbor");
+
+        let tracks = h.top_tracks(TimePeriod::AllTime, 10).await.unwrap();
+        assert_eq!(titles(&tracks), ["Northern Line"]);
+
+        let listens = h.listens(10).await.unwrap();
+        assert_eq!(listens.len(), 1);
+        assert_eq!(listens[0].track, "Northern Line");
+
+        let favs = h.favourites().await.unwrap();
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].title, "Northern Line");
+
+        let known = h.known().await.unwrap();
+        assert!(known.knows_track(&TrackRef {
+            artist: ArtistRef {
+                name: "Preview Artist".into(),
+                mbid: None,
+            },
+            title: "Staged Song".into(),
+            mbid: None,
+        }));
     }
 }

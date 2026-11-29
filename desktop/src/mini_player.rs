@@ -150,9 +150,11 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                         "{track.title}"
                                     }
                                     if track.is_discovery {
-                                        span { class: "inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[9px] font-semibold shrink-0",
+                                        span {
+                                            title: "Preview: not scrobbled until kept",
+                                            class: "inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[9px] font-semibold shrink-0",
                                             IconSparkles { size: 9 }
-                                            "DISC"
+                                            "PREVIEW"
                                         }
                                     }
                                 }
