@@ -7,8 +7,14 @@ pub mod ffi;
 pub mod models;
 pub mod outbox;
 pub mod search;
+pub mod share;
 pub mod subsonic;
 pub mod sync;
+
+pub use crate::share::{
+    ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
+    ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -50,6 +56,7 @@ pub struct SoulbeetCore {
     cache: CacheManager,
     outbox: MutationOutbox,
     search: SearchEngine,
+    share: ShareClient,
     auto_browse: AutoBrowseEngine,
     connect: ConnectClient,
 }
@@ -93,10 +100,15 @@ impl SoulbeetCore {
         );
         let search = SearchEngine::new(
             pool.clone(),
-            http,
+            http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         );
+        let share = ShareClient::new(
+            http,
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        )?;
         let auto_browse = AutoBrowseEngine::new(pool.clone());
         let connect = ConnectClient::new(
             config.device_id.clone(),
@@ -116,6 +128,7 @@ impl SoulbeetCore {
             cache,
             outbox,
             search,
+            share,
             auto_browse,
             connect,
         })
@@ -139,6 +152,10 @@ impl SoulbeetCore {
 
     pub fn search_engine(&self) -> &SearchEngine {
         &self.search
+    }
+
+    pub fn share_client(&self) -> &ShareClient {
+        &self.share
     }
 
     pub fn auto_browse(&self) -> &AutoBrowseEngine {
@@ -664,6 +681,61 @@ impl SoulbeetCore {
         self.connect
             .transfer_playback_to(target_device_id, snapshot)
             .await
+    }
+
+    // --- Track & Album Sharing ---
+
+    pub async fn list_share_recipients(&self) -> CoreResult<Vec<ShareRecipient>> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "share recipients disabled in offline_only mode".into(),
+            ));
+        }
+        self.share.list_share_recipients().await
+    }
+
+    pub async fn share_tracks(
+        &self,
+        request: &ShareTracksRequest,
+    ) -> CoreResult<ShareTracksResponse> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "track sharing disabled in offline_only mode".into(),
+            ));
+        }
+        self.share.share_tracks(request).await
+    }
+
+    pub async fn get_share_history(
+        &self,
+        direction: ShareDirection,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> CoreResult<ShareHistoryPage> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "share history disabled in offline_only mode".into(),
+            ));
+        }
+        self.share.get_share_history(direction, limit, offset).await
+    }
+
+    pub async fn get_accept_shares(&self) -> CoreResult<bool> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "share settings disabled in offline_only mode".into(),
+            ));
+        }
+        self.share.get_accept_shares().await
+    }
+
+    pub async fn set_accept_shares(&self, accept_shares: bool) -> CoreResult<bool> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "share settings disabled in offline_only mode".into(),
+            ));
+        }
+        self.share.set_accept_shares(accept_shares).await
     }
 }
 

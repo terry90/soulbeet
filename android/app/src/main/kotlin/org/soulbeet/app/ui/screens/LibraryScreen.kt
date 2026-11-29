@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material3.AlertDialog
@@ -124,6 +125,7 @@ fun LibraryScreen(
     onStarTrack: (FfiTrack) -> Unit,
     onRemoveTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
+    onShareTrack: (FfiTrack) -> Unit,
     onCreatePlaylist: (name: String, comment: String?) -> Unit,
     onKeepDiscovery: (FfiDiscoveryTrack) -> Unit,
     onDropDiscovery: (FfiDiscoveryTrack) -> Unit,
@@ -674,6 +676,7 @@ fun LibraryScreen(
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
+                            onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                         )
                     }
 
@@ -776,6 +779,7 @@ fun LibraryScreen(
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
+                            onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                         )
                     }
                 }
@@ -832,6 +836,7 @@ fun LibraryScreen(
                             onStarClick = { onStarTrack(track) },
                             onRemoveClick = { onRemoveTrack(track) },
                             onAddToPlaylistClick = { onAddToPlaylist(track) },
+                            onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                         )
                     }
                 }
@@ -1077,6 +1082,8 @@ internal fun ContainerDetailSheet(
     onTogglePin: () -> Unit,
     onStarTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
+    onShareTrack: (FfiTrack) -> Unit,
+    onShareAlbum: (ContainerDetailUi) -> Unit,
     onRemoveFromPlaylist: (FfiTrack) -> Unit,
     onRemoveFromLibrary: (FfiTrack) -> Unit,
     onRenamePlaylist: (name: String, comment: String?) -> Unit,
@@ -1282,6 +1289,30 @@ internal fun ContainerDetailSheet(
                         idleLabel = "Download",
                     )
                 }
+
+                if (detail.kind == ContainerKind.ALBUM && detail.tracks.any { !it.isDiscovery }) {
+                    OutlinedButton(
+                        onClick = { onShareAlbum(detail) },
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(1.dp, colors.borderDefault),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null,
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Share",
+                            style = type.bodySm,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
 
             LazyColumn(
@@ -1327,6 +1358,7 @@ internal fun ContainerDetailSheet(
                         removeLabel = removeLabel,
                         removeIcon = removeIcon,
                         onAddToPlaylistClick = { onAddToPlaylist(track) },
+                        onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
                     )
                 }
             }

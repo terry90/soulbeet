@@ -41,6 +41,7 @@ import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.data.PendingDropUndoController
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.ShareController
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackLyricsData
@@ -69,6 +70,10 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiShareDirection
+import org.soulbeet.core.FfiShareHistoryEntry
+import org.soulbeet.core.FfiShareRecipient
+import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
@@ -205,6 +210,41 @@ data class RemoteArtistDetailUi(
     val error: String? = null,
 )
 
+sealed interface ShareTarget {
+    data class Track(
+        val songId: String,
+        val title: String,
+        val artist: String,
+        val album: String?,
+    ) : ShareTarget
+
+    data class Album(
+        val albumId: String,
+        val title: String,
+        val artist: String?,
+        val trackCount: Int,
+    ) : ShareTarget
+}
+
+data class ShareSheetUiState(
+    val target: ShareTarget,
+    val recipients: List<FfiShareRecipient> = emptyList(),
+    val selectedRecipientIds: Set<String> = emptySet(),
+    val isLoadingRecipients: Boolean = true,
+    val recipientsError: String? = null,
+    val isSubmitting: Boolean = false,
+    val submitError: String? = null,
+    val result: FfiShareTracksResponse? = null,
+)
+
+data class ShareHistoryUiState(
+    val isOpen: Boolean = false,
+    val direction: FfiShareDirection = FfiShareDirection.ALL,
+    val entries: List<FfiShareHistoryEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null,
+)
+
 data class AppUiState(
     val isBooting: Boolean = true,
     val config: PersistedAppConfig = PersistedAppConfig(),
@@ -281,6 +321,12 @@ data class AppUiState(
     val guardSheetPreview: DeleteGuardPreviewUi? = null,
     val isLoadingGuard: Boolean = false,
     val pendingDrop: PendingDropAction? = null,
+    val shareSheet: ShareSheetUiState? = null,
+    val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
+    val acceptShares: Boolean? = null,
+    val acceptSharesLoading: Boolean = false,
+    val acceptSharesSaving: Boolean = false,
+    val acceptSharesError: String? = null,
     val notice: UiNotice? = null,
 ) {
     val snackbarMessage: String? get() = notice?.message
@@ -387,6 +433,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lyricsFetchSeq: Long = 0L
     private val pinOperationJobs = mutableMapOf<FfiPinTarget, Job>()
     private var eventListenerAttachedCore: WeakReference<CoreClient>? = null
+
+    private val shareController = ShareController(
+        scope = viewModelScope,
+        readState = { _uiState.value },
+        updateState = { transform -> _uiState.update(transform) },
+        coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        onNotice = { msg, isError -> showNotice(msg, isError = isError) },
+    )
 
     private val undoController = PendingDropUndoController(
         timerScope = viewModelScope,
@@ -498,6 +552,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         // Flush any in-flight 5-second Undo drop on application scope using identical PendingDropMode logic.
+        shareController.cancelAll()
         pinOperationJobs.values.forEach { it.cancel() }
         pinOperationJobs.clear()
         undoController.flushAsync()
@@ -665,6 +720,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coverArtWarmJob = null
             pinOperationJobs.values.forEach { it.cancel() }
             pinOperationJobs.clear()
+            shareController.reset()
             _uiState.update {
                 it.copy(
                     showSettingsSheet = false,
@@ -748,6 +804,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteArtistGen.incrementAndGet()
             downloadAlbumJob?.cancel()
             downloadAlbumGen.incrementAndGet()
+            shareController.onEnterOfflineMode()
         }
         _uiState.update { state ->
             state.copy(
@@ -772,6 +829,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else if (core != null) {
                 connectWsIfOnline(core)
                 SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
+                shareController.onReturnOnline()
             }
 
             val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
@@ -817,8 +875,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showSettingsSheet = show) }
         if (show) {
             viewModelScope.launch { refreshOutboxAndCacheStats() }
+            loadAcceptShares()
         }
     }
+
+    // =========================================================================
+    // Track & Album Sharing, Share History & Accept Incoming Shares
+    // =========================================================================
+
+    fun openShareTrack(track: FfiTrack) = shareController.openShareTrack(track)
+
+    fun openShareAlbum(detail: ContainerDetailUi) = shareController.openShareAlbum(detail)
+
+    fun closeShareSheet() = shareController.closeShareSheet()
+
+    fun retryLoadShareRecipients() = shareController.retryLoadShareRecipients()
+
+    fun toggleShareRecipient(userId: String) = shareController.toggleShareRecipient(userId)
+
+    fun selectAllShareRecipients() = shareController.selectAllShareRecipients()
+
+    fun clearShareRecipients() = shareController.clearShareRecipients()
+
+    fun submitShare() = shareController.submitShare()
+
+    fun openShareHistory() = shareController.openShareHistory()
+
+    fun closeShareHistory() = shareController.closeShareHistory()
+
+    fun setShareHistoryDirection(direction: FfiShareDirection) =
+        shareController.setShareHistoryDirection(direction)
+
+    fun refreshShareHistory() = shareController.refreshShareHistory()
+
+    fun loadAcceptShares() = shareController.loadAcceptShares()
+
+    fun setAcceptShares(enabled: Boolean) = shareController.setAcceptShares(enabled)
 
     fun setShowNowPlayingSheet(show: Boolean) {
         _uiState.update {

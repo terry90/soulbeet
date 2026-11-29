@@ -22,8 +22,8 @@ use client_core::ffi::{
     FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
     FfiConnectState, FfiDevicePlatform, FfiDrainReport, FfiError, FfiNavidromeCredentials,
     FfiOutboxMutation, FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot,
-    FfiPlaybackSource, FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiVoiceMatchKind,
-    SoulbeetCoreHandle,
+    FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport,
+    FfiTrackSort, FfiVoiceMatchKind, SoulbeetCoreHandle,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -1429,6 +1429,180 @@ async fn ffi_list_tracks_supports_sorting_fts5_filtering_flags_and_pagination() 
             .collect::<Vec<_>>(),
         vec!["t1", "t3"]
     );
+
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ffi_sharing_roundtrip_and_error_mapping() {
+    #[derive(Clone, Default)]
+    struct FfiShareState {
+        accept_shares: Arc<AtomicBool>,
+        refuse_409: Arc<AtomicBool>,
+    }
+
+    let state = FfiShareState {
+        accept_shares: Arc::new(AtomicBool::new(true)),
+        refuse_409: Arc::new(AtomicBool::new(false)),
+    };
+
+    let app = Router::new()
+        .route(
+            "/api/shares/recipients",
+            get(|| async {
+                Json(json!([
+                    { "user_id": "u-bob", "username": "bob" }
+                ]))
+            }),
+        )
+        .route(
+            "/api/shares",
+            post(
+                |State(st): State<FfiShareState>, Json(body): Json<Value>| async move {
+                    if st.refuse_409.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::CONFLICT,
+                            Json(json!({ "message": "shares disabled" })),
+                        );
+                    }
+                    assert!(body.get("input").is_some());
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "batch_id": "ffi-batch-1",
+                            "dry_run": false,
+                            "shared_count": 1,
+                            "already_in_library_count": 0,
+                            "failed_count": 0,
+                            "scan_status": "completed",
+                            "entries": [{
+                                "song_id": "trk-1",
+                                "title": "Get Lucky",
+                                "artist": "Daft Punk",
+                                "album": "Random Access Memories",
+                                "recipient_user_id": "u-bob",
+                                "recipient_username": "bob",
+                                "status": "shared",
+                                "link_mode": "hardlink",
+                                "target_path": null,
+                                "target_song_id": "trk-1-bob",
+                                "error": null,
+                                "warnings": []
+                            }]
+                        })),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/api/shares/history",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                assert_eq!(params.get("direction").map(String::as_str), Some("outgoing"));
+                assert_eq!(params.get("limit").map(String::as_str), Some("20"));
+                assert!(!params.contains_key("offset"));
+                Json(json!({
+                    "entries": [{
+                        "id": "sh-ffi-1",
+                        "batch_id": "ffi-batch-1",
+                        "sender_user_id": "u-alice",
+                        "sender_username": "alice",
+                        "recipient_user_id": "u-bob",
+                        "recipient_username": "bob",
+                        "source_song_id": "trk-1",
+                        "target_song_id": "trk-1-bob",
+                        "source_path": "/music/alice/get_lucky.flac",
+                        "target_path": "",
+                        "artist": "Daft Punk",
+                        "album": "Random Access Memories",
+                        "title": "Get Lucky",
+                        "link_mode": "hardlink",
+                        "origin": "ui",
+                        "created_at": "2026-11-28T21:00:00Z"
+                    }],
+                    "next_cursor": null
+                }))
+            }),
+        )
+        .route(
+            "/api/settings",
+            get(|State(st): State<FfiShareState>| async move {
+                Json(json!({
+                    "user_id": "u-alice",
+                    "accept_shares": st.accept_shares.load(Ordering::SeqCst)
+                }))
+            })
+            .post(
+                |State(st): State<FfiShareState>, Json(body): Json<Value>| async move {
+                    let val = body["update"]["accept_shares"].as_bool().unwrap();
+                    st.accept_shares.store(val, Ordering::SeqCst);
+                    Json(json!({
+                        "user_id": "u-alice",
+                        "accept_shares": val
+                    }))
+                },
+            ),
+        )
+        .with_state(state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, Some(format!("http://{addr}")), false))
+        .await
+        .unwrap();
+
+    let recipients = handle.list_share_recipients().await.unwrap();
+    assert_eq!(recipients.len(), 1);
+    assert_eq!(recipients[0].username, "bob");
+
+    let shared = handle
+        .share_tracks(FfiShareTracksRequest {
+            song_ids: vec!["trk-1".into()],
+            album_id: None,
+            recipient_user_ids: vec!["u-bob".into()],
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(shared.batch_id, "ffi-batch-1");
+    assert_eq!(shared.shared_count, 1);
+    assert_eq!(shared.scan_status.as_deref(), Some("completed"));
+    assert_eq!(shared.entries.len(), 1);
+    assert_eq!(shared.entries[0].recipient_username, "bob");
+
+    let history = handle
+        .get_share_history(FfiShareDirection::Outgoing, Some(20), None)
+        .await
+        .unwrap();
+    assert_eq!(history.entries.len(), 1);
+    assert_eq!(history.entries[0].id, "sh-ffi-1");
+    assert_eq!(history.next_cursor, None);
+
+    assert!(handle.get_accept_shares().await.unwrap());
+    assert!(!handle.set_accept_shares(false).await.unwrap());
+    assert!(!handle.get_accept_shares().await.unwrap());
+
+    state.refuse_409.store(true, Ordering::SeqCst);
+    let err = handle
+        .share_tracks(FfiShareTracksRequest {
+            song_ids: vec!["trk-1".into()],
+            album_id: None,
+            recipient_user_ids: vec!["u-bob".into()],
+            dry_run: false,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, FfiError::ServerHttp { status: 409, .. }));
+
+    handle.set_offline_only(true);
+    assert!(matches!(
+        handle.list_share_recipients().await.unwrap_err(),
+        FfiError::Offline { .. }
+    ));
 
     handle.shutdown().await.unwrap();
 }

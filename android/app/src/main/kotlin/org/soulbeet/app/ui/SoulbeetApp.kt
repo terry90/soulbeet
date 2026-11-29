@@ -84,6 +84,8 @@ import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
 import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.app.ui.screens.SettingsSheet
+import org.soulbeet.app.ui.screens.ShareBottomSheet
+import org.soulbeet.app.ui.screens.ShareHistorySheet
 import kotlin.math.abs
 
 @Composable
@@ -270,6 +272,7 @@ private fun MainStudioShell(
                     onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = "Quick Play") },
                     onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                     onAddToPlaylist = viewModel::openAddToPlaylist,
+                    onShareTrack = viewModel::openShareTrack,
                     onTriggerSync = { viewModel.triggerManualSync() },
                 )
 
@@ -319,6 +322,7 @@ private fun MainStudioShell(
                     onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = "Search") },
                     onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                     onAddToPlaylist = viewModel::openAddToPlaylist,
+                    onShareTrack = viewModel::openShareTrack,
                     onOpenAlbum = viewModel::openAlbumDetail,
                     onOpenArtist = viewModel::openArtistDetail,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
@@ -345,6 +349,7 @@ private fun MainStudioShell(
                         viewModel.requestLibraryTrackRemoval(track.id, track.title, track.artistName)
                     },
                     onAddToPlaylist = viewModel::openAddToPlaylist,
+                    onShareTrack = viewModel::openShareTrack,
                     onCreatePlaylist = { name, comment -> viewModel.createPlaylist(name, comment) },
                     onKeepDiscovery = { disc ->
                         val songId = disc.songId ?: return@LibraryScreen
@@ -416,6 +421,14 @@ private fun MainStudioShell(
                     viewModel.showMessage("Track metadata is still loading")
                 }
             },
+            onShareTrack = {
+                val track = state.currentTrackDetails ?: state.queueTracks.getOrNull(state.playback.currentIndex)
+                if (track != null) {
+                    viewModel.openShareTrack(track)
+                } else {
+                    viewModel.showMessage("Track metadata is still loading")
+                }
+            },
             onStartRadio = viewModel::startTrackRadio,
             onClickPlayingFrom = viewModel::navigateFromNowPlayingSource,
             onClickTitleOrAlbum = viewModel::navigateFromNowPlayingAlbum,
@@ -445,9 +458,14 @@ private fun MainStudioShell(
             onToggleOled = viewModel::toggleOledMode,
             onSelectAutoSecondaryAction = viewModel::setLibrarySecondaryAction,
             onSelectQualityProfile = viewModel::setAudioQualityProfile,
+            onToggleAcceptShares = viewModel::setAcceptShares,
+            onRetryAcceptShares = viewModel::loadAcceptShares,
+            onOpenShareHistory = viewModel::openShareHistory,
             onTriggerSync = { viewModel.triggerManualSync() },
             onDrainOutbox = viewModel::drainOutboxNow,
             onSignOut = viewModel::disconnectSession,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
         )
     }
 
@@ -472,6 +490,7 @@ private fun MainStudioShell(
             onTogglePin = viewModel::togglePin,
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
+            onShareTrack = viewModel::openShareTrack,
         )
     }
 
@@ -492,6 +511,8 @@ private fun MainStudioShell(
             },
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
             onAddToPlaylist = viewModel::openAddToPlaylist,
+            onShareTrack = viewModel::openShareTrack,
+            onShareAlbum = viewModel::openShareAlbum,
             onRemoveFromPlaylist = { track ->
                 viewModel.removeTrackFromPlaylist(detail.id, track)
             },
@@ -554,6 +575,32 @@ private fun MainStudioShell(
             preview = preview,
             onDismiss = viewModel::dismissGuardSheet,
             onConfirm = { viewModel.confirmGuardedRemoval(preview) },
+        )
+    }
+
+    state.shareSheet?.let { shareState ->
+        ShareBottomSheet(
+            shareState = shareState,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            onDismiss = viewModel::closeShareSheet,
+            onRetryLoadRecipients = viewModel::retryLoadShareRecipients,
+            onToggleRecipient = viewModel::toggleShareRecipient,
+            onSelectAllRecipients = viewModel::selectAllShareRecipients,
+            onClearRecipients = viewModel::clearShareRecipients,
+            onSubmitShare = viewModel::submitShare,
+        )
+    }
+
+    if (state.shareHistory.isOpen) {
+        ShareHistorySheet(
+            historyState = state.shareHistory,
+            currentUsername = state.config.username,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+            onDismiss = viewModel::closeShareHistory,
+            onSelectDirection = viewModel::setShareHistoryDirection,
+            onRefresh = viewModel::refreshShareHistory,
         )
     }
 }

@@ -1,0 +1,729 @@
+package org.soulbeet.app.data
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.soulbeet.app.AppUiState
+import org.soulbeet.app.ContainerDetailUi
+import org.soulbeet.app.ContainerKind
+import org.soulbeet.app.ShareHistoryUiState
+import org.soulbeet.app.ShareSheetUiState
+import org.soulbeet.app.ShareTarget
+import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiShareDirection
+import org.soulbeet.core.FfiShareTracksRequest
+import org.soulbeet.core.FfiShareTracksResponse
+import org.soulbeet.core.FfiTrack
+import org.soulbeet.corebindings.CoreClient
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Coordinates Track & Album Sharing, Share History, and the Accept Incoming Shares preference.
+ *
+ * Keeps generation guards, in-flight job cancellation, optimistic toggle rollback, and server error
+ * extraction isolated from [org.soulbeet.app.MainViewModel] so all sharing state transitions can be
+ * verified deterministically in JVM unit tests without Android runtime dependencies.
+ */
+internal class ShareController(
+    private val scope: CoroutineScope,
+    private val readState: () -> AppUiState,
+    private val updateState: ((AppUiState) -> AppUiState) -> Unit,
+    private val coreProvider: () -> CoreClient?,
+    private val onNotice: (message: String, isError: Boolean) -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val shareSheetGen = AtomicLong(0L)
+    private val shareHistoryGen = AtomicLong(0L)
+    private val acceptSharesGen = AtomicLong(0L)
+
+    private var recipientsJob: Job? = null
+    private var submitJob: Job? = null
+    private var historyJob: Job? = null
+    private var acceptSharesLoadJob: Job? = null
+    private var acceptSharesSaveJob: Job? = null
+
+    private fun isOfflineOnly(): Boolean {
+        val stateOffline = readState().config.offlineOnly
+        val coreOffline = coreProvider()?.isOfflineOnly() == true
+        return stateOffline || coreOffline
+    }
+
+    fun openShareTrack(track: FfiTrack) {
+        if (track.isDiscovery || track.id.isBlank()) return
+        if (isOfflineOnly()) {
+            onNotice(OFFLINE_SHARE_MESSAGE, true)
+            return
+        }
+        val target = ShareTarget.Track(
+            songId = track.id,
+            title = track.title,
+            artist = track.artistName,
+            album = track.albumName.takeIf { it.isNotBlank() },
+        )
+        openShareSheet(target)
+    }
+
+    fun openShareAlbum(detail: ContainerDetailUi) {
+        if (detail.kind != ContainerKind.ALBUM || detail.id.isBlank() || !detail.tracks.any { !it.isDiscovery }) return
+        if (isOfflineOnly()) {
+            onNotice(OFFLINE_SHARE_MESSAGE, true)
+            return
+        }
+        val artist = detail.tracks.firstOrNull()?.artistName?.takeIf { it.isNotBlank() }
+            ?: detail.subtitle.substringBefore(" · ").trim().takeIf { it.isNotBlank() }
+        val target = ShareTarget.Album(
+            albumId = detail.id,
+            title = detail.title,
+            artist = artist,
+            trackCount = detail.tracks.size,
+        )
+        openShareSheet(target)
+    }
+
+    private fun openShareSheet(target: ShareTarget) {
+        recipientsJob?.cancel()
+        submitJob?.cancel()
+        val gen = shareSheetGen.incrementAndGet()
+        updateState {
+            it.copy(
+                shareSheet = ShareSheetUiState(
+                    target = target,
+                    isLoadingRecipients = true,
+                ),
+            )
+        }
+        loadRecipients(gen)
+    }
+
+    fun closeShareSheet() {
+        recipientsJob?.cancel()
+        recipientsJob = null
+        submitJob?.cancel()
+        submitJob = null
+        shareSheetGen.incrementAndGet()
+        updateState { it.copy(shareSheet = null) }
+    }
+
+    fun retryLoadShareRecipients() {
+        val current = readState().shareSheet ?: return
+        if (current.isSubmitting || current.result != null) return
+        if (isOfflineOnly()) {
+            updateState { state ->
+                val sheet = state.shareSheet ?: return@updateState state
+                state.copy(
+                    shareSheet = sheet.copy(
+                        isLoadingRecipients = false,
+                        recipientsError = OFFLINE_SHARE_MESSAGE,
+                    ),
+                )
+            }
+            return
+        }
+        recipientsJob?.cancel()
+        val gen = shareSheetGen.incrementAndGet()
+        updateState { state ->
+            val sheet = state.shareSheet ?: return@updateState state
+            state.copy(
+                shareSheet = sheet.copy(
+                    isLoadingRecipients = true,
+                    recipientsError = null,
+                ),
+            )
+        }
+        loadRecipients(gen)
+    }
+
+    private fun loadRecipients(gen: Long) {
+        val core = coreProvider()
+        if (core == null) {
+            if (shareSheetGen.get() == gen) {
+                updateState { state ->
+                    val sheet = state.shareSheet ?: return@updateState state
+                    state.copy(
+                        shareSheet = sheet.copy(
+                            isLoadingRecipients = false,
+                            recipientsError = "Not connected to Soulbeet.",
+                        ),
+                    )
+                }
+            }
+            return
+        }
+
+        recipientsJob = scope.launch {
+            try {
+                val recipients = withContext(ioDispatcher) { core.listShareRecipients() }
+                if (shareSheetGen.get() != gen) return@launch
+                val validIds = recipients.mapTo(HashSet()) { it.userId }
+                updateState { state ->
+                    val sheet = state.shareSheet ?: return@updateState state
+                    state.copy(
+                        shareSheet = sheet.copy(
+                            recipients = recipients,
+                            selectedRecipientIds = sheet.selectedRecipientIds.intersect(validIds),
+                            isLoadingRecipients = false,
+                            recipientsError = null,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (shareSheetGen.get() != gen) return@launch
+                val msg = formatShareError(t)
+                updateState { state ->
+                    val sheet = state.shareSheet ?: return@updateState state
+                    state.copy(
+                        shareSheet = sheet.copy(
+                            isLoadingRecipients = false,
+                            recipientsError = msg,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleShareRecipient(userId: String) {
+        updateState { state ->
+            val sheet = state.shareSheet ?: return@updateState state
+            if (sheet.isSubmitting || sheet.result != null) return@updateState state
+            val next = if (userId in sheet.selectedRecipientIds) {
+                sheet.selectedRecipientIds - userId
+            } else {
+                sheet.selectedRecipientIds + userId
+            }
+            state.copy(
+                shareSheet = sheet.copy(
+                    selectedRecipientIds = next,
+                    submitError = null,
+                ),
+            )
+        }
+    }
+
+    fun selectAllShareRecipients() {
+        updateState { state ->
+            val sheet = state.shareSheet ?: return@updateState state
+            if (sheet.isSubmitting || sheet.result != null) return@updateState state
+            state.copy(
+                shareSheet = sheet.copy(
+                    selectedRecipientIds = sheet.recipients.mapTo(LinkedHashSet()) { it.userId },
+                    submitError = null,
+                ),
+            )
+        }
+    }
+
+    fun clearShareRecipients() {
+        updateState { state ->
+            val sheet = state.shareSheet ?: return@updateState state
+            if (sheet.isSubmitting || sheet.result != null) return@updateState state
+            state.copy(
+                shareSheet = sheet.copy(
+                    selectedRecipientIds = emptySet(),
+                    submitError = null,
+                ),
+            )
+        }
+    }
+
+    fun submitShare() {
+        val sheet = readState().shareSheet ?: return
+        if (sheet.isSubmitting || sheet.result != null || sheet.selectedRecipientIds.isEmpty()) return
+        if (isOfflineOnly()) {
+            updateState { state ->
+                val cur = state.shareSheet ?: return@updateState state
+                state.copy(shareSheet = cur.copy(submitError = OFFLINE_SHARE_MESSAGE))
+            }
+            onNotice(OFFLINE_SHARE_MESSAGE, true)
+            return
+        }
+        val core = coreProvider()
+        if (core == null) {
+            val msg = "Not connected to Soulbeet."
+            updateState { state ->
+                val cur = state.shareSheet ?: return@updateState state
+                state.copy(shareSheet = cur.copy(submitError = msg))
+            }
+            onNotice(msg, true)
+            return
+        }
+
+        val gen = shareSheetGen.get()
+        val orderedRecipients = sheet.recipients
+            .map { it.userId }
+            .filter { it in sheet.selectedRecipientIds }
+            .ifEmpty { sheet.selectedRecipientIds.toList() }
+
+        val request = when (val target = sheet.target) {
+            is ShareTarget.Track -> FfiShareTracksRequest(
+                songIds = listOf(target.songId),
+                albumId = null,
+                recipientUserIds = orderedRecipients,
+                dryRun = false,
+            )
+            is ShareTarget.Album -> FfiShareTracksRequest(
+                songIds = emptyList(),
+                albumId = target.albumId,
+                recipientUserIds = orderedRecipients,
+                dryRun = false,
+            )
+        }
+
+        updateState { state ->
+            val cur = state.shareSheet ?: return@updateState state
+            state.copy(
+                shareSheet = cur.copy(
+                    isSubmitting = true,
+                    submitError = null,
+                ),
+            )
+        }
+
+        submitJob?.cancel()
+        submitJob = scope.launch {
+            try {
+                val response = withContext(ioDispatcher) { core.shareTracks(request) }
+                if (shareSheetGen.get() != gen) return@launch
+                updateState { state ->
+                    val cur = state.shareSheet ?: return@updateState state
+                    state.copy(
+                        shareSheet = cur.copy(
+                            isSubmitting = false,
+                            submitError = null,
+                            result = response,
+                        ),
+                    )
+                }
+                val (noticeMsg, isError) = summarizeShareOutcome(response)
+                onNotice(noticeMsg, isError)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (shareSheetGen.get() != gen) return@launch
+                val msg = formatShareError(t)
+                updateState { state ->
+                    val cur = state.shareSheet ?: return@updateState state
+                    state.copy(
+                        shareSheet = cur.copy(
+                            isSubmitting = false,
+                            submitError = msg,
+                        ),
+                    )
+                }
+                onNotice(msg, true)
+            }
+        }
+    }
+
+    fun openShareHistory() {
+        val currentDirection = readState().shareHistory.direction
+        updateState { state ->
+            state.copy(
+                shareHistory = state.shareHistory.copy(
+                    isOpen = true,
+                    error = null,
+                ),
+            )
+        }
+        loadShareHistory(currentDirection)
+    }
+
+    fun closeShareHistory() {
+        historyJob?.cancel()
+        historyJob = null
+        shareHistoryGen.incrementAndGet()
+        updateState { state ->
+            state.copy(
+                shareHistory = state.shareHistory.copy(
+                    isOpen = false,
+                    isLoading = false,
+                ),
+            )
+        }
+    }
+
+    fun setShareHistoryDirection(direction: FfiShareDirection) {
+        updateState { state ->
+            val directionChanged = state.shareHistory.direction != direction
+            state.copy(
+                shareHistory = state.shareHistory.copy(
+                    direction = direction,
+                    entries = if (directionChanged) emptyList() else state.shareHistory.entries,
+                    error = null,
+                ),
+            )
+        }
+        loadShareHistory(direction)
+    }
+
+    fun refreshShareHistory() {
+        loadShareHistory(readState().shareHistory.direction)
+    }
+
+    private fun loadShareHistory(direction: FfiShareDirection) {
+        historyJob?.cancel()
+        val gen = shareHistoryGen.incrementAndGet()
+
+        if (isOfflineOnly()) {
+            updateState { state ->
+                state.copy(
+                    shareHistory = state.shareHistory.copy(
+                        isLoading = false,
+                        error = "Share history requires a connection to Soulbeet.",
+                    ),
+                )
+            }
+            return
+        }
+
+        val core = coreProvider()
+        if (core == null) {
+            updateState { state ->
+                state.copy(
+                    shareHistory = state.shareHistory.copy(
+                        isLoading = false,
+                        error = "Not connected to Soulbeet.",
+                    ),
+                )
+            }
+            return
+        }
+
+        updateState { state ->
+            state.copy(
+                shareHistory = state.shareHistory.copy(
+                    isLoading = true,
+                    error = null,
+                ),
+            )
+        }
+
+        historyJob = scope.launch {
+            try {
+                val page = withContext(ioDispatcher) {
+                    core.getShareHistory(
+                        direction = direction,
+                        limit = HISTORY_PAGE_LIMIT,
+                        offset = 0u,
+                    )
+                }
+                if (shareHistoryGen.get() != gen) return@launch
+                updateState { state ->
+                    state.copy(
+                        shareHistory = state.shareHistory.copy(
+                            entries = page.entries,
+                            isLoading = false,
+                            error = null,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (shareHistoryGen.get() != gen) return@launch
+                val msg = formatShareError(t)
+                updateState { state ->
+                    state.copy(
+                        shareHistory = state.shareHistory.copy(
+                            isLoading = false,
+                            error = msg,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadAcceptShares() {
+        if (readState().acceptSharesSaving) return
+        if (isOfflineOnly()) {
+            updateState {
+                it.copy(
+                    acceptSharesLoading = false,
+                    acceptSharesError = null,
+                )
+            }
+            return
+        }
+        val core = coreProvider() ?: return
+        acceptSharesLoadJob?.cancel()
+        val gen = acceptSharesGen.incrementAndGet()
+        updateState {
+            it.copy(
+                acceptSharesLoading = true,
+                acceptSharesError = null,
+            )
+        }
+
+        acceptSharesLoadJob = scope.launch {
+            try {
+                val accepted = withContext(ioDispatcher) { core.getAcceptShares() }
+                if (acceptSharesGen.get() != gen) return@launch
+                updateState {
+                    it.copy(
+                        acceptShares = accepted,
+                        acceptSharesLoading = false,
+                        acceptSharesError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (acceptSharesGen.get() != gen) return@launch
+                val msg = formatShareError(t)
+                updateState {
+                    it.copy(
+                        acceptSharesLoading = false,
+                        acceptSharesError = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setAcceptShares(enabled: Boolean) {
+        if (isOfflineOnly()) {
+            onNotice("Updating share settings requires a connection to Soulbeet.", true)
+            return
+        }
+        val stateSnapshot = readState()
+        if (stateSnapshot.acceptSharesSaving) return
+        val core = coreProvider()
+        if (core == null) {
+            onNotice("Not connected to Soulbeet.", true)
+            return
+        }
+
+        val previous = stateSnapshot.acceptShares
+        acceptSharesLoadJob?.cancel()
+        acceptSharesSaveJob?.cancel()
+        val gen = acceptSharesGen.incrementAndGet()
+
+        updateState {
+            it.copy(
+                acceptShares = enabled,
+                acceptSharesLoading = false,
+                acceptSharesSaving = true,
+                acceptSharesError = null,
+            )
+        }
+
+        acceptSharesSaveJob = scope.launch {
+            try {
+                val persisted = withContext(ioDispatcher) { core.setAcceptShares(enabled) }
+                if (acceptSharesGen.get() != gen) return@launch
+                updateState {
+                    it.copy(
+                        acceptShares = persisted,
+                        acceptSharesSaving = false,
+                        acceptSharesError = null,
+                    )
+                }
+                onNotice(
+                    if (persisted) "Incoming shares enabled" else "Incoming shares disabled",
+                    false,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (acceptSharesGen.get() != gen) return@launch
+                updateState {
+                    it.copy(
+                        acceptShares = previous,
+                        acceptSharesSaving = false,
+                    )
+                }
+                onNotice(formatShareError(t), true)
+            }
+        }
+    }
+
+    fun onEnterOfflineMode() {
+        cancelAll()
+        updateState { state ->
+            state.copy(
+                shareSheet = null,
+                shareHistory = state.shareHistory.copy(isLoading = false),
+                acceptShares = if (state.acceptSharesSaving) null else state.acceptShares,
+                acceptSharesLoading = false,
+                acceptSharesSaving = false,
+                acceptSharesError = null,
+            )
+        }
+    }
+
+    fun onReturnOnline() {
+        if (readState().showSettingsSheet) {
+            loadAcceptShares()
+        }
+    }
+
+    fun cancelAll() {
+        recipientsJob?.cancel()
+        recipientsJob = null
+        submitJob?.cancel()
+        submitJob = null
+        historyJob?.cancel()
+        historyJob = null
+        acceptSharesLoadJob?.cancel()
+        acceptSharesLoadJob = null
+        acceptSharesSaveJob?.cancel()
+        acceptSharesSaveJob = null
+        shareSheetGen.incrementAndGet()
+        shareHistoryGen.incrementAndGet()
+        acceptSharesGen.incrementAndGet()
+    }
+
+    fun reset() {
+        cancelAll()
+        updateState {
+            it.copy(
+                shareSheet = null,
+                shareHistory = ShareHistoryUiState(),
+                acceptShares = null,
+                acceptSharesLoading = false,
+                acceptSharesSaving = false,
+                acceptSharesError = null,
+            )
+        }
+    }
+
+    companion object {
+        const val OFFLINE_SHARE_MESSAGE = "Sharing requires a connection to Soulbeet."
+        private const val HISTORY_PAGE_LIMIT: UInt = 50u
+    }
+}
+
+internal fun summarizeShareOutcome(response: FfiShareTracksResponse): Pair<String, Boolean> {
+    val shared = response.sharedCount
+    val existing = response.alreadyInLibraryCount
+    val failed = response.failedCount
+    return when {
+        failed > 0uL && shared == 0uL && existing == 0uL ->
+            "Share failed ($failed failed)" to true
+        failed > 0uL ->
+            "Shared $shared, $failed failed" to true
+        shared > 0uL && existing > 0uL ->
+            "Shared $shared, $existing already in library" to false
+        shared > 0uL -> {
+            val noun = if (shared == 1uL) "track" else "tracks"
+            "Shared $shared $noun" to false
+        }
+        existing > 0uL ->
+            "Already in recipient library" to false
+        else ->
+            "Share completed" to false
+    }
+}
+
+private const val MAX_PLAIN_TEXT_ERROR_LENGTH = 200
+
+internal fun formatShareError(error: Throwable): String = when (error) {
+    is FfiException.ServerHttp -> {
+        extractServerJsonMessage(error.body)
+            ?: extractSafePlainTextError(error.body)
+            ?: "Server error (HTTP ${error.status})"
+    }
+    is FfiException.Offline -> error.detail.ifBlank { ShareController.OFFLINE_SHARE_MESSAGE }
+    is FfiException.InvalidInput -> error.detail.ifBlank { "Invalid share request." }
+    is FfiException.Http -> error.detail.ifBlank { "Network error while contacting Soulbeet." }
+    is FfiException.NotConfigured -> "Soulbeet session is not configured."
+    else -> error.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to complete share request."
+}
+
+private fun extractSafePlainTextError(body: String): String? {
+    val trimmed = body.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("<")) return null
+    val lower = trimmed.lowercase(Locale.ROOT)
+    if (lower.contains("<html") || lower.contains("<!doctype")) return null
+    return if (trimmed.length > MAX_PLAIN_TEXT_ERROR_LENGTH) {
+        trimmed.take(MAX_PLAIN_TEXT_ERROR_LENGTH)
+    } else {
+        trimmed
+    }
+}
+
+/**
+ * Extracts a JSON string value for `"message"` (or `"error"`) without relying on Android's
+ * `org.json.JSONObject` stub so it behaves identically on Android and pure JVM unit tests.
+ */
+internal fun extractServerJsonMessage(body: String): String? {
+    val trimmed = body.trim()
+    if (!trimmed.startsWith("{")) return null
+    for (key in listOf("message", "error")) {
+        val extracted = extractJsonStringField(trimmed, key)
+        if (!extracted.isNullOrBlank()) return extracted
+    }
+    return null
+}
+
+private fun extractJsonStringField(json: String, fieldName: String): String? {
+    val pattern = Regex(""""${Regex.escape(fieldName)}"\s*:\s*"((?:[^"\\]|\\.)*)"""")
+    val match = pattern.find(json) ?: return null
+    val raw = match.groupValues[1]
+    val sb = StringBuilder(raw.length)
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i]
+        if (ch == '\\' && i + 1 < raw.length) {
+            when (val next = raw[i + 1]) {
+                '"' -> { sb.append('"'); i += 2 }
+                '\\' -> { sb.append('\\'); i += 2 }
+                '/' -> { sb.append('/'); i += 2 }
+                'n' -> { sb.append('\n'); i += 2 }
+                'r' -> { sb.append('\r'); i += 2 }
+                't' -> { sb.append('\t'); i += 2 }
+                'u' -> {
+                    if (i + 5 < raw.length) {
+                        val hex = raw.substring(i + 2, i + 6)
+                        val code = hex.toIntOrNull(16)
+                        if (code != null) {
+                            sb.append(code.toChar())
+                            i += 6
+                        } else {
+                            sb.append(ch)
+                            i++
+                        }
+                    } else {
+                        sb.append(ch)
+                        i++
+                    }
+                }
+                else -> { sb.append(next); i += 2 }
+            }
+        } else {
+            sb.append(ch)
+            i++
+        }
+    }
+    return sb.toString()
+}
+
+private val SHARE_TIMESTAMP_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm", Locale.US)
+
+internal fun formatShareTimestamp(raw: String, zoneId: ZoneId = ZoneId.systemDefault()): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val normalized = trimmed.replace(' ', 'T')
+    val instant = runCatching { OffsetDateTime.parse(trimmed).toInstant() }.getOrNull()
+        ?: runCatching { OffsetDateTime.parse(normalized).toInstant() }.getOrNull()
+        ?: runCatching { Instant.parse(trimmed) }.getOrNull()
+        ?: runCatching { LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC) }.getOrNull()
+        ?: return trimmed
+    return SHARE_TIMESTAMP_FORMATTER.format(instant.atZone(zoneId))
+}

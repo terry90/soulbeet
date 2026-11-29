@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -113,6 +114,7 @@ fun NowPlayingSheet(
     onRate: (Int) -> Unit,
     onRequestLibraryRemoval: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onShareTrack: () -> Unit,
     onStartRadio: () -> Unit,
     onClickPlayingFrom: () -> Unit,
     onClickTitleOrAlbum: () -> Unit,
@@ -564,6 +566,16 @@ fun NowPlayingSheet(
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
                                             contentDescription = "Add to playlist",
+                                            tint = colors.textSecondary,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = onShareTrack,
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Share,
+                                            contentDescription = "Share track",
                                             tint = colors.textSecondary,
                                         )
                                     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,10 +16,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Nightlight
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -34,9 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.UiNotice
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.OfflineSyncWorker
 
@@ -48,9 +55,14 @@ fun SettingsSheet(
     onToggleOled: (Boolean) -> Unit,
     onSelectAutoSecondaryAction: (LibrarySecondaryAction) -> Unit,
     onSelectQualityProfile: (String) -> Unit,
+    onToggleAcceptShares: (Boolean) -> Unit,
+    onRetryAcceptShares: () -> Unit,
+    onOpenShareHistory: () -> Unit,
     onTriggerSync: () -> Unit,
     onDrainOutbox: () -> Unit,
     onSignOut: () -> Unit,
+    notice: UiNotice? = state.notice,
+    onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -64,14 +76,15 @@ fun SettingsSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
             Text(text = "Studio Settings", style = type.titleLg, color = colors.textPrimary)
 
             // 1. Server & Account Info
@@ -204,7 +217,135 @@ fun SettingsSheet(
 
             HorizontalDivider(color = colors.borderSubtle)
 
-            // 5. Sync & Offline Outbox Status
+            // 5. Household Sharing
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val acceptSharesError = state.acceptSharesError
+                val showAcceptSharesError = state.acceptShares == null &&
+                    acceptSharesError != null &&
+                    !state.config.offlineOnly
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.Share, contentDescription = null, tint = colors.leafText)
+                        Column {
+                            Text("Accept Incoming Shares", style = type.body, color = colors.textPrimary)
+                            Text(
+                                text = when {
+                                    state.config.offlineOnly -> "Connect online to manage sharing settings"
+                                    state.acceptSharesLoading && state.acceptShares == null -> "Loading preference..."
+                                    showAcceptSharesError -> acceptSharesError
+                                    else -> "Allow other household users to share tracks into your library"
+                                },
+                                style = type.bodySm,
+                                color = if (showAcceptSharesError) colors.crimsonText else colors.textSecondary,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if ((state.acceptSharesLoading && state.acceptShares == null) || state.acceptSharesSaving) {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    } else if (showAcceptSharesError) {
+                        OutlinedButton(
+                            onClick = onRetryAcceptShares,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Retry",
+                                style = type.bodySm,
+                                color = colors.textPrimary,
+                            )
+                        }
+                    } else {
+                        val switchEnabled = !state.config.offlineOnly &&
+                            !state.acceptSharesSaving &&
+                            state.acceptShares != null
+                        Switch(
+                            checked = state.acceptShares == true,
+                            onCheckedChange = onToggleAcceptShares,
+                            enabled = switchEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.leafInk,
+                                checkedTrackColor = colors.leafSolid,
+                                uncheckedThumbColor = colors.textMuted,
+                                uncheckedTrackColor = colors.surface,
+                            ),
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenShareHistory,
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = null,
+                                tint = colors.accentText,
+                            )
+                            Column {
+                                Text(
+                                    text = "Shared Music History",
+                                    style = type.body,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "View sent and received tracks across your household",
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Open share history",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
+            // 6. Sync & Offline Outbox Status
             Surface(
                 color = colors.surface,
                 shape = SoulbeetShapes.md,
@@ -284,6 +425,13 @@ fun SettingsSheet(
                 Spacer(Modifier.width(8.dp))
                 Text("Disconnect Server", style = type.body, color = colors.crimsonText)
             }
+            }
+
+            SheetNoticeBanner(
+                notice = notice,
+                onDismiss = onDismissNotice,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }
