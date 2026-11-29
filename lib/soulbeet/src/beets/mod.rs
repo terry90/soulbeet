@@ -142,24 +142,10 @@ impl BeetsImporter {
         );
         let started = Instant::now();
         let mut classifier = Classifier::new(mode, target, submitted, autotag_off);
-        let mut beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
-        if let Some(pos) = beet_args.iter().position(|a| a == "import") {
-            let extra: &[&str] = match placement {
-                ImportPlacement::Default => &[],
-                ImportPlacement::CopyOnly => &["-c", "-M"],
-                ImportPlacement::MoveInPlace => &["-m", "-C"],
-                ImportPlacement::InPlaceNoMove => &["-C", "-M"],
-            };
-            if !extra.is_empty() {
-                beet_args.splice(
-                    pos + 1..pos + 1,
-                    extra.iter().map(|flag| OsString::from(*flag)),
-                );
-            }
-        }
+        let beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
         let spec = RunSpec {
             program: python,
-            args: driver_args(&report_file.0, duplicates, choice, beet_args),
+            args: driver_args(&report_file.0, duplicates, choice, placement, beet_args),
             limits: s.limits,
         };
         let run = run_beet(spec, &mut |stream, line| classifier.feed(stream, line)).await;
@@ -204,7 +190,7 @@ impl BeetsImporter {
     }
 
     /// Registers a batch of existing `sources` inside `target`'s beets DB in a single run
-    /// (`-A -C -M -W`, duplicate skip, no plugins).
+    /// (as-is, in-place without moving/copying/writing tags, duplicate skip, no plugins).
     async fn run_register_in_place_batch(
         &self,
         sources: &[&Path],
@@ -357,8 +343,8 @@ impl BeetsImporter {
         }
     }
 
-    /// Re-matches `sources` in place inside `target` (`--nocopy --nomove`), optionally with
-    /// `--pretend --nowrite` so dry runs return beets candidates without touching disk or DB.
+    /// Re-matches `sources` in place inside `target` (never moving or copying), optionally as
+    /// a dry run (`--dry-run`) so beets returns candidates without touching disk or DB.
     async fn run_rematch_in_place(
         &self,
         sources: &[&Path],
@@ -397,16 +383,7 @@ impl BeetsImporter {
         };
         let autotag_off = *choice == DriverChoice::AsIs
             || self.state().report.as_ref().is_some_and(|r| !r.autotag);
-        let mut beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
-        // Insert -C -M (and -p -W for dry runs) right after "import".
-        if let Some(pos) = beet_args.iter().position(|a| a == "import") {
-            let mut extra: Vec<OsString> = vec!["-C".into(), "-M".into()];
-            if pretend {
-                extra.push("-p".into());
-                extra.push("-W".into());
-            }
-            beet_args.splice(pos + 1..pos + 1, extra);
-        }
+        let beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
         let mut args: Vec<OsString> = vec![
             "-P".into(),
             "-c".into(),
@@ -420,6 +397,10 @@ impl BeetsImporter {
             DriverChoice::Pick { data_source, id } => {
                 args.extend(["pick".into(), data_source.into(), id.into()])
             }
+        }
+        args.push("--placement=in-place".into());
+        if pretend {
+            args.push("--dry-run".into());
         }
         args.push("--".into());
         args.extend(beet_args);
@@ -520,6 +501,7 @@ fn driver_args(
     report: &Path,
     duplicates: DuplicateRun,
     choice: &DriverChoice,
+    placement: ImportPlacement,
     beet_args: Vec<OsString>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-P".into(), "-c".into(), IMPORT_PY.into(), report.into()];
@@ -535,6 +517,12 @@ fn driver_args(
         DriverChoice::Pick { data_source, id } => {
             args.extend(["pick".into(), data_source.into(), id.into()])
         }
+    }
+    match placement {
+        ImportPlacement::Default => {}
+        ImportPlacement::CopyOnly => args.push("--placement=copy".into()),
+        ImportPlacement::MoveInPlace => args.push("--placement=move".into()),
+        ImportPlacement::InPlaceNoMove => args.push("--placement=in-place".into()),
     }
     args.push("--".into());
     args.extend(beet_args);
@@ -1666,5 +1654,72 @@ mod tests {
                 "Settings > Config",
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn placement_and_rematch_pass_driver_flags_not_invalid_beet_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let importer = driver_importer(d).await;
+        let src = d.join("src");
+        let target = d.join("lib");
+
+        for (placement, expected_flag) in [
+            (ImportPlacement::CopyOnly, "--placement=copy"),
+            (ImportPlacement::MoveInPlace, "--placement=move"),
+            (ImportPlacement::InPlaceNoMove, "--placement=in-place"),
+        ] {
+            stage(d, SKIPPED);
+            importer
+                .import_with_placement(
+                    &[&src],
+                    &target,
+                    ImportMode::Singleton,
+                    &DriverChoice::Auto,
+                    DuplicateRun::ReportRemovals,
+                    placement,
+                )
+                .await;
+            let args = driver_args_seen(d);
+            let sep = args.iter().position(|a| a == "--").expect("missing --");
+            assert!(
+                args[..sep].iter().any(|a| a == expected_flag),
+                "expected {expected_flag} before -- in {args:?}"
+            );
+            assert!(
+                !args[sep + 1..].iter().any(|a| a == "-M"),
+                "beet import must never receive -M: {:?}",
+                &args[sep + 1..]
+            );
+        }
+
+        for pretend in [false, true] {
+            stage(d, SKIPPED);
+            importer
+                .rematch_in_place(
+                    &[&src],
+                    &target,
+                    ImportMode::Album,
+                    &DriverChoice::Auto,
+                    pretend,
+                )
+                .await;
+            let args = driver_args_seen(d);
+            let sep = args.iter().position(|a| a == "--").expect("missing --");
+            assert!(
+                args[..sep].iter().any(|a| a == "--placement=in-place"),
+                "rematch must pass --placement=in-place before --: {args:?}"
+            );
+            assert_eq!(
+                args[..sep].iter().any(|a| a == "--dry-run"),
+                pretend,
+                "rematch dry-run mismatch for pretend={pretend}: {args:?}"
+            );
+            let beet_subargs = &args[sep + 1..];
+            assert!(
+                !beet_subargs.iter().any(|a| a == "-M" || a == "-p"),
+                "beet import must never receive -M or -p: {beet_subargs:?}"
+            );
+        }
     }
 }

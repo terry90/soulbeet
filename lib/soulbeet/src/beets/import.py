@@ -87,10 +87,12 @@ from beets.ui.commands import import_ as import_cmd
 from mediafile import MP4TupleStorageStyle
 
 DUPLICATES = ("as-configured", "report-removals", "skip", "replace", "keep-no-remove")
+PLACEMENTS = ("default", "copy", "move", "in-place")
 
 USAGE = (
     f"usage: import.py REPORT ({' | '.join(DUPLICATES)})"
-    " (auto | asis | register | pick SOURCE ID) -- BEET_ARGS"
+    " (auto | asis | register | pick SOURCE ID)"
+    f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] -- BEET_ARGS"
 )
 
 report = {
@@ -612,6 +614,34 @@ def describe(match):
 Session = import_cmd.TerminalImportSession
 
 
+def _apply_placement(placement):
+    """Applies a placement override onto config['import'] before beets copies
+    it into session.config. beets' `import` subcommand has no `-M`/`--nomove`
+    option and gives move/link/hardlink/reflink precedence over copy, so
+    explicitly setting all five flags (plus `delete`) here is the only way to
+    guarantee the requested file placement regardless of beets_config.yaml."""
+    if placement == "copy":
+        config["import"]["copy"] = True
+        config["import"]["move"] = False
+        config["import"]["link"] = False
+        config["import"]["hardlink"] = False
+        config["import"]["reflink"] = False
+        config["import"]["delete"] = False
+    elif placement == "move":
+        config["import"]["move"] = True
+        config["import"]["copy"] = False
+        config["import"]["link"] = False
+        config["import"]["hardlink"] = False
+        config["import"]["reflink"] = False
+    elif placement == "in-place":
+        config["import"]["move"] = False
+        config["import"]["copy"] = False
+        config["import"]["link"] = False
+        config["import"]["hardlink"] = False
+        config["import"]["reflink"] = False
+        config["import"]["delete"] = False
+
+
 class Reporting(Session):
     """Reports each duplicate decision as beets logs it, with the library
     files its duplicate check found. When it reports removals and beets is
@@ -623,12 +653,59 @@ class Reporting(Session):
     deciding = None
     # The DUPLICATES argument.
     duplicates = "as-configured"
+    placement = "default"
+    dry_run = False
     # Whether this run turned the configured action into keep, so each keep
     # is a wanted removal.
     kept_for_removal = False
 
+    def _apply_driver_config(self):
+        if self.dry_run:
+            _apply_placement("in-place")
+            config["import"]["write"] = False
+        elif self.placement != "default":
+            _apply_placement(self.placement)
+
+    def _record_task(self, task, choice=None):
+        source_paths = [
+            path_text(i.path) for i in task.items if getattr(i, "path", None)
+        ]
+        if source_paths and not getattr(task, "soulbeet_source_paths", None):
+            task.soulbeet_source_paths = source_paths
+        if choice is Action.SKIP and source_paths:
+            report["skipped_source_paths"].extend(source_paths)
+        report["tasks"].append(
+            {
+                "paths": [path_text(p) for p in task.paths],
+                "source_paths": source_paths,
+                "album": task.is_album,
+                "skipped": choice is Action.SKIP,
+                # A candidate without an id or a source cannot be picked.
+                "candidates": [
+                    describe(m)
+                    for m in task.candidates
+                    if m.info.id is not None and m.info.data_source
+                ],
+                # As read from the files: a match is applied in a later stage.
+                # Both task classes hold their items (importer/tasks.py:131
+                # and :684 in 2.11, :129 and :663 in 2.8).
+                "files": [
+                    {
+                        "path": path_text(i.path),
+                        "artist": i.artist,
+                        "title": i.title,
+                        "album": i.album,
+                        "track": i.track or None,
+                        "length_secs": round(i.length) if i.length else None,
+                    }
+                    for i in task.items
+                ],
+            }
+        )
+
     def run(self):
         ignore_partial_files()
+        self._apply_driver_config()
         if self.duplicates in KEEPS_LIBRARY:
             # A plugin can set remove again once the run has begun (the
             # import_begin event comes after this), so beets stops before it
@@ -717,52 +794,17 @@ class Reporting(Session):
 
 
 class AutoSession(Reporting):
-    def _record(self, task, choice=None):
-        source_paths = [
-            path_text(i.path) for i in task.items if getattr(i, "path", None)
-        ]
-        if source_paths and not getattr(task, "soulbeet_source_paths", None):
-            task.soulbeet_source_paths = source_paths
-        if choice is Action.SKIP and source_paths:
-            report["skipped_source_paths"].extend(source_paths)
-        report["tasks"].append(
-            {
-                "paths": [path_text(p) for p in task.paths],
-                "source_paths": source_paths,
-                "album": task.is_album,
-                "skipped": choice is Action.SKIP,
-                # A candidate without an id or a source cannot be picked.
-                "candidates": [
-                    describe(m)
-                    for m in task.candidates
-                    if m.info.id is not None and m.info.data_source
-                ],
-                # As read from the files: a match is applied in a later stage.
-                # Both task classes hold their items (importer/tasks.py:131
-                # and :684 in 2.11, :129 and :663 in 2.8).
-                "files": [
-                    {
-                        "path": path_text(i.path),
-                        "artist": i.artist,
-                        "title": i.title,
-                        "album": i.album,
-                        "track": i.track or None,
-                        "length_secs": round(i.length) if i.length else None,
-                    }
-                    for i in task.items
-                ],
-            }
-        )
-
     def choose_match(self, task):
         choice = super().choose_match(task)
-        self._record(task, choice)
-        return choice
+        effective = Action.SKIP if self.dry_run else choice
+        self._record_task(task, effective)
+        return effective
 
     def choose_item(self, task):
         choice = super().choose_item(task)
-        self._record(task, choice)
-        return choice
+        effective = Action.SKIP if self.dry_run else choice
+        self._record_task(task, effective)
+        return effective
 
 
 class PickSession(Reporting):
@@ -789,10 +831,20 @@ class PickSession(Reporting):
         return True
 
     def choose_match(self, task):
-        return super().choose_match(task) if self._pin(task) else Action.SKIP
+        if not self._pin(task):
+            return Action.SKIP
+        if self.dry_run:
+            self._record_task(task, Action.SKIP)
+            return Action.SKIP
+        return super().choose_match(task)
 
     def choose_item(self, task):
-        return super().choose_item(task) if self._pin(task) else Action.SKIP
+        if not self._pin(task):
+            return Action.SKIP
+        if self.dry_run:
+            self._record_task(task, Action.SKIP)
+            return Action.SKIP
+        return super().choose_item(task)
 
 
 # What a download client writes while a file downloads, next to where it lands:
@@ -867,6 +919,7 @@ def untagged_refusal(session):
 class AsIsSession(Reporting):
     def run(self):
         ignore_partial_files()
+        self._apply_driver_config()
         # The task factory reads the session config, which run() sets only
         # after it opens the run log.
         self.set_config(config["import"])
@@ -874,6 +927,8 @@ class AsIsSession(Reporting):
         if refused is not None:
             report["refused"] = refused
             print(f"soulbeet: {refused}", file=sys.stderr)
+            return
+        if self.dry_run:
             return
         super().run()
 
@@ -886,6 +941,7 @@ class RegisterSession(Reporting):
     def run(self):
         config["plugins"] = []
         config["import"]["write"] = False
+        _apply_placement("in-place")
         super().run()
 
 
@@ -895,10 +951,25 @@ def parse(argv):
         sys.exit(USAGE)
     sep = argv.index("--", 2)
     report_path, duplicates = argv[0], argv[1]
-    choice, beet_args = argv[2:sep], argv[sep + 1 :]
+    raw_choice, beet_args = argv[2:sep], argv[sep + 1 :]
     if duplicates not in DUPLICATES:
         sys.exit(USAGE)
+    placement = "default"
+    dry_run = False
+    choice = []
+    for token in raw_choice:
+        if token.startswith("--placement="):
+            value = token.split("=", 1)[1]
+            if value not in PLACEMENTS:
+                sys.exit(USAGE)
+            placement = value
+        elif token == "--dry-run":
+            dry_run = True
+        else:
+            choice.append(token)
     Reporting.duplicates = duplicates
+    Reporting.placement = placement
+    Reporting.dry_run = dry_run
     if choice == ["auto"]:
         return report_path, AutoSession, beet_args
     if choice == ["asis"]:
@@ -910,7 +981,7 @@ def parse(argv):
         # configured plugins so replaygain/scrub/embedart/zero/lastgenre/lyrics
         # never load or touch hardlinked files during registration.
         idx = beet_args.index("import") + 1 if "import" in beet_args else len(beet_args)
-        reg_args = [*beet_args[:idx], "-A", "-C", "-M", "-W", *beet_args[idx:]]
+        reg_args = [*beet_args[:idx], "-A", "-C", "-W", *beet_args[idx:]]
         return report_path, RegisterSession, ["-p", "", *reg_args]
     if len(choice) == 3 and choice[0] == "pick":
         PickSession.source, PickSession.wanted = choice[1], choice[2]

@@ -1065,3 +1065,112 @@ def test_distinct_non_empty_mb_trackids_do_not_false_match_across_album_and_sing
     assert third.code == 0, third
     assert third.report["duplicates"] == [], third
     assert len(third.report["items"]) == 1
+
+
+def _set_import_cfg(beets_env, **updates):
+    cfg = yaml.safe_load(beets_env.config.read_text())
+    cfg.setdefault("import", {}).update(updates)
+    beets_env.config.write_text(yaml.safe_dump(cfg))
+
+
+def test_placement_copy_overrides_config_move_and_preserves_sources(beets_env):
+    _set_import_cfg(beets_env, move=True, copy=False, delete=True)
+    beets_env.album(beets_env.src)
+
+    run = beets_env.driver(
+        "auto", "--placement=copy", env={"FAKESRC_MODE": "strong"}
+    )
+
+    assert run.code == 0, run
+    assert len(beets_env.music_files()) == 2
+    assert len(beets_env.files_under(beets_env.src)) == 2
+
+
+def test_placement_move_overrides_config_copy(beets_env):
+    _set_import_cfg(beets_env, move=False, copy=True)
+    beets_env.album(beets_env.src)
+
+    run = beets_env.driver(
+        "auto", "--placement=move", env={"FAKESRC_MODE": "strong"}
+    )
+
+    assert run.code == 0, run
+    assert len(beets_env.music_files()) == 2
+    assert beets_env.files_under(beets_env.src) == []
+
+
+def test_placement_in_place_leaves_files_in_place_even_when_config_moves(beets_env):
+    _set_import_cfg(beets_env, move=True, copy=False)
+    existing_dir = beets_env.music / "Custom Folder"
+    track = beets_env.mp3(
+        existing_dir / "custom_name.mp3",
+        artist="Zzqx Artist",
+        title="Song Number 1",
+    )
+
+    run = beets_env.driver(
+        "auto",
+        "--placement=in-place",
+        sources=[track],
+        singleton=True,
+        duplicates="keep-no-remove",
+        env={"FAKESRC_MODE": "strong"},
+    )
+
+    assert run.code == 0, run
+    assert track.exists()
+    assert beets_env.music_files() == ["Custom Folder/custom_name.mp3"]
+    assert [row[4] for row in beets_env.library()] == ["Custom Folder/custom_name.mp3"]
+
+
+def test_register_mode_registers_in_place_without_moving_or_writing_tags(beets_env):
+    _set_import_cfg(beets_env, move=True, copy=False)
+    existing_dir = beets_env.music / "Legacy Album"
+    track = beets_env.mp3(
+        existing_dir / "raw_track.mp3",
+        artist="Zzqx Artist",
+        title="Raw Title",
+    )
+    before_bytes = track.read_bytes()
+
+    run = beets_env.driver(
+        "register",
+        sources=[track],
+        singleton=True,
+        duplicates="keep-no-remove",
+    )
+
+    assert run.code == 0, run
+    assert track.exists()
+    assert track.read_bytes() == before_bytes
+    assert beets_env.music_files() == ["Legacy Album/raw_track.mp3"]
+    assert [row[4] for row in beets_env.library()] == ["Legacy Album/raw_track.mp3"]
+
+
+def test_dry_run_returns_candidates_without_modifying_disk_or_db(beets_env):
+    _set_import_cfg(beets_env, move=True, copy=False)
+    existing_dir = beets_env.music / "Retag Target"
+    track = beets_env.mp3(
+        existing_dir / "track.mp3",
+        artist="Zzqx Artist",
+        title="Song Number 1",
+    )
+    before_bytes = track.read_bytes()
+
+    run = beets_env.driver(
+        "auto",
+        "--placement=in-place",
+        "--dry-run",
+        sources=[track],
+        singleton=True,
+        duplicates="keep-no-remove",
+        env={"FAKESRC_MODE": "strong"},
+    )
+
+    assert run.code == 0, run
+    assert track.exists()
+    assert track.read_bytes() == before_bytes
+    assert beets_env.library() == []
+    assert len(run.report["tasks"]) == 1
+    assert run.report["tasks"][0]["skipped"] is True
+    assert len(run.report["tasks"][0]["candidates"]) >= 1
