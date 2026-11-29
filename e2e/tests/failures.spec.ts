@@ -74,7 +74,7 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
 
   // The monitor gives up after its empty-poll grace period and fails the row
   // instead of leaving it queued forever.
-  await expect(item.getByText('ERR', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(item.getByText('Download never appeared in slskd')).toBeVisible();
 
   // Exactly one row for the track: failover replaces the row in place
@@ -96,7 +96,7 @@ test('surfaces a mid-transfer error and recovers on retry', async ({ context, pa
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\01 - Northern Line.flac',
   );
-  await expect(item.getByText('ERR', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
 
   // Source recovers; a second attempt goes through end to end. The drawer
   // overlays the results, so close it before reaching for the row again.
@@ -190,7 +190,7 @@ test('fails fast when the peer goes offline before enqueue', async ({ context, p
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.flac',
   );
-  await expect(item.getByText('ERR', { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 10_000 });
   await expect(item.getByText(/is offline/)).toBeVisible();
 });
 
@@ -211,7 +211,7 @@ test('surfaces a per-file enqueue rejection with its real reason', async ({ cont
     page,
     'Music\\FLAC\\Static Harbor\\Glass Atlas\\02 - Paper Lanterns.flac',
   );
-  await expect(item.getByText('ERR', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(item.getByText('Error: Enqueue rejected by peer')).toBeVisible();
 });
 
@@ -251,5 +251,5 @@ test('cancels a transfer stuck in the remote queue', async ({ context, page }) =
   await item.hover();
   await item.getByTitle('Cancel download').click();
 
-  await expect(item.getByText('CANCEL', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(item.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 });
 });

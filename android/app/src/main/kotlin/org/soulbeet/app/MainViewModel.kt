@@ -57,6 +57,8 @@ import org.soulbeet.core.FfiConnectEvent
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiImportChoice
+import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -77,6 +79,8 @@ import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.core.FfiTransferSnapshot
+import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -245,6 +249,15 @@ data class ShareHistoryUiState(
     val error: String? = null,
 )
 
+data class MatchPickerUiState(
+    val groupId: String,
+    val itemKey: String,
+    val loading: Boolean = false,
+    val choices: FfiMatchChoices? = null,
+    val error: String? = null,
+    val submitting: Boolean = false,
+)
+
 data class AppUiState(
     val isBooting: Boolean = true,
     val config: PersistedAppConfig = PersistedAppConfig(),
@@ -310,6 +323,12 @@ data class AppUiState(
     val showConnectSheet: Boolean = false,
     val connectState: FfiConnectState? = null,
     val showSettingsSheet: Boolean = false,
+    val showTransfersSheet: Boolean = false,
+    val transferSnapshot: FfiTransferSnapshot? = null,
+    val matchPickerState: MatchPickerUiState? = null,
+    val showChangePasswordDialog: Boolean = false,
+    val passwordChangeInFlight: Boolean = false,
+    val passwordChangeError: String? = null,
     val showCultureEditor: Boolean = false,
     val selectedContainer: ContainerDetailUi? = null,
     val selectedMixDetail: MixDetailUi? = null,
@@ -331,6 +350,10 @@ data class AppUiState(
 ) {
     val snackbarMessage: String? get() = notice?.message
     val activeAcquisitionsCount: Int get() = acquiringStages.size
+    val activeTransfersCount: Int
+        get() = (transferSnapshot?.activeCount?.toInt() ?: 0) + acquiringStages.size
+    val needsAttentionTransfersCount: Int
+        get() = transferSnapshot?.needsAttentionCount?.toInt() ?: 0
     val pendingDiscoveryCount: Int get() = triageDeck.size
     val seasonalHeroMix: ContextualMixUi?
         get() = contextualMixes.firstOrNull { it.kind == "seasonal" && it.trackCount > 0 }
@@ -428,6 +451,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var libraryTracksActionJob: Job? = null
     private val libraryTracksGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var connectWsJob: Job? = null
+    private var connectTransfersWsJob: Job? = null
+    private var transferSyncJob: Job? = null
+    private val pendingImportedTitles = mutableListOf<String>()
     private var coverArtWarmJob: Job? = null
     private var lyricsJob: Job? = null
     private var lyricsFetchSeq: Long = 0L
@@ -556,7 +582,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pinOperationJobs.values.forEach { it.cancel() }
         pinOperationJobs.clear()
         undoController.flushAsync()
-        eventListenerAttachedCore?.get()?.let { runCatching { it.clearEventListener() } }
+        eventListenerAttachedCore?.get()?.let {
+            runCatching { it.clearEventListener() }
+            runCatching { it.clearTransferListener() }
+        }
         mediaBridge.release()
         super.onCleared()
     }
@@ -749,7 +778,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 3. Shutdown and release CoreClient
                 SoulbeetCoreProvider.getOrNull()?.let { core ->
                     runCatching { core.clearEventListener() }
+                    runCatching { core.clearTransferListener() }
                     runCatching { core.disconnectWs() }
+                    runCatching { core.disconnectTransfersWs() }
                     runCatching { core.shutdown() }
                 }
                 SoulbeetCoreProvider.clear(closeExisting = true)
@@ -765,6 +796,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefsStore.clearSession()
             }
 
+            transferSyncJob?.cancel()
+            transferSyncJob = null
+            pendingImportedTitles.clear()
+            connectTransfersWsJob?.cancel()
+            connectTransfersWsJob = null
             hiddenTriageIds.value = emptySet()
             inFlightTriageIds.clear()
             _uiState.update {
@@ -804,12 +840,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteArtistGen.incrementAndGet()
             downloadAlbumJob?.cancel()
             downloadAlbumGen.incrementAndGet()
+            transferSyncJob?.cancel()
+            transferSyncJob = null
+            pendingImportedTitles.clear()
+            connectTransfersWsJob?.cancel()
+            connectTransfersWsJob = null
             shareController.onEnterOfflineMode()
         }
         _uiState.update { state ->
             state.copy(
                 config = state.config.copy(offlineOnly = next),
                 connectState = if (next) null else state.connectState,
+                transferSnapshot = if (next) null else state.transferSnapshot,
+                matchPickerState = if (next) null else state.matchPickerState,
                 isSearchingRemote = if (next) false else state.isSearchingRemote,
                 remoteSearchError = if (next) null else state.remoteSearchError,
                 remoteAlbumDetail = if (next) null else state.remoteAlbumDetail,
@@ -825,6 +868,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (next) {
                 withContext(Dispatchers.IO) {
                     runCatching { core?.disconnectWs() }
+                    runCatching { core?.disconnectTransfersWs() }
                 }
             } else if (core != null) {
                 connectWsIfOnline(core)
@@ -872,10 +916,241 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowSettingsSheet(show: Boolean) {
-        _uiState.update { it.copy(showSettingsSheet = show) }
+        _uiState.update {
+            it.copy(
+                showSettingsSheet = show,
+                showChangePasswordDialog = if (show) it.showChangePasswordDialog else false,
+                passwordChangeError = if (show) it.passwordChangeError else null,
+            )
+        }
         if (show) {
             viewModelScope.launch { refreshOutboxAndCacheStats() }
             loadAcceptShares()
+        }
+    }
+
+    // =========================================================================
+    // Server Transfers, Match Picker & In-App Password Change
+    // =========================================================================
+
+    fun setShowTransfersSheet(show: Boolean) {
+        _uiState.update {
+            it.copy(
+                showTransfersSheet = show,
+                matchPickerState = if (show) it.matchPickerState else null,
+            )
+        }
+        if (show) {
+            viewModelScope.launch {
+                val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+                if (!core.isOfflineOnly() && !_uiState.value.config.offlineOnly) {
+                    val snap = withContext(Dispatchers.IO) {
+                        runCatching { core.transferSnapshot() }.getOrNull()
+                    }
+                    if (snap != null) {
+                        _uiState.update { it.copy(transferSnapshot = snap) }
+                        if (!snap.connected && connectTransfersWsJob?.isActive != true) {
+                            connectTransfersWsJob = viewModelScope.launch(Dispatchers.IO) {
+                                runCatching { core.connectTransfersWs() }
+                                    .onFailure { err ->
+                                        android.util.Log.w(
+                                            "SoulbeetTransfers",
+                                            "Failed to connect Transfers WebSocket",
+                                            err,
+                                        )
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMatchChoices(groupId: String, itemKey: String) {
+        _uiState.update {
+            it.copy(
+                matchPickerState = MatchPickerUiState(
+                    groupId = groupId,
+                    itemKey = itemKey,
+                    loading = true,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core == null) {
+                _uiState.update {
+                    it.copy(
+                        matchPickerState = it.matchPickerState?.copy(
+                            loading = false,
+                            error = "Server connection is not ready.",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { core.fetchImportChoices(itemKey) }
+            }
+            result.fold(
+                onSuccess = { choices ->
+                    _uiState.update { st ->
+                        if (st.matchPickerState?.itemKey != itemKey) st
+                        else st.copy(
+                            matchPickerState = st.matchPickerState.copy(
+                                loading = false,
+                                choices = choices,
+                                error = null,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { st ->
+                        if (st.matchPickerState?.itemKey != itemKey) st
+                        else st.copy(
+                            matchPickerState = st.matchPickerState.copy(
+                                loading = false,
+                                error = err.localizedMessage ?: "Failed to load matches",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun closeMatchPicker() {
+        _uiState.update { it.copy(matchPickerState = null) }
+    }
+
+    fun resolveImportChoice(itemKey: String, choice: FfiImportChoice) {
+        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        _uiState.update {
+            it.copy(matchPickerState = it.matchPickerState?.copy(submitting = true))
+        }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { core.resolveImportChoice(itemKey, choice) }
+            }
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(matchPickerState = null) }
+                    showNotice("Applying match and importing...")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            matchPickerState = it.matchPickerState?.copy(
+                                submitting = false,
+                                error = err.localizedMessage ?: "Could not apply match",
+                            ),
+                        )
+                    }
+                    showNotice(err.localizedMessage ?: "Could not apply match", isError = true)
+                },
+            )
+        }
+    }
+
+    fun cancelTransfer(id: String, source: String, backend: String?) {
+        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { core.cancelDownload(id = id, source = source, backend = backend) }
+            }
+            res.fold(
+                onSuccess = { showNotice("Transfer cancelled") },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not cancel transfer", isError = true)
+                },
+            )
+        }
+    }
+
+    fun discardTransfers(items: List<String>) {
+        if (items.isEmpty()) return
+        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { core.discardTransfers(items) }
+            }
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(matchPickerState = null) }
+                    showNotice("Transfers cleared")
+                },
+                onFailure = { err ->
+                    showNotice(err.localizedMessage ?: "Could not discard transfers", isError = true)
+                },
+            )
+        }
+    }
+
+    fun openChangePasswordDialog() {
+        _uiState.update {
+            it.copy(
+                showChangePasswordDialog = true,
+                passwordChangeInFlight = false,
+                passwordChangeError = null,
+            )
+        }
+    }
+
+    fun dismissChangePasswordDialog() {
+        _uiState.update {
+            it.copy(
+                showChangePasswordDialog = false,
+                passwordChangeInFlight = false,
+                passwordChangeError = null,
+            )
+        }
+    }
+
+    fun submitChangePassword(currentPassword: String, newPassword: String) {
+        val core = SoulbeetCoreProvider.getOrNull()
+        if (core == null) {
+            _uiState.update { it.copy(passwordChangeError = "Not connected to a Soulbeet server.") }
+            return
+        }
+        _uiState.update { it.copy(passwordChangeInFlight = true, passwordChangeError = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { core.changePassword(currentPassword, newPassword) }
+            }
+            res.fold(
+                onSuccess = { renewedToken ->
+                    if (!renewedToken.isNullOrBlank()) {
+                        val cfg = _uiState.value.config
+                        withContext(Dispatchers.IO) {
+                            prefsStore.saveSession(
+                                serverUrl = cfg.serverUrl,
+                                authKind = StoredAuthKind.COOKIE,
+                                authToken = renewedToken,
+                                username = cfg.username,
+                                navidrome = cfg.navidrome,
+                            )
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            showChangePasswordDialog = false,
+                            passwordChangeInFlight = false,
+                            passwordChangeError = null,
+                        )
+                    }
+                    showNotice("Password updated")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            passwordChangeInFlight = false,
+                            passwordChangeError = err.localizedMessage ?: "Could not update password",
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -2442,7 +2717,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         is AcquireWsEvent.NeedsManualChoice -> {
-                            showNotice("\"${match.title}\" needs manual source selection on web")
+                            showNotice("\"${match.title}\" needs attention in Transfers")
+                            setShowTransfersSheet(true)
                         }
 
                         is AcquireWsEvent.Failed -> {
@@ -3634,6 +3910,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
         )
+        core.setTransferListener(
+            object : TransferEventListener {
+                override fun onTransfersChanged(snapshot: FfiTransferSnapshot) {
+                    vmRef.get()?._uiState?.update { it.copy(transferSnapshot = snapshot) }
+                }
+
+                override fun onTransferImported(item: String, title: String, batchId: String?) {
+                    vmRef.get()?.onTransferImportedDebounced(title)
+                }
+            },
+        )
+    }
+
+    private fun onTransferImportedDebounced(title: String) {
+        viewModelScope.launch {
+            pendingImportedTitles.add(title)
+            transferSyncJob?.cancel()
+            transferSyncJob = viewModelScope.launch {
+                delay(1500L)
+                val activeCore = SoulbeetCoreProvider.getOrNull()
+                if (activeCore != null && !activeCore.isOfflineOnly()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { activeCore.syncNow(forceFull = false) }
+                    }
+                    refreshLibrarySnapshot()
+                }
+                val imported = pendingImportedTitles.toList()
+                pendingImportedTitles.clear()
+                if (imported.isNotEmpty()) {
+                    val notice = when {
+                        imported.size > 1 -> "Added ${imported.size} tracks to your library"
+                        imported[0].isNotBlank() -> "Added \"${imported[0].trim()}\" to your library"
+                        else -> "Added to your library"
+                    }
+                    showNotice(notice)
+                }
+            }
+        }
     }
 
     private fun warmCoverArtInBackground(core: CoreClient, maxItems: UInt = 40u) {
@@ -3663,17 +3977,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = withContext(Dispatchers.IO) {
                 runCatching { core.connectWs(heartbeatIntervalSecs = 30uL) }
             }
+            val transfersResult = withContext(Dispatchers.IO) {
+                runCatching { core.connectTransfersWs() }
+            }
             result.onFailure { err ->
                 android.util.Log.w("SoulbeetConnect", "Failed to connect Soulbeet Connect WebSocket", err)
                 if (force) {
                     showNotice("Could not reconnect to Soulbeet Connect", isError = true)
                 }
             }
+            transfersResult.onFailure { err ->
+                android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
+            }
             val liveState = withContext(Dispatchers.IO) {
                 runCatching { core.connectState() }.getOrNull()
             }
-            if (liveState != null) {
-                _uiState.update { it.copy(connectState = liveState) }
+            val liveTransfers = withContext(Dispatchers.IO) {
+                runCatching { core.transferSnapshot() }.getOrNull()
+            }
+            _uiState.update { st ->
+                st.copy(
+                    connectState = liveState ?: st.connectState,
+                    transferSnapshot = liveTransfers ?: st.transferSnapshot,
+                )
             }
         }
     }

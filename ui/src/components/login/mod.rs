@@ -3,7 +3,7 @@ use std::pin::Pin;
 
 use dioxus::prelude::*;
 
-use crate::{submitted_text, Autofill, FieldKind, FieldLook, Logo, TextInput};
+use crate::{submitted_text, Autofill, FieldKind, FieldLook, IconLoader, Logo, TextInput};
 
 type LoginCallback = Callback<(String, String), Pin<Box<dyn Future<Output = Result<(), String>>>>>;
 
@@ -25,6 +25,7 @@ pub struct Props {
 #[component]
 pub fn Login(props: Props) -> Element {
     let mut error = use_signal(|| "".to_string());
+    let mut is_submitting = use_signal(|| false);
     // A failed password attempt replaces the single sign-on error.
     let shown_error = if error().is_empty() {
         props.sso_error.clone().unwrap_or_default()
@@ -32,14 +33,21 @@ pub fn Login(props: Props) -> Element {
         error()
     };
 
-    let handle_login = move |user: String, pass: String| {
+    let mut handle_login = move |user: String, pass: String| {
+        if *is_submitting.peek() {
+            return;
+        }
+        is_submitting.set(true);
+        error.set("".to_string());
         spawn(async move {
-            error.set("".to_string());
             match props.login.call((user, pass)).await {
                 Ok(_) => {
-                    // Login success logic usually handled by parent/router redirect
+                    is_submitting.set(false);
                 }
-                Err(e) => error.set(e),
+                Err(e) => {
+                    error.set(e);
+                    is_submitting.set(false);
+                }
             }
         });
     };
@@ -103,9 +111,11 @@ pub fn Login(props: Props) -> Element {
             }
 
             if !shown_error.is_empty() {
-              div { class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[10px] text-beet-crimson-text text-sm flex items-center gap-2.5",
+              div {
+                role: "alert",
+                class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[10px] text-beet-crimson-text text-sm flex items-start gap-2.5 leading-snug",
                 svg {
-                  class: "w-4 h-4 shrink-0",
+                  class: "w-4 h-4 shrink-0 mt-0.5",
                   fill: "none",
                   view_box: "0 0 24 24",
                   stroke: "currentColor",
@@ -121,19 +131,26 @@ pub fn Login(props: Props) -> Element {
             }
 
             button {
-              class: "w-full h-10 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-sm tracking-wide flex justify-center items-center gap-2 hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer group",
+              class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-sm tracking-wide flex justify-center items-center gap-2 hover:brightness-105 disabled:opacity-75 disabled:cursor-wait disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer group",
               "type": "submit",
-              span { "Sign in" }
-              svg {
-                class: "w-4 h-4 group-hover:translate-x-0.5 transition-transform",
-                fill: "none",
-                view_box: "0 0 24 24",
-                stroke: "currentColor",
-                path {
-                  stroke_linecap: "round",
-                  stroke_linejoin: "round",
-                  stroke_width: "2",
-                  d: "M14 5l7 7m0 0l-7 7m7-7H3",
+              disabled: is_submitting(),
+              aria_busy: if is_submitting() { "true" } else { "false" },
+              if is_submitting() {
+                IconLoader { size: 16 }
+                span { "Signing in..." }
+              } else {
+                span { "Sign in" }
+                svg {
+                  class: "w-4 h-4 group-hover:translate-x-0.5 transition-transform",
+                  fill: "none",
+                  view_box: "0 0 24 24",
+                  stroke: "currentColor",
+                  path {
+                    stroke_linecap: "round",
+                    stroke_linejoin: "round",
+                    stroke_width: "2",
+                    d: "M14 5l7 7m0 0l-7 7m7-7H3",
+                  }
                 }
               }
             }
@@ -155,8 +172,9 @@ pub fn Login(props: Props) -> Element {
                 input { "type": "hidden", name: "return_to", value: "{back}" }
               }
               button {
-                class: "w-full h-10 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 transition-colors cursor-pointer",
+                class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
                 "type": "submit",
+                disabled: is_submitting(),
                 "Sign in with {provider}"
               }
             }
@@ -284,5 +302,64 @@ mod tests {
         );
         // The app signs in, not the browser's own form post.
         assert!(!browser_submits);
+    }
+
+    thread_local! {
+        static CALL_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn submitting_disables_button_shows_spinner_and_blocks_double_submit() {
+        CALL_COUNT.with(|c| c.set(0));
+        let mut dom = VirtualDom::new(|| {
+            let login: LoginCallback = Callback::new(|_| {
+                CALL_COUNT.with(|c| c.set(c.get() + 1));
+                Box::pin(std::future::pending::<Result<(), String>>())
+                    as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            });
+            rsx! {
+              Login { login, sso_provider: None, sso_error: None, return_to: None }
+            }
+        });
+        let submits = crate::listeners(&mut dom, "submit");
+        assert_eq!(submits.len(), 1);
+
+        let before = dioxus_ssr::render(&dom);
+        assert!(before.contains("Sign in"), "{before}");
+        assert!(!before.contains("Signing in..."), "{before}");
+
+        crate::submit_form(&mut dom, submits[0], &[(USERNAME, "ann"), (PASSWORD, "pw")]);
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        let during = dioxus_ssr::render(&dom);
+        assert!(during.contains("Signing in..."), "{during}");
+        assert!(during.contains("disabled=true"), "{during}");
+        assert!(during.contains("aria-busy=\"true\""), "{during}");
+
+        // Second submit while already in flight must be ignored.
+        crate::submit_form(&mut dom, submits[0], &[(USERNAME, "ann"), (PASSWORD, "pw")]);
+        assert_eq!(CALL_COUNT.with(|c| c.get()), 1);
+    }
+
+    #[test]
+    fn failed_login_re_enables_button_and_renders_alert_banner() {
+        let mut dom = VirtualDom::new(|| {
+            let login: LoginCallback = Callback::new(|_| {
+                Box::pin(async {
+                    Err("This server requires HTTPS for sign-in cookies. Open https://music.example.com instead, or update PUBLIC_URL for local HTTP access.".to_string())
+                }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            });
+            rsx! {
+              Login { login, sso_provider: None, sso_error: None, return_to: None }
+            }
+        });
+        let submits = crate::listeners(&mut dom, "submit");
+        crate::submit_form(&mut dom, submits[0], &[(USERNAME, "ann"), (PASSWORD, "pw")]);
+        dom.render_immediate(&mut dioxus_core::NoOpMutations);
+        let after = dioxus_ssr::render(&dom);
+        assert!(after.contains("role=\"alert\""), "{after}");
+        assert!(after.contains("https://music.example.com"), "{after}");
+        assert!(after.contains("Sign in"), "{after}");
+        assert!(!after.contains("Signing in..."), "{after}");
+        assert!(!after.contains("disabled=true"), "{after}");
     }
 }

@@ -365,7 +365,7 @@ pub fn LibraryView() -> Element {
                             "Library & Offline Cache"
                         }
                         p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
-                            "{cached_count} CACHED ({pinned_count} PINNED) · {used_mb} MB / {max_mb} MB · {sync_st.pending_outbox_count} QUEUED OUTBOX"
+                            "{cached_count} CACHED ({pinned_count} PINNED) · {used_mb} MB / {max_mb} MB · {sync_st.pending_outbox_count} PENDING SYNC"
                         }
                     }
 

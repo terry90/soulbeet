@@ -87,6 +87,10 @@ fn DesktopShell() -> Element {
     let active_drawer = (studio.active_drawer)();
     let offline_only = player.offline_only();
     let sync_st = studio.sync_status.read().clone();
+    let transfers_snap = studio.transfers_snapshot.read().clone();
+    let total_active_badge =
+        sync_st.pending_outbox_count + transfers_snap.active_count as usize;
+    let needs_attention_badge = transfers_snap.needs_attention_count as usize;
     let sidebar_playlists = studio.sidebar_playlists();
     let connect_devices = studio.connect_devices.read().clone();
     let mini_open = (studio.mini_player_open)();
@@ -304,7 +308,8 @@ fn DesktopShell() -> Element {
                     offline_only,
                     on_toggle_offline: move |next| player.set_offline_only(next),
                     show_offline_toggle: true,
-                    active_transfers_count: sync_st.pending_outbox_count,
+                    active_transfers_count: total_active_badge,
+                    needs_attention_count: needs_attention_badge,
                     playlists: sidebar_playlists,
                     on_select_playlist: move |pid| {
                         studio.open_playlist_detail(pid);
@@ -320,10 +325,12 @@ fn DesktopShell() -> Element {
                         offline_only,
                         on_toggle_offline: move |next| player.set_offline_only(next),
                         show_offline_toggle: true,
+                        hide_search_bar: active_section == StudioNavSection::Search,
                         on_open_palette: move |_| studio.cmdk_open.set(true),
                         on_open_downloads: move |_| studio.active_section.set(StudioNavSection::Activity),
                         on_logout: Some(EventHandler::new(move |_| studio.disconnect_server(player))),
-                        active_transfers_count: sync_st.pending_outbox_count,
+                        active_transfers_count: total_active_badge,
+                        needs_attention_count: needs_attention_badge,
                         culture_badge: Some(format!("RG {}", cfg.replaygain.label().to_uppercase())),
                     }
 

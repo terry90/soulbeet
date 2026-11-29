@@ -15,7 +15,10 @@ import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
+import org.soulbeet.core.FfiMatchChoices
+import org.soulbeet.core.FfiMatchKind
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOutboxMutation
@@ -43,7 +46,9 @@ import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackPage
 import org.soulbeet.core.FfiTrackSort
+import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiVoiceMatchResult
+import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import java.text.Normalizer
 import java.util.Locale
@@ -167,15 +172,21 @@ open class FakeCoreClient : CoreClient {
     // --- Unused interface stubs ---
     override suspend fun cachePolicy(): FfiCachePolicy = throw UnsupportedOperationException()
     override suspend fun cacheStats(): FfiCacheStats = throw UnsupportedOperationException()
+    override suspend fun cancelDownload(id: String, source: String, backend: String?) = Unit
+    override suspend fun changePassword(currentPassword: String, newPassword: String): String? = null
     override fun clearEventListener() = Unit
     override suspend fun clearNavidromeCredentials() = Unit
+    override fun clearTransferListener() = Unit
     override suspend fun connectClaimActive() = Unit
     override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
     override suspend fun connectState(): FfiConnectState = throw UnsupportedOperationException()
     override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) = Unit
+    override suspend fun connectTransfersWs() = Unit
     override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
     override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
     override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
+    override suspend fun discardTransfers(items: List<String>) = Unit
+    override suspend fun disconnectTransfersWs() = Unit
     override suspend fun disconnectWs() = Unit
     override suspend fun downloadTrack(
         trackId: String,
@@ -186,6 +197,8 @@ open class FakeCoreClient : CoreClient {
     override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL)
     override suspend fun enforceCacheBudget(): ULong = 0uL
     override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
+    override suspend fun fetchImportChoices(item: String): FfiMatchChoices =
+        FfiMatchChoices(kind = FfiMatchKind.TRACK, candidates = emptyList(), missingTags = false)
     override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String =
         getOrFetchCoverArtHandler?.invoke(coverArtId, size) ?: coverArtPaths[coverArtId] ?: ""
     override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
@@ -298,6 +311,7 @@ open class FakeCoreClient : CoreClient {
         profile: FfiAudioQualityProfile,
         isWifi: Boolean,
     ): List<String> = emptyList()
+    override suspend fun resolveImportChoice(item: String, choice: FfiImportChoice) = Unit
     override suspend fun retryDeadLetters(): ULong = 0uL
     override suspend fun runAutoCacheRules(
         profile: FfiAudioQualityProfile,
@@ -324,9 +338,17 @@ open class FakeCoreClient : CoreClient {
     override fun setEventListener(listener: CoreEventListener) = Unit
     override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit
     override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
+    override fun setTransferListener(listener: TransferEventListener) = Unit
     override suspend fun shutdown() = Unit
     override suspend fun syncNow(forceFull: Boolean): FfiSyncReport =
         throw UnsupportedOperationException()
+    override suspend fun transferSnapshot(): FfiTransferSnapshot = FfiTransferSnapshot(
+        connected = false,
+        items = emptyList(),
+        groups = emptyList(),
+        activeCount = 0u,
+        needsAttentionCount = 0u,
+    )
     override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
 
     // --- Track & Album Sharing ---

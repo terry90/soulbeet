@@ -71,6 +71,13 @@ struct QueuedDownloadNotice {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct AutoDownloadFailureNotice {
+    item_label: String,
+    message: String,
+    query: DownloadQuery,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 enum ActiveDetail {
     CatalogArtist {
         loading: bool,
@@ -316,6 +323,9 @@ pub fn SearchPage() -> Element {
     let mut download_states = use_signal::<HashMap<String, DownloadRowState>>(HashMap::new);
     let mut batch_to_item = use_signal::<HashMap<String, String>>(HashMap::new);
     let mut batch_to_name = use_signal::<HashMap<String, String>>(HashMap::new);
+    let mut batch_to_query = use_signal::<HashMap<String, DownloadQuery>>(HashMap::new);
+    let mut queued_toast_batches = use_signal::<HashSet<String>>(HashSet::new);
+    let mut auto_download_error = use_signal(|| None::<AutoDownloadFailureNotice>);
     let mut pending_events = use_signal::<Vec<AutoDownloadEvent>>(Vec::new);
     let mut fallback_toasts = use_signal::<Vec<FallbackToastData>>(Vec::new);
 
@@ -374,6 +384,7 @@ pub fn SearchPage() -> Element {
         active_detail.set(None);
         search_error.set(String::new());
         download_error.set(String::new());
+        auto_download_error.set(None);
         download_options.set(None);
         source_searching.set(false);
         expanded_albums.write().clear();
@@ -404,14 +415,77 @@ pub fn SearchPage() -> Element {
             }
         };
 
+    let mut show_queued_notice = move |message: String, detail: Option<String>| {
+        let notice_id = queued_notice_gen.peek().wrapping_add(1);
+        queued_notice_gen.set(notice_id);
+        queued_notice.set(Some(QueuedDownloadNotice { message, detail }));
+        spawn(async move {
+            sleep_ms(7000).await;
+            if *queued_notice_gen.peek() == notice_id {
+                queued_notice.set(None);
+            }
+        });
+    };
+
     // Helper to apply an AutoDownloadEvent once its batch_id is known
     let mut apply_auto_dl_event = move |event: AutoDownloadEvent, item_id: String| match event {
         AutoDownloadEvent::Searching { .. } | AutoDownloadEvent::ScoringResults { .. } => {
             set_album_and_tracks_download_state(&item_id, DownloadRowState::Searching);
         }
-        AutoDownloadEvent::PickedSource { .. } | AutoDownloadEvent::Downloading { .. } => {
+        AutoDownloadEvent::PickedSource {
+            batch_id,
+            quality,
+            track_count,
+            ..
+        } => {
             let item_id_timer = item_id.clone();
             set_album_and_tracks_download_state(&item_id, DownloadRowState::Done);
+            if queued_toast_batches.write().insert(batch_id.clone()) {
+                let label = batch_to_name
+                    .peek()
+                    .get(&batch_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Download".to_string());
+                let detail = if !quality.trim().is_empty() && track_count > 1 {
+                    Some(format!("{track_count} tracks · {quality}"))
+                } else if !quality.trim().is_empty() {
+                    Some(quality)
+                } else if track_count > 1 {
+                    Some(format!("{track_count} tracks"))
+                } else {
+                    None
+                };
+                show_queued_notice(format!("Queued \"{label}\" for download"), detail);
+            }
+            spawn(async move {
+                sleep_ms(5000).await;
+                let cached_track_ids: Vec<String> = album_cache
+                    .peek()
+                    .get(&item_id_timer)
+                    .map(|c| c.tracks.iter().map(|t| t.id.clone()).collect())
+                    .unwrap_or_default();
+                let mut states = download_states.write();
+                if matches!(states.get(&item_id_timer), Some(DownloadRowState::Done)) {
+                    states.insert(item_id_timer, DownloadRowState::Idle);
+                }
+                for tid in cached_track_ids {
+                    if matches!(states.get(&tid), Some(DownloadRowState::Done)) {
+                        states.insert(tid, DownloadRowState::Idle);
+                    }
+                }
+            });
+        }
+        AutoDownloadEvent::Downloading { batch_id } => {
+            let item_id_timer = item_id.clone();
+            set_album_and_tracks_download_state(&item_id, DownloadRowState::Done);
+            if queued_toast_batches.write().insert(batch_id.clone()) {
+                let label = batch_to_name
+                    .peek()
+                    .get(&batch_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Download".to_string());
+                show_queued_notice(format!("Queued \"{label}\" for download"), None);
+            }
             spawn(async move {
                 sleep_ms(5000).await;
                 let cached_track_ids: Vec<String> = album_cache
@@ -456,11 +530,23 @@ pub fn SearchPage() -> Element {
                 fallback_toasts.write().retain(|t| t.id != toast_id);
             });
         }
-        AutoDownloadEvent::Failed { failure, .. } => {
+        AutoDownloadEvent::Failed { batch_id, failure } => {
             set_album_and_tracks_download_state(
                 &item_id,
-                DownloadRowState::Failed(failure.message),
+                DownloadRowState::Failed(failure.message.clone()),
             );
+            if let Some(query) = batch_to_query.peek().get(&batch_id).cloned() {
+                let item_label = batch_to_name
+                    .peek()
+                    .get(&batch_id)
+                    .cloned()
+                    .unwrap_or(item_id);
+                auto_download_error.set(Some(AutoDownloadFailureNotice {
+                    item_label,
+                    message: failure.message,
+                    query,
+                }));
+            }
         }
     };
 
@@ -645,6 +731,7 @@ pub fn SearchPage() -> Element {
         download_options.set(None);
         source_searching.set(false);
         download_error.set(String::new());
+        auto_download_error.set(None);
         active_detail.set(None);
 
         if trimmed.is_empty() {
@@ -671,6 +758,7 @@ pub fn SearchPage() -> Element {
         search.set(raw_query.clone());
         active_detail.set(None);
         download_error.set(String::new());
+        auto_download_error.set(None);
 
         let trimmed = raw_query.trim().to_string();
         if trimmed.is_empty() {
@@ -948,6 +1036,7 @@ pub fn SearchPage() -> Element {
         if user_folder.read().is_none() {
             return;
         }
+        auto_download_error.set(None);
         set_album_and_tracks_download_state(&item_id, DownloadRowState::Searching);
 
         let display_name = query
@@ -961,6 +1050,7 @@ pub fn SearchPage() -> Element {
                     .map(|t| format!("{} - {}", t.artist, t.title))
             })
             .unwrap_or_else(|| "Unknown".to_string());
+        let query_for_recovery = query.clone();
 
         spawn(async move {
             let result = auth
@@ -970,19 +1060,33 @@ pub fn SearchPage() -> Element {
             match result {
                 Ok(api::AutoDownloadResult::Accepted { batch_id }) => {
                     batch_to_item.write().insert(batch_id.clone(), item_id);
-                    batch_to_name.write().insert(batch_id, display_name);
+                    batch_to_name.write().insert(batch_id.clone(), display_name);
+                    batch_to_query
+                        .write()
+                        .insert(batch_id, query_for_recovery);
                 }
                 Ok(api::AutoDownloadResult::Error(failure)) => {
                     set_album_and_tracks_download_state(
                         &item_id,
-                        DownloadRowState::Failed(failure.message),
+                        DownloadRowState::Failed(failure.message.clone()),
                     );
+                    auto_download_error.set(Some(AutoDownloadFailureNotice {
+                        item_label: display_name,
+                        message: failure.message,
+                        query: query_for_recovery,
+                    }));
                 }
                 Err(e) => {
+                    let msg = friendly_error(&e);
                     set_album_and_tracks_download_state(
                         &item_id,
-                        DownloadRowState::Failed(friendly_error(&e)),
+                        DownloadRowState::Failed(msg.clone()),
                     );
+                    auto_download_error.set(Some(AutoDownloadFailureNotice {
+                        item_label: display_name,
+                        message: msg,
+                        query: query_for_recovery,
+                    }));
                 }
             }
         });
@@ -993,6 +1097,7 @@ pub fn SearchPage() -> Element {
     };
 
     let mut open_source_picker = move |query: DownloadQuery| {
+        auto_download_error.set(None);
         deselect_keys.set(Vec::new());
         let next_gen = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_gen);
@@ -1178,15 +1283,7 @@ pub fn SearchPage() -> Element {
                                 let detail = (outcome.queued_backends.len() > 1).then(|| {
                                     format!("Sources: {}", outcome.queued_backends.join(", "))
                                 });
-                                let notice_id = queued_notice_gen.peek().wrapping_add(1);
-                                queued_notice_gen.set(notice_id);
-                                queued_notice.set(Some(QueuedDownloadNotice { message, detail }));
-                                spawn(async move {
-                                    sleep_ms(7000).await;
-                                    if *queued_notice_gen.peek() == notice_id {
-                                        queued_notice.set(None);
-                                    }
-                                });
+                                show_queued_notice(message, detail);
                             }
 
                             if let Some(err) = outcome.error_summary() {
@@ -1354,6 +1451,39 @@ pub fn SearchPage() -> Element {
                         "{download_error}"
                     }
                 }
+                if let Some(err_notice) = auto_download_error.read().clone() {
+                    div {
+                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-beet-crimson-text",
+                        div { class: "min-w-0 flex-1 space-y-0.5",
+                            p { class: "font-semibold leading-snug",
+                                "Auto-download failed for {err_notice.item_label}"
+                            }
+                            p { class: "text-[12px] text-beet-text-primary/90 break-words leading-snug",
+                                "{err_notice.message}"
+                            }
+                        }
+                        div { class: "flex items-center gap-2 shrink-0",
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer",
+                                onclick: move |_| {
+                                    let q = err_notice.query.clone();
+                                    auto_download_error.set(None);
+                                    open_source_picker(q);
+                                },
+                                IconSlidersHorizontal { size: 13 }
+                                span { "Pick source" }
+                            }
+                            button {
+                                r#type: "button",
+                                aria_label: "Dismiss download error",
+                                class: "w-7 h-7 rounded-full inline-flex items-center justify-center text-beet-crimson-text/80 hover:text-beet-crimson-text hover:bg-beet-surface-high/40 transition-colors cursor-pointer",
+                                onclick: move |_| auto_download_error.set(None),
+                                IconX { size: 14 }
+                            }
+                        }
+                    }
+                }
 
                 if let Some(detail) = detail_snapshot {
                     match detail {
@@ -1455,8 +1585,11 @@ pub fn SearchPage() -> Element {
                                                     }
                                                 }
                                                 ul { class: "list-none p-0 space-y-2",
-                                                    for track in cat.top_tracks.iter() {
+                                                    for (track_idx, track) in cat.top_tracks.iter().enumerate() {
                                                         {
+                                                            let open_upward = cat.top_tracks.len() > 1
+                                                                && track_idx >= 1
+                                                                && track_idx + 2 >= cat.top_tracks.len();
                                                             let track_for_src = track.clone();
                                                             let track_for_dl = track.clone();
                                                             let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
@@ -1479,6 +1612,7 @@ pub fn SearchPage() -> Element {
                                                                         track: track.clone(),
                                                                         acquire_entry: acq_entry,
                                                                         download_state: eff_state,
+                                                                        open_upward,
                                                                         on_acquire_and_play: move |_| {
                                                                             studio.trigger_acquire_and_play(
                                                                                 auth,
@@ -1678,6 +1812,7 @@ pub fn SearchPage() -> Element {
                                             let alb_art_id = alb.artist_id.clone().unwrap_or_default();
                                             let alb_art_name = alb.artist.clone();
                                             let alb_src = alb.clone();
+                                            let alb_src_pick = alb.clone();
                                             let alb_dl = alb.clone();
                                             let alb_dl_state = download_states
                                                 .read()
@@ -1722,12 +1857,12 @@ pub fn SearchPage() -> Element {
                                                             r#type: "button",
                                                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                                             aria_label: "Search sources",
-                                                            title: "Search sources",
+                                                            title: "Pick source manually",
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
                                                             },
-                                                            IconSearch { size: 13 }
+                                                            IconSlidersHorizontal { size: 13 }
                                                             span { "Search sources" }
                                                         }
                                                         DownloadIcon {
@@ -1738,6 +1873,9 @@ pub fn SearchPage() -> Element {
                                                                     DownloadQuery::new(vec![]).album(alb_dl.to_album()),
                                                                 );
                                                             },
+                                                            on_pick_source: Some(EventHandler::new(move |_| {
+                                                                open_source_picker(DownloadQuery::new(vec![]).album(alb_src_pick.to_album()));
+                                                            })),
                                                         }
                                                     }
                                                 }
@@ -1753,6 +1891,7 @@ pub fn SearchPage() -> Element {
                                                             {
                                                                 let track_acq = track.clone();
                                                                 let track_src = track.clone();
+                                                                let track_src_pick = track.clone();
                                                                 let track_dl = track.clone();
                                                                 let dl_state = download_states
                                                                     .read()
@@ -1829,12 +1968,12 @@ pub fn SearchPage() -> Element {
                                                                                 r#type: "button",
                                                                                 class: "p-1.5 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                                                                                 aria_label: "Search sources",
-                                                                                title: "Search sources",
+                                                                                title: "Pick source manually",
                                                                                 onclick: move |evt: MouseEvent| {
                                                                                     evt.stop_propagation();
                                                                                     open_source_picker(DownloadQuery::from(track_src.to_track()));
                                                                                 },
-                                                                                IconSearch {
+                                                                                IconSlidersHorizontal {
                                                                                     size: 14,
                                                                                     class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
                                                                                 }
@@ -1847,6 +1986,9 @@ pub fn SearchPage() -> Element {
                                                                                         DownloadQuery::from(track_dl.to_track()),
                                                                                     );
                                                                                 },
+                                                                                on_pick_source: Some(EventHandler::new(move |_| {
+                                                                                    open_source_picker(DownloadQuery::from(track_src_pick.to_track()));
+                                                                                })),
                                                                             }
                                                                         }
                                                                         if in_flight {
@@ -2096,7 +2238,7 @@ pub fn SearchPage() -> Element {
                                                                     button {
                                                                         r#type: "button",
                                                                         aria_label: format!("Play {}", alb.name),
-                                                                        class: "absolute bottom-2 right-2 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                                        class: "absolute bottom-2 right-2 w-9 h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                                         onclick: move |evt: MouseEvent| {
                                                                             evt.stop_propagation();
                                                                             play_local_album(aid_play.clone());
@@ -2340,8 +2482,11 @@ pub fn SearchPage() -> Element {
                                                 }
                                             }
                                             ul { class: "list-none p-0 space-y-2",
-                                                for track in deduped_remote_tracks.iter() {
+                                                for (track_idx, track) in deduped_remote_tracks.iter().enumerate() {
                                                     {
+                                                        let open_upward = deduped_remote_tracks.len() > 1
+                                                            && track_idx >= 1
+                                                            && track_idx + 2 >= deduped_remote_tracks.len();
                                                         let track_for_src = track.clone();
                                                         let track_for_dl = track.clone();
                                                         let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
@@ -2367,6 +2512,7 @@ pub fn SearchPage() -> Element {
                                                                     track: track.clone(),
                                                                     acquire_entry: acq_entry,
                                                                     download_state: eff_state,
+                                                                    open_upward,
                                                                     on_acquire_and_play: move |_| {
                                                                         studio.trigger_acquire_and_play(
                                                                             auth,
@@ -2547,9 +2693,44 @@ pub fn SearchPage() -> Element {
                 }
             }
 
-            // Queued confirmation & fallback toasts lifted cleanly above mobile bottom chrome & Studio player bar
-            if queued_notice.read().is_some() || !fallback_toasts.read().is_empty() {
-                div { class: "fixed bottom-[168px] md:bottom-[152px] lg:bottom-24 right-5 flex flex-col-reverse gap-2 z-40 w-80 md:w-96",
+            // Queued confirmation, auto-download failure, & fallback toasts lifted cleanly above mobile bottom chrome & Studio player bar
+            if queued_notice.read().is_some()
+                || auto_download_error.read().is_some()
+                || !fallback_toasts.read().is_empty()
+            {
+                div { class: "fixed bottom-[168px] md:bottom-[152px] lg:bottom-24 inset-x-3 sm:inset-x-auto sm:right-5 flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
+                    if let Some(err_notice) = auto_download_error.read().clone() {
+                        div {
+                            role: "alert",
+                            class: "bg-beet-surface-high border border-beet-crimson-text/45 rounded-[12px] shadow-xl p-4 relative",
+                            button {
+                                r#type: "button",
+                                aria_label: "Dismiss error notice",
+                                class: "absolute top-2.5 right-2.5 text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer p-1 rounded-[6px]",
+                                onclick: move |_| auto_download_error.set(None),
+                                IconX { size: 15 }
+                            }
+                            div { class: "pr-6 space-y-1.5",
+                                div { class: "text-[13px] font-semibold text-beet-crimson-text leading-snug",
+                                    "Could not auto-download {err_notice.item_label}"
+                                }
+                                div { class: "text-[12px] text-beet-text-secondary leading-snug break-words",
+                                    "{err_notice.message}"
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-1.5 text-[12px] text-beet-accent-text font-semibold cursor-pointer hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-accent rounded mt-0.5",
+                                    onclick: move |_| {
+                                        let q = err_notice.query.clone();
+                                        auto_download_error.set(None);
+                                        open_source_picker(q);
+                                    },
+                                    IconSlidersHorizontal { size: 12 }
+                                    span { "Pick source" }
+                                }
+                            }
+                        }
+                    }
                     if let Some(notice) = queued_notice.read().clone() {
                         div {
                             role: "status",
@@ -2716,6 +2897,8 @@ struct CatalogTrackRowProps {
     track: CatalogTrack,
     acquire_entry: Option<AcquireTrackState>,
     download_state: DownloadRowState,
+    #[props(default)]
+    open_upward: bool,
     on_acquire_and_play: EventHandler<()>,
     on_pick_acquire_source: EventHandler<ManualChoiceModalState>,
     on_artist_click: EventHandler<()>,
@@ -2813,7 +2996,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                     IconMusic { size: 18, class: "text-beet-text-disabled".to_string() }
                 }
                 if !in_flight {
-                    span { class: "absolute inset-0 bg-beet-canvas/65 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-beet-leaf-text",
+                    span { class: "absolute inset-0 bg-beet-canvas/45 sm:bg-beet-canvas/65 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity flex items-center justify-center text-beet-leaf-text",
                         IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
                     }
                 }
@@ -2891,6 +3074,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                     DownloadIcon {
                         state: props.download_state.clone(),
                         on_download: props.on_download,
+                        on_pick_source: Some(props.on_search_sources),
                     }
                 }
 
@@ -2910,45 +3094,54 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                     }
 
                     if menu_open() {
-                        div {
-                            class: "fixed inset-0 z-40",
-                            onclick: move |evt: MouseEvent| {
-                                evt.stop_propagation();
-                                menu_open.set(false);
-                            },
-                        }
-                        div {
-                            role: "menu",
-                            class: "absolute right-0 top-9 z-50 w-56 rounded-[11px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                            onclick: move |evt: MouseEvent| evt.stop_propagation(),
-
-                            button {
-                                r#type: "button",
-                                role: "menuitem",
-                                class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                onclick: move |_| {
-                                    menu_open.set(false);
-                                    props.on_search_sources.call(());
-                                },
-                                IconSearch { size: 14, class: "text-beet-text-secondary".to_string() }
-                                span { "Pick source manually" }
-                            }
-
-                            if has_folder {
-                                button {
-                                    r#type: "button",
-                                    role: "menuitem",
-                                    class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        props.on_download.call(());
-                                    },
-                                    IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
-                                    span { "Download to library" }
-                                }
+                        {
+                            let menu_pos = if props.open_upward {
+                                "bottom-full mb-1"
                             } else {
-                                div { class: "px-2.5 py-2 text-[11px] text-beet-text-tertiary",
-                                    "Configure your music library folder in Settings to download directly."
+                                "top-9"
+                            };
+                            rsx! {
+                                div {
+                                    class: "fixed inset-0 z-40",
+                                    onclick: move |evt: MouseEvent| {
+                                        evt.stop_propagation();
+                                        menu_open.set(false);
+                                    },
+                                }
+                                div {
+                                    role: "menu",
+                                    class: "absolute right-0 {menu_pos} z-50 w-56 rounded-[11px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                    onclick: move |evt: MouseEvent| evt.stop_propagation(),
+
+                                    button {
+                                        r#type: "button",
+                                        role: "menuitem",
+                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                        onclick: move |_| {
+                                            menu_open.set(false);
+                                            props.on_search_sources.call(());
+                                        },
+                                        IconSlidersHorizontal { size: 14, class: "text-beet-text-secondary".to_string() }
+                                        span { "Pick source manually" }
+                                    }
+
+                                    if has_folder {
+                                        button {
+                                            r#type: "button",
+                                            role: "menuitem",
+                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                            onclick: move |_| {
+                                                menu_open.set(false);
+                                                props.on_download.call(());
+                                            },
+                                            IconDownload { size: 14, class: "text-beet-text-secondary".to_string() }
+                                            span { "Download to library" }
+                                        }
+                                    } else {
+                                        div { class: "px-2.5 py-2 text-[11px] text-beet-text-tertiary",
+                                            "Configure your music library folder in Settings to download directly."
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -3170,12 +3363,12 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         r#type: "button",
                         class: "p-2 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                         aria_label: "Search sources",
-                        title: "Search sources",
+                        title: "Pick source manually",
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             props.on_search_sources.call(());
                         },
-                        IconSearch {
+                        IconSlidersHorizontal {
                             size: 15,
                             class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
                         }
@@ -3184,6 +3377,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                     DownloadIcon {
                         state: props.download_state.clone(),
                         on_download: props.on_download,
+                        on_pick_source: Some(props.on_search_sources),
                     }
                 }
             }
@@ -3209,6 +3403,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                     {
                                         let track_acq = track.clone();
                                         let track_src = track.clone();
+                                        let track_src_pick = track.clone();
                                         let track_dl = track.clone();
                                         let dl_state = props
                                             .download_states
@@ -3271,12 +3466,12 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                         r#type: "button",
                                                         class: "p-1.5 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                                                         aria_label: "Search sources",
-                                                        title: "Search sources",
+                                                        title: "Pick source manually",
                                                         onclick: move |evt: MouseEvent| {
                                                             evt.stop_propagation();
                                                             props.on_track_search_sources.call(track_src.clone());
                                                         },
-                                                        IconSearch {
+                                                        IconSlidersHorizontal {
                                                             size: 13,
                                                             class: "text-beet-text-secondary group-hover/src:text-beet-text-primary transition-colors".to_string(),
                                                         }
@@ -3284,6 +3479,9 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                     DownloadIcon {
                                                         state: eff_state,
                                                         on_download: move |_| props.on_track_download.call(track_dl.clone()),
+                                                        on_pick_source: Some(EventHandler::new(move |_| {
+                                                            props.on_track_search_sources.call(track_src_pick.clone());
+                                                        })),
                                                     }
                                                 }
                                                 if in_flight {

@@ -50,3 +50,29 @@ test('taps search sources to open download options and returns to catalog', asyn
   await page.getByRole('button', { name: 'Back' }).tap();
   await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeVisible();
 });
+
+test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
+  context,
+  page,
+}) => {
+  await freshSession(context, page, 'mobile-nav');
+
+  const mobileNav = page.getByRole('navigation', { name: 'Mobile navigation' });
+  await expect(mobileNav).toBeVisible();
+  await expect(mobileNav.getByRole('link')).toHaveCount(5);
+  for (const label of ['Home', 'Search', 'Library', 'Discover', 'Activity']) {
+    await expect(mobileNav.getByRole('link', { name: label, exact: true })).toBeVisible();
+  }
+  await expect(mobileNav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
+
+  const settingsGear = page.locator('header a[href="/settings"][aria-label="Settings"]');
+  await expect(settingsGear).toBeVisible();
+  await settingsGear.tap();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+});

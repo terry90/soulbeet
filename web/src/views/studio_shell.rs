@@ -24,6 +24,22 @@ use crate::web_player::{
 };
 use crate::Route;
 
+/// In-app navigation stack provided by `StudioShellContent` so detail views can use
+/// history-aware back navigation and fall back to Library when opened via a direct deep link.
+#[derive(Clone, Copy)]
+pub(crate) struct StudioBackHistory(pub Signal<Vec<Route>>);
+
+/// Counts items requiring user attention across downloads (non-AlreadyInLibrary `ImportSkipped`
+/// and `Failed`, deduplicated by non-empty `batch_id` so multi-track albums count once) and
+/// acquisitions awaiting manual source choice (`NeedsManualChoice`) or failed (`Failed`).
+#[cfg(test)]
+fn count_needs_attention(
+    downloads: &std::collections::HashMap<String, shared::download::DownloadProgress>,
+    acquire_states: &std::collections::HashMap<String, crate::web_player::AcquireTrackState>,
+) -> usize {
+    crate::web_player::count_total_needs_attention(downloads, acquire_states)
+}
+
 /// Outer layout component wired into Dioxus Router for all authenticated routes.
 #[component]
 pub fn StudioShell() -> Element {
@@ -45,10 +61,24 @@ fn StudioShellContent() -> Element {
     // Install global keyboard shortcuts (Space, Arrows, /, S, 1-5, P, X, L, Q, I, R, M, Ctrl+K, Esc)
     use_studio_shortcuts();
 
-    // Auto-close StudioRightDrawer whenever the user navigates to a new route.
+    // Track in-app navigation history for detail view back pills & auto-close right drawer on route change.
+    let mut back_history = use_signal(|| vec![route.clone()]);
+    use_context_provider(|| StudioBackHistory(back_history));
+
     let mut prev_route = use_signal(|| route.clone());
     if *prev_route.peek() != route {
         prev_route.set(route.clone());
+        {
+            let mut stack = back_history.write();
+            if stack.len() >= 2 && stack[stack.len() - 2] == route {
+                stack.pop();
+            } else if stack.last() != Some(&route) {
+                stack.push(route.clone());
+                if stack.len() > 50 {
+                    stack.remove(0);
+                }
+            }
+        }
         if studio.drawer_tab.peek().is_some() {
             studio.drawer_tab.set(None);
         }
@@ -135,6 +165,8 @@ fn StudioShellContent() -> Element {
     let active_section = route_to_section(&route);
     let offline_only = player.offline_only();
     let active_transfers = studio.active_transfers_count();
+    let needs_attention = studio.needs_attention_count();
+    let extra_needs_attention = studio.acquire_needs_attention_count();
     let acquiring_in_flight = studio.has_active_acquisitions();
 
     let pinned_seasonal = studio
@@ -190,6 +222,7 @@ fn StudioShellContent() -> Element {
                     on_toggle_offline: move |next| player.set_offline_only(next),
                     show_offline_toggle: false,
                     active_transfers_count: active_transfers,
+                    needs_attention_count: needs_attention,
                     pinned_seasonal,
                     on_open_seasonal: move |slug| {
                         nav.push(Route::MixDetailPage { slug });
@@ -228,8 +261,12 @@ fn StudioShellContent() -> Element {
                         on_downloads_toggle_mounted: move |data| {
                             studio.downloads_toggle_ref.set(Some(data));
                         },
+                        on_open_settings: Some(EventHandler::new(move |_| {
+                            navigate_to_section(nav, StudioNavSection::Settings);
+                        })),
                         on_logout: move |_| do_logout(),
                         active_transfers_count: active_transfers,
+                        needs_attention_count: needs_attention,
                         culture_badge,
                         hide_search_bar: hide_topbar_search,
                     }
@@ -377,6 +414,8 @@ fn StudioShellContent() -> Element {
             StudioMobileNav {
                 active: active_section,
                 on_navigate: move |section| navigate_to_section(nav, section),
+                active_transfers_count: active_transfers,
+                needs_attention_count: needs_attention,
             }
 
             // Floating 5-Second Undo Snackbar (Discovery Drops)
@@ -578,6 +617,7 @@ fn StudioShellContent() -> Element {
                 is_open: studio.downloads_drawer_open,
                 downloads: studio.downloads,
                 return_focus_to: studio.downloads_toggle_ref,
+                extra_needs_attention,
             }
 
             // Release Notes Modal (manual "What's new" or when a new version ships)
@@ -1130,5 +1170,124 @@ fn NavidromeBanner() -> Element {
                 ui::IconX { size: 14 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::download::{DownloadProgress, DownloadState};
+
+    fn sample_download(id: &str, state: DownloadState, batch_id: Option<&str>) -> DownloadProgress {
+        DownloadProgress {
+            id: id.into(),
+            source: "peer".into(),
+            item: format!("{id}.flac"),
+            size: 100,
+            transferred: 100,
+            state,
+            percent: 100.0,
+            speed: 0.0,
+            error: None,
+            backend: Some("slskd".into()),
+            batch_id: batch_id.map(Into::into),
+            batch_label: None,
+            local_path: None,
+            import_output: None,
+            retryable: false,
+            failure: None,
+            skip: None,
+            queued_at_source: false,
+            attempts: 1,
+            queue_position: None,
+            pending_retry: None,
+            job: None,
+            job_id: None,
+            request: None,
+            index: None,
+        }
+    }
+
+    #[test]
+    fn needs_attention_counts_skipped_batches_failed_rows_and_manual_choices() {
+        use shared::download::SkipKind;
+        use std::collections::HashMap;
+
+        let mut already_in_lib = sample_download("d0", DownloadState::ImportSkipped, None);
+        already_in_lib.skip = Some(SkipKind::AlreadyInLibrary);
+
+        let downloads: HashMap<String, DownloadProgress> = [
+            // Already-in-library skip does NOT count toward attention
+            already_in_lib,
+            // 2 rows in the same skipped album batch count as 1 attention item
+            sample_download("d1", DownloadState::ImportSkipped, Some("album-1")),
+            sample_download("d2", DownloadState::ImportSkipped, Some("album-1")),
+            // Standalone failed track counts as 1
+            sample_download("d3", DownloadState::Failed("timeout".into()), None),
+            // Healthy in-flight & imported rows do not count
+            sample_download("d4", DownloadState::InProgress, None),
+            sample_download("d5", DownloadState::Imported, None),
+        ]
+        .into_iter()
+        .map(|d| (d.item.clone(), d))
+        .collect();
+
+        let acquires: HashMap<String, crate::web_player::AcquireTrackState> = [
+            (
+                "k1".into(),
+                crate::web_player::AcquireTrackState {
+                    request_id: "r1".into(),
+                    job_id: None,
+                    recording_mbid: None,
+                    catalog_id: None,
+                    artist: "Artist".into(),
+                    title: "Track".into(),
+                    badge: ui::AcquireStageBadge::NeedsManualChoice {
+                        message: Some("Pick a source".into()),
+                    },
+                    manual_choice: None,
+                },
+            ),
+            (
+                "k2".into(),
+                crate::web_player::AcquireTrackState {
+                    request_id: "r2".into(),
+                    job_id: None,
+                    recording_mbid: None,
+                    catalog_id: None,
+                    artist: "Artist".into(),
+                    title: "Track 2".into(),
+                    badge: ui::AcquireStageBadge::Failed {
+                        message: Some("No match found".into()),
+                    },
+                    manual_choice: None,
+                },
+            ),
+            (
+                "k3".into(),
+                crate::web_player::AcquireTrackState {
+                    request_id: "r3".into(),
+                    job_id: None,
+                    recording_mbid: None,
+                    catalog_id: None,
+                    artist: "Artist".into(),
+                    title: "Track 3".into(),
+                    badge: ui::AcquireStageBadge::Importing,
+                    manual_choice: None,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+
+        let dl_count = ui::downloads_needs_attention_count(&downloads);
+        let extra_count = crate::web_player::count_acquire_needs_attention(acquires.values());
+        let shell_count = count_needs_attention(&downloads, &acquires);
+
+        assert_eq!(dl_count, 2);
+        assert_eq!(extra_count, 2);
+        assert_eq!(shell_count, 4);
+        // Shell (TopBar/Sidebar/MobileNav), Activity, and Downloads Drawer all agree
+        assert_eq!(shell_count, dl_count + extra_count);
     }
 }

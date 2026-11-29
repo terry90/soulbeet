@@ -682,7 +682,7 @@ impl Drop for ConnectClient {
     }
 }
 
-fn http_to_ws_url(base_url: &str, path: &str) -> CoreResult<String> {
+pub(crate) fn http_to_ws_url(base_url: &str, path: &str) -> CoreResult<String> {
     let trimmed = base_url.trim_end_matches('/');
     let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
         format!("wss://{rest}")

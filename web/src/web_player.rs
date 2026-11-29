@@ -39,6 +39,32 @@ use ui::{
     PlayerProvider, PlayerState, PlayerTrack, RepeatMode, ShareModalTarget,
 };
 
+/// Counts Acquire & Play requests currently requiring user attention
+/// (`NeedsManualChoice` or `Failed`).
+pub(crate) fn count_acquire_needs_attention<'a>(
+    acquire_states: impl IntoIterator<Item = &'a AcquireTrackState>,
+) -> usize {
+    acquire_states
+        .into_iter()
+        .filter(|s| {
+            matches!(
+                s.badge,
+                AcquireStageBadge::NeedsManualChoice { .. } | AcquireStageBadge::Failed { .. }
+            )
+        })
+        .count()
+}
+
+/// Counts total items needing attention across downloads and Acquire & Play requests.
+#[cfg(test)]
+pub(crate) fn count_total_needs_attention(
+    downloads: &HashMap<String, DownloadProgress>,
+    acquire_states: &HashMap<String, AcquireTrackState>,
+) -> usize {
+    ui::downloads_needs_attention_count(downloads)
+        + count_acquire_needs_attention(acquire_states.values())
+}
+
 use crate::auth::use_auth;
 use crate::navidrome_web::{
     fetch_playlists, fetch_recent_albums, fetch_starred_tracks, SubsonicAlbumSummary,
@@ -786,6 +812,20 @@ impl WebStudioContext {
             .filter(|s| s.badge.is_in_flight())
             .count();
         dl_count + acq_count
+    }
+
+    /// Count of Acquire & Play requests currently awaiting user action
+    /// (`NeedsManualChoice` or `Failed`).
+    pub fn acquire_needs_attention_count(&self) -> usize {
+        count_acquire_needs_attention(self.acquire_states.read().values())
+    }
+
+    /// Count of grouped downloads and Acquire & Play requests currently awaiting user
+    /// action (`ImportSkipped` excluding `AlreadyInLibrary`, `Failed`, `NeedsManualChoice`,
+    /// or failed Acquire & Play requests).
+    pub fn needs_attention_count(&self) -> usize {
+        let dl_count = ui::downloads_needs_attention_count(&self.downloads.read());
+        dl_count + self.acquire_needs_attention_count()
     }
 
     pub fn discovery_lifetime_for(&self, profile: &str) -> u32 {
@@ -5564,5 +5604,80 @@ mod tests {
                 autoplay: false,
             })
         );
+    }
+
+    #[test]
+    fn needs_attention_counts_skipped_failed_and_manual_choice() {
+        use shared::download::{DownloadState, SkipKind};
+        let mut downloads = HashMap::new();
+        // 2 skipped rows sharing 1 album batch count as 1 album needing attention
+        let mut a1 = DownloadProgress::queued("1".into(), "p".into(), "A/01.flac".into(), 1)
+            .with_state(DownloadState::ImportSkipped)
+            .with_batch("batch-a".into(), "Album A".into());
+        a1.retryable = true;
+        let mut a2 = DownloadProgress::queued("2".into(), "p".into(), "A/02.flac".into(), 1)
+            .with_state(DownloadState::ImportSkipped)
+            .with_batch("batch-a".into(), "Album A".into());
+        a2.retryable = true;
+        // Already-in-library skip does NOT need attention
+        let mut already =
+            DownloadProgress::queued("2b".into(), "p".into(), "Lib/01.flac".into(), 1)
+                .with_state(DownloadState::ImportSkipped);
+        already.skip = Some(SkipKind::AlreadyInLibrary);
+        // 1 standalone failed track counts as 1
+        let f1 = DownloadProgress::queued("3".into(), "p".into(), "Solo/01.flac".into(), 1)
+            .with_state(DownloadState::Failed("offline".into()));
+        // 1 active + 1 imported do not need attention
+        let ok = DownloadProgress::queued("4".into(), "p".into(), "Done/01.flac".into(), 1)
+            .with_state(DownloadState::Imported);
+        for d in [a1, a2, already, f1, ok] {
+            downloads.insert(d.item.clone(), d);
+        }
+        assert_eq!(ui::downloads_needs_attention_count(&downloads), 2);
+
+        let mut acquires = HashMap::new();
+        acquires.insert(
+            "acq-manual".into(),
+            AcquireTrackState {
+                request_id: "r1".into(),
+                job_id: None,
+                recording_mbid: None,
+                catalog_id: None,
+                artist: "Artist".into(),
+                title: "Track 1".into(),
+                badge: AcquireStageBadge::NeedsManualChoice { message: None },
+                manual_choice: None,
+            },
+        );
+        acquires.insert(
+            "acq-failed".into(),
+            AcquireTrackState {
+                request_id: "r2".into(),
+                job_id: None,
+                recording_mbid: None,
+                catalog_id: None,
+                artist: "Artist".into(),
+                title: "Track 2".into(),
+                badge: AcquireStageBadge::Failed {
+                    message: Some("No sources".into()),
+                },
+                manual_choice: None,
+            },
+        );
+        acquires.insert(
+            "acq-importing".into(),
+            AcquireTrackState {
+                request_id: "r3".into(),
+                job_id: None,
+                recording_mbid: None,
+                catalog_id: None,
+                artist: "Artist".into(),
+                title: "Track 3".into(),
+                badge: AcquireStageBadge::Importing,
+                manual_choice: None,
+            },
+        );
+        assert_eq!(count_acquire_needs_attention(acquires.values()), 2);
+        assert_eq!(count_total_needs_attention(&downloads, &acquires), 4);
     }
 }

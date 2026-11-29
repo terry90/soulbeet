@@ -25,7 +25,13 @@ use crate::share::{
     ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient, ShareTrackEntry,
     ShareTracksRequest, ShareTracksResponse,
 };
+use crate::transfers::{
+    TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState,
+};
 use crate::SoulbeetCore;
+use shared::download::{
+    AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoices, MatchKind, TrackFit,
+};
 
 // ============================================================================
 // Errors
@@ -1730,6 +1736,277 @@ impl From<ShareHistoryPage> for FfiShareHistoryPage {
 }
 
 // ============================================================================
+// Server Transfers & Match Picker DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTransferState {
+    Queued,
+    Downloading,
+    Organizing,
+    InLibrary,
+    NeedsMatch,
+    Failed,
+    Cancelled,
+}
+
+impl From<TransferState> for FfiTransferState {
+    fn from(v: TransferState) -> Self {
+        match v {
+            TransferState::Queued => Self::Queued,
+            TransferState::Downloading => Self::Downloading,
+            TransferState::Organizing => Self::Organizing,
+            TransferState::InLibrary => Self::InLibrary,
+            TransferState::NeedsMatch => Self::NeedsMatch,
+            TransferState::Failed => Self::Failed,
+            TransferState::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiTransferItem {
+    pub id: String,
+    pub item: String,
+    pub source: String,
+    pub backend: Option<String>,
+    pub batch_id: Option<String>,
+    pub batch_label: Option<String>,
+    pub title: String,
+    pub artist: String,
+    pub state: FfiTransferState,
+    pub status_label: String,
+    pub progress: f64,
+    pub speed_bps: f64,
+    pub size_bytes: u64,
+    pub transferred_bytes: u64,
+    pub error: Option<String>,
+    pub skip_reason: Option<String>,
+    pub candidate_count: Option<u32>,
+    pub can_retry: bool,
+    pub can_cancel: bool,
+    pub can_discard: bool,
+    pub needs_attention: bool,
+    pub is_active: bool,
+}
+
+impl From<TransferItem> for FfiTransferItem {
+    fn from(v: TransferItem) -> Self {
+        Self {
+            id: v.id,
+            item: v.item,
+            source: v.source,
+            backend: v.backend,
+            batch_id: v.batch_id,
+            batch_label: v.batch_label,
+            title: v.title,
+            artist: v.artist,
+            state: v.state.into(),
+            status_label: v.status_label,
+            progress: v.progress,
+            speed_bps: v.speed_bps,
+            size_bytes: v.size_bytes,
+            transferred_bytes: v.transferred_bytes,
+            error: v.error,
+            skip_reason: v.skip_reason,
+            candidate_count: v.candidate_count,
+            can_retry: v.can_retry,
+            can_cancel: v.can_cancel,
+            can_discard: v.can_discard,
+            needs_attention: v.needs_attention,
+            is_active: v.is_active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiTransferGroup {
+    pub group_id: String,
+    pub batch_id: Option<String>,
+    pub label: String,
+    pub items: Vec<FfiTransferItem>,
+    pub progress: f64,
+    pub active_count: u32,
+    pub needs_attention_count: u32,
+    pub completed_count: u32,
+    pub total_count: u32,
+    pub can_pick_match: bool,
+    pub match_item_key: Option<String>,
+    pub status_label: String,
+}
+
+impl From<TransferGroup> for FfiTransferGroup {
+    fn from(v: TransferGroup) -> Self {
+        Self {
+            group_id: v.group_id,
+            batch_id: v.batch_id,
+            label: v.label,
+            items: v.items.into_iter().map(Into::into).collect(),
+            progress: v.progress,
+            active_count: v.active_count,
+            needs_attention_count: v.needs_attention_count,
+            completed_count: v.completed_count,
+            total_count: v.total_count,
+            can_pick_match: v.can_pick_match,
+            match_item_key: v.match_item_key,
+            status_label: v.status_label,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiTransferSnapshot {
+    pub connected: bool,
+    pub items: Vec<FfiTransferItem>,
+    pub groups: Vec<FfiTransferGroup>,
+    pub active_count: u32,
+    pub needs_attention_count: u32,
+}
+
+impl From<TransferSnapshot> for FfiTransferSnapshot {
+    fn from(v: TransferSnapshot) -> Self {
+        Self {
+            connected: v.connected,
+            items: v.items.into_iter().map(Into::into).collect(),
+            groups: v.groups.into_iter().map(Into::into).collect(),
+            active_count: v.active_count,
+            needs_attention_count: v.needs_attention_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiMatchKind {
+    Track,
+    Album,
+}
+
+impl From<MatchKind> for FfiMatchKind {
+    fn from(v: MatchKind) -> Self {
+        match v {
+            MatchKind::Track => Self::Track,
+            MatchKind::Album => Self::Album,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTrackFit {
+    pub matched: u32,
+    pub total: u32,
+    pub extra_files: u32,
+}
+
+impl From<TrackFit> for FfiTrackFit {
+    fn from(v: TrackFit) -> Self {
+        Self {
+            matched: v.matched,
+            total: v.total,
+            extra_files: v.extra_files,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMatchCandidate {
+    pub data_source: String,
+    pub id: String,
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub year: Option<u32>,
+    pub country: Option<String>,
+    pub disambig: Option<String>,
+    pub per_mille: u16,
+    pub differs: Vec<String>,
+    pub length_secs: Option<u32>,
+    pub tracks: Option<FfiTrackFit>,
+}
+
+impl From<MatchCandidate> for FfiMatchCandidate {
+    fn from(v: MatchCandidate) -> Self {
+        Self {
+            data_source: v.data_source,
+            id: v.id,
+            artist: v.artist,
+            title: v.title,
+            album: v.album,
+            year: v.year,
+            country: v.country,
+            disambig: v.disambig,
+            per_mille: v.per_mille,
+            differs: v.differs,
+            length_secs: v.length_secs,
+            tracks: v.tracks.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMatchChoices {
+    pub kind: FfiMatchKind,
+    pub candidates: Vec<FfiMatchCandidate>,
+    pub missing_tags: bool,
+}
+
+impl From<MatchChoices> for FfiMatchChoices {
+    fn from(v: MatchChoices) -> Self {
+        Self {
+            kind: v.kind.into(),
+            candidates: v.candidates.into_iter().map(Into::into).collect(),
+            missing_tags: v.missing_tags,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportChoice {
+    Auto,
+    AsIs,
+    AsIsWithTags {
+        artist: String,
+        title: String,
+        album: Option<String>,
+    },
+    Candidate {
+        data_source: String,
+        id: String,
+    },
+    MusicBrainz {
+        query: String,
+    },
+}
+
+impl From<FfiImportChoice> for ImportChoice {
+    fn from(v: FfiImportChoice) -> Self {
+        match v {
+            FfiImportChoice::Auto => Self::Auto,
+            FfiImportChoice::AsIs => Self::AsIs,
+            FfiImportChoice::AsIsWithTags {
+                artist,
+                title,
+                album,
+            } => Self::AsIsWithTags(AsIsTagOverrides {
+                artist,
+                title,
+                album,
+                album_artist: None,
+                year: None,
+            }),
+            FfiImportChoice::Candidate { data_source, id } => Self::Candidate { data_source, id },
+            FfiImportChoice::MusicBrainz { query } => Self::MusicBrainz(query),
+        }
+    }
+}
+
+/// Callback interface for live server transfer snapshot and import-completion notifications.
+#[uniffi::export(callback_interface)]
+pub trait TransferEventListener: Send + Sync {
+    fn on_transfers_changed(&self, snapshot: FfiTransferSnapshot);
+    fn on_transfer_imported(&self, item: String, title: String, batch_id: Option<String>);
+}
+
+// ============================================================================
 // Reactive Event Callback Interface
 // ============================================================================
 
@@ -1837,6 +2114,7 @@ pub struct SoulbeetCoreHandle {
     core: Arc<SoulbeetCore>,
     runtime: OwnedRuntime,
     listener: Arc<StdRwLock<Option<Arc<dyn CoreEventListener>>>>,
+    transfer_listener: Arc<StdRwLock<Option<Arc<dyn TransferEventListener>>>>,
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
@@ -1855,6 +2133,15 @@ impl Drop for SoulbeetCoreHandle {
         };
         drop(prev);
 
+        let prev_transfer = {
+            let mut guard = self
+                .transfer_listener
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.take()
+        };
+        drop(prev_transfer);
+
         let mut tasks = self
             .background_tasks
             .lock()
@@ -1869,6 +2156,8 @@ impl SoulbeetCoreHandle {
     fn build_from_initialized(runtime: OwnedRuntime, core: SoulbeetCore) -> Arc<Self> {
         let core = Arc::new(core);
         let listener: Arc<StdRwLock<Option<Arc<dyn CoreEventListener>>>> =
+            Arc::new(StdRwLock::new(None));
+        let transfer_listener: Arc<StdRwLock<Option<Arc<dyn TransferEventListener>>>> =
             Arc::new(StdRwLock::new(None));
         let (event_tx, mut event_rx) = mpsc::channel::<CoreEvent>(EVENT_CHANNEL_CAPACITY);
         let (cache_stats_tx, mut cache_stats_rx) = watch::channel::<Option<FfiCacheStats>>(None);
@@ -2017,13 +2306,90 @@ impl SoulbeetCoreHandle {
             }
         });
 
+        // 3. Forward TransfersClient snapshots and imported events to the transfer listener.
+        let transfer_dispatch_listener = transfer_listener.clone();
+        let mut transfers_snap_rx = core.transfers_client().subscribe_snapshot();
+        let mut transfers_ev_rx = core.transfers_client().subscribe_events();
+        let transfers_forwarder_task = runtime.handle().spawn(async move {
+            let mut snap_open = true;
+            let mut ev_open = true;
+            while snap_open || ev_open {
+                enum TransferDispatch {
+                    Snapshot(FfiTransferSnapshot),
+                    Imported {
+                        item: String,
+                        title: String,
+                        batch_id: Option<String>,
+                    },
+                }
+
+                let item = tokio::select! {
+                    changed = transfers_snap_rx.changed(), if snap_open => match changed {
+                        Ok(()) => {
+                            let snap = transfers_snap_rx.borrow_and_update().clone();
+                            Some(TransferDispatch::Snapshot(snap.into()))
+                        }
+                        Err(_) => {
+                            snap_open = false;
+                            None
+                        }
+                    },
+                    ev = transfers_ev_rx.recv(), if ev_open => match ev {
+                        Ok(TransferEvent::Imported { item, title, batch_id }) => {
+                            Some(TransferDispatch::Imported { item, title, batch_id })
+                        }
+                        Ok(_) => None,
+                        Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Err(broadcast::error::RecvError::Closed) => {
+                            ev_open = false;
+                            None
+                        }
+                    },
+                };
+
+                let Some(item) = item else {
+                    continue;
+                };
+
+                let cb = {
+                    let guard = transfer_dispatch_listener
+                        .read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.clone()
+                };
+                let Some(cb) = cb else {
+                    continue;
+                };
+
+                let res = tokio::task::spawn_blocking(move || match item {
+                    TransferDispatch::Snapshot(snap) => cb.on_transfers_changed(snap),
+                    TransferDispatch::Imported {
+                        item,
+                        title,
+                        batch_id,
+                    } => cb.on_transfer_imported(item, title, batch_id),
+                })
+                .await;
+                if let Err(err) = res {
+                    if err.is_panic() {
+                        tracing::error!("TransferEventListener callback panicked: {err}");
+                    }
+                }
+            }
+        });
+
         Arc::new(Self {
             core,
             runtime,
             listener,
+            transfer_listener,
             event_tx,
             cache_stats_tx,
-            background_tasks: StdMutex::new(vec![dispatcher_task, connect_forwarder_task]),
+            background_tasks: StdMutex::new(vec![
+                dispatcher_task,
+                connect_forwarder_task,
+                transfers_forwarder_task,
+            ]),
         })
     }
 
@@ -2201,11 +2567,37 @@ impl SoulbeetCoreHandle {
         drop(prev);
     }
 
+    /// Registers a reactive [`TransferEventListener`] for live server transfer updates.
+    pub fn set_transfer_listener(&self, listener: Box<dyn TransferEventListener>) {
+        let arc_listener: Arc<dyn TransferEventListener> = Arc::from(listener);
+        let prev = {
+            let mut guard = self
+                .transfer_listener
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.replace(arc_listener)
+        };
+        drop(prev);
+    }
+
+    /// Clears the registered [`TransferEventListener`], dropping it outside internal locks.
+    pub fn clear_transfer_listener(&self) {
+        let prev = {
+            let mut guard = self
+                .transfer_listener
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.take()
+        };
+        drop(prev);
+    }
+
     /// Gracefully shuts down this handle: clears any registered event listener (breaking
-    /// cross-FFI reference cycles), disconnects the Connect WebSocket, aborts background
+    /// cross-FFI reference cycles), disconnects WebSockets, aborts background
     /// forwarder tasks, and closes the SQLite connection pool.
     pub async fn shutdown(&self) -> Result<(), FfiError> {
         self.clear_event_listener();
+        self.clear_transfer_listener();
         {
             let mut tasks = self
                 .background_tasks
@@ -2218,6 +2610,7 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
             core.disconnect_ws().await;
+            core.disconnect_transfers_ws().await;
             core.pool().close().await;
             Ok(())
         })
@@ -3140,6 +3533,96 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async_uninterruptible(async move {
             core.set_accept_shares(accept_shares)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    // --- Live Server Transfers, Match Picker & Account Password ---
+
+    pub async fn connect_transfers_ws(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.connect_transfers_ws().await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn disconnect_transfers_ws(&self) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.disconnect_transfers_ws().await;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn transfer_snapshot(&self) -> Result<FfiTransferSnapshot, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { Ok(core.transfer_snapshot().await.into()) })
+            .await
+    }
+
+    pub async fn cancel_download(
+        &self,
+        id: String,
+        source: String,
+        backend: Option<String>,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.cancel_download(&id, &source, backend.as_deref())
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn fetch_import_choices(&self, item: String) -> Result<FfiMatchChoices, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.fetch_import_choices(&item)
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn resolve_import_choice(
+        &self,
+        item: String,
+        choice: FfiImportChoice,
+    ) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        let native_choice: ImportChoice = choice.into();
+        self.run_async_uninterruptible(async move {
+            core.resolve_import_choice(&item, native_choice)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn discard_transfers(&self, items: Vec<String>) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.discard_transfers(&items)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn change_password(
+        &self,
+        current_password: String,
+        new_password: String,
+    ) -> Result<Option<String>, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.change_password(&current_password, &new_password)
                 .await
                 .map_err(FfiError::from)
         })

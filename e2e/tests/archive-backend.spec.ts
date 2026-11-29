@@ -11,6 +11,7 @@ import {
   openDownloadsPanel,
   openServiceStatus,
   performSearch,
+  revealTransferRow,
   transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
@@ -58,9 +59,7 @@ test('auto-download fetches an album only the archive has and imports it', async
 
   await openDownloadsPanel(page);
   const first = wirelessOrchardsItem.files[0]!;
-  await expect(transferRow(page, `${wirelessOrchardsItem.identifier}/${first.name}`)).toBeVisible({
-    timeout: 60_000,
-  });
+  await revealTransferRow(page, `${wirelessOrchardsItem.identifier}/${first.name}`, 60_000);
   for (const track of wirelessOrchards.tracks) {
     const imported = importedAlbumTrackPath(
       folder.name,
@@ -113,9 +112,7 @@ test('a source picked by hand names the archive and links its page', async ({
 
   await openDownloadsPanel(page);
   for (const file of driftwoodCodesItem.files) {
-    await expect(transferRow(page, `${driftwoodCodesItem.identifier}/${file.name}`)).toBeVisible({
-      timeout: 60_000,
-    });
+    await revealTransferRow(page, `${driftwoodCodesItem.identifier}/${file.name}`, 60_000);
   }
 });
 
@@ -130,7 +127,7 @@ test('a file archive.org refuses fails with its words', async ({ context, page }
   await openDownloadsPanel(page);
   const file = pylonSongItem.files[0]!;
   const item = transferRow(page, `${pylonSongItem.identifier}/${file.name}`);
-  await expect(item.getByText('ERR', { exact: true })).toBeVisible({ timeout: 90_000 });
+  await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(item.getByText('archive.org refused this file (restricted)')).toBeVisible();
 });
 

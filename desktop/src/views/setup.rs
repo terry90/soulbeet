@@ -74,7 +74,7 @@ pub fn SetupView() -> Element {
                             "Soulbeet Desktop Studio"
                         }
                         p { class: "text-[13px] text-beet-text-secondary mt-0.5",
-                            "Offline-first native playback powered by libmpv + local SQLite mirror."
+                            "Offline-first native music player with instant local library browsing."
                         }
                     }
                 }

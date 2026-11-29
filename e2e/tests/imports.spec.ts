@@ -12,6 +12,7 @@ import { expect, test } from '@playwright/test';
 import { basename } from 'node:path';
 import {
   downloadTrackRow,
+  expectTransferState,
   freshSession,
   openDownloadsPanel,
   performSearch,
@@ -84,9 +85,7 @@ function drawer(page: Page) {
 
 async function expectAllInLibrary(page: Page, release: FixtureRelease, folderName: string) {
   for (const share of sharesOf(release)) {
-    await expect(transferRow(page, share.remotePath).getByText('LIB', { exact: true })).toBeVisible(
-      { timeout: 180_000 },
-    );
+    await expectTransferState(page, share.remotePath, 'In Library', 180_000);
   }
   for (const track of release.tracks) {
     await expectFileAppears(
@@ -105,7 +104,7 @@ async function expectAllInLibrary(page: Page, release: FixtureRelease, folderNam
 
 /**
  * Downloads the single's track with MusicBrainz weak for beets and waits for
- * its row to end SKIP with "No close match". MusicBrainz stays weak, so a
+ * its row to end Needs Match with "No close match". MusicBrainz stays weak, so a
  * later import can only go through by the choice the test makes.
  */
 async function skippedRow(
@@ -123,7 +122,7 @@ async function skippedRow(
 
   const [share] = sharesOf(release);
   const row = transferRow(page, share!.remotePath);
-  await expect(row.getByText('SKIP', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(row.getByText('Needs Match', { exact: true })).toBeVisible({ timeout: 120_000 });
   await expect(row.getByText(/^No close match/)).toBeVisible();
   return { folder, row };
 }
@@ -141,7 +140,7 @@ async function mbPathsSince(from: number): Promise<string[]> {
   return (await mbRequests()).slice(from);
 }
 
-test('every row of an album batch ends at LIB', async ({ context, page }) => {
+test('every row of an album batch ends at In Library', async ({ context, page }) => {
   const { folder } = await freshSession(context, page, 'imports-album');
 
   await performSearch(page, copperSeason.title, 'ALBUM');
@@ -151,11 +150,11 @@ test('every row of an album batch ends at LIB', async ({ context, page }) => {
   await expectAllInLibrary(page, copperSeason, folder.name);
 });
 
-test('two albums to one library show WAIT then LIB', async ({ context, page }) => {
+test('two albums to one library show Waiting then In Library', async ({ context, page }) => {
   // Every beets lookup takes 6 s (under beets' 10 s HTTP timeout, so each 2-call
   // album import holds the library for ~12 s). Searching the shared artist lets
   // us start both album downloads back-to-back so the second queues behind the
-  // first in WAIT instead of arriving after it finished.
+  // first in Waiting instead of arriving after it finished.
   await setMbMode('normal', 6000);
   const { folder } = await freshSession(context, page, 'imports-wait');
 
@@ -165,9 +164,9 @@ test('two albums to one library show WAIT then LIB', async ({ context, page }) =
   await openDownloadsPanel(page);
 
   const waiting = drawer(page)
-    .locator('div.group')
+    .locator('[data-testid="download-album-card"], div.group')
     .filter({ hasText: 'Waiting for library (1 ahead)' })
-    .filter({ has: page.getByText('WAIT', { exact: true }) });
+    .filter({ has: page.getByText('Waiting', { exact: true }) });
   await expect(waiting.first()).toBeVisible({ timeout: 120_000 });
 
   await expectAllInLibrary(page, ferryLights, folder.name);
@@ -217,14 +216,15 @@ test('a skipped row shows the reason, the kept folder and the beets output', asy
   page,
 }) => {
   const { folder, row } = await skippedRow(context, page, vesperBells, 'imports-skip');
+  // Kept folder path and raw importer output live behind the Technical details disclosure.
+  await row.locator('summary', { hasText: 'Technical details' }).click();
   // A track search names its batch folder after the track.
   await expect(row.getByText(/^Kept in .*Vesper Bells \[[0-9a-z]{8}\]/)).toBeVisible();
-  await row.getByRole('button', { name: 'Show beets output' }).click();
   await expect(row.locator('pre')).not.toBeEmpty();
 
   await setMbMode('normal');
   await row.getByRole('button', { name: 'Retry import' }).click();
-  await expect(row.getByText('LIB', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
   await expectFileAppears(
     importedTrackPath(
       folder.name,
@@ -275,7 +275,7 @@ test('a skipped row imports with the match picked from what beets found', async 
 
   const asked = (await mbRequests()).length;
   await row.getByRole('button', { name: 'Import with this match' }).click();
-  await expect(row.getByText('LIB', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
   await expectImportActions(row, false);
   await shot(row, '04-picked-row');
 
@@ -297,7 +297,7 @@ test('a skipped row imports as-is with its own tags, without asking MusicBrainz'
 
   const asked = (await mbRequests()).length;
   await row.getByRole('button', { name: 'Import as-is' }).click();
-  await expect(row.getByText('LIB', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
   await expect(row.getByText('Imported as-is (untagged)', { exact: true })).toBeVisible();
   await expectImportActions(row, false);
   await shot(row, '05-as-is-row');
@@ -337,13 +337,13 @@ test('a typed MusicBrainz recording link imports with it, and a release link is 
     'Track imports need a MusicBrainz recording, not a release',
   );
   await expect(row.getByText(/^No close match/)).toBeVisible();
-  await expect(row.getByText('SKIP', { exact: true })).toBeVisible();
+  await expect(row.getByText('Needs Match', { exact: true })).toBeVisible();
   expect(await mbPathsSince(asked)).toEqual([]);
 
   // The refusal leaves the picker as it was, to correct the link.
   await field.fill(`https://musicbrainz.org/recording/${linked.mbid}`);
   await importButton.click();
-  await expect(row.getByText('LIB', { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(row.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
   await expectFileAppears(
     importedTrackPath(folder.name, thimbleHymn.artist, thimbleHymn.title, linkedTitle, 'flac'),
     30_000,
@@ -362,6 +362,6 @@ test('a lookup outage is reported as a failure, not a skip', async ({ context, p
 
   const [share] = sharesOf(quietRelay);
   const row = transferRow(page, share!.remotePath);
-  await expect(row.getByText('ERR', { exact: true })).toBeVisible({ timeout: 150_000 });
+  await expect(row.getByText('Failed', { exact: true })).toBeVisible({ timeout: 150_000 });
   await expect(row.getByText(/^Lookup failed in MusicBrainz/)).toBeVisible();
 });

@@ -346,7 +346,7 @@ pub fn DiscoverView() -> Element {
                             span { "Pending Discovery Triage" }
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Press P to Keep, X to Drop (5s Undo), or S to Favorite & Keep. Works 100% offline via mutation outbox."
+                            "Press P to Keep, X to Drop (5s Undo), or S to Favorite & Keep. Changes save offline and sync automatically."
                         }
                     }
                     if !visible_tracks.is_empty() {

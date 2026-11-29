@@ -17,8 +17,8 @@ import {
   openServiceStatus,
   openSettings,
   performSearch,
+  revealTransferRow,
   setLossyFallback,
-  transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
 import { airdcppState, resetAirdcpp } from '../helpers/control.js';
@@ -106,7 +106,7 @@ test('auto-download fetches an album only Direct Connect peers have and imports 
   await card.getByRole('button', { name: 'Download' }).click();
 
   await openDownloadsPanel(page);
-  await expect(transferRow(page, lighthousePeer.files[0]!.path)).toBeVisible({ timeout: 90_000 });
+  await revealTransferRow(page, lighthousePeer.files[0]!.path, 90_000);
   for (const track of semaphoreGardens.tracks) {
     const imported = importedAlbumTrackPath(
       folder.name,
@@ -174,8 +174,7 @@ test('cancelling a Direct Connect download removes its bundle and keeps the fini
 
   await openDownloadsPanel(page);
   const stalledPath = atticPeer.files[1]!.path;
-  const item = transferRow(page, stalledPath);
-  await expect(item).toBeVisible({ timeout: 90_000 });
+  await revealTransferRow(page, stalledPath, 90_000);
   // The album's files as the double queued them: the one still running, and the one sent.
   // Soulbeet removes a sent file's bundle as soon as it found the file, so that one is known
   // by its queue entry and its removal once it left the bundle list.
@@ -205,9 +204,10 @@ test('cancelling a Direct Connect download removes its bundle and keeps the fini
   const running = now.running[0]!;
   const finished = now.finished[0]!;
 
+  const item = await revealTransferRow(page, stalledPath, 30_000);
   await item.hover();
   await item.getByTitle('Cancel download').click();
-  await expect(item.getByText('CANCEL', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(item.getByText('Cancelled', { exact: true })).toBeVisible({ timeout: 30_000 });
 
   await expect
     .poll(async () => (await airdcppState()).removals.map((r) => r.id), { timeout: 30_000 })
