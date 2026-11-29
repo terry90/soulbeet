@@ -134,17 +134,19 @@ pub fn JobDiagnosticsPanel(
     let mut data = use_signal(|| None::<JobDiagnostics>);
     let mut error = use_signal(|| None::<String>);
 
-    if *current_job_id.peek() != job_id {
-        current_job_id.set(job_id.clone());
-        open.set(false);
-        loading.set(false);
-        data.set(None);
-        error.set(None);
-    }
+    use_effect(use_reactive(&job_id, move |next_job_id| {
+        if *current_job_id.peek() != next_job_id {
+            current_job_id.set(next_job_id);
+            open.set(false);
+            loading.set(false);
+            data.set(None);
+            error.set(None);
+        }
+    }));
 
     let auth_ctx = try_use_context::<Auth>();
     let trigger_fetch = use_callback(move |()| {
-        if loading() {
+        if *loading.peek() {
             return;
         }
         loading.set(true);
@@ -168,9 +170,9 @@ pub fn JobDiagnosticsPanel(
 
     let toggle = move |evt: Event<MouseData>| {
         evt.stop_propagation();
-        let next = !open();
+        let next = !*open.peek();
         open.set(next);
-        if next && data.read().is_none() && !loading() {
+        if next && data.read().is_none() && !*loading.peek() {
             trigger_fetch.call(());
         }
     };
@@ -189,25 +191,25 @@ pub fn JobDiagnosticsPanel(
     };
 
     let toggle_class = if failed {
-        "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-beet-crimson-surface/70 text-beet-crimson-text border border-beet-crimson-text/30 hover:bg-beet-crimson-surface transition-colors cursor-pointer"
+        "inline-flex items-center gap-1.5 min-h-[32px] h-8 px-3 rounded-[8px] text-[12px] font-medium bg-beet-crimson-surface/80 text-beet-crimson-text border border-beet-crimson-text/30 hover:bg-beet-crimson-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer"
     } else {
-        "inline-flex items-center gap-1 text-[11px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer"
+        "inline-flex items-center gap-1.5 min-h-[32px] h-8 px-3 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 text-beet-text-secondary border border-beet-border-subtle hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer"
     };
 
     rsx! {
         div { class: "mt-2 {class}",
-            div { class: "flex items-center gap-2",
+            div { class: "flex flex-wrap items-center gap-2",
                 button {
                     r#type: "button",
                     class: "{toggle_class}",
-                    aria_expanded: "{open()}",
+                    aria_expanded: open(),
                     onclick: toggle,
                     "{toggle_label}"
                 }
                 if open() && !loading() {
                     button {
                         r#type: "button",
-                        class: "text-[10px] tabular-nums-mono text-beet-text-tertiary hover:text-beet-text-secondary cursor-pointer",
+                        class: "inline-flex items-center justify-center min-h-[32px] h-8 px-2.5 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer",
                         onclick: refresh,
                         "Refresh"
                     }
@@ -215,14 +217,14 @@ pub fn JobDiagnosticsPanel(
             }
 
             if open() {
-                div { class: "mt-2 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-3 text-[11px]",
+                div { class: "mt-2.5 bg-beet-canvas/60 border border-beet-border-default rounded-[10px] p-3 space-y-3 text-[12px]",
                     if loading() && data.read().is_none() {
-                        div { class: "flex items-center gap-2 text-beet-text-secondary tabular-nums-mono",
-                            IconLoader { size: 12 }
+                        div { class: "flex items-center gap-2 text-[12px] text-beet-text-secondary tabular-nums-mono",
+                            IconLoader { size: 14 }
                             span { "Loading diagnostics..." }
                         }
                     } else if let Some(err_msg) = error() {
-                        div { class: "text-beet-crimson-text break-words",
+                        div { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
                             "{err_msg}"
                         }
                     } else if let Some(diag) = data() {
@@ -263,7 +265,7 @@ fn DiagnosticsBody(diag: JobDiagnostics) -> Element {
                 && diag.search_stats.is_none()
                 && diag.timeline.is_empty()
             {
-                p { class: "text-beet-text-tertiary",
+                p { class: "text-[12px] text-beet-text-tertiary",
                     "No additional diagnostics recorded for this job."
                 }
             }
@@ -276,23 +278,23 @@ fn FailureSummary(failure: Failure) -> Element {
     let stage = stage_label(failure.stage);
     let advice = retry_advice_label(failure.retry);
     rsx! {
-        div { class: "p-2.5 rounded-[8px] bg-beet-crimson-surface/40 border border-beet-crimson-text/25 space-y-1.5",
-            div { class: "flex flex-wrap items-center gap-1.5",
-                span { class: "px-1.5 py-0.5 rounded bg-beet-crimson-surface text-beet-crimson-text text-[10px] font-semibold uppercase tabular-nums-mono",
+        div { class: "p-3 rounded-[10px] bg-beet-crimson-surface/40 border border-beet-crimson-text/25 space-y-2",
+            div { class: "flex flex-wrap items-center gap-2",
+                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-crimson-surface text-beet-crimson-text text-[11px] font-semibold uppercase tracking-wide tabular-nums-mono",
                     "{stage}"
                 }
-                span { class: "text-[10px] tabular-nums-mono text-beet-text-tertiary",
+                span { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary",
                     "{failure.code.as_str()}"
                 }
-                span { class: "text-[10px] text-beet-text-secondary",
+                span { class: "text-[11px] text-beet-text-secondary",
                     "· {advice}"
                 }
             }
-            p { class: "text-[12px] text-beet-crimson-text leading-snug break-words",
+            p { class: "text-[12px] text-beet-crimson-text leading-relaxed break-words",
                 "{failure.message}"
             }
             if let Some(ref action) = failure.user_action {
-                p { class: "text-[11px] text-beet-gold leading-snug",
+                p { class: "text-[12px] text-beet-gold leading-relaxed",
                     "Action: {action.what} ({action.where_})"
                 }
             }
@@ -303,11 +305,11 @@ fn FailureSummary(failure: Failure) -> Element {
 #[component]
 fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
     rsx! {
-        div { class: "space-y-1.5",
-            div { class: "text-[10px] uppercase tracking-wider font-semibold text-beet-text-tertiary tabular-nums-mono",
+        div { class: "space-y-2",
+            div { class: "text-[11px] uppercase tracking-wider font-semibold text-beet-text-tertiary tabular-nums-mono",
                 "Tried sources ({attempts.len()})"
             }
-            div { class: "space-y-1.5",
+            div { class: "space-y-2",
                 for att in attempts.iter() {
                     {
                         let badge_cls = outcome_badge_class(&att.outcome);
@@ -316,34 +318,34 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
                         rsx! {
                             div {
                                 key: "att-{att.slot}-{att.attempt}",
-                                class: "p-2 rounded-[8px] bg-beet-surface border border-beet-border-subtle space-y-1",
-                                div { class: "flex flex-wrap items-center justify-between gap-1.5",
-                                    div { class: "flex items-center gap-1.5 min-w-0",
-                                        span { class: "text-[10px] tabular-nums-mono text-beet-text-tertiary shrink-0",
+                                class: "p-2.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle space-y-1.5",
+                                div { class: "flex flex-wrap items-center justify-between gap-2",
+                                    div { class: "flex items-center gap-2 min-w-0",
+                                        span { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary shrink-0",
                                             "#{att.attempt}"
                                         }
-                                        span { class: "font-medium text-beet-text-primary truncate",
+                                        span { class: "text-[12px] font-medium text-beet-text-primary truncate",
                                             "{src}"
                                         }
                                         if let Some(ref backend) = att.backend {
-                                            span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high text-[10px] text-beet-text-tertiary",
+                                            span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface-high text-[11px] text-beet-text-secondary shrink-0",
                                                 "{shared::backends::name(backend)}"
                                             }
                                         }
                                     }
-                                    div { class: "flex items-center gap-1.5 shrink-0",
+                                    div { class: "flex items-center gap-2 shrink-0",
                                         if let Some(dur) = span {
-                                            span { class: "text-[10px] tabular-nums-mono text-beet-text-tertiary",
+                                            span { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary",
                                                 "{dur}"
                                             }
                                         }
-                                        span { class: "px-1.5 py-0.5 rounded-full border text-[10px] font-semibold {badge_cls}",
+                                        span { class: "px-2 py-0.5 rounded-full border text-[11px] font-semibold {badge_cls}",
                                             "{outcome_label(&att.outcome)}"
                                         }
                                     }
                                 }
                                 if let Some(ref f) = att.failure {
-                                    div { class: "text-[11px] text-beet-crimson-text break-words",
+                                    div { class: "text-[12px] text-beet-crimson-text leading-snug break-words",
                                         "{f.message}"
                                     }
                                 }
@@ -360,10 +362,10 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
 fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
     rsx! {
         div { class: "space-y-2",
-            div { class: "text-[10px] uppercase tracking-wider font-semibold text-beet-text-tertiary tabular-nums-mono",
+            div { class: "text-[11px] uppercase tracking-wider font-semibold text-beet-text-tertiary tabular-nums-mono",
                 "Search diagnostics"
             }
-            div { class: "flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums-mono text-[11px] text-beet-text-secondary",
+            div { class: "flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums-mono text-[12px] text-beet-text-secondary",
                 span { "{stats.response_count} responses" }
                 span { "{stats.file_count} files" }
                 if stats.locked_file_count > 0 {
@@ -377,7 +379,7 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
                 }
             }
             if !stats.query_text.is_empty() {
-                div { class: "text-[11px] text-beet-text-tertiary truncate",
+                div { class: "text-[12px] text-beet-text-tertiary truncate",
                     title: "{stats.query_text}",
                     "Query: {stats.query_text}"
                 }
@@ -387,15 +389,15 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
                     for (reason, count) in stats.rejection_counts.iter() {
                         span {
                             key: "rej-{reason}",
-                            class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-[10px] tabular-nums-mono text-beet-text-secondary",
+                            class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-[11px] tabular-nums-mono text-beet-text-secondary",
                             "{reason_label(reason)}: {count}"
                         }
                     }
                 }
             }
             if !stats.top_rejected.is_empty() {
-                div { class: "space-y-1",
-                    div { class: "text-[10px] text-beet-text-tertiary",
+                div { class: "space-y-1.5",
+                    div { class: "text-[11px] font-medium text-beet-text-tertiary",
                         "Closest rejected candidates"
                     }
                     for (idx, item) in stats.top_rejected.iter().enumerate() {
@@ -406,18 +408,18 @@ fn SearchDiagnosticsSection(stats: SearchStats) -> Element {
                             rsx! {
                                 div {
                                     key: "top-rej-{idx}",
-                                    class: "p-2 rounded-[8px] bg-beet-surface border border-beet-border-subtle space-y-0.5",
+                                    class: "p-2.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle space-y-1",
                                     div { class: "flex items-center justify-between gap-2",
                                         span {
-                                            class: "text-beet-text-primary truncate min-w-0",
+                                            class: "text-[12px] text-beet-text-primary truncate min-w-0",
                                             title: "{item.label}",
                                             "{item.label}"
                                         }
-                                        span { class: "px-1.5 py-0.5 rounded bg-beet-gold-surface text-beet-gold text-[10px] shrink-0",
+                                        span { class: "px-2 py-0.5 rounded-[6px] bg-beet-gold-surface text-beet-gold text-[11px] font-medium shrink-0",
                                             "{reason_label(&item.reason)}"
                                         }
                                     }
-                                    div { class: "flex items-center gap-2 text-[10px] tabular-nums-mono text-beet-text-tertiary",
+                                    div { class: "flex items-center gap-2 text-[11px] tabular-nums-mono text-beet-text-tertiary",
                                         span { class: "truncate", "{item.source}" }
                                         if let Some(score) = score_text {
                                             span { "· score {score}" }
@@ -438,7 +440,7 @@ fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
     let label = format!("stage timeline ({})", timeline.len());
     rsx! {
         Disclosure { label,
-            div { class: "mt-1.5 space-y-1 max-h-48 overflow-y-auto studio-scrollbar",
+            div { class: "mt-2 space-y-1.5 max-h-52 overflow-y-auto studio-scrollbar",
                 for ev in timeline.iter() {
                     {
                         let detail = compact_event_detail(ev);
@@ -446,8 +448,8 @@ fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
                         rsx! {
                             div {
                                 key: "ev-{ev.seq}",
-                                class: "flex items-start gap-2 text-[11px] leading-snug",
-                                span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high text-beet-text-tertiary text-[10px] uppercase tabular-nums-mono shrink-0",
+                                class: "flex items-start gap-2 text-[12px] leading-snug",
+                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface-high text-beet-text-tertiary text-[11px] uppercase tabular-nums-mono shrink-0",
                                     "{stage}"
                                 }
                                 div { class: "min-w-0 flex-1",
@@ -466,5 +468,98 @@ fn TimelineSection(timeline: Vec<DiagnosticEvent>) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::failure::FailureCode;
+
+    fn render_panel(failed: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            |failed: bool| {
+                rsx! {
+                    JobDiagnosticsPanel { job_id: "job-42".to_string(), failed }
+                }
+            },
+            failed,
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn initial_closed_state_uses_why_for_failed_and_details_for_active() {
+        let failed_html = render_panel(true);
+        assert!(failed_html.contains(">Why?<"), "{failed_html}");
+        assert!(failed_html.contains("aria-expanded=false"), "{failed_html}");
+        assert!(!failed_html.contains("Hide details"), "{failed_html}");
+        assert!(!failed_html.contains("Refresh"), "{failed_html}");
+
+        let active_html = render_panel(false);
+        assert!(active_html.contains(">Details<"), "{active_html}");
+        assert!(active_html.contains("aria-expanded=false"), "{active_html}");
+        assert!(!active_html.contains(">Why?<"), "{active_html}");
+        assert!(!active_html.contains("Refresh"), "{active_html}");
+    }
+
+    #[test]
+    fn diagnostics_body_renders_failure_and_empty_states_cleanly() {
+        let empty = JobDiagnostics {
+            job_id: "job-empty".to_string(),
+            state: "completed".to_string(),
+            failure: None,
+            attempts: vec![],
+            search_stats: None,
+            timeline: vec![],
+        };
+        let mut empty_dom = VirtualDom::new_with_props(
+            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag } },
+            empty,
+        );
+        empty_dom.rebuild_in_place();
+        let empty_html = dioxus_ssr::render(&empty_dom);
+        assert!(
+            empty_html.contains("No additional diagnostics recorded for this job."),
+            "{empty_html}"
+        );
+
+        let failed = JobDiagnostics {
+            job_id: "job-fail".to_string(),
+            state: "failed".to_string(),
+            failure: Some(Failure::new(
+                FailureCode::TransferTimedOut,
+                Stage::Transfer,
+                RetryAdvice::OtherSource,
+                "Peer stopped responding before transfer completed.",
+            )),
+            attempts: vec![DiagnosticAttempt {
+                slot: 0,
+                attempt: 1,
+                backend: Some("slskd".to_string()),
+                source: Some("peer_alpha".to_string()),
+                item: None,
+                outcome: "failed".to_string(),
+                started_at: Some(100),
+                ended_at: Some(125),
+                failure: None,
+            }],
+            search_stats: None,
+            timeline: vec![],
+        };
+        let mut failed_dom = VirtualDom::new_with_props(
+            |diag: JobDiagnostics| rsx! { DiagnosticsBody { diag } },
+            failed,
+        );
+        failed_dom.rebuild_in_place();
+        let failed_html = dioxus_ssr::render(&failed_dom);
+        assert!(failed_html.contains("Tried sources (1)"), "{failed_html}");
+        assert!(failed_html.contains("peer_alpha"), "{failed_html}");
+        assert!(failed_html.contains("25s"), "{failed_html}");
+        assert!(
+            failed_html.contains("Peer stopped responding before transfer completed."),
+            "{failed_html}"
+        );
     }
 }

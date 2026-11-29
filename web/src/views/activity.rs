@@ -231,7 +231,7 @@ fn LibraryImportItemRow(
                     r#type: "button",
                     disabled: busy,
                     aria_busy: busy,
-                    class: "inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high transition-colors disabled:opacity-50 {dismiss_cursor} shrink-0",
+                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3 rounded-[10px] text-[13px] font-medium bg-beet-surface border border-beet-border-subtle text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid transition-colors disabled:opacity-50 {dismiss_cursor} shrink-0",
                     onclick: move |_| {
                         picker_notice.set(None);
                         on_resolve.call((

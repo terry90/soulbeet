@@ -1,5 +1,14 @@
 use dioxus::prelude::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RowActionVariant {
+    #[default]
+    Secondary,
+    Primary,
+    Accent,
+    Danger,
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct RowActionProps {
     /// An action of the row is running; every action waits for it.
@@ -8,11 +17,13 @@ pub struct RowActionProps {
     /// The action cannot run yet.
     #[props(default)]
     pub disabled: bool,
+    #[props(default)]
+    pub variant: RowActionVariant,
     pub onclick: EventHandler,
     pub children: Element,
 }
 
-/// A small text button for an action on a list row.
+/// A tactile button for an action on a list row, aligned with Soulbeet DESIGN.md tokens.
 #[component]
 pub fn RowAction(props: RowActionProps) -> Element {
     let cursor = if props.busy {
@@ -20,9 +31,24 @@ pub fn RowAction(props: RowActionProps) -> Element {
     } else {
         "cursor-pointer disabled:cursor-not-allowed"
     };
+    let tone = match props.variant {
+        RowActionVariant::Secondary => {
+            "bg-beet-surface-high/80 border-beet-border-default text-beet-text-primary font-medium enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong"
+        }
+        RowActionVariant::Primary => {
+            "bg-beet-leaf-solid border-transparent text-beet-leaf-ink font-semibold enabled:hover:brightness-105"
+        }
+        RowActionVariant::Accent => {
+            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text font-semibold enabled:hover:brightness-110"
+        }
+        RowActionVariant::Danger => {
+            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text font-medium enabled:hover:bg-beet-crimson-solid enabled:hover:text-white enabled:hover:border-beet-crimson-solid"
+        }
+    };
     rsx! {
         button {
-            class: "text-xs font-medium px-2.5 py-1 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-secondary enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-strong enabled:hover:text-beet-text-primary transition-colors disabled:opacity-50 {cursor}",
+            r#type: "button",
+            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3.5 rounded-[10px] border text-[13px] transition-[color,background-color,border-color,filter] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:opacity-50 {tone} {cursor}",
             disabled: props.busy || props.disabled,
             aria_busy: props.busy,
             onclick: move |evt: Event<MouseData>| {

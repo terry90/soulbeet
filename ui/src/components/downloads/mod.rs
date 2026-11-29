@@ -292,6 +292,74 @@ fn clear_finished_rows(
     }
 }
 
+#[component]
+fn TransferStatusChips(
+    processing_count: usize,
+    imported_count: usize,
+    #[props(default)] inline: bool,
+) -> Element {
+    if processing_count == 0 && imported_count == 0 {
+        return rsx! {};
+    }
+    let wrapper_class = if inline {
+        "flex flex-wrap items-center gap-1.5"
+    } else {
+        "flex flex-wrap items-center gap-1.5 mt-1.5"
+    };
+    rsx! {
+        div { class: "{wrapper_class}",
+            if processing_count > 0 {
+                span { class: "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
+                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-solid shrink-0" }
+                    "{processing_count} Active"
+                }
+            }
+            if imported_count > 0 {
+                span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-surface-high text-beet-text-secondary border border-beet-border-subtle",
+                    "{imported_count} In Library"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn NeedsAttentionCallout(count: usize, #[props(default)] class: String) -> Element {
+    rsx! {
+        div {
+            role: "status",
+            "data-testid": "needs-attention-badge",
+            class: "rounded-[10px] bg-beet-gold/10 border border-beet-gold/25 px-3.5 py-2.5 flex items-center gap-2.5 text-[13px] text-beet-gold {class}",
+            IconShieldAlert { size: 16, class: "shrink-0".to_string() }
+            div { class: "min-w-0 leading-snug",
+                span { class: "font-semibold", "Needs Attention ({count})" }
+                span { class: "text-beet-gold/85 ml-1.5",
+                    "Review items waiting for a match or retry."
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TransfersEmptyState(#[props(default)] subtitle: Option<&'static str>) -> Element {
+    rsx! {
+        div { class: "flex flex-col items-center justify-center text-center py-12 px-6 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+            div { class: "w-11 h-11 rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-3",
+                IconDownload { size: 18 }
+            }
+            p { class: "text-[14px] font-medium text-beet-text-primary",
+                "No active transfers"
+            }
+            if let Some(text) = subtitle {
+                p { class: "mt-1 text-[13px] text-beet-text-secondary max-w-sm leading-relaxed",
+                    "{text}"
+                }
+            }
+        }
+    }
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct DownloadsProps {
     pub is_open: Signal<bool>,
@@ -330,15 +398,21 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     let actions = use_transfer_actions(props.downloads);
 
     // Keys and screen readers start in the drawer once it opens, and go
-    // back to the toggle when it closes: focus left inside an inert drawer
-    // falls to the top of the page.
+    // back to the toggle when it closes (including via external Escape):
+    // focus left inside an inert drawer falls to the top of the page.
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
+    let mut was_open = use_signal(|| false);
     use_effect(move || {
-        if (props.is_open)() {
+        let now_open = (props.is_open)();
+        let prev_open = *was_open.peek();
+        if now_open && !prev_open {
             focus(close_button.peek().clone());
+        } else if !now_open && prev_open {
+            focus(props.return_focus_to.peek().clone());
         }
+        was_open.set(now_open);
     });
-    let close_modal = move |_| {
+    let mut close_drawer = move || {
         props.is_open.set(false);
         focus(props.return_focus_to.peek().clone());
     };
@@ -362,79 +436,60 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
       div {
         class: "fixed inset-0 z-50 flex justify-end duration-200 ease-out {modal_opacity} {visibility}",
         "inert": (!open).then_some(true),
+        onkeydown: move |evt: KeyboardEvent| {
+            if open && evt.key() == Key::Escape {
+                evt.prevent_default();
+                evt.stop_propagation();
+                close_drawer();
+            }
+        },
         // Backdrop
         div {
           class: "absolute inset-0 bg-beet-sunken/75 backdrop-blur-xs cursor-pointer",
-          onclick: close_modal,
+          onclick: move |_| close_drawer(),
         }
 
-        // Panel
+        // Panel (only advertises role="dialog" while open so closed mounted drawer never blocks global shortcuts)
         div {
           "data-testid": "downloads-drawer-panel",
+          "inert": (!open).then_some(true),
+          role: open.then_some("dialog"),
+          aria_modal: open.then_some("true"),
+          aria_label: "Active Transfers",
           class: "relative w-full max-w-md bg-beet-surface-low border-l border-beet-border-subtle h-full transform transition-transform duration-200 ease-out flex flex-col {panel_translate}",
           // Header
-          div { class: "px-5 py-4 border-b border-beet-border-subtle flex justify-between items-start gap-3 shrink-0",
+          div { class: "px-5 py-4 border-b border-beet-border-subtle flex justify-between items-center gap-3 shrink-0",
             div { class: "min-w-0",
               h3 { class: "text-[17px] font-semibold tracking-tight text-beet-text-primary leading-snug",
                 "Active Transfers"
               }
-              div { class: "flex flex-wrap items-center gap-1.5 mt-2",
-                span {
-                  class: if processing_count > 0 {
-                      "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-leaf-surface text-beet-leaf-glow border border-beet-leaf-solid/25"
-                  } else {
-                      "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-surface text-beet-text-tertiary border border-beet-border-subtle"
-                  },
-                  if processing_count > 0 {
-                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0" }
-                  }
-                  "{processing_count} Active"
-                }
-                if needs_attention_count > 0 {
-                  span {
-                    "data-testid": "needs-attention-badge",
-                    class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-semibold bg-beet-gold-surface text-beet-gold border border-beet-gold/35",
-                    "Needs Attention ({needs_attention_count})"
-                  }
-                }
-                if imported_count > 0 {
-                  span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-surface text-beet-text-secondary border border-beet-border-subtle",
-                    "{imported_count} In Library"
-                  }
-                }
+              TransferStatusChips {
+                processing_count,
+                imported_count,
               }
             }
             button {
               r#type: "button",
-              class: "w-8 h-8 rounded-[10px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+              class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer shrink-0",
               aria_label: "Close downloads",
               onmounted: move |e| close_button.set(Some(e.data())),
-              onclick: close_modal,
-              IconX { size: 16 }
+              onclick: move |_| close_drawer(),
+              IconX { size: 18 }
             }
           }
 
           if needs_attention_count > 0 {
-            div {
-              role: "status",
-              class: "mx-4 mt-3 px-3 py-2 rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 flex items-center gap-2 text-[12px] text-beet-gold shrink-0",
-              IconShieldAlert { size: 15, class: "shrink-0".to_string() }
-              span { class: "leading-snug",
-                "Needs Attention ({needs_attention_count}): review items waiting for a match or retry."
-              }
+            NeedsAttentionCallout {
+              count: needs_attention_count,
+              class: "mx-4 mt-3 shrink-0".to_string(),
             }
           }
 
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-4 py-4 space-y-3",
             if entries.is_empty() {
-              div { class: "flex flex-col items-center justify-center text-center py-14 px-6 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-                div { class: "w-11 h-11 rounded-full bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-text-tertiary mb-3",
-                  IconDownload { size: 18 }
-                }
-                p { class: "text-[13px] font-medium text-beet-text-secondary",
-                  "No active transfers in the queue."
-                }
+              TransfersEmptyState {
+                subtitle: Some("Downloads you start appear here with live progress."),
               }
             }
 
@@ -471,9 +526,13 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
             button {
               r#type: "button",
               disabled: clearable_count == 0,
-              class: "w-full h-9 px-3 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[12px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
+              class: "w-full h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:opacity-40 disabled:cursor-not-allowed",
               onclick: move |_| clear_finished_rows(props.downloads, auth),
-              "Clear completed"
+              if clearable_count > 0 {
+                "Clear completed ({clearable_count})"
+              } else {
+                "Clear completed"
+              }
             }
           }
         }
@@ -511,54 +570,31 @@ pub fn InlineTransfers(
 
     rsx! {
         div { class: "space-y-3",
-            div { class: "flex flex-wrap items-center justify-between gap-2",
-                div { class: "flex flex-wrap items-center gap-2",
-                    span {
-                        class: if processing_count > 0 {
-                            "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-leaf-surface text-beet-leaf-glow border border-beet-leaf-solid/25"
-                        } else {
-                            "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-surface text-beet-text-tertiary border border-beet-border-subtle"
-                        },
-                        if processing_count > 0 {
-                            span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0" }
-                        }
-                        "{processing_count} Active"
+            if processing_count > 0 || imported_count > 0 || clearable_count > 0 {
+                div { class: "flex flex-wrap items-center justify-between gap-2.5",
+                    TransferStatusChips {
+                        processing_count,
+                        imported_count,
+                        inline: true,
                     }
-                    if needs_attention_count > 0 {
-                        span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-semibold bg-beet-gold-surface text-beet-gold border border-beet-gold/35",
-                            "Needs Attention ({needs_attention_count})"
+                    if clearable_count > 0 {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-beet-surface-high/80 border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer",
+                            onclick: move |_| clear_finished_rows(downloads, auth),
+                            "Clear completed ({clearable_count})"
                         }
-                    }
-                    if imported_count > 0 {
-                        span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-surface text-beet-text-secondary border border-beet-border-subtle",
-                            "{imported_count} In Library"
-                        }
-                    }
-                }
-                if clearable_count > 0 {
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                        onclick: move |_| clear_finished_rows(downloads, auth),
-                        "Clear completed"
                     }
                 }
             }
 
             if needs_attention_count > 0 {
-                div {
-                    role: "status",
-                    class: "px-3.5 py-2.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/35 flex items-center gap-2 text-[12px] text-beet-gold",
-                    IconShieldAlert { size: 15, class: "shrink-0".to_string() }
-                    span {
-                        "Needs Attention ({needs_attention_count}): review items waiting for a match or retry below."
-                    }
-                }
+                NeedsAttentionCallout { count: needs_attention_count }
             }
 
             if entries.is_empty() {
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                    "No active transfers right now. Downloads started from Search appear here with live progress and match controls."
+                TransfersEmptyState {
+                    subtitle: Some("Downloads started from Search appear here with live progress and match controls."),
                 }
             } else {
                 div { class: "space-y-3",
@@ -831,9 +867,40 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("Needs Attention (1)"), "{html}");
+        assert_eq!(html.matches("Needs Attention (1)").count(), 1, "{html}");
         assert!(html.contains("Daft Punk - Discovery"), "{html}");
         assert!(html.contains("Show 2 tracks"), "{html}");
         assert_eq!(html.matches("Show matches").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn empty_drawer_hides_zero_active_and_exposes_dialog_semantics() {
+        let mut dom = VirtualDom::new(|| {
+            let is_open = use_signal(|| true);
+            let downloads = use_signal(HashMap::new);
+            let return_focus_to = use_signal(|| None);
+            rsx! { Downloads { is_open, downloads, return_focus_to } }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("0 Active"), "{html}");
+        assert!(html.contains("role=\"dialog\""), "{html}");
+        assert!(html.contains("aria-modal=\"true\""), "{html}");
+        assert!(html.contains("aria-label=\"Active Transfers\""), "{html}");
+
+        // Closed drawer must not expose role="dialog" so global shortcut guards stay unblocked.
+        let mut closed_dom = VirtualDom::new(|| {
+            let is_open = use_signal(|| false);
+            let downloads = use_signal(HashMap::new);
+            let return_focus_to = use_signal(|| None);
+            rsx! { Downloads { is_open, downloads, return_focus_to } }
+        });
+        closed_dom.rebuild_in_place();
+        let closed_html = dioxus_ssr::render(&closed_dom);
+        assert!(
+            !closed_html.contains("role=\"dialog\""),
+            "closed drawer must not expose role=dialog: {closed_html}"
+        );
     }
 
     #[test]
