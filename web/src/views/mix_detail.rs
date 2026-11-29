@@ -194,26 +194,19 @@ pub fn MixDetailPage(slug: String) -> Element {
                     ];
 
                     rsx! {
-                        // Mix Header Card
+                        // Mix Header Card: full-bleed procedural graphic backdrop without redundant square badge
                         section {
-                            class: "relative overflow-hidden rounded-[16px] border p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-end gap-5",
+                            class: "relative overflow-hidden rounded-[16px] border p-5 sm:p-7",
                             style: "background:{theme.background};border-color:{theme.border};",
                             div {
-                                class: "absolute inset-0 pointer-events-none opacity-45",
+                                class: "absolute inset-0 pointer-events-none",
                                 aria_hidden: "true",
                                 {render_mix_sleeve_art(&summary.slug, &format!("mix-hdr-{}", summary.slug))}
                             }
                             div {
                                 class: "absolute inset-0 pointer-events-none",
                                 aria_hidden: "true",
-                                style: "background:linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 82%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 54%, transparent) 60%, color-mix(in srgb, var(--beet-canvas) 22%, transparent) 100%);",
-                            }
-
-                            // Sleeve square badge
-                            div {
-                                class: "relative z-10 w-32 h-32 sm:w-40 sm:h-40 rounded-[12px] overflow-hidden border shrink-0 shadow-xl",
-                                style: "background:{theme.background};border-color:{theme.border};",
-                                {render_mix_sleeve_art(&summary.slug, &format!("mix-sq-{}", summary.slug))}
+                                style: "background:linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 84%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 54%, transparent) 58%, color-mix(in srgb, var(--beet-canvas) 10%, transparent) 100%);",
                             }
 
                             div { class: "relative z-10 flex-1 min-w-0 space-y-3",
