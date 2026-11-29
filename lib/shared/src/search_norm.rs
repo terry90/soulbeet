@@ -75,6 +75,111 @@ impl QueryVariantIntent {
     }
 }
 
+/// Folds accented Latin characters (both NFC precomposed and macOS NFD decomposed) and common
+/// Latin ligatures/stroked letters to ASCII while preserving non-Latin scripts (Cyrillic, CJK,
+/// Japanese kana + dakuten, Greek, etc.) untouched.
+///
+/// Examples: `"Sigur Rós"` -> `"Sigur Ros"`, `"Ágætis"` -> `"Agaetis"`,
+/// `"Björk"` / `"Bjo\u{0308}rk"` -> `"Bjork"`, `"Motörhead"` -> `"Motorhead"`,
+/// `"Café"` / `"Cafe\u{0301}"` -> `"Cafe"`, `"Кино"` -> `"Кино"`.
+pub fn fold_latin_ascii(s: &str) -> String {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+
+    let mut out = String::with_capacity(s.len());
+    let mut prev_is_latin = false;
+    for c in s.chars() {
+        match c {
+            'Æ' => {
+                out.push_str("AE");
+                prev_is_latin = true;
+            }
+            'æ' => {
+                out.push_str("ae");
+                prev_is_latin = true;
+            }
+            'Œ' => {
+                out.push_str("OE");
+                prev_is_latin = true;
+            }
+            'œ' => {
+                out.push_str("oe");
+                prev_is_latin = true;
+            }
+            'Ø' => {
+                out.push('O');
+                prev_is_latin = true;
+            }
+            'ø' => {
+                out.push('o');
+                prev_is_latin = true;
+            }
+            'Ð' | 'Đ' => {
+                out.push('D');
+                prev_is_latin = true;
+            }
+            'ð' | 'đ' => {
+                out.push('d');
+                prev_is_latin = true;
+            }
+            'Ł' => {
+                out.push('L');
+                prev_is_latin = true;
+            }
+            'ł' => {
+                out.push('l');
+                prev_is_latin = true;
+            }
+            'Þ' => {
+                out.push_str("Th");
+                prev_is_latin = true;
+            }
+            'þ' => {
+                out.push_str("th");
+                prev_is_latin = true;
+            }
+            'ß' => {
+                out.push_str("ss");
+                prev_is_latin = true;
+            }
+            'ẞ' => {
+                out.push_str("SS");
+                prev_is_latin = true;
+            }
+            'İ' => {
+                out.push('I');
+                prev_is_latin = true;
+            }
+            'ı' => {
+                out.push('i');
+                prev_is_latin = true;
+            }
+            _ if c.is_ascii() => {
+                out.push(c);
+                prev_is_latin = c.is_ascii_alphabetic();
+            }
+            _ if matches!(u32::from(c), 0x00C0..=0x024F | 0x1E00..=0x1EFF) => {
+                let mut buf = [0u8; 4];
+                let s_char = c.encode_utf8(&mut buf);
+                for d in s_char.nfd() {
+                    if !is_combining_mark(d) {
+                        out.push(d);
+                    }
+                }
+                prev_is_latin = true;
+            }
+            // Strip NFD combining diacritical marks attached to a preceding Latin letter
+            // (e.g. macOS filenames `"Bjo\u{0308}rk"`, `"Cafe\u{0301}"`), while keeping
+            // combining marks on non-Latin scripts (Cyrillic, Greek, Japanese kana) intact.
+            _ if prev_is_latin && matches!(u32::from(c), 0x0300..=0x036F) => {}
+            _ => {
+                out.push(c);
+                prev_is_latin = false;
+            }
+        }
+    }
+    out
+}
+
 /// Folds text for search matching and deduplication:
 /// - converts dashes/slashes/bullets into spaces (so `"Lumière-The Departure"` == `"Lumière - The Departure"`)
 /// - strips diacritics/combining marks (`"Blue Öyster Cult"` -> `"blue oyster cult"`)
@@ -934,5 +1039,17 @@ mod tests {
             "Blue oyster the reaper",
             "Vitamin String Quartet"
         ));
+    }
+
+    #[test]
+    fn fold_latin_ascii_handles_nfd_latin_and_preserves_non_latin_scripts() {
+        assert_eq!(fold_latin_ascii("Bjo\u{0308}rk"), "Bjork");
+        assert_eq!(fold_latin_ascii("Cafe\u{0301}"), "Cafe");
+        assert_eq!(fold_latin_ascii("Sigur Ro\u{0301}s"), "Sigur Ros");
+        assert_eq!(fold_latin_ascii("e\u{0302}\u{0301}"), "e");
+        // Non-Latin scripts and their combining marks remain untouched.
+        assert_eq!(fold_latin_ascii("か\u{3099}は\u{309A}"), "か\u{3099}は\u{309A}");
+        assert_eq!(fold_latin_ascii("がぱカタカナ"), "がぱカタカナ");
+        assert_eq!(fold_latin_ascii("Кино и\u{0306}"), "Кино и\u{0306}");
     }
 }

@@ -427,7 +427,7 @@ async fn a_search_no_hub_takes_or_the_sidecar_refuses_fails_with_its_code() {
 }
 
 #[test]
-fn the_text_drops_accented_words_and_edition_brackets_and_refuses_a_short_one() {
+fn the_text_folds_accented_latin_and_drops_edition_brackets_and_refuses_a_short_one() {
     let spec = |artist: &str, title: &str| {
         SearchSpec::of(
             Some(album(artist, title)),
@@ -436,7 +436,19 @@ fn the_text_drops_accented_words_and_edition_brackets_and_refuses_a_short_one() 
     };
     assert_eq!(
         search::query_text(&spec("Sigur Rós", "Ágætis byrjun (Deluxe Edition)")).unwrap(),
-        "Sigur byrjun"
+        "Sigur Ros Agaetis byrjun"
+    );
+    assert_eq!(
+        search::query_text(&spec("Björk", "Début")).unwrap(),
+        "Bjork Debut"
+    );
+    assert_eq!(
+        search::query_text(&spec("Motörhead", "Overkill")).unwrap(),
+        "Motorhead Overkill"
+    );
+    assert_eq!(
+        search::query_text(&spec("Café", "Del Mar")).unwrap(),
+        "Cafe Del Mar"
     );
     assert_eq!(
         search::query_text(&spec("Кино", "Группа крови")).unwrap(),
@@ -446,7 +458,7 @@ fn the_text_drops_accented_words_and_edition_brackets_and_refuses_a_short_one() 
         search::query_text(&spec("Air", "Moon Safari (Live)")).unwrap(),
         "Air Moon Safari (Live)"
     );
-    let short = search::query_text(&SearchSpec::of(None, vec![track("PNL", "Á")]));
+    let short = search::query_text(&SearchSpec::of(None, vec![track("PN", "Á")]));
     assert!(
         matches!(short, Err(AirdcppError::QueryRejected(_))),
         "{short:?}"

@@ -2,10 +2,9 @@
 
 use super::duration::duration_score;
 use super::path::{Ranked, WantedTrack};
-use super::version::version_veto;
+use super::version::path_version_veto;
 use shared::download::{RejectedCandidateSummary, SearchStats, MAX_TOP_REJECTED};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 pub const REASON_VERSION_VETO: &str = "version_veto";
 pub const REASON_DURATION_DELTA: &str = "duration_delta";
@@ -84,6 +83,7 @@ pub fn classify_path_rejection(
     filename: &str,
     best: &Ranked,
     searched_artist: Option<&str>,
+    searched_album: Option<&str>,
     expected_tracks: &[WantedTrack],
     file_length_s: Option<i32>,
 ) -> &'static str {
@@ -93,12 +93,7 @@ pub fn classify_path_rejection(
 
     if let Some(track_idx) = best.track {
         if let Some(wanted) = expected_tracks.get(track_idx) {
-            let normalized = filename.replace('\\', "/");
-            let stem = Path::new(&normalized)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(filename);
-            if version_veto(stem, &wanted.title) {
+            if path_version_veto(filename, searched_artist, &wanted.title, searched_album) {
                 return REASON_VERSION_VETO;
             }
             if let (Some(wanted_s), Some(file_s)) = (
@@ -169,6 +164,7 @@ mod tests {
                 "Music/Kowloon/12 - Interview.flac",
                 &title_miss[0],
                 Some("Kowloon"),
+                None,
                 &wanted,
                 Some(240),
             ),
@@ -187,6 +183,7 @@ mod tests {
                 "Music/Other/01 - Wake Up (Club Remix).flac",
                 &remix[0],
                 Some("Kowloon"),
+                None,
                 &wanted,
                 Some(240),
             ),
@@ -205,6 +202,7 @@ mod tests {
                 "Music/Kowloon/01 - Wake Up.flac",
                 &wrong_len[0],
                 Some("Kowloon"),
+                None,
                 &wanted,
                 Some(400),
             ),
@@ -223,6 +221,7 @@ mod tests {
                 "Music/Someone Else/01 - Wake Up Intro.flac",
                 &wrong_artist[0],
                 Some("Kowloon"),
+                None,
                 &wanted,
                 Some(240),
             ),

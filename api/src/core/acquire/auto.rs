@@ -28,8 +28,8 @@ use soulbeet::ImportMode;
 use std::collections::HashMap;
 
 use super::{
-    backend_of, enqueue_and_watch, manual_batch_label, numbered, prepare_target, request_stopped,
-    Acquisition, NewBatch,
+    backend_of, catalog_expected_durations, enqueue_and_watch_with_policy, manual_batch_label,
+    numbered, prepare_target, request_stopped, Acquisition, NewBatch,
 };
 
 /// Name for an auto download's batch: the picked group's title, which a
@@ -192,10 +192,33 @@ fn lossy(group: &DownloadableGroup) -> bool {
     lossy_backend(group).is_some()
 }
 
+/// Expected number of tracks for completeness gating: `query_tracks` when non-empty,
+/// falling back to `group.expected_count`.
+fn expected_track_count(query_tracks: usize, group: &DownloadableGroup) -> Option<u32> {
+    if query_tracks > 0 {
+        u32::try_from(query_tracks).ok()
+    } else {
+        group.expected_count.filter(|&n| n > 0)
+    }
+}
+
+/// Hard completeness gate for automatic album selection: when an album query expects more than
+/// one track, every expected track must be present before auto-downloading.
+fn is_complete_for_auto(query_tracks: usize, group: &DownloadableGroup) -> bool {
+    match expected_track_count(query_tracks, group) {
+        Some(expected) if expected > 1 => group.items.len() >= expected as usize,
+        _ => true,
+    }
+}
+
 /// Whether the pipeline picks from `groups`, best first, without the user: one of a backend that
-/// delivers files as found scores well enough.
-fn picks_primary(groups: &[DownloadableGroup]) -> bool {
-    (groups.iter()).any(|g| !lossy(g) && g.score >= AUTO_SELECT_SCORE_THRESHOLD)
+/// delivers files as found scores well enough and satisfies the album completeness gate.
+fn picks_primary(groups: &[DownloadableGroup], query_tracks: usize) -> bool {
+    groups.iter().any(|g| {
+        !lossy(g)
+            && g.score >= AUTO_SELECT_SCORE_THRESHOLD
+            && is_complete_for_auto(query_tracks, g)
+    })
 }
 
 /// Reorders `groups` so sources without repeated recent transfer failures (`< FLAGGED_FAILURES`
@@ -217,14 +240,19 @@ pub(crate) fn deprioritize_failing_peers(
 }
 
 /// The group the pipeline picks from `groups` without the user: the first of a backend that
-/// delivers files as found that scores well enough, else, only when the user takes lossy files
-/// automatically, the first lossy-only one that does. Else why the user picks: lossy-only when
-/// such a group scores well enough and the user is asked before lossy files.
+/// delivers files as found that scores well enough and satisfies the album completeness gate,
+/// else, only when the user takes lossy files automatically, the first complete lossy-only one
+/// that does. Else why the user picks: lossy-only when such a group qualifies and the user is
+/// asked before lossy files, incomplete album when partial track coverage blocked auto-selection,
+/// or no confident match.
 fn pick(
     groups: &[DownloadableGroup],
     lossy_fallback: LossyFallback,
+    query_tracks: usize,
 ) -> Result<usize, ManualReason> {
-    let passes = |g: &DownloadableGroup| g.score >= AUTO_SELECT_SCORE_THRESHOLD;
+    let passes = |g: &DownloadableGroup| {
+        g.score >= AUTO_SELECT_SCORE_THRESHOLD && is_complete_for_auto(query_tracks, g)
+    };
     if let Some(i) = groups.iter().position(|g| !lossy(g) && passes(g)) {
         return Ok(i);
     }
@@ -232,12 +260,38 @@ fn pick(
         .filter(|(_, g)| passes(g))
         .find_map(|(i, g)| Some((i, lossy_backend(g)?)));
     match (confident_lossy, lossy_fallback) {
-        (Some((i, _)), LossyFallback::Auto) => Ok(i),
-        (Some((_, backend)), LossyFallback::Ask) => Err(ManualReason::LossyOnly {
-            backend: backend.to_string(),
-        }),
-        _ => Err(ManualReason::NoConfidentMatch),
+        (Some((i, _)), LossyFallback::Auto) => return Ok(i),
+        (Some((_, backend)), LossyFallback::Ask) => {
+            return Err(ManualReason::LossyOnly {
+                backend: backend.to_string(),
+            });
+        }
+        _ => {}
     }
+
+    let eligible = |g: &&DownloadableGroup| !(lossy(g) && lossy_fallback == LossyFallback::Never);
+    let has_complete = groups
+        .iter()
+        .filter(eligible)
+        .any(|g| is_complete_for_auto(query_tracks, g));
+    let best_incomplete = groups
+        .iter()
+        .filter(eligible)
+        .filter_map(|g| {
+            let expected = expected_track_count(query_tracks, g).filter(|&n| n > 1)?;
+            let found = u32::try_from(g.items.len()).unwrap_or(u32::MAX);
+            (found < expected).then_some((found, expected, g.score))
+        })
+        .max_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+        });
+    if let Some((found, expected, score)) = best_incomplete {
+        if !has_complete || score >= AUTO_SELECT_SCORE_THRESHOLD {
+            return Err(ManualReason::IncompleteAlbum { found, expected });
+        }
+    }
+    Err(ManualReason::NoConfidentMatch)
 }
 
 /// The spawned part of `auto_download`: searches, stores what it found as
@@ -292,6 +346,7 @@ pub(crate) async fn run_search(
                 query: query_desc.clone(),
                 backend_count: usable.primary.len(),
             });
+            let had_tracks = !query.tracks.is_empty();
             if let Err(failure) = hydrate_album_tracks(&mut query).await {
                 info!(
                     "Auto-download: no tracklist for '{}': {}",
@@ -299,7 +354,18 @@ pub(crate) async fn run_search(
                 );
                 return fail_job(&ledger, &ctx, &run, failure).await;
             }
-            let (album, tracks) = (query.album, query.tracks);
+            if !had_tracks && !query.tracks.is_empty() {
+                if let Err(e) = ledger
+                    .update_search_query(&run.search_id, query.clone())
+                    .await
+                {
+                    warn!(
+                        "Auto-download: could not persist hydrated query for '{}': {}",
+                        run.search_id, e
+                    );
+                }
+            }
+            let (album, tracks) = (query.album.as_ref(), &query.tracks);
 
             info!(
                 "Auto-download: searching {} backends for '{}'",
@@ -308,8 +374,8 @@ pub(crate) async fn run_search(
             );
 
             // Search all backends in parallel (per D-06), best score first (per D-07)
-            let mut found = sources::search_tier(&usable.primary, album.as_ref(), &tracks).await;
-            if !picks_primary(&found.groups) && !usable.last_resort.is_empty() {
+            let mut found = sources::search_tier(&usable.primary, album, tracks).await;
+            if !picks_primary(&found.groups, tracks.len()) && !usable.last_resort.is_empty() {
                 info!(
                     "Auto-download: no source to pick for '{}'; searching {} lossy-only backends",
                     query_desc,
@@ -320,7 +386,7 @@ pub(crate) async fn run_search(
                     query: query_desc.clone(),
                     backend_count: usable.primary.len() + usable.last_resort.len(),
                 });
-                let last = sources::search_tier(&usable.last_resort, album.as_ref(), &tracks).await;
+                let last = sources::search_tier(&usable.last_resort, album, tracks).await;
                 found = found.then(last);
             }
             if found.groups.is_empty() {
@@ -386,7 +452,7 @@ pub(crate) async fn run_search(
     );
 
     // Decide: auto-pick or fallback (per D-04)
-    let picked = match pick(&all_groups, usable.lossy) {
+    let picked = match pick(&all_groups, usable.lossy, query.tracks.len()) {
         Ok(picked) => picked,
         Err(reason) => {
             info!(
@@ -454,6 +520,7 @@ pub(crate) async fn run_search(
         verify_policy: soulbeet::VerifyPolicy::Standard,
     };
     let items = numbered(picked.items);
+    let expected_durations = catalog_expected_durations(&items, &query);
     ledger.record(JobEvent::Picked {
         job: run.job.clone(),
         items: items.clone(),
@@ -464,7 +531,16 @@ pub(crate) async fn run_search(
         alternates: all_groups,
         max_sources: MAX_SOURCES_PER_TRACK,
     };
-    let outcome = enqueue_and_watch(&ledger, &ctx, backend, fresh, acquisition).await;
+    let outcome = enqueue_and_watch_with_policy(
+        &ledger,
+        &ctx,
+        backend,
+        fresh,
+        acquisition,
+        expected_durations,
+        usable.lossy,
+    )
+    .await;
     match enqueue_outcome(run.batch_id.clone(), &outcome) {
         AutoDownloadEvent::Failed { failure, .. } => fail_job(&ledger, &ctx, &run, failure).await,
         event => send(event),
@@ -519,6 +595,7 @@ mod tests {
             title: "Glass Atlas".to_string(),
             artist: None,
             item_count: 1,
+            expected_count: None,
             total_size: 0,
             items: vec![item("p", "Northern Line", "1.flac")],
             quality: "flac".to_string(),
@@ -972,7 +1049,7 @@ mod tests {
                 lossy,
             ),
         ];
-        pick(&groups, fallback)
+        pick(&groups, fallback, 1)
     }
 
     #[test]
@@ -1291,7 +1368,7 @@ mod tests {
         let sources: Vec<&str> = groups.iter().map(|g| g.source.as_str()).collect();
         assert_eq!(sources, vec!["clean_peer", "flaky_peer", "ytm:clean"]);
         // Auto-pick chooses clean_peer (index 0) ahead of flaky_peer.
-        assert_eq!(pick(&groups, LossyFallback::Ask), Ok(0));
+        assert_eq!(pick(&groups, LossyFallback::Ask, 1), Ok(0));
 
         // When only a flagged peer passes threshold, fallback still picks it.
         let mut only_flagged = vec![group(
@@ -1300,7 +1377,7 @@ mod tests {
             0.95,
         )];
         deprioritize_failing_peers(&mut only_flagged, &failures);
-        assert_eq!(pick(&only_flagged, LossyFallback::Ask), Ok(0));
+        assert_eq!(pick(&only_flagged, LossyFallback::Ask, 1), Ok(0));
     }
 
     #[tokio::test]
@@ -1460,5 +1537,210 @@ mod tests {
         assert_eq!(attempts.len(), 1);
         assert_eq!(attempts[0].1.len(), 1);
         assert_eq!(attempts[0].1[0].source.as_deref(), Some("clean_peer"));
+    }
+
+    #[test]
+    fn pick_rejects_incomplete_albums_and_accepts_complete_albums_and_singles() {
+        let make_items = |source: &str, count: usize| -> Vec<shared::download::DownloadableItem> {
+            (1..=count)
+                .map(|i| item_on("slskd", source, &format!("Track {i}"), &format!("{i:02}.flac")))
+                .collect()
+        };
+
+        // 4/16 FLAC album (even with a high score OR realistic penalized score) -> IncompleteAlbum.
+        let mut four_of_16_high = group("peer_a", make_items("peer_a", 4), 0.90);
+        four_of_16_high.expected_count = Some(16);
+        assert_eq!(
+            pick(&[four_of_16_high.clone()], LossyFallback::Ask, 16),
+            Err(ManualReason::IncompleteAlbum {
+                found: 4,
+                expected: 16,
+            })
+        );
+
+        let mut four_of_16_penalized = group("peer_a", make_items("peer_a", 4), 0.19);
+        four_of_16_penalized.expected_count = Some(16);
+        assert_eq!(
+            pick(&[four_of_16_penalized.clone()], LossyFallback::Ask, 16),
+            Err(ManualReason::IncompleteAlbum {
+                found: 4,
+                expected: 16,
+            })
+        );
+        // Falls back to group.expected_count when query_tracks is 0.
+        assert_eq!(
+            pick(&[four_of_16_penalized], LossyFallback::Ask, 0),
+            Err(ManualReason::IncompleteAlbum {
+                found: 4,
+                expected: 16,
+            })
+        );
+
+        // Complete 16/16 album -> Ok.
+        let mut complete_16 = group("peer_full", make_items("peer_full", 16), 0.88);
+        complete_16.expected_count = Some(16);
+        assert_eq!(
+            pick(&[four_of_16_high, complete_16], LossyFallback::Ask, 16),
+            Ok(1)
+        );
+
+        // Single-track query is unaffected by album completeness gate.
+        let single = group("peer_single", make_items("peer_single", 1), 0.85);
+        assert_eq!(pick(&[single], LossyFallback::Ask, 1), Ok(0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_search_falls_back_with_incomplete_album_reason_instead_of_auto_downloading() {
+        let (ledger, mut recorded) = Ledger::recording();
+        let ctx = test_ctx("auto-incomplete");
+        let mut rx = crate::globals::get_or_create_user_channel(&ctx.id())
+            .await
+            .subscribe();
+        let dir = tempfile::tempdir().unwrap();
+        let slskd = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+
+        let tracks: Vec<shared::metadata::Track> = (1..=16)
+            .map(|i| shared::metadata::Track {
+                id: format!("t{i}"),
+                title: format!("Track {i}"),
+                artist: "Marrow Choir".into(),
+                album_id: Some("alb-16".into()),
+                album_title: Some("Sixteen".into()),
+                release_date: None,
+                duration: Some("03:30".into()),
+                mbid: None,
+                release_mbid: None,
+            })
+            .collect();
+        let partial_items: Vec<shared::download::DownloadableItem> = (1..=4)
+            .map(|i| item_on("slskd", "peer_partial", &format!("Track {i}"), &format!("{i:02}.flac")))
+            .collect();
+        let mut partial_group = group("peer_partial", partial_items, 0.90);
+        partial_group.expected_count = Some(16);
+        slskd.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![partial_group],
+        ))]);
+        let backends = StubBackends::default().with("slskd", slskd.clone());
+        let query = DownloadQuery::new(tracks);
+
+        run_search(
+            ledger,
+            ctx.clone(),
+            folder_at(&dir, &ctx),
+            query,
+            usable(vec![("slskd".into(), slskd.clone() as Arc<dyn DownloadBackend>)]),
+            &backends,
+            auto_run(None),
+        )
+        .await;
+
+        assert!(
+            slskd.requests().is_empty(),
+            "incomplete 4/16 album must never auto-download"
+        );
+        assert!(recorded
+            .events()
+            .contains(&JobEvent::NeedsSourceChoice { job: "j1".into() }));
+        assert_eq!(
+            offered(&mut rx),
+            Some((
+                vec!["peer_partial".to_string()],
+                ManualReason::IncompleteAlbum {
+                    found: 4,
+                    expected: 16,
+                }
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_download_passes_catalog_durations_and_lossy_policy_to_enqueue() {
+        use crate::transfer_registry::{BatchRef, TransferOwner, TransferRegistry};
+        use crate::server_fns::download::test_support::key;
+
+        let (ledger, _recorded) = Ledger::recording();
+        let ctx = test_ctx("auto-catalog-dur");
+        let dir = tempfile::tempdir().unwrap();
+        let slskd = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+        let backend: Arc<dyn DownloadBackend> = slskd.clone();
+
+        // Join a running batch so no monitor spawns and we can inspect AddedSlot directly.
+        let running = BatchRef::new(
+            TransferOwner {
+                user_id: ctx.id(),
+                batch_id: uuid::Uuid::new_v4().to_string(),
+            },
+            "Come Over".into(),
+            dir.path().to_path_buf(),
+            ImportMode::Album,
+            "slskd".into(),
+        );
+        TransferRegistry::global().claim(&[key(&backend, "peer_a", "auto_dur/01.flac")], &running);
+
+        let track = |id: &str, title: &str, dur: &str| shared::metadata::Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "Kowloon".into(),
+            album_id: Some("rel-1".into()),
+            album_title: Some("Come Over".into()),
+            release_date: None,
+            duration: Some(dur.into()),
+            mbid: None,
+            release_mbid: None,
+        };
+        let query = DownloadQuery::new(vec![
+            track("t1", "One", "04:00"),
+            track("t2", "Two", "03:45"),
+        ]);
+
+        let mut picked_one = item_on("slskd", "peer_a", "One", "auto_dur/01.flac");
+        picked_one.duration = Some(30); // lying 30s preview duration
+        let mut picked_two = item_on("slskd", "peer_a", "Two", "auto_dur/02.flac");
+        picked_two.duration = None; // AirDC++-style missing duration
+
+        let mut mp3_alt = item_on("slskd", "peer_mp3", "Two", "alt/02.mp3");
+        mp3_alt.quality = "320kbps MP3".into();
+        mp3_alt.facts.extension = Some("mp3".into());
+        mp3_alt.facts.bitrate_kbps = Some(320);
+
+        let stored = vec![
+            group("peer_a", vec![picked_one, picked_two], 0.92),
+            group("peer_mp3", vec![mp3_alt], 0.75),
+        ];
+        let backends = StubBackends::default().with("slskd", slskd.clone());
+        let run = AutoRun {
+            import_mode: ImportMode::Album,
+            ..auto_run(Some(stored))
+        };
+        let usable = Usable {
+            primary: vec![("slskd".into(), backend)],
+            last_resort: vec![],
+            lossy: LossyFallback::Never,
+        };
+
+        run_search(
+            ledger,
+            ctx.clone(),
+            folder_at(&dir, &ctx),
+            query,
+            usable,
+            &backends,
+            run,
+        )
+        .await;
+
+        let joined = running.inbox.take();
+        assert_eq!(joined.len(), 1);
+        assert_eq!(
+            joined[0].expected_duration_s,
+            Some(225),
+            "catalog duration 03:45 (225s) must override peer None"
+        );
+        assert!(
+            joined[0].alternates.is_empty(),
+            "LossyFallback::Never must exclude MP3 failover alternates for a FLAC album"
+        );
     }
 }

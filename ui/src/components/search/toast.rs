@@ -21,6 +21,9 @@ fn fallback_message(track_name: &str, reason: &ManualReason) -> String {
             "Only {} has {track_name}, and its files are lossy.",
             shared::backends::name(backend)
         ),
+        ManualReason::IncompleteAlbum { found, expected } => {
+            format!("Only found {found} of {expected} tracks for {track_name}.")
+        }
     }
 }
 
@@ -131,6 +134,20 @@ mod tests {
             YTDLP.name
         );
         assert!(html.contains(&said), "{html}");
+        assert!(!html.contains("No confident match"), "{html}");
+        assert!(html.contains(">Pick a source manually</button>"), "{html}");
+    }
+
+    #[test]
+    fn the_toast_reports_incomplete_album_coverage_when_only_a_subset_of_tracks_was_found() {
+        let html = render(ManualReason::IncompleteAlbum {
+            found: 4,
+            expected: 16,
+        });
+        assert!(
+            html.contains(">Only found 4 of 16 tracks for Morse Bloom.</p>"),
+            "{html}"
+        );
         assert!(!html.contains("No confident match"), "{html}");
         assert!(html.contains(">Pick a source manually</button>"), "{html}");
     }

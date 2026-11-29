@@ -23,7 +23,9 @@ pub use direct_escape::{direct_track_query, split_artist_title, DirectSearchEsca
 
 mod download_results;
 pub use download_results::{
-    group_backend_id, sort_merged_groups, BackendPollState, BackendSearchStatus, DownloadResults,
+    apply_deselected_keys, group_backend_id, partition_items_by_backend, sort_groups_by,
+    sort_merged_groups, track_selection_key, BackendPollState, BackendSearchStatus, CoverageBadge,
+    DownloadResults, SourceSort,
 };
 
 mod toast;
@@ -33,12 +35,13 @@ mod search_type_toggle;
 pub use search_type_toggle::{SearchType, SearchTypeToggle};
 
 use api::models::folder::Folder;
+use api::models::user_settings::LossyFallback;
 use dioxus::logger::tracing::{info, warn};
 use dioxus::prelude::*;
-use shared::backends::{BackendMeta, SLSKD};
+use shared::backends::{BackendMeta, Delivery, SLSKD};
 use shared::download::{
-    AutoDownloadEvent, DownloadQuery, DownloadableGroup, DownloadableItem,
-    SearchState as DownloadSearchState,
+    AutoDownloadEvent, DownloadQuery, DownloadableGroup, DownloadableItem, EnqueueStatus,
+    QueuedDownload, SearchState as DownloadSearchState,
 };
 use shared::metadata::{
     asks_no_title, Album, AlbumWithTracks, ArtistSummary, Discography, SearchResult, Track,
@@ -132,8 +135,32 @@ impl SourceChoices {
     }
 }
 
-/// Starts parallel manual source searches across every enabled download backend,
-/// polling concurrently and streaming merged groups into `download_options`.
+/// Filters enabled download backends for manual source search according to the
+/// user's `lossy_fallback` preference.
+///
+/// When `lossy_fallback == LossyFallback::Never`, backends whose delivery is
+/// `Delivery::LossyOnly` (such as YouTube Music) are excluded so manual search
+/// honors the user's lossless-only preference. Falls back to the default backend
+/// (`(None, SLSKD)`) when `resolved_backends` is empty.
+pub fn filter_manual_search_backends(
+    resolved_backends: Vec<BackendMeta>,
+    lossy_fallback: LossyFallback,
+) -> Vec<(Option<String>, BackendMeta)> {
+    if resolved_backends.is_empty() {
+        return vec![(None, SLSKD)];
+    }
+    resolved_backends
+        .into_iter()
+        .filter(|m| {
+            !(lossy_fallback == LossyFallback::Never && m.delivery == Delivery::LossyOnly)
+        })
+        .map(|m| (Some(m.id.to_string()), m))
+        .collect()
+}
+
+/// Starts parallel manual source searches across every enabled download backend
+/// permitted by the user's `lossy_fallback` setting, polling concurrently and
+/// streaming merged groups into `download_options`.
 ///
 /// Falls back to a single default-backend search (`backend: None`) when the
 /// enabled backend list is empty or cannot be fetched.
@@ -151,28 +178,46 @@ pub async fn run_multi_backend_source_search(
     source_searching.set(true);
     download_error.set(String::new());
 
-    let resolved_backends = if !enabled_backends.is_empty() {
-        enabled_backends
-    } else {
-        auth.call(api::get_enabled_download_backends())
-            .await
-            .ok()
-            .unwrap_or_default()
-    };
+    let (resolved_backends, lossy_fallback) = futures::future::join(
+        async {
+            if !enabled_backends.is_empty() {
+                enabled_backends
+            } else {
+                auth.call(api::get_enabled_download_backends())
+                    .await
+                    .ok()
+                    .unwrap_or_default()
+            }
+        },
+        async {
+            auth.call(api::get_user_settings())
+                .await
+                .ok()
+                .map(|s| s.lossy_fallback)
+                .unwrap_or_default()
+        },
+    )
+    .await;
 
     if *gen_signal.peek() != expected_gen {
         return;
     }
 
     // (explicit backend field for DownloadQuery, metadata for display/tracking)
-    let targets: Vec<(Option<String>, BackendMeta)> = if resolved_backends.is_empty() {
-        vec![(None, SLSKD)]
-    } else {
-        resolved_backends
-            .into_iter()
-            .map(|m| (Some(m.id.to_string()), m))
-            .collect()
-    };
+    let targets = filter_manual_search_backends(resolved_backends, lossy_fallback);
+    if targets.is_empty() {
+        download_options.set(Some(SourceChoices {
+            search_id: String::new(),
+            search_ids_by_backend: HashMap::new(),
+            groups: vec![],
+            unanswered_note: Some(
+                "Lossy-only sources are hidden by your Settings > Library preference.".to_string(),
+            ),
+            backend_statuses: vec![],
+        }));
+        source_searching.set(false);
+        return;
+    }
 
     download_options.set(Some(SourceChoices {
         search_id: String::new(),
@@ -303,47 +348,301 @@ pub async fn run_multi_backend_source_search(
     }
 }
 
-/// Submits hand-picked `items` to `api::download`, grouping by `item.backend` so
+/// Aggregated outcome of submitting hand-picked items across one or more download backends.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DownloadSubmissionOutcome {
+    /// Total number of tracks newly enqueued (`EnqueueStatus::Enqueued`) across all backends.
+    pub queued_count: usize,
+    /// Number of selected tracks already downloading in one of the user's batches.
+    pub already_running_count: usize,
+    /// Display names of backends where at least one track was newly enqueued.
+    pub queued_backends: Vec<String>,
+    /// Selection keys (`track_selection_key`) of items that succeeded (enqueued or already running)
+    /// so partial failures can uncheck them immediately and avoid double-submission on retry.
+    pub succeeded_item_keys: Vec<String>,
+    /// Per-backend failures (`(backend_display_name, error_message)`).
+    pub failed_backends: Vec<(String, String)>,
+}
+
+impl DownloadSubmissionOutcome {
+    /// True when every selected item succeeded (enqueued or already running) with no failures.
+    pub fn is_full_success(&self) -> bool {
+        (self.queued_count > 0 || self.already_running_count > 0) && self.failed_backends.is_empty()
+    }
+
+    /// True when at least one item succeeded and at least one item or backend failed.
+    pub fn is_partial(&self) -> bool {
+        (self.queued_count > 0 || self.already_running_count > 0)
+            && !self.failed_backends.is_empty()
+    }
+
+    /// Human-readable confirmation summary for queued tracks.
+    pub fn confirmation_message(&self, single_album_title: Option<&str>) -> String {
+        if self.queued_count == 0 && self.already_running_count > 0 {
+            if self.already_running_count == 1 {
+                return "Track is already downloading".to_string();
+            }
+            return format!("{} tracks are already downloading", self.already_running_count);
+        }
+        if self.queued_count == 1 {
+            return "Queued 1 track for download".to_string();
+        }
+        if let Some(title) = single_album_title.map(str::trim).filter(|t| !t.is_empty()) {
+            return format!(
+                "Queued \"{title}\" ({} tracks) for download",
+                self.queued_count
+            );
+        }
+        format!("Queued {} tracks for download", self.queued_count)
+    }
+
+    /// Inline error summary covering total or partial submission failures.
+    pub fn error_summary(&self) -> Option<String> {
+        if self.failed_backends.is_empty() {
+            return None;
+        }
+        let failures: Vec<String> = self
+            .failed_backends
+            .iter()
+            .map(|(name, err)| {
+                if name.is_empty() {
+                    err.clone()
+                } else {
+                    format!("{name}: {err}")
+                }
+            })
+            .collect();
+        if self.queued_count > 0 {
+            let word = if self.queued_count == 1 {
+                "track"
+            } else {
+                "tracks"
+            };
+            Some(format!(
+                "Queued {} {word}, but failed on {}",
+                self.queued_count,
+                failures.join("; ")
+            ))
+        } else if self.already_running_count > 0 {
+            let word = if self.already_running_count == 1 {
+                "track"
+            } else {
+                "tracks"
+            };
+            Some(format!(
+                "{} {word} already downloading, but failed on {}",
+                self.already_running_count,
+                failures.join("; ")
+            ))
+        } else {
+            Some(failures.join(" · "))
+        }
+    }
+}
+
+/// Returns the shared non-empty album title when every selected item belongs to the same album.
+pub fn common_album_title(items: &[DownloadableItem]) -> Option<String> {
+    let first = items.first()?.album.trim();
+    if first.is_empty() {
+        return None;
+    }
+    items
+        .iter()
+        .all(|item| item.album.trim().eq_ignore_ascii_case(first))
+        .then(|| first.to_string())
+}
+
+fn push_unique_string(target: &mut Vec<String>, value: String) {
+    if !target.contains(&value) {
+        target.push(value);
+    }
+}
+
+/// Folds one backend's `api::download` response into `outcome`, counting only items whose
+/// `EnqueueStatus` succeeded and recording per-item failures and succeeded selection keys.
+pub fn record_backend_outcome(
+    outcome: &mut DownloadSubmissionOutcome,
+    display_name: String,
+    batch: &[DownloadableItem],
+    result: Result<Vec<QueuedDownload>, String>,
+) {
+    match result {
+        Err(err_msg) => {
+            outcome.failed_backends.push((display_name, err_msg));
+        }
+        Ok(queued_items) => {
+            if batch.is_empty() {
+                return;
+            }
+            if queued_items.is_empty() {
+                outcome.failed_backends.push((
+                    display_name,
+                    "No tracks were queued for download".to_string(),
+                ));
+                return;
+            }
+
+            // Match each returned QueuedDownload back to the submitted batch item.
+            // Pass 1 matches exact (id, source). Pass 2 handles enqueue-time failover where
+            // the backend substituted an alternate peer at the same slot index.
+            let mut batch_matched = vec![false; batch.len()];
+            let mut q_to_batch: Vec<Option<usize>> = vec![None; queued_items.len()];
+
+            for (q_idx, q) in queued_items.iter().enumerate() {
+                if let Some(b_idx) = batch.iter().enumerate().position(|(idx, item)| {
+                    !batch_matched[idx] && item.id == q.item && item.source == q.source
+                }) {
+                    batch_matched[b_idx] = true;
+                    q_to_batch[q_idx] = Some(b_idx);
+                }
+            }
+            for (q_idx, q) in queued_items.iter().enumerate() {
+                if q_to_batch[q_idx].is_some() {
+                    continue;
+                }
+                if let Some(b_idx) = batch
+                    .iter()
+                    .enumerate()
+                    .position(|(idx, item)| !batch_matched[idx] && item.id == q.item)
+                {
+                    batch_matched[b_idx] = true;
+                    q_to_batch[q_idx] = Some(b_idx);
+                } else if queued_items.len() == batch.len() && !batch_matched[q_idx] {
+                    batch_matched[q_idx] = true;
+                    q_to_batch[q_idx] = Some(q_idx);
+                }
+            }
+
+            let mut batch_enqueued = 0usize;
+            let mut error_counts: Vec<(String, usize)> = Vec::new();
+            let mut record_err = |msg: String| {
+                if let Some((_, count)) = error_counts.iter_mut().find(|(m, _)| *m == msg) {
+                    *count += 1;
+                } else {
+                    error_counts.push((msg, 1));
+                }
+            };
+
+            for (q_idx, q) in queued_items.iter().enumerate() {
+                match &q.status {
+                    EnqueueStatus::Enqueued => {
+                        batch_enqueued += 1;
+                        outcome.queued_count += 1;
+                        if let Some(b_idx) = q_to_batch[q_idx] {
+                            push_unique_string(
+                                &mut outcome.succeeded_item_keys,
+                                track_selection_key(&batch[b_idx]),
+                            );
+                        }
+                    }
+                    EnqueueStatus::AlreadyRunning => {
+                        outcome.already_running_count += 1;
+                        if let Some(b_idx) = q_to_batch[q_idx] {
+                            push_unique_string(
+                                &mut outcome.succeeded_item_keys,
+                                track_selection_key(&batch[b_idx]),
+                            );
+                        }
+                    }
+                    EnqueueStatus::AlreadyInFlight(cause) => {
+                        let msg = if cause.raw.trim().is_empty() {
+                            "Transfer is already in flight on the download backend".to_string()
+                        } else {
+                            cause.raw.trim().to_string()
+                        };
+                        record_err(msg);
+                    }
+                    EnqueueStatus::Failed(failure) => {
+                        let msg = if failure.message.trim().is_empty() {
+                            "Download enqueue failed".to_string()
+                        } else {
+                            failure.message.trim().to_string()
+                        };
+                        record_err(msg);
+                    }
+                }
+            }
+
+            let unanswered = batch_matched.iter().filter(|&&matched| !matched).count();
+            if unanswered > 0 {
+                let word = if unanswered == 1 { "track" } else { "tracks" };
+                record_err(format!("Backend did not confirm enqueue for {unanswered} {word}"));
+            }
+
+            if batch_enqueued > 0 && !display_name.is_empty() {
+                push_unique_string(&mut outcome.queued_backends, display_name.clone());
+            }
+
+            if !error_counts.is_empty() {
+                let formatted: Vec<String> = error_counts
+                    .into_iter()
+                    .map(|(msg, count)| {
+                        if count > 1 {
+                            format!("{msg} ({count} tracks)")
+                        } else {
+                            msg
+                        }
+                    })
+                    .collect();
+                outcome
+                    .failed_backends
+                    .push((display_name, formatted.join("; ")));
+            }
+        }
+    }
+}
+
+/// Submits hand-picked `items` to `api::download`, partitioning by `item.backend` so
 /// each request honors the server's single-backend-per-request contract and passes
 /// the matching backend `search_id`.
+///
+/// Aggregates succeeded counts across all selected backends, records exact succeeded
+/// item selection keys so partial retries never double-submit already-queued tracks,
+/// and reports both request-level and per-item enqueue failures clearly.
 pub async fn submit_multi_backend_download(
     auth: Auth,
     choices: &SourceChoices,
     items: Vec<DownloadableItem>,
-) -> Result<(), String> {
-    let mut by_backend: Vec<(String, Vec<DownloadableItem>)> = Vec::new();
-    for item in items {
-        let key = item.backend.clone();
-        if let Some((_, bucket)) = by_backend.iter_mut().find(|(b, _)| *b == key) {
-            bucket.push(item);
-        } else {
-            by_backend.push((key, vec![item]));
-        }
-    }
-
-    let mut errors = Vec::new();
-    for (backend_id, batch) in by_backend {
+) -> DownloadSubmissionOutcome {
+    let by_backend = partition_items_by_backend(items);
+    let tasks = by_backend.into_iter().map(|(backend_id, batch)| {
         let search_id = choices.search_id_for_backend(&backend_id);
-        match auth
-            .call(api::download(api::DownloadRequest {
-                items: batch,
-                search_id,
-            }))
-            .await
-        {
-            Ok(_) => info!("Downloads started on backend {}", backend_id),
+        let display_name = if backend_id.is_empty() {
+            String::new()
+        } else {
+            shared::backends::name(&backend_id).to_string()
+        };
+        let request_items = batch.clone();
+        async move {
+            let res = auth
+                .call(api::download(api::DownloadRequest {
+                    items: request_items,
+                    search_id,
+                }))
+                .await;
+            (backend_id, display_name, batch, res)
+        }
+    });
+
+    let results = futures::future::join_all(tasks).await;
+    let mut outcome = DownloadSubmissionOutcome::default();
+    for (backend_id, display_name, batch, res) in results {
+        match res {
+            Ok(queued_items) => {
+                info!(
+                    "Download request completed on backend {} ({} entries)",
+                    backend_id,
+                    queued_items.len()
+                );
+                record_backend_outcome(&mut outcome, display_name, &batch, Ok(queued_items));
+            }
             Err(e) => {
                 warn!("Failed to start downloads on {}: {:?}", backend_id, e);
-                errors.push(friendly_error(&e));
+                record_backend_outcome(&mut outcome, display_name, &batch, Err(friendly_error(&e)));
             }
         }
     }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join(" · "))
-    }
+    outcome
 }
 
 /// A download query for `album`.
@@ -430,6 +729,7 @@ pub fn Search() -> Element {
     let mut download_options = use_signal::<Option<SourceChoices>>(|| None);
     let mut is_downloading = use_signal(|| false);
     let mut download_error = use_signal(String::new);
+    let mut deselect_keys = use_signal(Vec::<String>::new);
     let mut search_error = use_signal(String::new);
     let mut enabled_backends = use_signal::<Vec<BackendMeta>>(Vec::new);
     let search_reset = try_use_context::<SearchReset>();
@@ -748,6 +1048,7 @@ pub fn Search() -> Element {
     };
 
     let mut open_source_picker = move |query: DownloadQuery| {
+        deselect_keys.set(Vec::new());
         let next_gen = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_gen);
         let backends = enabled_backends.peek().clone();
@@ -765,6 +1066,7 @@ pub fn Search() -> Element {
 
     let mut start_search = move || {
         download_error.set(String::new());
+        deselect_keys.set(Vec::new());
         let next_gen = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_gen);
         download_options.set(None);
@@ -865,28 +1167,39 @@ pub fn Search() -> Element {
         class: "w-full max-w-4xl space-y-6 mx-auto",
 
         if let Some(choices) = download_options.read().clone() {
-          if !download_error().is_empty() {
-            p { class: "text-[13px] text-beet-crimson-text bg-beet-crimson-surface border border-beet-crimson-text/30 rounded-[10px] px-4 py-2.5",
-              "{download_error}"
-            }
-          }
           DownloadResults {
             results: choices.groups.clone(),
             backend_statuses: choices.backend_statuses.clone(),
             unanswered_note: choices.unanswered_note.clone(),
+            error_message: {
+                let err = download_error();
+                (!err.is_empty()).then_some(err)
+            },
+            deselect_keys: Some(deselect_keys),
             is_searching: source_searching(),
             is_downloading,
             on_download: move |items| {
                 let choices_c = choices.clone();
                 spawn(async move {
                     download_error.set(String::new());
-                    if let Err(err) = submit_multi_backend_download(auth, &choices_c, items).await {
-                        download_error.set(err);
-                    }
+                    let outcome = submit_multi_backend_download(auth, &choices_c, items).await;
                     is_downloading.set(false);
+                    if let Some(err) = outcome.error_summary() {
+                        if !outcome.succeeded_item_keys.is_empty() {
+                            deselect_keys.set(outcome.succeeded_item_keys.clone());
+                        }
+                        download_error.set(err);
+                    } else if outcome.is_full_success() {
+                        deselect_keys.set(Vec::new());
+                        let next_gen = source_search_gen.peek().wrapping_add(1);
+                        source_search_gen.set(next_gen);
+                        download_options.set(None);
+                        source_searching.set(false);
+                    }
                 });
             },
             on_back: move |_| {
+                deselect_keys.set(Vec::new());
                 let next_gen = source_search_gen.peek().wrapping_add(1);
                 source_search_gen.set(next_gen);
                 download_options.set(None);
@@ -1176,5 +1489,347 @@ mod tests {
             "No albums, EPs or singles by Chevelle on MusicBrainz."
         );
         assert_eq!(empty_message(None), "No signals found in the ether.");
+    }
+
+    #[test]
+    fn manual_search_respects_lossy_fallback_never() {
+        use shared::backends::{ARCHIVE, YTDLP};
+
+        let enabled = vec![SLSKD, ARCHIVE, YTDLP];
+
+        // LossyFallback::Never must exclude Delivery::LossyOnly backends (e.g. YouTube Music).
+        let never_targets = filter_manual_search_backends(enabled.clone(), LossyFallback::Never);
+        let never_ids: Vec<&str> = never_targets.iter().map(|(_, m)| m.id).collect();
+        assert_eq!(never_ids, vec![SLSKD.id, ARCHIVE.id]);
+
+        // Ask and Auto both allow manual search to query lossy-only backends.
+        let ask_targets = filter_manual_search_backends(enabled.clone(), LossyFallback::Ask);
+        let ask_ids: Vec<&str> = ask_targets.iter().map(|(_, m)| m.id).collect();
+        assert_eq!(ask_ids, vec![SLSKD.id, ARCHIVE.id, YTDLP.id]);
+
+        let auto_targets = filter_manual_search_backends(enabled, LossyFallback::Auto);
+        let auto_ids: Vec<&str> = auto_targets.iter().map(|(_, m)| m.id).collect();
+        assert_eq!(auto_ids, vec![SLSKD.id, ARCHIVE.id, YTDLP.id]);
+
+        // If only a lossy-only backend was passed under Never, nothing is queried.
+        let only_lossy = filter_manual_search_backends(vec![YTDLP], LossyFallback::Never);
+        assert!(only_lossy.is_empty());
+
+        // Empty enabled list still falls back to default backend.
+        let empty = filter_manual_search_backends(vec![], LossyFallback::Never);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].0, None);
+        assert_eq!(empty[0].1.id, SLSKD.id);
+    }
+
+    #[test]
+    fn download_submission_outcome_formats_full_partial_and_failed_states() {
+        let full_album = DownloadSubmissionOutcome {
+            queued_count: 12,
+            queued_backends: vec!["Soulseek".into()],
+            ..Default::default()
+        };
+        assert!(full_album.is_full_success());
+        assert!(!full_album.is_partial());
+        assert_eq!(
+            full_album.confirmation_message(Some("Come Over")),
+            "Queued \"Come Over\" (12 tracks) for download"
+        );
+        assert_eq!(full_album.error_summary(), None);
+
+        let single_track = DownloadSubmissionOutcome {
+            queued_count: 1,
+            queued_backends: vec!["Soulseek".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            single_track.confirmation_message(Some("Come Over")),
+            "Queued 1 track for download"
+        );
+
+        let partial = DownloadSubmissionOutcome {
+            queued_count: 8,
+            queued_backends: vec!["Soulseek".into()],
+            failed_backends: vec![("NetEase (GD Studio)".into(), "rate limited".into())],
+            ..Default::default()
+        };
+        assert!(!partial.is_full_success());
+        assert!(partial.is_partial());
+        assert_eq!(
+            partial.confirmation_message(None),
+            "Queued 8 tracks for download"
+        );
+        assert_eq!(
+            partial.error_summary(),
+            Some("Queued 8 tracks, but failed on NetEase (GD Studio): rate limited".into())
+        );
+
+        let total_fail = DownloadSubmissionOutcome {
+            failed_backends: vec![("Soulseek".into(), "peer offline".into())],
+            ..Default::default()
+        };
+        assert!(!total_fail.is_full_success());
+        assert!(!total_fail.is_partial());
+        assert_eq!(
+            total_fail.error_summary(),
+            Some("Soulseek: peer offline".into())
+        );
+    }
+
+    fn test_item(backend: &str, source: &str, id: &str) -> DownloadableItem {
+        DownloadableItem {
+            id: id.into(),
+            backend: backend.into(),
+            source: source.into(),
+            title: id.into(),
+            artist: "Kowloon".into(),
+            album: "Come Over".into(),
+            size: Some(30_000_000),
+            duration: Some(240),
+            quality: "flac".into(),
+            quality_score: 1.0,
+            backend_data: None,
+            match_score: 0.9,
+            below_floor: false,
+            facts: Default::default(),
+        }
+    }
+
+    fn queued_entry(source: &str, item: &str, status: EnqueueStatus) -> QueuedDownload {
+        QueuedDownload {
+            id: format!("t-{item}"),
+            source: source.into(),
+            item: item.into(),
+            size: 30_000_000,
+            status,
+        }
+    }
+
+    #[test]
+    fn record_backend_outcome_handles_partial_backend_failure_and_deselects_succeeded_only() {
+        let slsk1 = test_item("slskd", "peer_a", "01.flac");
+        let slsk2 = test_item("slskd", "peer_a", "02.flac");
+        let gd1 = test_item("gdstudio", "netease", "song-42");
+
+        let mut selected: HashSet<String> = [
+            track_selection_key(&slsk1),
+            track_selection_key(&slsk2),
+            track_selection_key(&gd1),
+        ]
+        .into_iter()
+        .collect();
+
+        let mut outcome = DownloadSubmissionOutcome::default();
+        record_backend_outcome(
+            &mut outcome,
+            "Soulseek".into(),
+            &[slsk1.clone(), slsk2.clone()],
+            Ok(vec![
+                queued_entry("peer_a", "01.flac", EnqueueStatus::Enqueued),
+                queued_entry("peer_a", "02.flac", EnqueueStatus::Enqueued),
+            ]),
+        );
+        record_backend_outcome(
+            &mut outcome,
+            "NetEase (GD Studio)".into(),
+            std::slice::from_ref(&gd1),
+            Err("rate limited".into()),
+        );
+
+        assert_eq!(outcome.queued_count, 2);
+        assert!(outcome.is_partial());
+        assert!(!outcome.is_full_success());
+        assert_eq!(outcome.queued_backends, vec!["Soulseek".to_string()]);
+        assert_eq!(
+            outcome.succeeded_item_keys,
+            vec![track_selection_key(&slsk1), track_selection_key(&slsk2)]
+        );
+        assert_eq!(
+            outcome.error_summary(),
+            Some("Queued 2 tracks, but failed on NetEase (GD Studio): rate limited".into())
+        );
+
+        // Deselecting succeeded items leaves only the failed GD Studio item checked for retry.
+        let removed = apply_deselected_keys(&mut selected, &outcome.succeeded_item_keys);
+        assert_eq!(removed, 2);
+        assert_eq!(selected.len(), 1);
+        assert!(selected.contains(&track_selection_key(&gd1)));
+    }
+
+    #[test]
+    fn record_backend_outcome_handles_partial_per_item_enqueue_failures() {
+        use shared::failure::{Cause, Failure, FailureCode, RetryAdvice, Service, Stage};
+
+        let t1 = test_item("slskd", "peer_a", "01.flac");
+        let t2 = test_item("slskd", "peer_a", "02.flac");
+        let t3 = test_item("slskd", "peer_a", "03.flac");
+
+        let mut selected: HashSet<String> = [
+            track_selection_key(&t1),
+            track_selection_key(&t2),
+            track_selection_key(&t3),
+        ]
+        .into_iter()
+        .collect();
+
+        let mut outcome = DownloadSubmissionOutcome::default();
+        record_backend_outcome(
+            &mut outcome,
+            "Soulseek".into(),
+            &[t1.clone(), t2.clone(), t3.clone()],
+            Ok(vec![
+                queued_entry("peer_a", "01.flac", EnqueueStatus::Enqueued),
+                queued_entry(
+                    "peer_a",
+                    "02.flac",
+                    EnqueueStatus::Failed(Failure::new(
+                        FailureCode::EnqueueFailed,
+                        Stage::Enqueue,
+                        RetryAdvice::OtherSource,
+                        "Peer rejected file",
+                    )),
+                ),
+                queued_entry(
+                    "peer_a",
+                    "03.flac",
+                    EnqueueStatus::AlreadyInFlight(Cause::new(
+                        Service::Slskd,
+                        Some(409),
+                        "Transfer already in flight",
+                    )),
+                ),
+            ]),
+        );
+
+        assert_eq!(outcome.queued_count, 1);
+        assert!(outcome.is_partial());
+        assert!(!outcome.is_full_success());
+        assert_eq!(outcome.succeeded_item_keys, vec![track_selection_key(&t1)]);
+        let err = outcome.error_summary().expect("expected error summary");
+        assert!(err.contains("Queued 1 track"), "{err}");
+        assert!(err.contains("Peer rejected file"), "{err}");
+        assert!(err.contains("Transfer already in flight"), "{err}");
+
+        // Only t1 is unchecked; t2 and t3 remain selected for retry.
+        apply_deselected_keys(&mut selected, &outcome.succeeded_item_keys);
+        assert!(!selected.contains(&track_selection_key(&t1)));
+        assert!(selected.contains(&track_selection_key(&t2)));
+        assert!(selected.contains(&track_selection_key(&t3)));
+    }
+
+    #[test]
+    fn record_backend_outcome_handles_failover_unanswered_and_already_running() {
+        // 1. Enqueue-time failover (alternate peer returned at same slot index)
+        let orig = test_item("slskd", "peer_offline", "a/01.flac");
+        let mut failover_outcome = DownloadSubmissionOutcome::default();
+        record_backend_outcome(
+            &mut failover_outcome,
+            "Soulseek".into(),
+            std::slice::from_ref(&orig),
+            Ok(vec![queued_entry(
+                "peer_backup",
+                "b/01.flac",
+                EnqueueStatus::Enqueued,
+            )]),
+        );
+        assert_eq!(failover_outcome.queued_count, 1);
+        assert!(failover_outcome.is_full_success());
+        assert_eq!(
+            failover_outcome.succeeded_item_keys,
+            vec![track_selection_key(&orig)]
+        );
+
+        // 2. Unanswered item in a multi-track batch stays selected and reports failure
+        let a = test_item("slskd", "peer_a", "01.flac");
+        let b = test_item("slskd", "peer_a", "02.flac");
+        let mut partial_answer = DownloadSubmissionOutcome::default();
+        record_backend_outcome(
+            &mut partial_answer,
+            "Soulseek".into(),
+            &[a.clone(), b.clone()],
+            Ok(vec![queued_entry(
+                "peer_a",
+                "01.flac",
+                EnqueueStatus::Enqueued,
+            )]),
+        );
+        assert_eq!(partial_answer.queued_count, 1);
+        assert!(partial_answer.is_partial());
+        assert_eq!(
+            partial_answer.succeeded_item_keys,
+            vec![track_selection_key(&a)]
+        );
+        assert!(
+            partial_answer
+                .error_summary()
+                .unwrap_or_default()
+                .contains("did not confirm enqueue"),
+            "{:?}",
+            partial_answer.error_summary()
+        );
+
+        // 3. AlreadyRunning deselects cleanly without false error
+        let running = test_item("slskd", "peer_a", "05.flac");
+        let mut running_outcome = DownloadSubmissionOutcome::default();
+        record_backend_outcome(
+            &mut running_outcome,
+            "Soulseek".into(),
+            std::slice::from_ref(&running),
+            Ok(vec![queued_entry(
+                "peer_a",
+                "05.flac",
+                EnqueueStatus::AlreadyRunning,
+            )]),
+        );
+        assert_eq!(running_outcome.queued_count, 0);
+        assert_eq!(running_outcome.already_running_count, 1);
+        assert!(running_outcome.is_full_success());
+        assert_eq!(
+            running_outcome.succeeded_item_keys,
+            vec![track_selection_key(&running)]
+        );
+        assert_eq!(
+            running_outcome.confirmation_message(None),
+            "Track is already downloading"
+        );
+
+        // 4. Empty Ok response is treated as failure, not success
+        let mut empty_outcome = DownloadSubmissionOutcome::default();
+        record_backend_outcome(
+            &mut empty_outcome,
+            "Soulseek".into(),
+            &[a],
+            Ok(vec![]),
+        );
+        assert_eq!(empty_outcome.queued_count, 0);
+        assert!(!empty_outcome.is_full_success());
+        assert!(empty_outcome.error_summary().is_some());
+    }
+
+    #[test]
+    fn common_album_title_detects_single_vs_mixed_albums() {
+        let mk = |album: &str| DownloadableItem {
+            id: "1.flac".into(),
+            backend: "slskd".into(),
+            source: "peer".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: album.into(),
+            size: None,
+            duration: None,
+            quality: "flac".into(),
+            quality_score: 1.0,
+            backend_data: None,
+            match_score: 0.9,
+            below_floor: false,
+            facts: Default::default(),
+        };
+        assert_eq!(
+            common_album_title(&[mk("Come Over"), mk("come over")]),
+            Some("Come Over".into())
+        );
+        assert_eq!(common_album_title(&[mk("Album A"), mk("Album B")]), None);
+        assert_eq!(common_album_title(&[mk("   ")]), None);
+        assert_eq!(common_album_title(&[]), None);
     }
 }

@@ -11,7 +11,7 @@ use dioxus::dioxus_core::Task;
 use dioxus::logger::tracing::info;
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
-use shared::download::{AcquireAndPlayRequest, AutoDownloadEvent, DownloadQuery};
+use shared::download::{AcquireAndPlayRequest, AutoDownloadEvent, DownloadQuery, DownloadableItem};
 use shared::metadata::{
     ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack,
     UnifiedCatalogSearch,
@@ -22,13 +22,13 @@ use shared::search_norm::{
     fold_search_text, track_dedup_key, TrackVariantKind,
 };
 use ui::{
-    format_mix_title, friendly_error, run_multi_backend_source_search,
+    common_album_title, format_mix_title, friendly_error, run_multi_backend_source_search,
     submit_multi_backend_download, use_player, use_system_health, AcquireStageBadge,
     ArtFallbackKind, AutoDownloadSignal, CoverImage, DirectSearchEscape, DownloadIcon,
-    DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconChevronLeft,
-    IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconRefreshCw,
-    IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PlayerTrack,
-    SearchPrefill, SearchReset, SourceChoices, SystemStatus, TrackRow, TrackRowState,
+    DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
+    IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
+    IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
+    PlayerTrack, SearchPrefill, SearchReset, SourceChoices, SystemStatus, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -62,6 +62,12 @@ impl SearchFilter {
     fn shows_artists(self) -> bool {
         matches!(self, Self::All | Self::Artists)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueuedDownloadNotice {
+    message: String,
+    detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -318,6 +324,9 @@ pub fn SearchPage() -> Element {
     let mut source_searching = use_signal(|| false);
     let mut is_downloading = use_signal(|| false);
     let mut download_error = use_signal(String::new);
+    let mut deselect_keys = use_signal(Vec::<String>::new);
+    let mut queued_notice = use_signal(|| None::<QueuedDownloadNotice>);
+    let mut queued_notice_gen = use_signal(|| 0u64);
 
     // Fetch user's single library folder
     use_future(move || async move {
@@ -984,6 +993,7 @@ pub fn SearchPage() -> Element {
     };
 
     let mut open_source_picker = move |query: DownloadQuery| {
+        deselect_keys.set(Vec::new());
         let next_gen = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_gen);
         let backends = enabled_backends.peek().clone();
@@ -1143,28 +1153,58 @@ pub fn SearchPage() -> Element {
             class: "space-y-6",
 
             if let Some(choices) = download_options.read().clone() {
-                if !download_error().is_empty() {
-                    p { class: "text-[13px] text-beet-crimson-text bg-beet-crimson-surface border border-beet-crimson-text/30 rounded-[10px] px-4 py-2.5",
-                        "{download_error}"
-                    }
-                }
                 DownloadResults {
                     results: choices.groups.clone(),
                     backend_statuses: choices.backend_statuses.clone(),
                     unanswered_note: choices.unanswered_note.clone(),
+                    error_message: {
+                        let err = download_error();
+                        (!err.is_empty()).then_some(err)
+                    },
+                    deselect_keys: Some(deselect_keys),
                     is_searching: source_searching(),
                     is_downloading,
-                    on_download: move |items| {
+                    on_download: move |items: Vec<DownloadableItem>| {
                         let choices_c = choices.clone();
                         spawn(async move {
                             download_error.set(String::new());
-                            if let Err(err) = submit_multi_backend_download(auth, &choices_c, items).await {
-                                download_error.set(err);
-                            }
+                            let single_album = common_album_title(&items);
+                            let outcome =
+                                submit_multi_backend_download(auth, &choices_c, items).await;
                             is_downloading.set(false);
+
+                            if outcome.queued_count > 0 || outcome.already_running_count > 0 {
+                                let message = outcome.confirmation_message(single_album.as_deref());
+                                let detail = (outcome.queued_backends.len() > 1).then(|| {
+                                    format!("Sources: {}", outcome.queued_backends.join(", "))
+                                });
+                                let notice_id = queued_notice_gen.peek().wrapping_add(1);
+                                queued_notice_gen.set(notice_id);
+                                queued_notice.set(Some(QueuedDownloadNotice { message, detail }));
+                                spawn(async move {
+                                    sleep_ms(7000).await;
+                                    if *queued_notice_gen.peek() == notice_id {
+                                        queued_notice.set(None);
+                                    }
+                                });
+                            }
+
+                            if let Some(err) = outcome.error_summary() {
+                                if !outcome.succeeded_item_keys.is_empty() {
+                                    deselect_keys.set(outcome.succeeded_item_keys.clone());
+                                }
+                                download_error.set(err);
+                            } else if outcome.is_full_success() {
+                                deselect_keys.set(Vec::new());
+                                let next_gen = source_search_gen.peek().wrapping_add(1);
+                                source_search_gen.set(next_gen);
+                                download_options.set(None);
+                                source_searching.set(false);
+                            }
                         });
                     },
                     on_back: move |_| {
+                        deselect_keys.set(Vec::new());
                         let next_gen = source_search_gen.peek().wrapping_add(1);
                         source_search_gen.set(next_gen);
                         download_options.set(None);
@@ -2507,14 +2547,52 @@ pub fn SearchPage() -> Element {
                 }
             }
 
-            // Fallback toasts lifted cleanly above mobile bottom chrome & Studio player bar
-            if !fallback_toasts.read().is_empty() {
+            // Queued confirmation & fallback toasts lifted cleanly above mobile bottom chrome & Studio player bar
+            if queued_notice.read().is_some() || !fallback_toasts.read().is_empty() {
                 div { class: "fixed bottom-[168px] md:bottom-[152px] lg:bottom-24 right-5 flex flex-col-reverse gap-2 z-40 w-80 md:w-96",
+                    if let Some(notice) = queued_notice.read().clone() {
+                        div {
+                            role: "status",
+                            class: "bg-beet-surface-high border border-beet-leaf/40 rounded-[12px] shadow-xl p-4 relative",
+                            button {
+                                r#type: "button",
+                                aria_label: "Dismiss notice",
+                                class: "absolute top-2.5 right-2.5 text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer p-1 rounded-[6px]",
+                                onclick: move |_| queued_notice.set(None),
+                                IconX { size: 15 }
+                            }
+                            div { class: "flex items-start gap-2.5 pr-6",
+                                span { class: "mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-beet-leaf-surface border border-beet-leaf/30 text-beet-leaf-text shrink-0",
+                                    IconCheck { size: 12 }
+                                }
+                                div { class: "min-w-0 space-y-1",
+                                    p { class: "text-[13px] font-medium text-beet-text-primary leading-snug",
+                                        "{notice.message}"
+                                    }
+                                    if let Some(detail) = notice.detail {
+                                        p { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary",
+                                            "{detail}"
+                                        }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center gap-1 text-[12px] text-beet-leaf-text font-semibold cursor-pointer hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid rounded mt-0.5",
+                                        onclick: move |_| {
+                                            studio.downloads_drawer_open.set(true);
+                                            queued_notice.set(None);
+                                        },
+                                        "View Transfers"
+                                    }
+                                }
+                            }
+                        }
+                    }
                     for toast_data in fallback_toasts.read().iter() {
                         FallbackToast {
                             key: "{toast_data.id}",
                             toast: toast_data.clone(),
                             on_pick_source: move |choices: SourceChoices| {
+                                deselect_keys.set(Vec::new());
                                 let next_gen = source_search_gen.peek().wrapping_add(1);
                                 source_search_gen.set(next_gen);
                                 download_options.set(Some(choices));

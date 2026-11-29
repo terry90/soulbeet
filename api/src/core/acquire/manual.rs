@@ -7,6 +7,7 @@ use crate::core::{backend_unavailable, database_failure};
 use crate::ledger::store::StoredSearch;
 use crate::ledger::{DuplicateRule, JobKind, JobState, Ledger, NewJob, LEDGER};
 use crate::models::folder::Folder;
+use crate::models::user_settings::LossyFallback;
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
 use crate::services::{Backends, Registry};
 use shared::backends::delivery;
@@ -18,9 +19,33 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{
-    alternates_from, backend_of, manual_batch_label, numbered, prepare_target, queue_and_watch,
-    request_stopped, Acquisition, NewBatch,
+    alternates_from, backend_of, catalog_expected_durations, manual_batch_label, numbered,
+    prepare_target, queue_and_watch_with_policy, request_stopped, Acquisition, NewBatch,
 };
+
+/// Expected album track count from the stored search: uses hydrated `search.query.tracks` first,
+/// falling back to `expected_count` on stored candidates if the query tracklist is empty.
+fn expected_album_tracks(search: &StoredSearch) -> Option<usize> {
+    if search.query.tracks.len() > 1 {
+        return Some(search.query.tracks.len());
+    }
+    if search.query.tracks.is_empty() {
+        return search
+            .candidates
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|g| g.expected_count.filter(|&n| n > 1))
+            .max()
+            .map(|n| n as usize);
+    }
+    None
+}
+
+/// Whether a manual pick selected a strict subset of a multi-track album search.
+fn is_partial_album_pick(picked_count: usize, search: &StoredSearch) -> bool {
+    expected_album_tracks(search).is_some_and(|expected| picked_count < expected)
+}
 
 /// `items` with each file from each source once, in their order: a search
 /// can list a file twice, and one file is one slot.
@@ -48,6 +73,12 @@ pub async fn download(
         folder,
         items,
         CONFIG.beets_album_mode(),
+        async {
+            crate::core::settings::get(ctx)
+                .await
+                .map(|s| s.lossy_fallback)
+                .unwrap_or_default()
+        },
         crate::importer_health::blocking_failure(),
         sources::owned_search(&crate::db::DB, ctx, search_id),
         &Registry,
@@ -55,13 +86,12 @@ pub async fn download(
     .await
 }
 
-/// `download`, given the ledger, album-mode policy, the importer's gate, the search lookup and
-/// where backends are looked up. Each step runs only once the steps before it
-/// passed: the gate, then the search, then the target folder, then the
-/// backend the items name. A file named twice is one slot, a request naming
-/// none makes no job, and files of more than one backend are refused. From
-/// the job on it runs as its own task, so a client that disconnects cannot
-/// leave a job its enqueue never ran for.
+/// `download`, given the ledger, album-mode policy, lossy-fallback policy, the importer's gate,
+/// the search lookup and where backends are looked up. Each step runs only once the steps before
+/// it passed: the gate, then the search, then the target folder, then the backend the items name.
+/// A file named twice is one slot, a request naming none makes no job, and files of more than one
+/// backend are refused. From the job on it runs as its own task, so a client that disconnects
+/// cannot leave a job its enqueue never ran for.
 #[allow(clippy::too_many_arguments)]
 async fn download_with(
     ledger: &Ledger,
@@ -69,6 +99,7 @@ async fn download_with(
     folder: &Folder,
     items: Vec<DownloadableItem>,
     album_mode: BeetsAlbumMode,
+    lossy_fallback: impl Future<Output = LossyFallback>,
     gate: impl Future<Output = Option<Failure>>,
     search: impl Future<Output = Result<StoredSearch, Failure>>,
     backends: &dyn Backends,
@@ -87,6 +118,7 @@ async fn download_with(
         .get(&routed)
         .await
         .map_err(|e| backend_unavailable(Stage::Enqueue, &e))?;
+    let lossy_fallback = lossy_fallback.await;
     tokio::spawn(start_manual(
         ledger.clone(),
         ctx.clone(),
@@ -96,6 +128,7 @@ async fn download_with(
         (routed, backend),
         items,
         album_mode,
+        lossy_fallback,
     ))
     .await
     .map_err(|e| request_stopped(&e))?
@@ -115,20 +148,32 @@ async fn start_manual(
     routed: (String, Arc<dyn DownloadBackend>),
     items: Vec<DownloadableItem>,
     album_mode: BeetsAlbumMode,
+    lossy_fallback: LossyFallback,
 ) -> Result<Vec<QueuedDownload>, Failure> {
     let (routed, backend) = routed;
     let picked = numbered(items.clone());
+    let expected_durations = catalog_expected_durations(&picked, &search.query);
+    let partial_album = is_partial_album_pick(items.len(), &search);
+    // Picking a strict subset of a multi-track album search (including when claiming a
+    // NeedsSourceChoice album job) imports as singletons in auto mode so beets does not
+    // skip missing tracks or trigger destructive album replacement.
+    let override_import_mode = (partial_album && album_mode == BeetsAlbumMode::Auto)
+        .then_some(soulbeet::ImportMode::Singleton);
     let claimed = ledger
-        .claim_source_choice(&ctx.id(), &search.id, &folder_id, picked.clone())
+        .claim_source_choice(
+            &ctx.id(),
+            &search.id,
+            &folder_id,
+            picked.clone(),
+            override_import_mode,
+        )
         .await
         .map_err(|e| database_failure(Stage::Enqueue, e))?;
     let (job, import_mode) = match claimed {
         Some(claimed) => (claimed.id, claimed.import_mode),
         None => {
             let kind = JobKind::of(&search.query);
-            // Cherry-picking a single track from a multi-track album search imports as a
-            // singleton in auto mode so beets does not skip it for missing tracks.
-            let import_kind = if items.len() == 1 && search.query.tracks.len() > 1 {
+            let import_kind = if partial_album {
                 JobKind::Track
             } else {
                 kind
@@ -176,7 +221,16 @@ async fn start_manual(
         alternates,
         max_sources: MAX_SOURCES_PER_TRACK,
     };
-    queue_and_watch(ledger, ctx, backend, fresh.into(), acquisition).await
+    queue_and_watch_with_policy(
+        ledger,
+        ctx,
+        backend,
+        fresh.into(),
+        acquisition,
+        expected_durations,
+        lossy_fallback,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -236,6 +290,7 @@ mod tests {
             &unwritable,
             items(),
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(Some(importer.clone())),
             std::future::ready(Err(sources::search_not_found())),
             &unreached,
@@ -250,6 +305,7 @@ mod tests {
             &unwritable,
             items(),
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             std::future::ready(Err(sources::search_not_found())),
             &unreached,
@@ -264,6 +320,7 @@ mod tests {
             &unwritable,
             items(),
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             std::future::ready(Ok(stored())),
             &unreached,
@@ -282,6 +339,7 @@ mod tests {
             &folder_at(&dir.path().join("library")),
             items(),
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             std::future::ready(Ok(stored())),
             &missing,
@@ -315,6 +373,7 @@ mod tests {
             &folder,
             vec![item("peer_a", "One", "01.flac")],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &test_ctx("alice"), "no-such-search"),
             &unreached,
@@ -393,6 +452,7 @@ mod tests {
                 item("peer_a", "Two", "02.flac"),
             ],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s1"),
             &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub),
@@ -458,6 +518,7 @@ mod tests {
                 &folder,
                 items,
                 BeetsAlbumMode::Auto,
+                std::future::ready(LossyFallback::default()),
                 std::future::ready(None),
                 sources::owned_search(&db, &ctx, "s1"),
                 &backends,
@@ -505,6 +566,7 @@ mod tests {
             &folder,
             vec![item_on("b", "peer_b", "One", "b/01.flac")],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s1"),
             &backends,
@@ -538,6 +600,7 @@ mod tests {
                 item_on("b", "peer_b", "Two", "b/02.flac"),
             ],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s1"),
             &backends,
@@ -642,6 +705,7 @@ mod tests {
                 item("peer_a", "Two", "02.flac"),
             ],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s-album"),
             &backends,
@@ -655,6 +719,7 @@ mod tests {
             &folder,
             vec![item("peer_a", "One", "01.flac")],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s-album-cherry"),
             &backends,
@@ -668,6 +733,7 @@ mod tests {
             &folder,
             vec![item("peer_a", "Two", "02.flac")],
             BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
             std::future::ready(None),
             sources::owned_search(&db, &ctx, "s-track"),
             &backends,
@@ -689,5 +755,391 @@ mod tests {
                 ("s-track".to_string(), "singleton".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn partial_album_picks_resolve_to_singleton_for_both_direct_and_claimed_jobs() {
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::start(db.clone());
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+        let folder = alices_folder(folder_id.clone(), &dir);
+
+        let album_tracks: Vec<shared::metadata::Track> = (1..=12)
+            .map(|i| shared::metadata::Track {
+                id: format!("t{i}"),
+                title: format!("Track {i}"),
+                artist: "Vela Norte".into(),
+                album_id: Some("rel-12".into()),
+                album_title: Some("Twelve".into()),
+                release_date: None,
+                duration: Some(format!("03:{:02}", i)),
+                mbid: None,
+                release_mbid: None,
+            })
+            .collect();
+        let album = shared::metadata::Album {
+            id: "rel-12".into(),
+            title: "Twelve".into(),
+            artist: "Vela Norte".into(),
+            release_date: None,
+            mbid: None,
+            cover_url: None,
+            release_types: None,
+            first_release_date: None,
+        };
+        let twelve_query = DownloadQuery::new(album_tracks).album(album);
+
+        // 1. Direct manual picks: 1-of-12, 2-of-12, and 12-of-12.
+        for sid in ["s-direct-1", "s-direct-2", "s-direct-12"] {
+            ledger
+                .record_search(NewSearch {
+                    id: sid.into(),
+                    user: UserId::new("alice"),
+                    backend: None,
+                    query: twelve_query.clone(),
+                    spec: None,
+                })
+                .await
+                .unwrap();
+        }
+        // 2. Claimed NeedsSourceChoice album jobs: 2-of-12 partial and 12-of-12 full.
+        for (jid, sid) in [
+            ("j-claimed-2", "s-claimed-2"),
+            ("j-claimed-12", "s-claimed-12"),
+        ] {
+            ledger
+                .create(
+                    NewJob {
+                        id: jid.into(),
+                        user: UserId::new("alice"),
+                        folder_id: folder_id.clone(),
+                        wanted: twelve_query.clone(),
+                        import_mode: ImportMode::Album,
+                        state: JobState::NeedsSourceChoice,
+                        search_id: Some(sid.into()),
+                        picked: vec![],
+                        kind: JobKind::Album,
+                        options: None,
+                    },
+                    Some(NewSearch {
+                        id: sid.into(),
+                        user: UserId::new("alice"),
+                        backend: None,
+                        query: twelve_query.clone(),
+                        spec: None,
+                    }),
+                )
+                .await
+                .unwrap();
+        }
+
+        let pick_n = |n: usize| -> Vec<DownloadableItem> {
+            (1..=n)
+                .map(|i| item("peer_a", &format!("Track {i}"), &format!("{i:02}.flac")))
+                .collect()
+        };
+
+        // 1 + 2 + 12 + 2 + 12 = 29 rejected items so no monitor spawns.
+        let stub = StubBackend::new((0..29).map(|_| ScriptedOutcome::Rejected).collect());
+        let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub);
+        let ctx = test_ctx("alice");
+
+        for (sid, count) in [
+            ("s-direct-1", 1),
+            ("s-direct-2", 2),
+            ("s-direct-12", 12),
+            ("s-claimed-2", 2),
+            ("s-claimed-12", 12),
+        ] {
+            download_with(
+                &ledger,
+                &ctx,
+                &folder,
+                pick_n(count),
+                BeetsAlbumMode::Auto,
+                std::future::ready(LossyFallback::default()),
+                std::future::ready(None),
+                sources::owned_search(&db, &ctx, sid),
+                &backends,
+            )
+            .await
+            .unwrap();
+        }
+        ledger.settled().await;
+
+        let modes: Vec<(String, String)> =
+            sqlx::query_as("SELECT search_id, import_mode FROM jobs ORDER BY search_id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            modes,
+            vec![
+                ("s-claimed-12".to_string(), "album".to_string()),
+                ("s-claimed-2".to_string(), "singleton".to_string()),
+                ("s-direct-1".to_string(), "singleton".to_string()),
+                ("s-direct-12".to_string(), "album".to_string()),
+                ("s-direct-2".to_string(), "singleton".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_download_passes_catalog_durations_and_lossy_policy_to_failover() {
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::start(db.clone());
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+        let folder = alices_folder(folder_id, &dir);
+
+        let track = |id: &str, title: &str, duration: &str| shared::metadata::Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "Kowloon".into(),
+            album_id: Some("rel-1".into()),
+            album_title: Some("Come Over".into()),
+            release_date: None,
+            duration: Some(duration.into()),
+            mbid: None,
+            release_mbid: None,
+        };
+        let query = DownloadQuery::new(vec![
+            track("t1", "One", "04:00"),
+            track("t2", "Two", "03:30"),
+            track("t3", "Three", "05:00"),
+        ]);
+        ledger
+            .record_search(NewSearch {
+                id: "s-dur".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query,
+                spec: None,
+            })
+            .await
+            .unwrap();
+        let mut mp3_alt = item("peer_mp3", "Two", "b/02.mp3");
+        mp3_alt.quality = "320kbps MP3".into();
+        mp3_alt.facts.extension = Some("mp3".into());
+        mp3_alt.facts.bitrate_kbps = Some(320);
+        ledger
+            .store_candidates("s-dur", vec![group("peer_mp3", vec![mp3_alt], 0.7)])
+            .await
+            .unwrap();
+
+        // Picking 2 of 3 tracks -> resolves to Singleton, joins `running` batch so we inspect AddedSlot.
+        let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+        let running = BatchRef::new(
+            TransferOwner {
+                user_id: UserId::new("alice"),
+                batch_id: uuid::Uuid::new_v4().to_string(),
+            },
+            "Come Over".into(),
+            dir.path().to_path_buf(),
+            ImportMode::Singleton,
+            DEFAULT_DOWNLOAD_BACKEND.to_string(),
+        );
+        TransferRegistry::global().claim(&[key(&backend, "peer_a", "dur/01.flac")], &running);
+
+        let mut picked_one = item("peer_a", "One", "dur/01.flac");
+        picked_one.duration = Some(30);
+        let mut picked_two = item("peer_a", "Two", "dur/02.flac");
+        picked_two.duration = None; // AirDC++-style missing duration
+
+        let ctx = test_ctx("alice");
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            vec![picked_one, picked_two],
+            BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::Never),
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-dur"),
+            &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub),
+        )
+        .await
+        .unwrap();
+
+        let joined = running.inbox.take();
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].expected_duration_s, Some(210));
+        assert!(
+            joined[0].alternates.is_empty(),
+            "LossyFallback::Never must filter out MP3 failover alternates for a FLAC pick"
+        );
+    }
+
+    #[tokio::test]
+    async fn hydrated_catalog_album_search_persists_tracks_for_singleton_resolution_and_durations() {
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::start(db.clone());
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+        let folder = alices_folder(folder_id.clone(), &dir);
+
+        let album = shared::metadata::Album {
+            id: "rel-16".into(),
+            title: "Sixteen".into(),
+            artist: "Kowloon".into(),
+            release_date: None,
+            first_release_date: None,
+            release_types: None,
+            mbid: None,
+            cover_url: None,
+        };
+        // Step 1: auto_download initially stores an album search with tracks: [].
+        let unhydrated_query = DownloadQuery::new(vec![]).album(album.clone());
+        ledger
+            .create(
+                NewJob {
+                    id: "job-hydrated".into(),
+                    user: UserId::new("alice"),
+                    folder_id: folder_id.clone(),
+                    wanted: unhydrated_query.clone(),
+                    import_mode: ImportMode::Album,
+                    state: JobState::NeedsSourceChoice,
+                    search_id: Some("s-hydrated".into()),
+                    picked: vec![],
+                    kind: JobKind::Album,
+                    options: None,
+                },
+                Some(NewSearch {
+                    id: "s-hydrated".into(),
+                    user: UserId::new("alice"),
+                    backend: None,
+                    query: unhydrated_query,
+                    spec: None,
+                }),
+            )
+            .await
+            .unwrap();
+
+        // Step 2: hydration populates 16 tracks and persists them via update_search_query.
+        let tracks: Vec<shared::metadata::Track> = (1..=16)
+            .map(|i| shared::metadata::Track {
+                id: format!("t{i}"),
+                title: format!("Track {i}"),
+                artist: "Kowloon".into(),
+                album_id: Some("rel-16".into()),
+                album_title: Some("Sixteen".into()),
+                release_date: None,
+                duration: Some("03:30".into()),
+                mbid: None,
+                release_mbid: None,
+            })
+            .collect();
+        let hydrated_query = DownloadQuery::new(tracks).album(album.clone());
+        ledger
+            .update_search_query("s-hydrated", hydrated_query)
+            .await
+            .unwrap();
+
+        // Step 3: manual::download picks 4 of 16 tracks; joins running Singleton batch so we can
+        // verify both ImportMode::Singleton resolution and catalog expected_durations extraction.
+        // StubBackend answers the first item in a multi-item enqueue call, so 1 slot joins.
+        let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+        let running = BatchRef::new(
+            TransferOwner {
+                user_id: UserId::new("alice"),
+                batch_id: uuid::Uuid::new_v4().to_string(),
+            },
+            "Sixteen".into(),
+            dir.path().to_path_buf(),
+            ImportMode::Singleton,
+            DEFAULT_DOWNLOAD_BACKEND.to_string(),
+        );
+        TransferRegistry::global().claim(&[key(&backend, "peer_a", "hyd/01.flac")], &running);
+
+        let picked: Vec<DownloadableItem> = (1..=4)
+            .map(|i| {
+                let mut it = item("peer_a", &format!("Track {i}"), &format!("hyd/{i:02}.flac"));
+                it.duration = None;
+                it
+            })
+            .collect();
+
+        let ctx = test_ctx("alice");
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            picked,
+            BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-hydrated"),
+            &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub),
+        )
+        .await
+        .unwrap();
+        ledger.settled().await;
+
+        let mode: String =
+            sqlx::query_scalar("SELECT import_mode FROM jobs WHERE id = 'job-hydrated'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(mode, "singleton");
+
+        let joined = running.inbox.take();
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].expected_duration_s, Some(210));
+
+        // Defense in depth: even if searches.query still has empty tracks, expected_count > 1
+        // on stored candidates resolves a 4-track manual pick to Singleton.
+        let unhydrated_only = DownloadQuery::new(vec![]).album(album);
+        ledger
+            .record_search(NewSearch {
+                id: "s-unhydrated-fallback".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: unhydrated_only,
+                spec: None,
+            })
+            .await
+            .unwrap();
+        let mut cand = group(
+            "peer_a",
+            (1..=4)
+                .map(|i| item("peer_a", &format!("Track {i}"), &format!("fb/{i:02}.flac")))
+                .collect(),
+            0.85,
+        );
+        cand.expected_count = Some(16);
+        ledger
+            .store_candidates("s-unhydrated-fallback", vec![cand])
+            .await
+            .unwrap();
+
+        let stub2 = StubBackend::new((0..4).map(|_| ScriptedOutcome::Rejected).collect());
+        let picked_fb: Vec<DownloadableItem> = (1..=4)
+            .map(|i| item("peer_a", &format!("Track {i}"), &format!("fb/{i:02}.flac")))
+            .collect();
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            picked_fb,
+            BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-unhydrated-fallback"),
+            &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub2),
+        )
+        .await
+        .unwrap();
+        ledger.settled().await;
+
+        let fb_mode: String = sqlx::query_scalar(
+            "SELECT import_mode FROM jobs WHERE search_id = 's-unhydrated-fallback'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(fb_mode, "singleton");
     }
 }

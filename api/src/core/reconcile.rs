@@ -3175,7 +3175,7 @@ mod tests {
             Some(JobState::NeedsSourceChoice)
         );
         let claimed = ledger
-            .claim_source_choice(&UserId::new("alice"), "s1", "alice-folder", vec![])
+            .claim_source_choice(&UserId::new("alice"), "s1", "alice-folder", vec![], None)
             .await
             .unwrap();
         assert_eq!(claimed.map(|c| c.id), Some("j1".to_string()));

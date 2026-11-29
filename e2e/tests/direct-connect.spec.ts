@@ -17,6 +17,7 @@ import {
   openServiceStatus,
   openSettings,
   performSearch,
+  setLossyFallback,
   transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
@@ -140,6 +141,7 @@ test('a peer gone from its hub at queue time is replaced by the next Direct Conn
   page,
 }) => {
   const { folder } = await freshSession(context, page, 'dc-failover');
+  await setLossyFallback(context, 'auto');
   const track = collectedDispatches.tracks[0]!;
 
   await performSearch(page, track.title, 'TRACK');

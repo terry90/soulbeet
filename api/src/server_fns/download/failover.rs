@@ -9,9 +9,12 @@
 //! definitively failed.
 
 use shared::download::{
-    DownloadProgress, DownloadableGroup, DownloadableItem, EnqueueStatus, JobSlot, QueuedDownload,
+    is_lossless_format, is_lossy_format, DownloadProgress, DownloadableGroup, DownloadableItem,
+    EnqueueStatus, JobSlot, QueuedDownload,
 };
 use shared::failure::{Failure, Stage};
+use soulbeet::matching::text::strip_benign_edition_suffixes;
+use soulbeet::matching::version::{path_version_veto, version_veto};
 use soulbeet::DownloadBackend;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -21,6 +24,7 @@ use tracing::{info, warn};
 use super::enqueue::{enqueue_claimed, held_failure, not_enqueued_failure, transfer_key};
 use crate::core::database_failure;
 use crate::ledger::{JobEvent, JobState, Ledger};
+use crate::models::user_settings::LossyFallback;
 use crate::transfer_registry::{BatchRef, TransferRegistry};
 
 /// Sources tried per track before it is declared failed: the peer picked at
@@ -28,6 +32,19 @@ use crate::transfer_registry::{BatchRef, TransferRegistry};
 /// own (~40s) before reporting failure, so this caps a dead track at roughly
 /// 2.5 minutes.
 pub const MAX_SOURCES_PER_TRACK: usize = 4;
+
+/// Maximum allowed duration difference (in seconds) between the original track
+/// and a failover replacement when both durations are known (> 0).
+pub const MAX_FAILOVER_DURATION_DIFF_SECS: u32 = 30;
+
+/// Minimum bitrate (kbps) accepted for a lossy failover candidate when the
+/// original track was lossless (under `LossyFallback::Auto`) or high-bitrate
+/// lossy (>= `HIGH_LOSSY_ORIGIN_BITRATE_KBPS`).
+const MIN_HIGH_LOSSY_BITRATE_KBPS: u32 = 192;
+
+/// Lossy bitrate threshold (kbps) above which failover refuses to degrade
+/// silently to low-bitrate (< `MIN_HIGH_LOSSY_BITRATE_KBPS`) audio.
+const HIGH_LOSSY_ORIGIN_BITRATE_KBPS: u32 = 256;
 
 /// An alternate `enqueue_next` took from a slot and could not enqueue.
 pub struct RefusedAlternate {
@@ -88,10 +105,21 @@ impl SourcePool {
         rest: &[DownloadableGroup],
         max_sources: usize,
     ) -> Self {
+        Self::from_tracks_with_policy(tracks, rest, max_sources, LossyFallback::default())
+    }
+
+    /// Like [`Self::from_tracks`], applying an explicit `lossy_fallback` policy
+    /// when selecting quality-compatible alternates.
+    pub fn from_tracks_with_policy(
+        tracks: &[Option<DownloadableItem>],
+        rest: &[DownloadableGroup],
+        max_sources: usize,
+        lossy_fallback: LossyFallback,
+    ) -> Self {
         let mut pool = Self { slots: Vec::new() };
         for track in tracks {
             let alternates = match track {
-                Some(track) => alternates_for(track, rest),
+                Some(track) => alternates_for_with_policy(track, rest, lossy_fallback),
                 None => Vec::new(),
             };
             pool.push_slot(alternates, 1, max_sources);
@@ -140,9 +168,32 @@ impl SourcePool {
     }
 
     /// Single track, N ranked sources. `items[0]` is the source already
-    /// enqueued; the rest are its alternates.
+    /// enqueued; the rest are filtered for duration, version, and quality-tier
+    /// parity against `items[0]` using the default `LossyFallback` policy.
     pub fn single(items: Vec<DownloadableItem>) -> Self {
-        let alternates = items.into_iter().skip(1).collect();
+        Self::single_with_policy(items, LossyFallback::default())
+    }
+
+    /// Like [`Self::single`], applying an explicit `lossy_fallback` policy.
+    pub fn single_with_policy(
+        items: Vec<DownloadableItem>,
+        lossy_fallback: LossyFallback,
+    ) -> Self {
+        let mut iter = items.into_iter();
+        let alternates: VecDeque<DownloadableItem> = match iter.next() {
+            Some(first) => {
+                let mut ranked: Vec<(u8, DownloadableItem)> = iter
+                    .filter_map(|candidate| {
+                        let tier_rank =
+                            compatible_candidate_rank(&first, &candidate, lossy_fallback)?;
+                        Some((tier_rank, candidate))
+                    })
+                    .collect();
+                ranked.sort_by_key(|(rank, _)| *rank);
+                ranked.into_iter().map(|(_, item)| item).collect()
+            }
+            None => VecDeque::new(),
+        };
         Self {
             slots: vec![Slot {
                 alternates,
@@ -338,40 +389,262 @@ impl SourcePool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QualityTier {
+    Lossless,
+    Lossy,
+    Unknown,
+}
+
+fn file_stem(id: &str) -> &str {
+    let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
+    match base.rfind('.') {
+        Some(dot) if dot > 0 => &base[..dot],
+        _ => base,
+    }
+}
+
+fn item_extension(item: &DownloadableItem) -> Option<&str> {
+    item.facts
+        .extension
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .or_else(|| {
+            let base = item.id.rsplit(['/', '\\']).next().unwrap_or(&item.id);
+            base.rsplit_once('.')
+                .map(|(_, ext)| ext)
+                .filter(|e| !e.is_empty())
+        })
+}
+
+fn item_quality_tier(item: &DownloadableItem) -> QualityTier {
+    if let Some(ext) = item_extension(item) {
+        if is_lossless_format(ext) {
+            if is_lossy_format(&item.quality) {
+                return QualityTier::Lossy;
+            }
+            return QualityTier::Lossless;
+        }
+        // m4a/mp4 containers can carry either ALAC (lossless) or AAC (lossy).
+        if (ext.eq_ignore_ascii_case("m4a") || ext.eq_ignore_ascii_case("mp4"))
+            && is_lossless_format(&item.quality)
+        {
+            return QualityTier::Lossless;
+        }
+        if is_lossy_format(ext) {
+            return QualityTier::Lossy;
+        }
+    }
+    if is_lossless_format(&item.quality) {
+        QualityTier::Lossless
+    } else if is_lossy_format(&item.quality) {
+        QualityTier::Lossy
+    } else {
+        QualityTier::Unknown
+    }
+}
+
+fn item_bitrate_kbps(item: &DownloadableItem) -> Option<u32> {
+    if let Some(br) = item.facts.bitrate_kbps.filter(|&b| b > 0) {
+        return Some(br);
+    }
+    let lower = item.quality.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        let stripped = cleaned
+            .strip_suffix("kbps")
+            .or_else(|| cleaned.strip_suffix('k'));
+        if let Some(br) = stripped
+            .and_then(|num| num.parse::<u32>().ok())
+            .filter(|br| (32..=10_000).contains(br))
+        {
+            return Some(br);
+        }
+        if let Ok(br) = cleaned.parse::<u32>() {
+            let next_is_unit = tokens
+                .get(idx + 1)
+                .is_some_and(|n| n.starts_with("kbps") || *n == "k");
+            if (next_is_unit || (64..=320).contains(&br)) && (32..=10_000).contains(&br) {
+                return Some(br);
+            }
+        }
+    }
+    None
+}
+
+fn duration_within_cap(track: &DownloadableItem, candidate: &DownloadableItem) -> bool {
+    match (
+        track.duration.filter(|&d| d > 0),
+        candidate.duration.filter(|&d| d > 0),
+    ) {
+        (Some(expected), Some(actual)) => {
+            expected.abs_diff(actual) <= MAX_FAILOVER_DURATION_DIFF_SECS
+        }
+        _ => true,
+    }
+}
+
+fn version_compatible(track: &DownloadableItem, candidate: &DownloadableItem) -> bool {
+    let wanted_artist = (!track.artist.trim().is_empty()).then_some(track.artist.as_str());
+    let wanted_album_clean = strip_benign_edition_suffixes(&track.album);
+    let wanted_album =
+        (!wanted_album_clean.trim().is_empty()).then_some(wanted_album_clean.as_str());
+    let wanted_track = format!(
+        "{} {}",
+        strip_benign_edition_suffixes(&track.title),
+        strip_benign_edition_suffixes(file_stem(&track.id))
+    );
+    let wanted_context = [wanted_artist, Some(wanted_track.as_str()), wanted_album]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    if version_veto(
+        &strip_benign_edition_suffixes(&candidate.title),
+        &wanted_context,
+    ) {
+        return false;
+    }
+    if !candidate.album.trim().is_empty()
+        && version_veto(
+            &strip_benign_edition_suffixes(&candidate.album),
+            &wanted_context,
+        )
+    {
+        return false;
+    }
+    !path_version_veto(&candidate.id, wanted_artist, &wanted_track, wanted_album)
+}
+
+/// Returns `Some(tier_priority)` (0 = same or better quality tier, 1 = permitted
+/// fallback tier) if `candidate` satisfies quality-tier parity with `track`
+/// under `lossy_fallback`, or `None` if the quality downgrade is disallowed.
+fn quality_tier_rank(
+    track: &DownloadableItem,
+    candidate: &DownloadableItem,
+    lossy_fallback: LossyFallback,
+) -> Option<u8> {
+    let track_tier = item_quality_tier(track);
+    let cand_tier = item_quality_tier(candidate);
+    match track_tier {
+        QualityTier::Lossless => match cand_tier {
+            QualityTier::Lossless => Some(0),
+            QualityTier::Lossy => match lossy_fallback {
+                LossyFallback::Never | LossyFallback::Ask => None,
+                LossyFallback::Auto => {
+                    if item_bitrate_kbps(candidate)
+                        .is_some_and(|br| br < MIN_HIGH_LOSSY_BITRATE_KBPS)
+                    {
+                        None
+                    } else {
+                        Some(1)
+                    }
+                }
+            },
+            QualityTier::Unknown => match lossy_fallback {
+                LossyFallback::Never | LossyFallback::Ask => None,
+                LossyFallback::Auto => Some(1),
+            },
+        },
+        QualityTier::Lossy => match cand_tier {
+            QualityTier::Lossless => Some(0),
+            QualityTier::Lossy => {
+                let track_br = item_bitrate_kbps(track);
+                let cand_br = item_bitrate_kbps(candidate);
+                if track_br.is_some_and(|tb| tb >= HIGH_LOSSY_ORIGIN_BITRATE_KBPS)
+                    && cand_br.is_some_and(|cb| cb < MIN_HIGH_LOSSY_BITRATE_KBPS)
+                {
+                    return None;
+                }
+                if track_br
+                    .zip(cand_br)
+                    .is_some_and(|(tb, cb)| cb.saturating_add(64) < tb)
+                {
+                    return Some(1);
+                }
+                Some(0)
+            }
+            QualityTier::Unknown => Some(1),
+        },
+        QualityTier::Unknown => Some(0),
+    }
+}
+
+/// Returns `Some(tier_priority)` when `candidate` is a safe failover
+/// replacement for `track` (same backend, above floor, duration within 30s,
+/// no version veto, and quality-tier parity satisfied).
+fn compatible_candidate_rank(
+    track: &DownloadableItem,
+    candidate: &DownloadableItem,
+    lossy_fallback: LossyFallback,
+) -> Option<u8> {
+    if candidate.backend != track.backend || candidate.below_floor {
+        return None;
+    }
+    if !duration_within_cap(track, candidate) {
+        return None;
+    }
+    if !version_compatible(track, candidate) {
+        return None;
+    }
+    quality_tier_rank(track, candidate, lossy_fallback)
+}
+
 /// The item of each group of `rest` offering `track` (same normalized title)
-/// on `track`'s backend, in `rest`'s order: a slot's sources are all on the
-/// backend its batch watches. `rest` must be sorted by descending score, so
-/// the best group comes first. Matching is by title, never by filename: the same track
-/// has a completely different remote path on each peer. A group offers a title
-/// twice only when its album has it twice, one file per track, as two discs
-/// can: then the file closest to the track's length is that track's own.
+/// on `track`'s backend, filtered for duration parity (<= 30s when both known),
+/// version compatibility, and quality-tier parity under the default
+/// `LossyFallback` policy. `rest` must be sorted by descending score, so the
+/// best group comes first within each quality tier. Matching is by title, never
+/// by filename: the same track has a completely different remote path on each
+/// peer. A group offers a title twice only when its album has it twice, one
+/// file per track, as two discs can: then the file closest to the track's
+/// length is that track's own.
 pub fn alternates_for(
     track: &DownloadableItem,
     rest: &[DownloadableGroup],
+) -> Vec<DownloadableItem> {
+    alternates_for_with_policy(track, rest, LossyFallback::default())
+}
+
+/// Like [`alternates_for`], applying an explicit `lossy_fallback` policy.
+/// Same-tier (or better) alternates always precede permitted fallback-tier
+/// alternates while preserving `rest`'s score ordering within each tier.
+pub fn alternates_for_with_policy(
+    track: &DownloadableItem,
+    rest: &[DownloadableGroup],
+    lossy_fallback: LossyFallback,
 ) -> Vec<DownloadableItem> {
     let wanted = shared::recommendation::normalize_for_matching(&track.title);
     // How far a file's length is from the track's, unknown last.
     let distance = |candidate: &DownloadableItem| {
         let diff = track
             .duration
-            .zip(candidate.duration)
+            .filter(|&t| t > 0)
+            .zip(candidate.duration.filter(|&c| c > 0))
             .map(|(t, c)| t.abs_diff(c));
         (diff.is_none(), diff)
     };
-    rest.iter()
+    let mut ranked: Vec<(u8, DownloadableItem)> = rest
+        .iter()
         .filter_map(|group| {
             group
                 .items
                 .iter()
-                .filter(|candidate| {
-                    candidate.backend == track.backend
-                        && shared::recommendation::normalize_for_matching(&candidate.title)
-                            == wanted
+                .filter_map(|candidate| {
+                    if shared::recommendation::normalize_for_matching(&candidate.title) != wanted {
+                        return None;
+                    }
+                    let tier_rank = compatible_candidate_rank(track, candidate, lossy_fallback)?;
+                    Some((tier_rank, candidate))
                 })
-                .min_by_key(|&candidate| distance(candidate))
+                .min_by_key(|&(tier_rank, candidate)| (tier_rank, distance(candidate)))
+                .map(|(tier_rank, candidate)| (tier_rank, candidate.clone()))
         })
-        .cloned()
-        .collect()
+        .collect();
+    ranked.sort_by_key(|(tier_rank, _)| *tier_rank);
+    ranked.into_iter().map(|(_, item)| item).collect()
 }
 
 /// The index in `items` of the item `queued` was enqueued from (same id and
@@ -1058,5 +1331,373 @@ mod tests {
                 ("peer_c", "c.flac", FailureCode::PeerOffline)
             ]
         );
+    }
+
+    fn with_quality(
+        mut candidate: DownloadableItem,
+        quality: &str,
+        ext: Option<&str>,
+        bitrate_kbps: Option<u32>,
+    ) -> DownloadableItem {
+        candidate.quality = quality.to_string();
+        candidate.facts.extension = ext.map(str::to_string);
+        candidate.facts.bitrate_kbps = bitrate_kbps;
+        candidate
+    }
+
+    #[test]
+    fn alternates_reject_duration_mismatch_over_30s_and_accept_within_30s() {
+        let mut original = item("peer_a", "Wake Up", "a/01 - Wake Up.flac");
+        original.duration = Some(200);
+
+        let mk = |source: &str, id: &str, duration: Option<u32>| DownloadableItem {
+            duration,
+            ..item(source, "Wake Up", id)
+        };
+
+        let rest = vec![
+            // 8-minute live cut (diff 280s > 30s) -> REJECTED.
+            group("peer_live", vec![mk("peer_live", "live.flac", Some(480))], 0.95),
+            // 30s preview (diff 170s > 30s) -> REJECTED.
+            group("peer_preview", vec![mk("peer_preview", "preview.flac", Some(30))], 0.94),
+            // Just over cap (diff 31s > 30s) -> REJECTED.
+            group("peer_over", vec![mk("peer_over", "over.flac", Some(231))], 0.93),
+            // Exact upper boundary (diff 30s <= 30s) -> ACCEPTED.
+            group("peer_hi", vec![mk("peer_hi", "hi.flac", Some(230))], 0.92),
+            // Exact lower boundary (diff 30s <= 30s) -> ACCEPTED.
+            group("peer_lo", vec![mk("peer_lo", "lo.flac", Some(170))], 0.91),
+            // Unknown duration -> ACCEPTED (do not reject backends lacking duration metadata).
+            group("peer_unknown", vec![mk("peer_unknown", "unk.flac", None)], 0.90),
+        ];
+
+        let offered: Vec<String> = alternates_for(&original, &rest)
+            .into_iter()
+            .map(|i| i.source)
+            .collect();
+        assert_eq!(offered, vec!["peer_hi", "peer_lo", "peer_unknown"]);
+    }
+
+    #[test]
+    fn alternates_reject_version_veto_mismatches_and_allow_matching_live_tracks() {
+        let studio = item("peer_a", "Wake Up", "album/01 - Wake Up.flac");
+        let rest = vec![
+            group(
+                "peer_live",
+                vec![item("peer_live", "Wake Up", "album/01 - Wake Up (Live).flac")],
+                0.95,
+            ),
+            group(
+                "peer_remix",
+                vec![item(
+                    "peer_remix",
+                    "Wake Up",
+                    "album/01 - Wake Up [Club Remix].flac",
+                )],
+                0.94,
+            ),
+            group(
+                "peer_acoustic",
+                vec![item(
+                    "peer_acoustic",
+                    "Wake Up",
+                    "album/01 - Wake Up (Acoustic).flac",
+                )],
+                0.93,
+            ),
+            group(
+                "peer_studio",
+                vec![item("peer_studio", "Wake Up", "album/01 - Wake Up.flac")],
+                0.90,
+            ),
+        ];
+
+        let offered: Vec<String> = alternates_for(&studio, &rest)
+            .into_iter()
+            .map(|i| i.source)
+            .collect();
+        assert_eq!(offered, vec!["peer_studio"]);
+
+        // When the original track itself is Live, a Live alternate is allowed while a
+        // Remix alternate is still vetoed.
+        let live_origin = item(
+            "peer_a",
+            "Wake Up (Live)",
+            "album/01 - Wake Up (Live).flac",
+        );
+        let live_rest = vec![
+            group(
+                "peer_live_ok",
+                vec![item(
+                    "peer_live_ok",
+                    "Wake Up (Live)",
+                    "album/01 - Wake Up (Live at Wembley).flac",
+                )],
+                0.95,
+            ),
+            group(
+                "peer_live_remix",
+                vec![item(
+                    "peer_live_remix",
+                    "Wake Up (Live)",
+                    "album/01 - Wake Up (Live Remix).flac",
+                )],
+                0.94,
+            ),
+        ];
+        let offered_live: Vec<String> = alternates_for(&live_origin, &live_rest)
+            .into_iter()
+            .map(|i| i.source)
+            .collect();
+        assert_eq!(offered_live, vec!["peer_live_ok"]);
+    }
+
+    #[test]
+    fn alternates_enforce_lossless_quality_tier_parity_under_default_and_never_policies() {
+        let flac_origin = with_quality(
+            item("peer_a", "Wake Up", "a/01.flac"),
+            "FLAC",
+            Some("flac"),
+            Some(950),
+        );
+        let rest = vec![
+            group(
+                "peer_mp3_128",
+                vec![with_quality(
+                    item("peer_mp3_128", "Wake Up", "b/01.mp3"),
+                    "128kbps MP3",
+                    Some("mp3"),
+                    Some(128),
+                )],
+                0.95,
+            ),
+            group(
+                "peer_mp3_320",
+                vec![with_quality(
+                    item("peer_mp3_320", "Wake Up", "c/01.mp3"),
+                    "320kbps MP3",
+                    Some("mp3"),
+                    Some(320),
+                )],
+                0.90,
+            ),
+            group(
+                "peer_flac_ok",
+                vec![with_quality(
+                    item("peer_flac_ok", "Wake Up", "d/01.flac"),
+                    "FLAC",
+                    Some("flac"),
+                    Some(900),
+                )],
+                0.85,
+            ),
+        ];
+
+        // Default (`LossyFallback::Ask`): FLAC album track must never silently degrade to MP3.
+        let default_offered: Vec<String> = alternates_for(&flac_origin, &rest)
+            .into_iter()
+            .map(|i| i.source)
+            .collect();
+        assert_eq!(default_offered, vec!["peer_flac_ok"]);
+
+        // `LossyFallback::Never`: also lossless-only.
+        let never_offered: Vec<String> =
+            alternates_for_with_policy(&flac_origin, &rest, LossyFallback::Never)
+                .into_iter()
+                .map(|i| i.source)
+                .collect();
+        assert_eq!(never_offered, vec!["peer_flac_ok"]);
+    }
+
+    #[test]
+    fn alternates_prefer_lossless_and_reject_low_bitrate_lossy_under_auto_policy() {
+        let flac_origin = with_quality(
+            item("peer_a", "Wake Up", "a/01.flac"),
+            "FLAC",
+            Some("flac"),
+            Some(950),
+        );
+        let rest = vec![
+            group(
+                "peer_mp3_320",
+                vec![with_quality(
+                    item("peer_mp3_320", "Wake Up", "b/01.mp3"),
+                    "320kbps MP3",
+                    Some("mp3"),
+                    Some(320),
+                )],
+                0.95,
+            ),
+            group(
+                "peer_mp3_128",
+                vec![with_quality(
+                    item("peer_mp3_128", "Wake Up", "c/01.mp3"),
+                    "128kbps MP3",
+                    Some("mp3"),
+                    Some(128),
+                )],
+                0.92,
+            ),
+            group(
+                "peer_flac_1",
+                vec![with_quality(
+                    item("peer_flac_1", "Wake Up", "d/01.flac"),
+                    "FLAC",
+                    Some("flac"),
+                    Some(900),
+                )],
+                0.85,
+            ),
+            group(
+                "peer_flac_2",
+                vec![with_quality(
+                    item("peer_flac_2", "Wake Up", "e/01.wav"),
+                    "WAV",
+                    Some("wav"),
+                    Some(1411),
+                )],
+                0.80,
+            ),
+        ];
+
+        // Under `LossyFallback::Auto`, same-tier lossless alternates always come first in
+        // descending group-score order, followed by high-bitrate lossy; 128 kbps MP3 is rejected.
+        let offered: Vec<String> =
+            alternates_for_with_policy(&flac_origin, &rest, LossyFallback::Auto)
+                .into_iter()
+                .map(|i| i.source)
+                .collect();
+        assert_eq!(offered, vec!["peer_flac_1", "peer_flac_2", "peer_mp3_320"]);
+    }
+
+    #[test]
+    fn alternates_enforce_bitrate_parity_for_high_bitrate_lossy_tracks() {
+        let mp3_320 = with_quality(
+            item("peer_a", "Wake Up", "a/01.mp3"),
+            "320kbps MP3",
+            Some("mp3"),
+            Some(320),
+        );
+        let rest = vec![
+            group(
+                "peer_128",
+                vec![with_quality(
+                    item("peer_128", "Wake Up", "b/01.mp3"),
+                    "128kbps MP3",
+                    Some("mp3"),
+                    Some(128),
+                )],
+                0.95,
+            ),
+            group(
+                "peer_192",
+                vec![with_quality(
+                    item("peer_192", "Wake Up", "c/01.mp3"),
+                    "192kbps MP3",
+                    Some("mp3"),
+                    Some(192),
+                )],
+                0.92,
+            ),
+            group(
+                "peer_320",
+                vec![with_quality(
+                    item("peer_320", "Wake Up", "d/01.mp3"),
+                    "320kbps MP3",
+                    Some("mp3"),
+                    Some(320),
+                )],
+                0.88,
+            ),
+            group(
+                "peer_flac",
+                vec![with_quality(
+                    item("peer_flac", "Wake Up", "e/01.flac"),
+                    "FLAC",
+                    Some("flac"),
+                    Some(900),
+                )],
+                0.85,
+            ),
+        ];
+
+        // 128 kbps is rejected; same/better tier (320k MP3, FLAC) precedes 192k fallback.
+        let offered: Vec<String> = alternates_for(&mp3_320, &rest)
+            .into_iter()
+            .map(|i| i.source)
+            .collect();
+        assert_eq!(offered, vec!["peer_320", "peer_flac", "peer_192"]);
+    }
+
+    #[test]
+    fn source_pool_single_enforces_duration_version_and_quality_guards() {
+        let mut flac = item("peer_a", "Wake Up", "a/01 - Wake Up.flac");
+        flac.duration = Some(200);
+
+        let mut too_long = item("peer_long", "Wake Up", "b/01 - Wake Up.flac");
+        too_long.duration = Some(420);
+
+        let live = item("peer_live", "Wake Up", "c/01 - Wake Up (Live).flac");
+
+        let mp3_128 = with_quality(
+            item("peer_128", "Wake Up", "d/01 - Wake Up.mp3"),
+            "128kbps MP3",
+            Some("mp3"),
+            Some(128),
+        );
+
+        let mut ok_flac = item("peer_ok", "Wake Up", "e/01 - Wake Up.flac");
+        ok_flac.duration = Some(215);
+
+        let mut pool = SourcePool::single(vec![flac, too_long, live, mp3_128, ok_flac]);
+        assert_eq!(pool.take_next(0).map(|i| i.source), Some("peer_ok".into()));
+        assert!(pool.take_next(0).is_none());
+    }
+
+    #[test]
+    fn version_compatible_accepts_deluxe_version_and_vetoes_live_parent_folder() {
+        let mut studio = item(
+            "peer_a",
+            "Wake Up",
+            "Music/Kowloon/Come Over/01 - Wake Up.flac",
+        );
+        studio.artist = "Kowloon".into();
+        studio.album = "Come Over".into();
+
+        // Benign (Deluxe Version) on title, album, and path is accepted.
+        let mut deluxe = item(
+            "peer_deluxe",
+            "Wake Up (Deluxe Version)",
+            "Music/Kowloon/Come Over (Deluxe Version)/01 - Wake Up (Deluxe Version).flac",
+        );
+        deluxe.artist = "Kowloon".into();
+        deluxe.album = "Come Over (Deluxe Version)".into();
+        assert!(version_compatible(&studio, &deluxe));
+
+        // Unrequested live album folder is vetoed even when the filename stem is clean.
+        let mut live_folder = item(
+            "peer_live",
+            "Wake Up",
+            "Album (Live at Wembley)/01 - Wake Up.flac",
+        );
+        live_folder.artist = "Kowloon".into();
+        live_folder.album = "Come Over".into();
+        assert!(!version_compatible(&studio, &live_folder));
+
+        // Band named "Live" is not falsely vetoed by its own artist folder/prefix.
+        let mut band_live = item(
+            "peer_a",
+            "Lightning Crashes",
+            "Music/Live/Throwing Copper/03 - Lightning Crashes.flac",
+        );
+        band_live.artist = "Live".into();
+        band_live.album = "Throwing Copper".into();
+        let mut band_live_alt = item(
+            "peer_b",
+            "Lightning Crashes",
+            "Live/Throwing Copper/03 - Live - Lightning Crashes.flac",
+        );
+        band_live_alt.artist = "Live".into();
+        band_live_alt.album = "Throwing Copper".into();
+        assert!(version_compatible(&band_live, &band_live_alt));
     }
 }

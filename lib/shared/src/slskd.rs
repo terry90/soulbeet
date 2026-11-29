@@ -426,14 +426,18 @@ pub fn declared_extension(field: &str) -> Option<String> {
     extension_token(field.strip_prefix('.').unwrap_or(field))
 }
 
-/// Minimum peer upload speed (50 KiB/s) before any speed tiebreaker bonus applies.
+/// Minimum peer upload speed (50 KiB/s) before any speed bonus applies.
 const SPEED_BONUS_MIN_BPS: f64 = 50.0 * 1024.0;
-/// Peer upload speed (500 KiB/s) at which the speed tiebreaker reaches its cap.
-const SPEED_BONUS_MAX_BPS: f64 = 500.0 * 1024.0;
-/// Maximum tiebreaker bonus for peer upload speed.
-const SPEED_BONUS_CAP: f64 = 0.05;
+/// Peer upload speed (5 MiB/s) at which the speed bonus reaches its cap.
+const SPEED_BONUS_MAX_BPS: f64 = 5.0 * 1024.0 * 1024.0;
+/// Maximum bonus for peer upload speed.
+const SPEED_BONUS_CAP: f64 = 0.07;
+/// Bonus for a peer advertising a free upload slot.
+const FREE_SLOT_BONUS: f64 = 0.08;
+/// Maximum graduated penalty for peer upload queue length.
+const QUEUE_PENALTY_CAP: f64 = 0.30;
 
-/// Smooth, bounded tiebreaker in `0.0..=0.05` from peer upload speed in bytes/sec.
+/// Smooth, bounded log-scaled bonus in `0.0..=0.07` from peer upload speed in bytes/sec.
 fn upload_speed_bonus(upload_speed_bps: i32) -> f64 {
     let speed = upload_speed_bps as f64;
     if speed <= SPEED_BONUS_MIN_BPS {
@@ -441,9 +445,18 @@ fn upload_speed_bonus(upload_speed_bps: i32) -> f64 {
     } else if speed >= SPEED_BONUS_MAX_BPS {
         SPEED_BONUS_CAP
     } else {
-        SPEED_BONUS_CAP * (speed - SPEED_BONUS_MIN_BPS)
-            / (SPEED_BONUS_MAX_BPS - SPEED_BONUS_MIN_BPS)
+        let ratio = (speed / SPEED_BONUS_MIN_BPS).log10()
+            / (SPEED_BONUS_MAX_BPS / SPEED_BONUS_MIN_BPS).log10();
+        (SPEED_BONUS_CAP * ratio).clamp(0.0, SPEED_BONUS_CAP)
     }
+}
+
+/// Smooth, graduated penalty in `0.0..=0.30` for peer upload queue length.
+fn queue_length_penalty(queue_length: i64) -> f64 {
+    if queue_length <= 0 {
+        return 0.0;
+    }
+    (0.08 * (1.0 + queue_length as f64).log10()).min(QUEUE_PENALTY_CAP)
 }
 
 impl SearchResult {
@@ -455,18 +468,17 @@ impl SearchResult {
             .to_lowercase()
     }
 
-    /// `format_score` of the file plus the peer's terms: a free slot, its speed, its queue.
-    /// A negative bitrate a peer reports scores as 0, under 128.
+    /// `format_score` of the file plus the peer's terms: a free slot, upload speed, and graduated
+    /// queue length penalty. A negative bitrate a peer reports scores as 0, under 128 (for lossy
+    /// formats; lossless formats ignore bitrate).
     pub fn quality_score(&self) -> f64 {
         let bitrate = self.bitrate.map(|br| u32::try_from(br).unwrap_or(0));
         let mut score = crate::download::format_score(&self.quality(), bitrate);
         if self.has_free_upload_slot {
-            score += 0.1;
+            score += FREE_SLOT_BONUS;
         }
         score += upload_speed_bonus(self.upload_speed);
-        if self.queue_length > 10 {
-            score -= 0.1;
-        }
+        score -= queue_length_penalty(self.queue_length);
         score.clamp(0.0, 1.0)
     }
 }
@@ -478,6 +490,8 @@ pub struct AlbumResult {
     pub album_title: String,
     pub artist: Option<String>,
     pub track_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_count: Option<u32>,
     pub total_size: i64,
     pub tracks: Vec<TrackResult>,
     pub dominant_quality: String,
@@ -581,6 +595,7 @@ impl From<AlbumResult> for crate::download::DownloadableGroup {
             title: album.album_title,
             artist: album.artist,
             item_count: album.track_count,
+            expected_count: album.expected_count,
             total_size: album.total_size.max(0) as u64,
             items: album.tracks.into_iter().map(Into::into).collect(),
             quality: album.dominant_quality,
@@ -1108,84 +1123,54 @@ mod tests {
         );
     }
 
-    /// The score as it was computed before `format_score` held the format part,
-    /// using the smooth bounded upload-speed tiebreaker.
-    fn score_before_format_score(r: &SearchResult) -> f64 {
-        let weights: std::collections::HashMap<&str, f64> = [
-            ("flac", 1.0),
-            ("wav", 0.85),
-            ("m4a", 0.65),
-            ("aac", 0.65),
-            ("mp3", 0.55),
-            ("ogg", 0.6),
-            ("wma", 0.4),
-        ]
-        .into_iter()
-        .collect();
-        let mut base = *weights.get(r.quality().as_str()).unwrap_or(&0.3);
-        if let Some(br) = r.bitrate {
-            if br >= 320 {
-                base += 0.2;
-            } else if br >= 256 {
-                base += 0.1;
-            } else if br < 128 {
-                base -= 0.3;
-            }
-        }
-        if r.has_free_upload_slot {
-            base += 0.1;
-        }
-        base += upload_speed_bonus(r.upload_speed);
-        if r.queue_length > 10 {
-            base -= 0.1;
-        }
-        base.clamp(0.0, 1.0)
-    }
-
     #[test]
-    fn a_files_score_is_its_format_score_plus_the_peers_terms_as_before() {
-        let names = [
-            "a.flac", "a.FLAC", "a.wav", "a.m4a", "a.aac", "a.ogg", "a.mp3", "a.wma", "a.opus", "a",
-        ];
-        for name in names {
-            for bitrate in [
-                None,
-                Some(-1),
-                Some(0),
-                Some(96),
-                Some(128),
-                Some(256),
-                Some(320),
-            ] {
-                for (slot, speed, queue) in [
-                    (false, 0, 0),
-                    (true, 101, 0),
-                    (true, 275 * 1024, 0),
-                    (true, 500 * 1024, 11),
-                ] {
-                    let r = SearchResult {
-                        username: "p".into(),
-                        filename: format!("Music\\{name}"),
-                        size: 1,
-                        bitrate,
-                        duration: None,
-                        sample_rate: None,
-                        bit_depth: None,
-                        has_free_upload_slot: slot,
-                        upload_speed: speed,
-                        queue_length: queue,
-                        variable_bit_rate: None,
-                        declared_extension: None,
-                        folder_audio_files: 1,
-                    };
-                    assert_eq!(
-                        r.quality_score(),
-                        score_before_format_score(&r),
-                        "{name} {bitrate:?} {slot} {speed} {queue}"
-                    );
-                }
-            }
-        }
+    fn flac_peers_are_differentiated_by_slots_speed_and_queue_without_clamping_tie() {
+        let flac = |slot: bool, speed: i32, queue: i64| SearchResult {
+            username: "p".into(),
+            filename: "Music\\track.flac".into(),
+            size: 30_000_000,
+            bitrate: Some(1411),
+            duration: Some(200),
+            sample_rate: Some(44100),
+            bit_depth: Some(16),
+            has_free_upload_slot: slot,
+            upload_speed: speed,
+            queue_length: queue,
+            variable_bit_rate: None,
+            declared_extension: Some("flac".into()),
+            folder_audio_files: 12,
+        };
+
+        let fast_open = flac(true, 5 * 1024 * 1024, 0).quality_score();
+        let medium_open = flac(true, 500 * 1024, 0).quality_score();
+        let medium_busy = flac(false, 500 * 1024, 0).quality_score();
+        let slow_queued = flac(false, 15 * 1024, 500).quality_score();
+        let extreme_queue = flac(false, 15 * 1024, 10_000).quality_score();
+
+        // Fast open FLAC reaches ~1.00; medium peers stay clearly below 1.00; slow queued drops ~0.55-0.65.
+        assert!((fast_open - 1.0).abs() < 1e-12, "fast_open={fast_open}");
+        assert!(
+            (0.92..0.99).contains(&medium_open),
+            "medium_open={medium_open}"
+        );
+        assert!(
+            (0.85..0.92).contains(&medium_busy),
+            "medium_busy={medium_busy}"
+        );
+        assert!(
+            (0.55..=0.65).contains(&slow_queued),
+            "slow_queued={slow_queued}"
+        );
+        assert!(
+            (0.50..=0.60).contains(&extreme_queue),
+            "extreme_queue={extreme_queue}"
+        );
+
+        // Strict ordering with no clamping tie at 1.0.
+        assert!(fast_open > medium_open);
+        assert!(medium_open > medium_busy);
+        assert!(medium_busy > slow_queued);
+        assert!(slow_queued > extreme_queue);
     }
 
     #[test]
@@ -1205,19 +1190,21 @@ mod tests {
             declared_extension: None,
             folder_audio_files: 1,
         };
-        // Below 50 KiB/s (including negative and old 101 B/s threshold): 0 bonus.
-        assert!((mp3(-500).quality_score() - 0.75).abs() < 1e-12);
-        assert!((mp3(101).quality_score() - 0.75).abs() < 1e-12);
-        assert!((mp3(50 * 1024).quality_score() - 0.75).abs() < 1e-12);
-        // Midpoint 275 KiB/s: +0.025 bonus.
-        assert!((mp3(275 * 1024).quality_score() - 0.775).abs() < 1e-12);
-        // At and above 500 KiB/s: capped at +0.05.
-        assert!((mp3(500 * 1024).quality_score() - 0.80).abs() < 1e-12);
-        assert!((mp3(10_000_000).quality_score() - 0.80).abs() < 1e-12);
+        // Below 50 KiB/s (including negative): 0 speed bonus.
+        assert!((mp3(-500).quality_score() - 0.70).abs() < 1e-12);
+        assert!((mp3(101).quality_score() - 0.70).abs() < 1e-12);
+        assert!((mp3(50 * 1024).quality_score() - 0.70).abs() < 1e-12);
+        // Log midpoint 500 KiB/s (10x above 50 KiB/s, 10x below 5 MiB/s): +0.035 bonus.
+        let mid = mp3(500 * 1024).quality_score();
+        assert!((mid - 0.735).abs() < 1e-3, "mid={mid}");
+        // At and above 5 MiB/s: capped at +0.07.
+        assert!((mp3(5 * 1024 * 1024).quality_score() - 0.77).abs() < 1e-12);
+        assert!((mp3(20_000_000).quality_score() - 0.77).abs() < 1e-12);
         // Monotonic across speeds.
-        assert!(mp3(100 * 1024).quality_score() < mp3(300 * 1024).quality_score());
-        assert!(mp3(300 * 1024).quality_score() < mp3(500 * 1024).quality_score());
-        // Format precedence preserved: fast 320 MP3 (0.80) still below slow WAV (0.85) and FLAC (1.0).
+        assert!(mp3(100 * 1024).quality_score() < mp3(500 * 1024).quality_score());
+        assert!(mp3(500 * 1024).quality_score() < mp3(2 * 1024 * 1024).quality_score());
+        assert!(mp3(2 * 1024 * 1024).quality_score() < mp3(5 * 1024 * 1024).quality_score());
+        // Format precedence preserved at equal slot/queue: fast 320 MP3 (0.77) < slow WAV (0.80) < slow FLAC (0.85).
         let slow_wav = SearchResult {
             filename: "Music\\track.wav".into(),
             bitrate: None,
@@ -1797,6 +1784,7 @@ mod tests {
             album_title: "Album".into(),
             artist: Some("Artist".into()),
             track_count: 1,
+            expected_count: Some(1),
             total_size: -1024,
             tracks: vec![track],
             dominant_quality: "flac".into(),
@@ -1807,5 +1795,6 @@ mod tests {
         };
         let group: crate::download::DownloadableGroup = album.into();
         assert_eq!(group.total_size, 0);
+        assert_eq!(group.expected_count, Some(1));
     }
 }

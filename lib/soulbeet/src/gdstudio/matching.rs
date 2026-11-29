@@ -470,6 +470,9 @@ pub(crate) fn group(
             title: album.to_string(),
             artist: first.row.artist.first().cloned(),
             item_count: items.len(),
+            expected_count: (!wanted.tracks.is_empty())
+                .then(|| u32::try_from(wanted.tracks.len()).ok())
+                .flatten(),
             total_size: items.iter().filter_map(|i| i.size).sum(),
             score: group_score(mean_match, completeness, mean_quality),
             quality,
@@ -663,12 +666,13 @@ pub(crate) mod tests {
         assert_eq!(reads[0].1.quality_score(), reads[1].1.quality_score());
         // A lossless file's bitrate earns or costs nothing.
         let quiet = read_of(&rows[0], "flac", 98, flac(16, 44_100, 30), 360_000);
-        assert_eq!(quiet.quality_score(), 1.0);
+        assert_eq!(quiet.quality_score(), format_score("flac", None));
         let mp3 = read_of(&rows[0], "mp3", 192, Header::Mp3 { id3: 45 }, 7_000_000);
         assert_eq!(mp3.quality_score(), format_score("mp3", Some(192)));
         let (group, _) = group("OK Computer", &reads, &wanted, 12, false);
         let group = group.unwrap();
         assert_eq!(group.items.len(), 2);
+        assert_eq!(group.expected_count, Some(3));
         assert!(group
             .items
             .iter()
@@ -702,11 +706,11 @@ pub(crate) mod tests {
             .collect();
         let gd = group("OK Computer", &reads, &wanted, 12, false).0.unwrap();
         assert_eq!(gd.items.len(), 12);
-        // A slskd FLAC from a peer with a free slot scores 1.0 too.
-        let slskd_quality = (format_score("flac", None) + 0.1).min(1.0);
+        assert_eq!(gd.expected_count, Some(12));
+        let flac_quality = format_score("flac", None);
         let mean_match = gd.items.iter().map(|i| i.match_score).sum::<f64>() / 12.0;
-        assert_eq!(gd.score, group_score(mean_match, 1.0, slskd_quality));
-        assert!(gd.score > 0.99, "{}", gd.score);
+        assert_eq!(gd.score, group_score(mean_match, 1.0, flac_quality));
+        assert!(gd.score > 0.93, "{}", gd.score);
     }
 
     #[test]
