@@ -21,6 +21,22 @@ export function importedTrackPath(
   return join(musicDirOnHost, folderName, artist, album, `${title}.${ext}`);
 }
 
+/**
+ * Path of a track imported in album mode on the host, following the shipped
+ * beets config: {folder}/$albumartist/$album/$track $title.{ext}
+ */
+export function importedAlbumTrackPath(
+  folderName: string,
+  artist: string,
+  album: string,
+  position: number,
+  title: string,
+  ext: string,
+): string {
+  const track = String(position).padStart(2, '0');
+  return join(musicDirOnHost, folderName, artist, album, `${track} ${title}.${ext}`);
+}
+
 export async function expectFileAppears(path: string, timeoutMs = 60_000): Promise<void> {
   await expect
     .poll(() => existsSync(path), {

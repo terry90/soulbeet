@@ -106,12 +106,52 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Parse a boolean from an environment variable.
-///
-/// Returns the default for missing or invalid values (see [`parse_bool`]).
+/// How `BEETS_ALBUM_MODE` chooses between album and singleton imports for UI downloads.
 #[cfg(feature = "server")]
-fn parse_bool_env(key: &str, default: bool) -> bool {
-    parse_bool_setting(key, std::env::var(key).ok().as_deref(), default)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeetsAlbumMode {
+    /// Album downloads import as albums; single-track downloads import as singletons (default).
+    Auto,
+    /// Every UI download imports in album mode (`BEETS_ALBUM_MODE=true`).
+    Always,
+    /// Every UI download imports as singletons (`BEETS_ALBUM_MODE=false`).
+    Never,
+}
+
+#[cfg(feature = "server")]
+impl BeetsAlbumMode {
+    /// The beets import mode for a download of `kind`.
+    pub fn import_mode_for(self, kind: crate::ledger::JobKind) -> ImportMode {
+        match self {
+            Self::Auto => match kind {
+                crate::ledger::JobKind::Album => ImportMode::Album,
+                crate::ledger::JobKind::Track => ImportMode::Singleton,
+            },
+            Self::Always => ImportMode::Album,
+            Self::Never => ImportMode::Singleton,
+        }
+    }
+}
+
+/// Reads `BEETS_ALBUM_MODE`: `auto` (or unset/empty), `true`/`1`/`yes`, or `false`/`0`/`no`.
+/// An unrecognized value logs a warning and falls back to [`BeetsAlbumMode::Auto`].
+#[cfg(feature = "server")]
+pub(crate) fn parse_beets_album_mode(value: Option<&str>) -> BeetsAlbumMode {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return BeetsAlbumMode::Auto;
+    };
+    match raw.to_lowercase().as_str() {
+        "auto" => BeetsAlbumMode::Auto,
+        "true" | "1" | "yes" => BeetsAlbumMode::Always,
+        "false" | "0" | "no" => BeetsAlbumMode::Never,
+        _ => {
+            tracing::warn!(
+                "Invalid BEETS_ALBUM_MODE value '{}' (expected auto, true or false), using default: auto",
+                raw
+            );
+            BeetsAlbumMode::Auto
+        }
+    }
 }
 
 /// `value`, the setting `key`, as a boolean (see [`parse_bool`]): the
@@ -278,8 +318,8 @@ pub struct AppConfig {
     download_path: PathBuf,
     /// Path to beets configuration file (default: "beets_config.yaml")
     beets_config: PathBuf,
-    /// Enable album mode for beets import (groups tracks by folder)
-    beets_album_mode: bool,
+    /// How UI downloads choose album vs singleton beets import mode (`BEETS_ALBUM_MODE`)
+    beets_album_mode: BeetsAlbumMode,
     /// The `beet` executable, resolved on PATH once
     beet_bin: PathBuf,
     /// The Python that runs `beet` (BEETS_PYTHON, else beet's shebang)
@@ -370,7 +410,9 @@ impl AppConfig {
             beets_config: PathBuf::from(
                 std::env::var("BEETS_CONFIG").unwrap_or_else(|_| "beets_config.yaml".to_string()),
             ),
-            beets_album_mode: parse_bool_env("BEETS_ALBUM_MODE", false),
+            beets_album_mode: parse_beets_album_mode(
+                std::env::var("BEETS_ALBUM_MODE").ok().as_deref(),
+            ),
             beet_bin,
             beets_python,
             public_url,
@@ -495,12 +537,14 @@ impl AppConfig {
         self.mcp_off.as_deref()
     }
 
-    /// The mode every batch of this run imports in.
-    pub fn import_mode(&self) -> ImportMode {
-        match self.beets_album_mode {
-            true => ImportMode::Album,
-            false => ImportMode::Singleton,
-        }
+    /// Configured `BEETS_ALBUM_MODE` policy (`auto`, `always`, or `never`).
+    pub fn beets_album_mode(&self) -> BeetsAlbumMode {
+        self.beets_album_mode
+    }
+
+    /// The beets import mode for a UI download of `kind`.
+    pub fn import_mode_for(&self, kind: crate::ledger::JobKind) -> ImportMode {
+        self.beets_album_mode.import_mode_for(kind)
     }
 }
 
@@ -672,6 +716,32 @@ mod tests {
         );
         assert_eq!(parse_registration_rate_limit(Some("1")), 1);
         assert_eq!(parse_registration_rate_limit(Some(" 200 ")), 200);
+    }
+
+    #[test]
+    fn beets_album_mode_defaults_to_auto_and_honors_explicit_overrides() {
+        use crate::ledger::JobKind;
+
+        for value in [None, Some(""), Some("  "), Some("auto"), Some("AUTO"), Some("bogus")] {
+            let mode = parse_beets_album_mode(value);
+            assert_eq!(mode, BeetsAlbumMode::Auto, "{value:?}");
+            assert_eq!(mode.import_mode_for(JobKind::Album), ImportMode::Album);
+            assert_eq!(mode.import_mode_for(JobKind::Track), ImportMode::Singleton);
+        }
+
+        for value in ["true", "TRUE", "1", "yes", " Yes "] {
+            let mode = parse_beets_album_mode(Some(value));
+            assert_eq!(mode, BeetsAlbumMode::Always, "{value:?}");
+            assert_eq!(mode.import_mode_for(JobKind::Album), ImportMode::Album);
+            assert_eq!(mode.import_mode_for(JobKind::Track), ImportMode::Album);
+        }
+
+        for value in ["false", "FALSE", "0", "no", " No "] {
+            let mode = parse_beets_album_mode(Some(value));
+            assert_eq!(mode, BeetsAlbumMode::Never, "{value:?}");
+            assert_eq!(mode.import_mode_for(JobKind::Album), ImportMode::Singleton);
+            assert_eq!(mode.import_mode_for(JobKind::Track), ImportMode::Singleton);
+        }
     }
 
     #[test]

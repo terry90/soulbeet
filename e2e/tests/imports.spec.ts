@@ -21,6 +21,7 @@ import { mbRequests, resetStubs, setMbMode, stubState } from '../helpers/control
 import { downloadsDirOnHost } from '../helpers/env.js';
 import {
   expectFileAppears,
+  importedAlbumTrackPath,
   importedTrackPath,
   libraryItems,
   listFilesRecursive,
@@ -89,7 +90,14 @@ async function expectAllInLibrary(page: Page, release: FixtureRelease, folderNam
   }
   for (const track of release.tracks) {
     await expectFileAppears(
-      importedTrackPath(folderName, release.artist, release.title, track.title, 'flac'),
+      importedAlbumTrackPath(
+        folderName,
+        release.artist,
+        release.title,
+        track.position,
+        track.title,
+        'flac',
+      ),
       30_000,
     );
   }
@@ -133,8 +141,8 @@ async function mbPathsSince(from: number): Promise<string[]> {
   return (await mbRequests()).slice(from);
 }
 
-test('every row of a singleton batch ends at LIB', async ({ context, page }) => {
-  const { folder } = await freshSession(context, page, 'imports-singleton');
+test('every row of an album batch ends at LIB', async ({ context, page }) => {
+  const { folder } = await freshSession(context, page, 'imports-album');
 
   await performSearch(page, copperSeason.title, 'ALBUM');
   await downloadButton(page, copperSeason.title).click();
@@ -144,13 +152,15 @@ test('every row of a singleton batch ends at LIB', async ({ context, page }) => 
 });
 
 test('two albums to one library show WAIT then LIB', async ({ context, page }) => {
-  // Every beets lookup takes 3 s, so the imports queue up behind each other.
-  await setMbMode('normal', 3000);
+  // Every beets lookup takes 6 s (under beets' 10 s HTTP timeout, so each 2-call
+  // album import holds the library for ~12 s). Searching the shared artist lets
+  // us start both album downloads back-to-back so the second queues behind the
+  // first in WAIT instead of arriving after it finished.
+  await setMbMode('normal', 6000);
   const { folder } = await freshSession(context, page, 'imports-wait');
 
-  await performSearch(page, ferryLights.title, 'ALBUM');
+  await performSearch(page, ferryLights.artist, 'ALBUM');
   await downloadButton(page, ferryLights.title).click();
-  await performSearch(page, saltRoads.title, 'ALBUM');
   await downloadButton(page, saltRoads.title).click();
   await openDownloadsPanel(page);
 

@@ -26,7 +26,7 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 | `PUBLIC_URL` | Optional. The public address (`https://host[:port]`, no path). When set, Soulbeet uses it instead of reading the address from request headers | |
 | `MCP` | `on` or `off`, in any case, for the OAuth and `/mcp` endpoints MCP clients use; any other value turns them off and logs a warning | `on` (unset) |
 | `NAVIDROME_MUSIC_PATH` | Optional. Where Soulbeet sees the root of Navidrome's default library. Set it when Soulbeet mounts that library at another path than Navidrome does (e.g. Navidrome at `/music`, Soulbeet at `/media/music`): deletion checks, the rating sync and the MCP tools use it to find Navidrome's songs on disk. Without it, Soulbeet learns where each library is from the files it imports | |
-| `BEETS_ALBUM_MODE` | Enable album import mode (see [Album mode](beets.md#album-mode-beets_album_mode)) | `false` |
+| `BEETS_ALBUM_MODE` | How UI downloads choose album vs singleton beets import mode: `auto` (albums as albums, tracks as singletons), `true` (always album mode), or `false` (always singletons). See [Album mode](beets.md#album-mode-beets_album_mode) | `auto` |
 | `RUST_LOG` | Log filter. Use `info,soulbeet::beets::output=debug` to log every line beets prints. A bare `soulbeet::beets::output=debug` turns off all other info logs | |
 
 The `OIDC_*` variables for single sign-on are listed in [sso.md](sso.md#settings).

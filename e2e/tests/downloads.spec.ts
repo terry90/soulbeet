@@ -10,7 +10,12 @@ import {
   performSearch,
   transferRow,
 } from '../helpers/app.js';
-import { expectFileAppears, importedTrackPath, listFilesRecursive } from '../helpers/files.js';
+import {
+  expectFileAppears,
+  importedAlbumTrackPath,
+  importedTrackPath,
+  listFilesRecursive,
+} from '../helpers/files.js';
 import { glassAtlas, senders } from '../fixtures/dataset.js';
 import { basename } from 'node:path';
 import { downloadsDirOnHost } from '../helpers/env.js';
@@ -62,10 +67,11 @@ test('downloads and imports a full album from the album card', async ({ context,
   await card.getByRole('button', { name: 'Download' }).click();
 
   for (const track of senders.tracks) {
-    const imported = importedTrackPath(
+    const imported = importedAlbumTrackPath(
       folder.name,
       senders.artist,
       senders.title,
+      track.position,
       track.title,
       'flac',
     );

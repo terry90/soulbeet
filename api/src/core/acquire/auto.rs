@@ -125,11 +125,12 @@ pub async fn auto_download(
     };
 
     // Generate batch_id upfront so we can return it immediately (per D-10)
+    let kind = JobKind::of(&query);
     let run = AutoRun {
         batch_id: uuid::Uuid::new_v4().to_string(),
         job: uuid::Uuid::new_v4().to_string(),
         search_id: uuid::Uuid::new_v4().to_string(),
-        import_mode: CONFIG.import_mode(),
+        import_mode: CONFIG.import_mode_for(kind),
         found: None,
     };
     let batch_id = run.batch_id.clone();
@@ -148,7 +149,7 @@ pub async fn auto_download(
                     state: JobState::Searching,
                     search_id: Some(run.search_id.clone()),
                     picked: vec![],
-                    kind: JobKind::of(&query),
+                    kind,
                     options: None,
                 },
                 Some(NewSearch {

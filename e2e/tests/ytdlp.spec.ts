@@ -16,7 +16,7 @@ import {
   transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
-import { expectFileAppears, importedTrackPath, libraryItems } from '../helpers/files.js';
+import { expectFileAppears, importedAlbumTrackPath, libraryItems } from '../helpers/files.js';
 import { morseBloom, semaphoreGardens } from '../fixtures/dataset.js';
 import { landedName, morseBloomAlbum, rateLimitedRelease } from '../fixtures/ytdlp-dataset.js';
 
@@ -86,10 +86,11 @@ test('an album only YouTube Music has is offered as lossy, and the pick imports'
     await expect(row.getByText('LOSSY · YOUTUBE MUSIC', { exact: true })).toBeVisible();
   }
   for (const track of morseBloom.tracks) {
-    const imported = importedTrackPath(
+    const imported = importedAlbumTrackPath(
       folder.name,
       morseBloom.artist,
       morseBloom.title,
+      track.position,
       track.title,
       'opus',
     );

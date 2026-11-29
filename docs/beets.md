@@ -22,7 +22,7 @@ Default `beet import` flags used:
 -   `-q`: Quiet mode (no user interaction)
 -   `--noincremental`: Import a folder again even if beets saw it before, so "Retry import" always runs
 -   `--noresume`: Ignore beets' saved progress from an interrupted run
--   `-s`: Singleton mode (Default behavior unless `BEETS_ALBUM_MODE` is set)
+-   `-s`: Singleton mode, passed for single-track downloads (omitted for album downloads unless `BEETS_ALBUM_MODE=false`)
 -   `-l [library_path]`: The music folder's library database (see [Library databases](#library-databases))
 -   `-d [target_path]`: Import to the specific folder selected in the web UI.
 -   `--log [file]`: Where beets writes its import log
@@ -106,9 +106,18 @@ For more beets commands, see the [beets documentation](https://beets.readthedocs
 
 ## Album mode (`BEETS_ALBUM_MODE`)
 
-By setting `BEETS_ALBUM_MODE=true`, Soulbeet imports each download batch as an album instead of as singletons. Every batch is saved in its own folder named `<label> [<id>]` under the download path, and that folder is the album import.
+By default (`BEETS_ALBUM_MODE=auto`, or unset), Soulbeet picks the import mode automatically for each UI download:
 
-This flag is only needed when you want album tags on your tracks. E.g: `albumartist` `mb_albumid` and so on..
+-   **Album downloads** import as albums (without `-s`), matching against a MusicBrainz release, writing album tags (`albumartist`, `mb_albumid`, track numbers), and naming files with your `paths.default` template (for example `$albumartist/$album%aunique{}/$track $title`).
+-   **Single-track downloads** import as singletons (with `-s`), matching against a MusicBrainz recording and naming files with `paths.singleton`.
+
+Every batch is saved in its own folder named `<label> [<id>]` under the download path, and album imports run beets on that folder.
+
+You can override the automatic behavior with `BEETS_ALBUM_MODE`:
+
+-   `auto` (default): albums import in album mode, individual tracks import as singletons.
+-   `true`: import every UI download batch in album mode, including single-track downloads (for example if you want release-level tags like `albumartist` and `mb_albumid` on single tracks too).
+-   `false`: import every UI download as singletons (`-s`), matching the previous default behavior.
 
 **Important for Album Mode:**
 Since `beets` is run in quiet mode (`-q`), it will skip any imports that require user intervention (e.g., if the metadata doesn't match confidently). A skipped album that beets read as one album can still be imported with a match you pick or as-is (see [Skipped imports](#skipped-imports)). To ensure partial albums or less popular releases are imported correctly, you **must** configure your config file to be more permissive.
