@@ -311,6 +311,17 @@ export function transferRow(page: Page, remotePath: string): Locator {
   return page.locator('div.group').filter({ has: page.getByTitle(remotePath, { exact: true }) });
 }
 
+/** Updates the logged-in user's `lossy_fallback` preference via `POST /api/settings`. */
+export async function setLossyFallback(
+  context: BrowserContext,
+  lossyFallback: 'never' | 'ask' | 'auto',
+): Promise<void> {
+  const response = await context.request.post('/api/settings', {
+    data: { update: { lossy_fallback: lossyFallback } },
+  });
+  expect(response.ok(), `set lossy_fallback=${lossyFallback}: ${response.status()}`).toBeTruthy();
+}
+
 /** A registered, logged-in user with their own folder: the common baseline. */
 export async function freshSession(
   context: BrowserContext,

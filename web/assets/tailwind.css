@@ -493,6 +493,9 @@
   .mt-auto {
     margin-top: auto;
   }
+  .mr-1 {
+    margin-right: var(--spacing);
+  }
   .mr-2 {
     margin-right: calc(var(--spacing) * 2);
   }
@@ -940,6 +943,9 @@
   }
   .max-w-\[200px\] {
     max-width: 200px;
+  }
+  .max-w-\[240px\] {
+    max-width: 240px;
   }
   .max-w-\[400px\] {
     max-width: 400px;
@@ -1588,6 +1594,12 @@
     border-color: color-mix(in srgb, #00ff9d 30%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-beet-leaf) 30%, transparent);
+    }
+  }
+  .border-beet-leaf\/40 {
+    border-color: color-mix(in srgb, #00ff9d 40%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-beet-leaf) 40%, transparent);
     }
   }
   .border-current\/20 {
@@ -2402,6 +2414,9 @@
     @supports (color: color-mix(in lab, red, red)) {
       color: color-mix(in oklab, var(--color-beet-accent-text) 90%, transparent);
     }
+  }
+  .text-beet-border-strong {
+    color: var(--color-beet-border-strong);
   }
   .text-beet-crimson-text {
     color: var(--color-beet-crimson-text);

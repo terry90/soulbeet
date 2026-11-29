@@ -69,6 +69,11 @@ pub(super) enum Write {
         groups: Vec<DownloadableGroup>,
         reply: Reply<()>,
     },
+    UpdateSearchQuery {
+        search_id: String,
+        query: Box<DownloadQuery>,
+        reply: Reply<()>,
+    },
     SearchEnded {
         id: String,
         outcome: SearchOutcome,
@@ -79,6 +84,7 @@ pub(super) enum Write {
         search_id: String,
         folder_id: String,
         picked: Vec<(u32, DownloadableItem)>,
+        override_import_mode: Option<ImportMode>,
         reply: Reply<Option<ClaimedJob>>,
     },
     Prune {
@@ -386,6 +392,14 @@ impl Writer {
                 let stored = store_candidates(&self.db, &search_id, &groups).await;
                 self.finish(reply, "store a search's candidates", stored)
             }
+            Write::UpdateSearchQuery {
+                search_id,
+                query,
+                reply,
+            } => {
+                let updated = update_search_query(&self.db, &search_id, &query).await;
+                self.finish(reply, "update a search's hydrated query", updated)
+            }
             Write::SearchEnded { id, outcome, reply } => {
                 let ended = self.search_ended(&id, outcome).await;
                 self.finish(reply, "store how a search ended", ended)
@@ -395,10 +409,17 @@ impl Writer {
                 search_id,
                 folder_id,
                 picked,
+                override_import_mode,
                 reply,
             } => {
                 let claimed = self
-                    .claim_source_choice(&user, &search_id, &folder_id, &picked)
+                    .claim_source_choice(
+                        &user,
+                        &search_id,
+                        &folder_id,
+                        &picked,
+                        override_import_mode,
+                    )
                     .await;
                 self.finish(reply, "claim a job waiting for a source", claimed)
             }
@@ -1594,6 +1615,7 @@ impl Writer {
         search_id: &str,
         folder_id: &str,
         picked: &[(u32, DownloadableItem)],
+        override_import_mode: Option<ImportMode>,
     ) -> Result<Option<ClaimedJob>, LedgerError> {
         let mut tx = begin(&self.db).await?;
         // created_at has one-second resolution: insertion order breaks its ties.
@@ -1611,7 +1633,15 @@ impl Writer {
         let Some((id, mode)) = claimed else {
             return Ok(None);
         };
-        let import_mode = import_mode_named(&mode)?;
+        let stored_mode = import_mode_named(&mode)?;
+        let import_mode = override_import_mode.unwrap_or(stored_mode);
+        if import_mode != stored_mode {
+            sqlx::query("UPDATE jobs SET import_mode = ? WHERE id = ?")
+                .bind(import_mode_name(import_mode))
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
         self.pick_slots(&mut tx, &id, picked).await?;
         self.set_job(&mut tx, &id, JobState::Queued).await?;
         tx.commit().await?;
@@ -2214,6 +2244,19 @@ async fn store_candidates(
     Ok(())
 }
 
+async fn update_search_query(
+    db: &SqlitePool,
+    search_id: &str,
+    query: &DownloadQuery,
+) -> Result<(), LedgerError> {
+    sqlx::query("UPDATE searches SET query = ? WHERE id = ?")
+        .bind(serde_json::to_string(query)?)
+        .bind(search_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -2265,7 +2308,7 @@ mod tests {
             .await
             .unwrap();
         let claimed = ledger
-            .claim_source_choice(&UserId::new("alice"), "s1", &folder, vec![])
+            .claim_source_choice(&UserId::new("alice"), "s1", &folder, vec![], None)
             .await
             .unwrap();
         assert_eq!(claimed.map(|c| c.id), Some("second".to_string()));
@@ -2273,6 +2316,69 @@ mod tests {
             store::job_state(&db, "first").await,
             Some(JobState::NeedsSourceChoice)
         );
+    }
+
+    #[tokio::test]
+    async fn claim_source_choice_overrides_import_mode_atomically() {
+        let db = crate::db::test_db::migrated().await;
+        let folder = crate::core::folder_of(&db, "alice").await;
+        let ledger = Ledger::start(db.clone());
+        ledger
+            .create(
+                NewJob {
+                    id: "album-job".into(),
+                    user: UserId::new("alice"),
+                    folder_id: folder.clone(),
+                    wanted: DownloadQuery::new(vec![]),
+                    import_mode: ImportMode::Album,
+                    state: JobState::NeedsSourceChoice,
+                    search_id: Some("s-override".into()),
+                    picked: vec![],
+                    kind: JobKind::Album,
+                    options: None,
+                },
+                Some(NewSearch {
+                    id: "s-override".into(),
+                    user: UserId::new("alice"),
+                    backend: None,
+                    query: DownloadQuery::new(vec![]),
+                    spec: None,
+                }),
+            )
+            .await
+            .unwrap();
+
+        let seq_before: i64 =
+            sqlx::query_scalar("SELECT changed_seq FROM jobs WHERE id = 'album-job'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+
+        let picked = vec![(0, item("peer_a", "One", "a/01.flac"))];
+        let claimed = ledger
+            .claim_source_choice(
+                &UserId::new("alice"),
+                "s-override",
+                &folder,
+                picked,
+                Some(ImportMode::Singleton),
+            )
+            .await
+            .unwrap()
+            .expect("job should be claimed");
+
+        assert_eq!(claimed.id, "album-job");
+        assert_eq!(claimed.import_mode, ImportMode::Singleton);
+
+        let (stored_mode, stored_state, seq_after): (String, String, i64) = sqlx::query_as(
+            "SELECT import_mode, state, changed_seq FROM jobs WHERE id = 'album-job'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(stored_mode, "singleton");
+        assert_eq!(stored_state, JobState::Queued.as_str());
+        assert!(seq_after > seq_before);
     }
 
     #[tokio::test]

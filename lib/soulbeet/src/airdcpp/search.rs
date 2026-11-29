@@ -14,6 +14,7 @@ use crate::backend_error::BackendError;
 use crate::matching::assign::assign_tracks;
 use crate::matching::path::{is_disc_folder, rank_match, Ranked, WantedTrack};
 use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::version::{folder_version_veto, path_version_veto};
 use itertools::Itertools;
 use reqwest::Method;
 use serde_json::json;
@@ -22,6 +23,7 @@ use shared::download::{
     format_score, DownloadableGroup, DownloadableItem, FileFacts, SearchResult, SearchSpec,
     SearchState, SearchStats,
 };
+use shared::search_norm::fold_latin_ascii;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -200,11 +202,6 @@ impl Wanted {
     }
 }
 
-/// Whether `c` is a Latin letter with a diacritic, which hub searches match nothing with.
-fn accented_latin(c: char) -> bool {
-    c.is_alphabetic() && !c.is_ascii() && matches!(u32::from(c), 0x00C0..=0x024F | 0x1E00..=0x1EFF)
-}
-
 /// `text` without the bracketed parts that name an edition, as `(Deluxe Edition)`.
 fn without_editions(text: &str) -> String {
     let mut out = String::new();
@@ -233,8 +230,8 @@ fn without_editions(text: &str) -> String {
 }
 
 /// The text a search sends: the spec's own, or the artist and the album (or the track), without
-/// edition brackets and without words holding an accented Latin letter. One too short to search
-/// is refused.
+/// edition brackets and with accented Latin characters ASCII-folded (preserving non-Latin scripts
+/// such as Cyrillic or CJK). One too short to search is refused.
 pub(crate) fn query_text(spec: &SearchSpec) -> Result<String, AirdcppError> {
     let base = match spec.text.as_deref().map(str::trim) {
         Some(text) if !text.is_empty() => text.to_string(),
@@ -249,9 +246,8 @@ pub(crate) fn query_text(spec: &SearchSpec) -> Result<String, AirdcppError> {
             }
         },
     };
-    let text = without_editions(&base)
+    let text = fold_latin_ascii(&without_editions(&base))
         .split_whitespace()
-        .filter(|word| !word.chars().any(accented_latin))
         .join(" ");
     if text.chars().count() < MIN_TEXT_CHARS {
         return Err(AirdcppError::QueryRejected(format!(
@@ -437,7 +433,18 @@ fn folder_score(folder: &Folder, wanted: &Wanted) -> f64 {
 
 /// The folders whose file lists are loaded: the best named first, a few per nick.
 fn to_list(folders: &[Folder], wanted: &Wanted) -> Vec<usize> {
+    let wanted_artist = (!wanted.artist.trim().is_empty()).then_some(wanted.artist.as_str());
+    let wanted_tracks: Vec<&str> = wanted.tracks.iter().map(|t| t.title.as_str()).collect();
     let mut order: Vec<(usize, f64)> = (folders.iter().enumerate())
+        .filter(|(_, f)| {
+            wanted.keep_below_floor
+                || !folder_version_veto(
+                    &f.path,
+                    wanted_artist,
+                    wanted.album.as_deref(),
+                    &wanted_tracks,
+                )
+        })
         .map(|(i, f)| (i, folder_score(f, wanted)))
         .filter(|(_, score)| *score > 0.0)
         .collect();
@@ -483,9 +490,19 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
         ranked: Ranked,
         below_floor: bool,
     }
-    let under = |r: &Ranked| {
-        r.result.total_score < MIN_SCORE_THRESHOLD
+    let under = |path: &str, r: &Ranked| {
+        if r.result.total_score < MIN_SCORE_THRESHOLD
             || (r.track.is_some() && r.result.track_score == 0.0)
+        {
+            return true;
+        }
+        let wanted_title = r
+            .track
+            .and_then(|idx| wanted.tracks.get(idx))
+            .map(|t| t.title.as_str())
+            .unwrap_or("");
+        let wanted_artist = (!wanted.artist.trim().is_empty()).then_some(wanted.artist.as_str());
+        path_version_veto(path, wanted_artist, wanted_title, wanted.album.as_deref())
     };
     let mut below = 0;
     let mut scored: Vec<(Vec<Candidate>, &Hit)> = Vec::new();
@@ -500,7 +517,7 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
             &wanted.tracks,
             None,
         );
-        if under(&ranked[0]) {
+        if ranked.iter().all(|r| under(&file.path, r)) {
             below += 1;
             if !wanted.keep_below_floor {
                 continue;
@@ -509,8 +526,9 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
         let candidates = ranked
             .into_iter()
             .filter_map(|r| {
+                let is_below = under(&file.path, &r);
                 Some(Candidate {
-                    below_floor: under(&r),
+                    below_floor: is_below,
                     track: r.track?,
                     ranked: r,
                 })
@@ -521,12 +539,14 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
     }
     let quality = |file: &Hit, kbps: Option<u32>| {
         let ext = extension_of(&file.path).unwrap_or_default();
-        let slot = if folder.free_slot == Some(true) {
-            0.1
-        } else {
-            0.0
+        let slot = match folder.free_slot {
+            Some(true) => 0.08,
+            Some(false) => -0.05,
+            None => 0.0,
         };
-        (format_score(&ext, kbps) + slot).min(1.0)
+        // Extra peers holding the same TTH enable faster segmented downloads (up to +0.07 at 5+).
+        let sources_bonus = ((file.same_tth.saturating_sub(1) as f64) / 4.0).min(1.0) * 0.07;
+        (format_score(&ext, kbps) + slot + sources_bonus).clamp(0.0, 1.0)
     };
     let kbps_of = |file: &Hit, track: usize| {
         let ext = extension_of(&file.path).unwrap_or_default();
@@ -589,6 +609,7 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
         title: items[0].album.clone(),
         artist: Some(items[0].artist.clone()),
         item_count: items.len(),
+        expected_count: (!wanted.tracks.is_empty()).then_some(wanted.tracks.len() as u32),
         total_size: items.iter().filter_map(|i| i.size).sum(),
         items,
         quality,
@@ -1279,6 +1300,141 @@ mod tests {
         let group = group.unwrap();
         assert_eq!(group.items[0].id, high.path);
         assert_eq!(group.items[0].facts.backend_facts["estimated_kbps"], 320);
+        assert_eq!(group.expected_count, Some(1));
+    }
+
+    #[test]
+    fn lossless_peers_differentiate_by_free_slot_and_source_count_without_clamping_tie() {
+        let source = Source::parse(&format!(
+            "{}@nmdcs://hub-one.example:411",
+            "B".repeat(39)
+        ))
+        .unwrap();
+        let wanted = Wanted {
+            artist: "Slint".into(),
+            album: Some("Spiderland".into()),
+            tracks: vec![WantedTrack {
+                title: "Washer".into(),
+                duration_s: Some(530),
+            }],
+            keep_below_floor: false,
+        };
+        let mk_folder = |free_slot: Option<bool>, same_tth: u32| Folder {
+            source: source.clone(),
+            nick: "peer01".into(),
+            hub_name: "Hub One".into(),
+            path: "/music/Slint/Spiderland".into(),
+            files: vec![Hit {
+                source: source.clone(),
+                nick: "peer01".into(),
+                hub_name: "Hub One".into(),
+                path: "/music/Slint/Spiderland/04 - Washer.flac".into(),
+                size: 40_000_000,
+                tth: TTH.into(),
+                directory: false,
+                free_slot,
+                same_tth,
+            }],
+            free_slot,
+            listed_audio: Some(6),
+        };
+
+        let fast_open = group(&mk_folder(Some(true), 5), &wanted).0.unwrap();
+        let single_open = group(&mk_folder(Some(true), 1), &wanted).0.unwrap();
+        let unknown_slot = group(&mk_folder(None, 1), &wanted).0.unwrap();
+        let busy_peer = group(&mk_folder(Some(false), 1), &wanted).0.unwrap();
+
+        assert!((fast_open.items[0].quality_score - 1.0).abs() < 1e-12);
+        assert!(fast_open.items[0].quality_score > single_open.items[0].quality_score);
+        assert!(single_open.items[0].quality_score > unknown_slot.items[0].quality_score);
+        assert!(unknown_slot.items[0].quality_score > busy_peer.items[0].quality_score);
+        assert!(fast_open.score > single_open.score);
+        assert!(single_open.score > busy_peer.score);
+    }
+
+    #[test]
+    fn version_veto_rejects_live_remix_karaoke_and_allows_when_requested() {
+        let source = Source::parse(&format!(
+            "{}@nmdcs://hub-one.example:411",
+            "C".repeat(39)
+        ))
+        .unwrap();
+        let mk_folder = |folder_path: &str, file_name: &str| Folder {
+            source: source.clone(),
+            nick: "peer01".into(),
+            hub_name: "Hub One".into(),
+            path: folder_path.into(),
+            files: vec![Hit {
+                source: source.clone(),
+                nick: "peer01".into(),
+                hub_name: "Hub One".into(),
+                path: format!("{folder_path}/{file_name}"),
+                size: 30_000_000,
+                tth: TTH.into(),
+                directory: false,
+                free_slot: Some(true),
+                same_tth: 2,
+            }],
+            free_slot: Some(true),
+            listed_audio: Some(1),
+        };
+
+        let studio = Wanted {
+            artist: "Kowloon".into(),
+            album: Some("Come Over".into()),
+            tracks: vec![WantedTrack {
+                title: "Wake Up".into(),
+                duration_s: Some(240),
+            }],
+            keep_below_floor: false,
+        };
+        // Live stem, live folder, remix, and karaoke FLACs are rejected for a studio query.
+        for (dir, file) in [
+            ("/music/Kowloon/Come Over", "01 - Wake Up (Live at Wembley).flac"),
+            ("/music/Kowloon/Come Over (Live)", "01 - Wake Up.flac"),
+            ("/music/Kowloon/Come Over", "01 - Wake Up (Club Remix).flac"),
+            ("/music/Kowloon/Come Over", "01 - Wake Up (Karaoke).flac"),
+        ] {
+            let (grp, below) = group(&mk_folder(dir, file), &studio);
+            assert!(grp.is_none(), "expected veto for {dir}/{file}");
+            assert_eq!(below, 1);
+        }
+
+        // Studio track passes cleanly.
+        let (ok_grp, ok_below) = group(
+            &mk_folder("/music/Kowloon/Come Over", "01 - Wake Up.flac"),
+            &studio,
+        );
+        assert!(ok_grp.is_some());
+        assert_eq!(ok_below, 0);
+
+        // When keep_below_floor is true, vetoed file is kept with `below_floor = true`.
+        let studio_keep = Wanted {
+            keep_below_floor: true,
+            ..studio.clone()
+        };
+        let (kept_grp, _) = group(
+            &mk_folder("/music/Kowloon/Come Over", "01 - Wake Up (Club Remix).flac"),
+            &studio_keep,
+        );
+        assert!(kept_grp.unwrap().items[0].below_floor);
+
+        // Explicitly requesting Live allows the Live FLAC.
+        let live_wanted = Wanted {
+            artist: "Kowloon".into(),
+            album: Some("Come Over (Live)".into()),
+            tracks: vec![WantedTrack {
+                title: "Wake Up (Live)".into(),
+                duration_s: Some(240),
+            }],
+            keep_below_floor: false,
+        };
+        let (live_grp, live_below) = group(
+            &mk_folder("/music/Kowloon/Come Over (Live)", "01 - Wake Up (Live).flac"),
+            &live_wanted,
+        );
+        assert!(live_grp.is_some());
+        assert_eq!(live_below, 0);
     }
 
     #[tokio::test(start_paused = true)]

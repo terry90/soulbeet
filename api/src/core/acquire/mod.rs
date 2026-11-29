@@ -18,6 +18,7 @@ use crate::core::{database_failure, target_unwritable};
 use crate::globals::{get_or_create_user_channel, send_user_event};
 use crate::ledger::{DuplicateRule, JobEvent, JobState, Ledger};
 use crate::models::folder::Folder;
+use crate::models::user_settings::LossyFallback;
 use crate::server_fns::download::enqueue::{
     another_folder, claim_into, claim_request, deliver, failed_reason, nothing_enqueued,
     request_refusal, stopped_rows, transfer_key, RequestEnqueue, Watcher,
@@ -30,10 +31,12 @@ use crate::transfer_registry::{
 };
 use dioxus::logger::tracing::info;
 use shared::download::{
-    DownloadEvent, DownloadProgress, DownloadableGroup, DownloadableItem, EnqueueStatus, JobSlot,
-    QueuedDownload,
+    DownloadEvent, DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem,
+    EnqueueStatus, JobSlot, QueuedDownload,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+use soulbeet::matching::score::MIN_SCORE_THRESHOLD;
+use soulbeet::matching::text::{title_scores, CleanedText};
 use soulbeet::{BackendError, DownloadBackend, ImportMode, VerifyPolicy};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -151,6 +154,78 @@ pub(crate) fn numbered(items: Vec<DownloadableItem>) -> Vec<(u32, DownloadableIt
     (0..).zip(items).collect()
 }
 
+fn item_file_stem(id: &str) -> &str {
+    let base = id.rsplit(['/', '\\']).next().unwrap_or(id);
+    match base.rfind('.') {
+        Some(dot) if dot > 0 => &base[..dot],
+        _ => base,
+    }
+}
+
+/// Maps each picked slot `(slot, item)` to its catalog track's duration in seconds from `query`,
+/// when known. Catalog durations take precedence over peer-reported `item.duration` during
+/// post-download truncation verification.
+pub(crate) fn catalog_expected_durations(
+    picked: &[(u32, DownloadableItem)],
+    query: &DownloadQuery,
+) -> HashMap<u32, u32> {
+    let mut durations = HashMap::new();
+    if query.tracks.is_empty() || picked.is_empty() {
+        return durations;
+    }
+    if query.tracks.len() == 1 {
+        if let Some(secs) = query.tracks[0].duration_secs() {
+            for (slot, _) in picked {
+                durations.insert(*slot, secs);
+            }
+        }
+        return durations;
+    }
+    let expected_cleaned: Vec<CleanedText> = query
+        .tracks
+        .iter()
+        .map(|t| CleanedText::new(&t.title))
+        .collect();
+    for (slot, item) in picked {
+        let title_trim = item.title.trim();
+        let exact = if !title_trim.is_empty() {
+            query
+                .tracks
+                .iter()
+                .position(|t| t.title.trim().eq_ignore_ascii_case(title_trim))
+        } else {
+            None
+        };
+        let matched_idx = exact.or_else(|| {
+            let mut best: Option<(usize, f64)> = None;
+            let mut consider = |raw: &str| {
+                if raw.trim().is_empty() {
+                    return;
+                }
+                let scores = title_scores(&CleanedText::new(raw), &expected_cleaned);
+                if let Some((idx, score)) = scores
+                    .into_iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                {
+                    if score >= MIN_SCORE_THRESHOLD
+                        && best.is_none_or(|(_, best_score)| score > best_score)
+                    {
+                        best = Some((idx, score));
+                    }
+                }
+            };
+            consider(title_trim);
+            consider(item_file_stem(&item.id));
+            best.map(|(idx, _)| idx)
+        });
+        if let Some(secs) = matched_idx.and_then(|idx| query.tracks[idx].duration_secs()) {
+            durations.insert(*slot, secs);
+        }
+    }
+    durations
+}
+
 /// Creates `folder`'s directory, and returns its path as the import target.
 pub(crate) async fn prepare_target(folder: &Folder) -> Result<PathBuf, Failure> {
     let target = PathBuf::from(&folder.path);
@@ -196,7 +271,16 @@ pub(crate) async fn enqueue_and_watch(
     batch: impl Into<RequestBatch>,
     acquisition: Acquisition,
 ) -> Result<Vec<QueuedDownload>, Failure> {
-    enqueue_and_watch_with_durations(ledger, ctx, backend, batch, acquisition, HashMap::new()).await
+    enqueue_and_watch_with_policy(
+        ledger,
+        ctx,
+        backend,
+        batch,
+        acquisition,
+        HashMap::new(),
+        LossyFallback::default(),
+    )
+    .await
 }
 
 /// Like [`enqueue_and_watch`], but accepts caller-supplied per-slot wanted/original
@@ -210,36 +294,51 @@ pub(crate) async fn enqueue_and_watch_with_durations(
     acquisition: Acquisition,
     expected_durations: HashMap<u32, u32>,
 ) -> Result<Vec<QueuedDownload>, Failure> {
-    tokio::spawn(queue_and_watch_with_durations(
+    enqueue_and_watch_with_policy(
+        ledger,
+        ctx,
+        backend,
+        batch,
+        acquisition,
+        expected_durations,
+        LossyFallback::default(),
+    )
+    .await
+}
+
+/// Like [`enqueue_and_watch_with_durations`], also applying the user's `lossy_fallback`
+/// policy when building failover `SourcePool` candidates.
+pub(crate) async fn enqueue_and_watch_with_policy(
+    ledger: &Ledger,
+    ctx: &UserCtx,
+    backend: Arc<dyn DownloadBackend>,
+    batch: impl Into<RequestBatch>,
+    acquisition: Acquisition,
+    expected_durations: HashMap<u32, u32>,
+    lossy_fallback: LossyFallback,
+) -> Result<Vec<QueuedDownload>, Failure> {
+    tokio::spawn(queue_and_watch_with_policy(
         ledger.clone(),
         ctx.clone(),
         backend,
         batch.into(),
         acquisition,
         expected_durations,
+        lossy_fallback,
     ))
     .await
     .map_err(|e| request_stopped(&e))?
 }
 
-/// `enqueue_and_watch`'s work, in the task it runs as.
-pub(super) async fn queue_and_watch(
-    ledger: Ledger,
-    ctx: UserCtx,
-    backend: Arc<dyn DownloadBackend>,
-    batch: RequestBatch,
-    acquisition: Acquisition,
-) -> Result<Vec<QueuedDownload>, Failure> {
-    queue_and_watch_with_durations(ledger, ctx, backend, batch, acquisition, HashMap::new()).await
-}
-
-async fn queue_and_watch_with_durations(
+/// `enqueue_and_watch_with_policy`'s work, in the task it runs as.
+pub(super) async fn queue_and_watch_with_policy(
     ledger: Ledger,
     ctx: UserCtx,
     backend: Arc<dyn DownloadBackend>,
     batch: RequestBatch,
     acquisition: Acquisition,
     expected_durations: HashMap<u32, u32>,
+    lossy_fallback: LossyFallback,
 ) -> Result<Vec<QueuedDownload>, Failure> {
     let Acquisition {
         job,
@@ -303,7 +402,8 @@ async fn queue_and_watch_with_durations(
     // when the request could not be stored or its backend call failed, nor
     // once its job is cancelled.
     let tracks: Vec<Option<DownloadableItem>> = items.iter().cloned().map(Some).collect();
-    let mut pool = SourcePool::from_tracks(&tracks, alternates, *max_sources);
+    let mut pool =
+        SourcePool::from_tracks_with_policy(&tracks, alternates, *max_sources, lossy_fallback);
     let mut sent: Vec<Vec<Sent>> = vec![Vec::new(); picked.len()];
     let fails_over = unstored.is_none() && error.is_none();
     for (at, (n, _)) in picked.iter().enumerate() {
@@ -1595,5 +1695,117 @@ mod tests {
         assert_eq!(stored, Some(running.owner.batch_id.clone()));
         release.notify_one();
         request.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn catalog_expected_durations_maps_album_and_single_track_durations() {
+        let track = |id: &str, title: &str, duration: Option<&str>| shared::metadata::Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "Kowloon".into(),
+            album_id: Some("rel-1".into()),
+            album_title: Some("Come Over".into()),
+            release_date: None,
+            duration: duration.map(str::to_string),
+            mbid: None,
+            release_mbid: None,
+        };
+
+        // Album query: overrides peer `None` (AirDC++) and lying `30s` preview durations,
+        // matches accented/punctuation/stem titles, and leaves tracks without catalog duration empty.
+        let album_query = DownloadQuery::new(vec![
+            track("t1", "Wake Up", Some("04:05")),
+            track("t2", "Café Don't Stop", Some("03:20")),
+            track("t3", "Mystery Interlude", None),
+        ]);
+        let mut lying_preview = item("peer_a", "Wake Up", "01 - Wake Up.flac");
+        lying_preview.duration = Some(30);
+        let mut airdcpp_none = item("peer_a", "", "02 Cafe Dont Stop.flac");
+        airdcpp_none.duration = None;
+        let mut no_catalog_dur = item("peer_a", "Mystery Interlude", "03 - Mystery Interlude.flac");
+        no_catalog_dur.duration = Some(95);
+
+        let picked = numbered(vec![lying_preview, airdcpp_none, no_catalog_dur]);
+        let map = catalog_expected_durations(&picked, &album_query);
+        assert_eq!(map.get(&0), Some(&245));
+        assert_eq!(map.get(&1), Some(&200));
+        assert_eq!(map.get(&2), None);
+
+        // Single-track query: maps catalog duration regardless of peer filename/title quirks.
+        let single_query = DownloadQuery::new(vec![track("t1", "Wake Up", Some("04:05"))]);
+        let mut single_item = item("peer_a", "Something Slightly Different", "track.flac");
+        single_item.duration = None;
+        let single_map = catalog_expected_durations(&numbered(vec![single_item]), &single_query);
+        assert_eq!(single_map.get(&0), Some(&245));
+    }
+
+    #[tokio::test]
+    async fn enqueue_and_watch_with_policy_respects_lossy_fallback_in_failover_pool() {
+        let (ledger, _recorded) = Ledger::recording();
+        let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued, ScriptedOutcome::Enqueued]);
+        let backend: Arc<dyn DownloadBackend> = stub.clone();
+
+        let make_mp3_alt = |source: &str, id: &str| {
+            let mut alt = item(source, "Two", id);
+            alt.quality = "320kbps MP3".into();
+            alt.facts.extension = Some("mp3".into());
+            alt.facts.bitrate_kbps = Some(320);
+            alt
+        };
+
+        // Joining a running batch so no monitor starts and we can inspect AddedSlot::alternates.
+        let running_never = batch("Lossy Never");
+        TransferRegistry::global().claim(&[key(&backend, "peer_a", "n/01.flac")], &running_never);
+        let fresh_never = new_batch_beside(&running_never, running_never.target.clone());
+        let alts_never = vec![group(
+            "peer_mp3",
+            vec![make_mp3_alt("peer_mp3", "m/02.mp3")],
+            0.7,
+        )];
+        let items_never = vec![
+            item("peer_a", "One", "n/01.flac"),
+            item("peer_a", "Two", "n/02.flac"),
+        ];
+        enqueue_and_watch_with_policy(
+            &ledger,
+            &ctx_of(&running_never),
+            backend.clone(),
+            fresh_never,
+            acquisition(items_never, alts_never.clone()),
+            HashMap::from([(1, 245)]),
+            LossyFallback::Never,
+        )
+        .await
+        .unwrap();
+        let joined_never = running_never.inbox.take();
+        assert_eq!(joined_never.len(), 1);
+        assert_eq!(joined_never[0].expected_duration_s, Some(245));
+        assert!(
+            joined_never[0].alternates.is_empty(),
+            "LossyFallback::Never must exclude lossy failover alternates for a FLAC track"
+        );
+
+        let running_auto = batch("Lossy Auto");
+        TransferRegistry::global().claim(&[key(&backend, "peer_a", "a/01.flac")], &running_auto);
+        let fresh_auto = new_batch_beside(&running_auto, running_auto.target.clone());
+        let items_auto = vec![
+            item("peer_a", "One", "a/01.flac"),
+            item("peer_a", "Two", "a/02.flac"),
+        ];
+        enqueue_and_watch_with_policy(
+            &ledger,
+            &ctx_of(&running_auto),
+            backend,
+            fresh_auto,
+            acquisition(items_auto, alts_never),
+            HashMap::new(),
+            LossyFallback::Auto,
+        )
+        .await
+        .unwrap();
+        let joined_auto = running_auto.inbox.take();
+        assert_eq!(joined_auto.len(), 1);
+        assert_eq!(joined_auto[0].alternates.len(), 1);
+        assert_eq!(joined_auto[0].alternates[0].source, "peer_mp3");
     }
 }

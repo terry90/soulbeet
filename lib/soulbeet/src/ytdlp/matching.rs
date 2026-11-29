@@ -635,6 +635,7 @@ fn group_of(
         title: title.to_string(),
         artist: (!artists.is_empty()).then(|| artists.join(", ")),
         item_count: items.len(),
+        expected_count: (wanted > 0).then_some(wanted as u32),
         total_size: 0,
         score: group_score(mean_match, completeness, quality_score()),
         quality: "opus".to_string(),

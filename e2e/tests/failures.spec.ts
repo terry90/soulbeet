@@ -9,6 +9,7 @@ import {
   openDownloadsPanel,
   openServiceStatus,
   performSearch,
+  setLossyFallback,
   transferRow,
 } from '../helpers/app.js';
 import { resetStubs, setOutage, setPeerBehavior } from '../helpers/control.js';
@@ -48,6 +49,9 @@ test('fails tracks whose transfer never shows up in slskd', async ({ context, pa
   await setPeerBehavior('collector_01', 'ghost');
   await setPeerBehavior('mp3_hoarder', 'ghost');
   await freshSession(context, page, 'fail-ghost');
+  // Opt into automatic lossy failover so the dead FLAC peer is allowed to fail
+  // over to mp3_hoarder's MP3 copy under the quality-tier parity guard.
+  await setLossyFallback(context, 'auto');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();
@@ -141,6 +145,9 @@ test('falls over to the next peer when the best source errors', async ({ context
   // so failover has to match the track by title rather than by filename.
   await setPeerBehavior('collector_01', 'flaky');
   const { folder } = await freshSession(context, page, 'fail-failover');
+  // Opt into automatic lossy failover so the failing FLAC peer can fail over to
+  // mp3_hoarder's MP3 copy (default `ask` blocks silent lossless-to-lossy downgrades).
+  await setLossyFallback(context, 'auto');
 
   await performSearch(page, 'Paper Lanterns', 'TRACK');
   const row = page.locator('li').filter({ hasText: 'Paper Lanterns' }).first();

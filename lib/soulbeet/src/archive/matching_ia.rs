@@ -530,6 +530,9 @@ pub(crate) fn group_with_diagnostics(
             title: item_title,
             artist,
             item_count: items.len(),
+            expected_count: (!wanted.tracks.is_empty())
+                .then(|| u32::try_from(wanted.tracks.len()).ok())
+                .flatten(),
             total_size: items.iter().filter_map(|i| i.size).sum(),
             score: group_score(mean_match, completeness, mean_quality),
             quality,

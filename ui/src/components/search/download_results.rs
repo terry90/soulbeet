@@ -2,9 +2,10 @@ use dioxus::logger::tracing::info;
 use dioxus::prelude::*;
 use shared::backends::{BackendMeta, Delivery};
 use shared::download::{DownloadableGroup, DownloadableItem};
+use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use crate::{use_auth, Checkbox, LossyChip};
+use crate::{Auth, Checkbox, IconUser, LossyChip};
 
 /// Live polling state of one download backend in a manual source search.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +24,341 @@ pub struct BackendSearchStatus {
     pub state: BackendPollState,
     pub group_count: usize,
     pub warning: Option<String>,
+}
+
+/// Sort order for candidate groups in the manual source picker.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SourceSort {
+    #[default]
+    BestMatch,
+    Fastest,
+    MostTracks,
+    FreeSlot,
+    Lossless,
+}
+
+impl SourceSort {
+    pub const ALL: [SourceSort; 5] = [
+        SourceSort::BestMatch,
+        SourceSort::Fastest,
+        SourceSort::MostTracks,
+        SourceSort::FreeSlot,
+        SourceSort::Lossless,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceSort::BestMatch => "Best Score",
+            SourceSort::Fastest => "Fastest",
+            SourceSort::MostTracks => "Most Tracks",
+            SourceSort::FreeSlot => "Free Slot",
+            SourceSort::Lossless => "Lossless",
+        }
+    }
+}
+
+/// Track coverage classification for a candidate group header pill.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum CoverageBadge {
+    /// Group meets or exceeds `expected_count` (when `expected_count > 1`).
+    Complete(String),
+    /// Group has fewer items than `expected_count` (when `expected_count > 1`).
+    Incomplete(String),
+    /// `expected_count` is unknown (or `<= 1`), but group contains multiple tracks.
+    CountOnly(String),
+}
+
+/// Builds the track coverage pill for a group header.
+pub fn track_coverage_badge(
+    item_count: usize,
+    expected_count: Option<u32>,
+) -> Option<CoverageBadge> {
+    if let Some(expected) = expected_count.filter(|&n| n > 1) {
+        let expected_usize = expected as usize;
+        if item_count >= expected_usize {
+            return Some(CoverageBadge::Complete(format!(
+                "{item_count}/{expected} tracks"
+            )));
+        }
+        return Some(CoverageBadge::Incomplete(format!(
+            "{item_count}/{expected} tracks · Incomplete"
+        )));
+    }
+    if item_count > 1 {
+        return Some(CoverageBadge::CountOnly(format!("{item_count} tracks")));
+    }
+    None
+}
+
+/// Formats a byte count as human-readable B / KB / MB / GB; returns `None` for 0.
+pub fn format_bytes(bytes: u64) -> Option<String> {
+    if bytes == 0 {
+        return None;
+    }
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    let b = bytes as f64;
+    if b >= GB {
+        Some(format!("{:.2} GB", b / GB))
+    } else if b >= 100.0 * MB {
+        Some(format!("{:.0} MB", b / MB))
+    } else if b >= MB {
+        Some(format!("{:.1} MB", b / MB))
+    } else if b >= KB {
+        Some(format!("{:.0} KB", b / KB))
+    } else {
+        Some(format!("{bytes} B"))
+    }
+}
+
+/// Formats peer upload speed (bytes/sec) as B/s, KB/s, or MB/s; returns `None` for 0.
+pub fn format_upload_speed(bytes_per_sec: u64) -> Option<String> {
+    if bytes_per_sec == 0 {
+        return None;
+    }
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let bps = bytes_per_sec as f64;
+    if bps >= MB {
+        Some(format!("{:.1} MB/s", bps / MB))
+    } else if bps >= KB {
+        Some(format!("{} KB/s", (bps / KB).round() as u64))
+    } else {
+        Some(format!("{bytes_per_sec} B/s"))
+    }
+}
+
+/// Formats a track duration in seconds as `MM:SS` (or `H:MM:SS` for >= 1 hour); returns `None` for 0.
+pub fn format_duration(secs: u32) -> Option<String> {
+    if secs == 0 {
+        return None;
+    }
+    let hours = secs / 3600;
+    let mins = (secs % 3600) / 60;
+    let rem = secs % 60;
+    if hours > 0 {
+        Some(format!("{hours}:{mins:02}:{rem:02}"))
+    } else {
+        Some(format!("{mins:02}:{rem:02}"))
+    }
+}
+
+/// Returns whether a directory segment looks like a disc/side/edition marker worth preserving
+/// next to the track basename (e.g. `CD1`, `Disc 2`, `Vinyl`, `Bonus`).
+fn is_disc_or_side_segment(segment: &str) -> bool {
+    let lower = segment.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let prefixes = ["cd", "disc", "disk", "side ", "vinyl", "bonus", "lp"];
+    prefixes.iter().any(|p| {
+        if let Some(rest) = lower.strip_prefix(p) {
+            let trimmed = rest.trim_start_matches([' ', '-', '_', '.']);
+            // Accept exact match ("vinyl", "bonus") or short disc/side suffix ("1", "2", "a", "b", "disc 1")
+            trimmed.is_empty()
+                || trimmed.len() <= 8
+                    && trimmed
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric())
+        } else {
+            false
+        }
+    })
+}
+
+/// Extracts a concise remote filename (basename, or `CD1/filename` when inside a disc subfolder)
+/// from `item.id` so users can spot Live/Remix/Vinyl/CD1 vs CD2 before queuing.
+pub fn display_remote_filename(item: &DownloadableItem) -> Option<String> {
+    let raw = item.id.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = raw
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let basename = *parts.last()?;
+    if parts.len() >= 2 {
+        let parent = parts[parts.len() - 2];
+        if is_disc_or_side_segment(parent) {
+            return Some(format!("{parent}/{basename}"));
+        }
+    }
+    Some(basename.to_string())
+}
+
+/// Human-readable peer or source identifier for a candidate group.
+pub fn display_peer_name(group: &DownloadableGroup) -> Option<String> {
+    if let Some(first) = group.items.first() {
+        let nick = first
+            .facts
+            .backend_facts
+            .get("nick")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(nick) = nick {
+            let hub = first
+                .facts
+                .backend_facts
+                .get("hub_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            return Some(match hub {
+                Some(h) => format!("{nick} · {h}"),
+                None => nick.to_string(),
+            });
+        }
+    }
+    let src = group.source.trim();
+    (!src.is_empty()).then(|| src.to_string())
+}
+
+/// Total group size in bytes, falling back to summing item sizes when `group.total_size == 0`.
+pub fn group_total_bytes(group: &DownloadableGroup) -> u64 {
+    if group.total_size > 0 {
+        group.total_size
+    } else {
+        group.items.iter().filter_map(|i| i.size).sum()
+    }
+}
+
+/// Peer upload speed (bytes/sec) reported for this group, when known and non-zero.
+pub fn group_upload_speed(group: &DownloadableGroup) -> Option<u64> {
+    group
+        .items
+        .iter()
+        .filter_map(|i| i.facts.source_upload_speed)
+        .filter(|&s| s > 0)
+        .max()
+}
+
+/// Whether this group's peer reports a free upload slot.
+pub fn group_has_free_slot(group: &DownloadableGroup) -> Option<bool> {
+    group
+        .items
+        .iter()
+        .find_map(|i| i.facts.source_has_free_slot)
+}
+
+/// Queue length reported by this group's peer.
+pub fn group_queue_length(group: &DownloadableGroup) -> Option<u64> {
+    group
+        .items
+        .iter()
+        .find_map(|i| i.facts.source_queue_length)
+}
+
+/// Returns whether a group is predominantly lossless (FLAC, WAV, ALAC, AIFF, etc.)
+/// and not delivered by a lossy-only backend.
+pub fn is_group_lossless(group: &DownloadableGroup) -> bool {
+    if group_backend_id(group).map(shared::backends::delivery) == Some(Delivery::LossyOnly) {
+        return false;
+    }
+    let is_lossless_token = |s: &str| {
+        let lower = s.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "flac" | "wav" | "alac" | "aiff" | "aif" | "ape" | "wv" | "dsf" | "dff"
+        ) || lower.starts_with("flac ")
+            || lower.starts_with("wav ")
+            || lower.contains("lossless")
+    };
+    if is_lossless_token(&group.quality) {
+        return true;
+    }
+    group.items.first().is_some_and(|item| {
+        item.facts
+            .extension
+            .as_deref()
+            .is_some_and(is_lossless_token)
+            || is_lossless_token(&item.quality)
+    })
+}
+
+/// Partitions selected items by `item.backend`, preserving first-seen backend order
+/// so multi-backend manual selections can be submitted as separate per-backend requests.
+pub fn partition_items_by_backend(
+    items: Vec<DownloadableItem>,
+) -> Vec<(String, Vec<DownloadableItem>)> {
+    let mut by_backend: Vec<(String, Vec<DownloadableItem>)> = Vec::new();
+    for item in items {
+        let key = item.backend.clone();
+        if let Some((_, bucket)) = by_backend.iter_mut().find(|(b, _)| *b == key) {
+            bucket.push(item);
+        } else {
+            by_backend.push((key, vec![item]));
+        }
+    }
+    by_backend
+}
+
+fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
+    let a_ok = a.is_finite();
+    let b_ok = b.is_finite();
+    match (a_ok, b_ok) {
+        (true, true) => b.partial_cmp(&a).unwrap_or(Ordering::Equal),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => Ordering::Equal,
+    }
+}
+
+/// Sorts candidate groups in-place according to the active `SourceSort` mode.
+pub fn sort_groups_by(groups: &mut [DownloadableGroup], sort: SourceSort) {
+    let delivery_rank = |group: &DownloadableGroup| match group_backend_id(group)
+        .map(shared::backends::delivery)
+    {
+        Some(Delivery::LossyOnly) => 1u8,
+        _ => 0u8,
+    };
+    let free_slot_rank = |group: &DownloadableGroup| match group_has_free_slot(group) {
+        Some(true) => 0u8,
+        None => 1u8,
+        Some(false) => 2u8,
+    };
+
+    groups.sort_by(|a, b| match sort {
+        SourceSort::BestMatch => delivery_rank(a)
+            .cmp(&delivery_rank(b))
+            .then_with(|| cmp_f64_desc(a.score, b.score))
+            .then_with(|| {
+                group_upload_speed(b)
+                    .unwrap_or(0)
+                    .cmp(&group_upload_speed(a).unwrap_or(0))
+            }),
+        SourceSort::Fastest => group_upload_speed(b)
+            .unwrap_or(0)
+            .cmp(&group_upload_speed(a).unwrap_or(0))
+            .then_with(|| free_slot_rank(a).cmp(&free_slot_rank(b)))
+            .then_with(|| cmp_f64_desc(a.score, b.score)),
+        SourceSort::MostTracks => b
+            .item_count
+            .cmp(&a.item_count)
+            .then_with(|| cmp_f64_desc(a.score, b.score)),
+        SourceSort::FreeSlot => free_slot_rank(a)
+            .cmp(&free_slot_rank(b))
+            .then_with(|| {
+                group_queue_length(a)
+                    .unwrap_or(u64::MAX)
+                    .cmp(&group_queue_length(b).unwrap_or(u64::MAX))
+            })
+            .then_with(|| {
+                group_upload_speed(b)
+                    .unwrap_or(0)
+                    .cmp(&group_upload_speed(a).unwrap_or(0))
+            })
+            .then_with(|| cmp_f64_desc(a.score, b.score)),
+        SourceSort::Lossless => (!is_group_lossless(a))
+            .cmp(&(!is_group_lossless(b)))
+            .then_with(|| delivery_rank(a).cmp(&delivery_rank(b)))
+            .then_with(|| cmp_f64_desc(a.score, b.score)),
+    });
 }
 
 /// Format a sample rate in Hz as kHz, trimming a trailing .0 (44100 -> "44.1", 48000 -> "48").
@@ -153,6 +489,13 @@ pub struct Props {
     pub backend_statuses: Vec<BackendSearchStatus>,
     /// Shown under "No results found": why no source may have answered.
     pub unanswered_note: Option<String>,
+    /// Inline error message shown when download submission fails (keeping selection intact).
+    #[props(default)]
+    pub error_message: Option<String>,
+    /// Selection keys (`track_selection_key`) to uncheck after a partial submission succeeds,
+    /// so retrying only re-submits the items that actually failed.
+    #[props(default)]
+    pub deselect_keys: Option<Signal<Vec<String>>>,
     pub is_searching: bool,
     pub is_downloading: Signal<bool>,
     #[props(into)]
@@ -180,27 +523,63 @@ struct TrackItemProps {
     on_toggle: EventHandler<String>,
 }
 
-fn get_track_id(track: &DownloadableItem) -> String {
+/// Stable selection key for a track row across multi-backend manual results.
+pub fn track_selection_key(track: &DownloadableItem) -> String {
     format!("{}::{}::{}", track.backend, track.id, track.source)
+}
+
+/// Removes `keys` from `selected`, returning how many selected items were unchecked.
+pub fn apply_deselected_keys(selected: &mut HashSet<String>, keys: &[String]) -> usize {
+    let mut removed = 0;
+    for key in keys {
+        if selected.remove(key) {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 #[component]
 fn TrackItem(props: TrackItemProps) -> Element {
-    let unique_id = get_track_id(&props.track);
+    let unique_id = track_selection_key(&props.track);
+    let remote_name = display_remote_filename(&props.track);
+    let duration_str = props.track.duration.and_then(format_duration);
+    let size_str = props.track.size.and_then(format_bytes);
 
     rsx! {
         li {
             key: "{unique_id}",
-            class: "flex items-center gap-2.5 px-2 py-1.5 rounded-[8px] hover:bg-beet-surface-high cursor-pointer transition-colors",
+            class: "flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] hover:bg-beet-surface-high cursor-pointer transition-colors",
             onclick: move |_| props.on_toggle.call(unique_id.clone()),
 
             Checkbox { is_selected: props.is_selected }
 
-            label { class: "cursor-pointer text-beet-text-primary text-[13px] flex-1 min-w-0 truncate",
-                "{props.track.title}"
+            div { class: "flex-1 min-w-0",
+                label { class: "block cursor-pointer text-beet-text-primary text-[13px] font-medium leading-snug truncate",
+                    "{props.track.title}"
+                }
+                if let Some(remote) = remote_name {
+                    p {
+                        class: "text-[11px] tabular-nums-mono text-beet-text-tertiary truncate mt-0.5",
+                        title: "{props.track.id}",
+                        "{remote}"
+                    }
+                }
             }
 
-            {quality_badge(&props.track)}
+            div { class: "flex items-center gap-2 shrink-0",
+                if let Some(dur) = duration_str {
+                    span { class: "text-[11px] tabular-nums-mono text-beet-text-secondary w-11 text-right",
+                        "{dur}"
+                    }
+                }
+                if let Some(size) = size_str {
+                    span { class: "hidden sm:inline-block text-[11px] tabular-nums-mono text-beet-text-tertiary w-16 text-right",
+                        "{size}"
+                    }
+                }
+                {quality_badge(&props.track)}
+            }
         }
     }
 }
@@ -211,6 +590,28 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
     let source_page = item_url(&album);
     let mut is_expanded = use_signal(|| props.starts_expanded);
 
+    let coverage = track_coverage_badge(album.item_count, album.expected_count);
+    let total_size_label = format_bytes(group_total_bytes(&album));
+    let peer_name = display_peer_name(&album);
+    let upload_speed = group_upload_speed(&album);
+    let speed_label = upload_speed.and_then(format_upload_speed);
+    let has_free_slot = group_has_free_slot(&album);
+    let queue_length = group_queue_length(&album).filter(|&q| q > 0);
+    let speed_color = match upload_speed {
+        Some(bps) if bps >= 1_048_576 => "text-beet-leaf-text",
+        Some(bps) if bps < 102_400 => "text-beet-gold",
+        _ => "text-beet-text-secondary",
+    };
+
+    let group_selected_count = {
+        let selected = props.selected_tracks.read();
+        album
+            .items
+            .iter()
+            .filter(|t| selected.contains(&track_selection_key(t)))
+            .count()
+    };
+
     rsx! {
         // Keep `rounded-md` on the group card container for stable E2E group selection.
         div {
@@ -218,10 +619,11 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
 
             // Clickable header for expand/collapse
             div {
-                class: "flex justify-between items-center gap-3 cursor-pointer",
+                class: "flex justify-between items-start gap-3 cursor-pointer",
                 onclick: move |_| is_expanded.toggle(),
 
                 div { class: "flex-grow min-w-0",
+                    // Top status & health badges
                     div { class: "flex flex-wrap items-center gap-1.5 mb-2",
                         if props.is_best {
                             span {
@@ -236,16 +638,85 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                             }
                             LossyChip { meta }
                         }
+                        match &coverage {
+                            Some(CoverageBadge::Complete(label)) => rsx! {
+                                span {
+                                    class: "text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border bg-beet-leaf-surface text-beet-leaf-text border-beet-leaf/30",
+                                    "{label}"
+                                }
+                            },
+                            Some(CoverageBadge::Incomplete(label)) => rsx! {
+                                span {
+                                    class: "text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border bg-beet-gold-surface text-beet-gold border-beet-gold/40",
+                                    "{label}"
+                                }
+                            },
+                            Some(CoverageBadge::CountOnly(label)) => rsx! {
+                                span {
+                                    class: "text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border bg-beet-surface-high text-beet-text-secondary border-beet-border-default",
+                                    "{label}"
+                                }
+                            },
+                            None => rsx! {},
+                        }
+                        if has_free_slot == Some(true) {
+                            span {
+                                class: "inline-flex items-center gap-1 text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border bg-beet-leaf-surface text-beet-leaf-text border-beet-leaf/30",
+                                span {
+                                    class: "size-1.5 rounded-full bg-beet-leaf-solid shrink-0",
+                                    aria_hidden: "true",
+                                }
+                                "Free slot"
+                            }
+                        }
+                        if let Some(q) = queue_length {
+                            {
+                                let q_cls = if q >= 50 {
+                                    "bg-beet-crimson-surface text-beet-crimson-text border-beet-crimson-text/30"
+                                } else {
+                                    "bg-beet-gold-surface text-beet-gold border-beet-gold/35"
+                                };
+                                rsx! {
+                                    span {
+                                        class: "text-[10px] tabular-nums-mono font-semibold px-2 py-0.5 rounded-full border {q_cls}",
+                                        "Queue: {q}"
+                                    }
+                                }
+                            }
+                        }
                     }
+
                     h4 { class: "text-[15px] leading-snug font-semibold text-beet-leaf-text break-words",
                         "{album.title}"
                     }
                     if let Some(artist) = album.artist.as_ref().filter(|a| !a.is_empty()) {
                         p { class: "mt-0.5 text-[13px] text-beet-text-secondary break-words", "{artist}" }
                     }
-                    p { class: "mt-1 text-[11px] text-beet-text-tertiary tabular-nums-mono uppercase tracking-wide",
-                        "{album.quality} · Score {album.score:.2}"
+
+                    // Technical metadata & peer health strip
+                    div { class: "mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums-mono text-beet-text-tertiary",
+                        span { class: "uppercase tracking-wide",
+                            "{album.quality} · Score {album.score:.2}"
+                        }
+                        if let Some(size) = total_size_label {
+                            span { class: "text-beet-border-strong", "·" }
+                            span { class: "text-beet-text-secondary", "{size}" }
+                        }
+                        if let Some(speed) = speed_label {
+                            span { class: "text-beet-border-strong", "·" }
+                            span { class: "font-semibold {speed_color}", "{speed}" }
+                        }
+                        if let Some(peer) = peer_name {
+                            span { class: "text-beet-border-strong", "·" }
+                            span {
+                                class: "inline-flex items-center gap-1 text-beet-text-secondary max-w-[240px] truncate",
+                                title: "{peer}",
+                                IconUser { size: 11, class: "shrink-0 text-beet-text-tertiary".to_string() }
+                                span { class: "truncate", "{peer}" }
+                            }
+                        }
                     }
+
                     if let Some(attribution) = props.backend.and_then(|m| m.attribution) {
                         p { class: "mt-1 text-[11px] text-beet-text-tertiary tabular-nums-mono break-words",
                             "{attribution}"
@@ -265,7 +736,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
 
                 // Expand/collapse chevron
                 svg {
-                    class: "w-4 h-4 transition-transform duration-200 shrink-0",
+                    class: "w-4 h-4 mt-1 transition-transform duration-200 shrink-0",
                     class: if *is_expanded.read() {
                         "rotate-90 text-beet-text-secondary"
                     } else {
@@ -285,16 +756,23 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
 
             // Track list and Select All only visible when expanded
             if *is_expanded.read() {
-                button {
-                    r#type: "button",
-                    class: "tabular-nums-mono uppercase text-[10px] whitespace-nowrap tracking-wider font-semibold px-3 py-1.5 mt-3 mb-2 border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer rounded-[8px]",
-                    onclick: move |_| props.on_album_select_all.call(album.clone()),
-                    "Select All"
+                div { class: "flex items-center justify-between gap-2 mt-3 mb-2 pt-2.5 border-t border-beet-border-subtle",
+                    button {
+                        r#type: "button",
+                        class: "tabular-nums-mono uppercase text-[10px] whitespace-nowrap tracking-wider font-semibold px-3 py-1.5 border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer rounded-[8px]",
+                        onclick: move |_| props.on_album_select_all.call(album.clone()),
+                        "Select All"
+                    }
+                    if group_selected_count > 0 {
+                        span { class: "text-[11px] tabular-nums-mono text-beet-leaf-text",
+                            "{group_selected_count} of {props.album.items.len()} selected"
+                        }
+                    }
                 }
                 ul { class: "space-y-1",
                     for track in props.album.items {
                         TrackItem {
-                            is_selected: props.selected_tracks.read().contains(&get_track_id(&track)),
+                            is_selected: props.selected_tracks.read().contains(&track_selection_key(&track)),
                             track,
                             on_toggle: props.on_track_toggle,
                         }
@@ -306,7 +784,8 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
 }
 
 /// The groups, best first, each with the backend it came from (`backends`, one per group), and
-/// "Lossy, from {name}" before the first group of a backend that delivers lossy files only.
+/// "Lossy, from {name}" before the first group of a backend that delivers lossy files only
+/// when all lossy groups form a contiguous tail section.
 #[component]
 fn GroupList(
     groups: Vec<DownloadableGroup>,
@@ -316,27 +795,46 @@ fn GroupList(
     on_track_toggle: EventHandler<String>,
 ) -> Element {
     let first_lossy = backends.iter().position(|b| is_lossy(*b));
-    let lossy_header_meta = first_lossy.and_then(|idx| backends.get(idx).copied().flatten());
+    let tail_is_all_lossy =
+        first_lossy.is_some_and(|idx| backends[idx..].iter().all(|b| is_lossy(*b)));
+    let lossy_header_meta = if tail_is_all_lossy {
+        first_lossy.and_then(|idx| backends.get(idx).copied().flatten())
+    } else {
+        None
+    };
+
     let mut head: Vec<(usize, DownloadableGroup, Option<&'static BackendMeta>)> = groups
         .into_iter()
         .zip(backends)
         .enumerate()
         .map(|(idx, (album, backend))| (idx, album, backend))
         .collect();
-    let split_at = first_lossy.unwrap_or(head.len());
+    let split_at = if lossy_header_meta.is_some() {
+        first_lossy.unwrap_or(head.len())
+    } else {
+        head.len()
+    };
     let tail = head.split_off(split_at);
 
     rsx! {
         for (idx, album, backend) in head {
-            AlbumResultItem {
-                key: "{album.group_id}-{album.source}",
-                backend,
-                album,
-                selected_tracks,
-                on_album_select_all,
-                on_track_toggle,
-                is_best: idx == 0,
-                starts_expanded: idx == 0,
+            {
+                let backend_key = backend
+                    .map(|m| m.id)
+                    .or_else(|| group_backend_id(&album))
+                    .unwrap_or("unknown");
+                rsx! {
+                    AlbumResultItem {
+                        key: "{backend_key}-{album.group_id}-{album.source}",
+                        backend,
+                        album,
+                        selected_tracks,
+                        on_album_select_all,
+                        on_track_toggle,
+                        is_best: idx == 0,
+                        starts_expanded: idx == 0,
+                    }
+                }
             }
         }
         if let Some(meta) = lossy_header_meta {
@@ -345,15 +843,23 @@ fn GroupList(
             }
         }
         for (idx, album, backend) in tail {
-            AlbumResultItem {
-                key: "{album.group_id}-{album.source}",
-                backend,
-                album,
-                selected_tracks,
-                on_album_select_all,
-                on_track_toggle,
-                is_best: idx == 0,
-                starts_expanded: idx == 0,
+            {
+                let backend_key = backend
+                    .map(|m| m.id)
+                    .or_else(|| group_backend_id(&album))
+                    .unwrap_or("unknown");
+                rsx! {
+                    AlbumResultItem {
+                        key: "{backend_key}-{album.group_id}-{album.source}",
+                        backend,
+                        album,
+                        selected_tracks,
+                        on_album_select_all,
+                        on_track_toggle,
+                        is_best: idx == 0,
+                        starts_expanded: idx == 0,
+                    }
+                }
             }
         }
     }
@@ -402,17 +908,35 @@ fn backend_filter_entries(
 pub fn DownloadResults(props: Props) -> Element {
     let mut selected_tracks = use_signal(HashSet::<String>::new);
     let mut active_backend_filter = use_signal(|| None::<String>);
+    let mut active_sort = use_signal(SourceSort::default);
     let results = props.results.clone();
     let mut has_folder = use_signal(|| true);
     let mut folder_checked = use_signal(|| false);
     let mut is_downloading = props.is_downloading;
-    let auth = use_auth();
+    let auth = try_use_context::<Auth>();
 
     use_future(move || async move {
-        if let Ok(folder) = auth.call(api::get_user_folder()).await {
-            has_folder.set(folder.is_some());
+        if let Some(auth) = auth {
+            if let Ok(folder) = auth.call(api::get_user_folder()).await {
+                has_folder.set(folder.is_some());
+            }
         }
         folder_checked.set(true);
+    });
+
+    let deselect_signal = props.deselect_keys;
+    use_effect(move || {
+        let Some(mut keys_sig) = deselect_signal else {
+            return;
+        };
+        let keys_to_remove = keys_sig.read().clone();
+        if !keys_to_remove.is_empty() {
+            {
+                let mut selected = selected_tracks.write();
+                apply_deselected_keys(&mut selected, &keys_to_remove);
+            }
+            keys_sig.write().clear();
+        }
     });
 
     let handle_album_select_all = move |group: DownloadableGroup| {
@@ -420,15 +944,15 @@ pub fn DownloadResults(props: Props) -> Element {
         let all_selected = group
             .items
             .iter()
-            .all(|t| selected.contains(&get_track_id(t)));
+            .all(|t| selected.contains(&track_selection_key(t)));
 
         if all_selected {
             for item in &group.items {
-                selected.remove(&get_track_id(item));
+                selected.remove(&track_selection_key(item));
             }
         } else {
             for item in &group.items {
-                selected.insert(get_track_id(item));
+                selected.insert(track_selection_key(item));
             }
         }
     };
@@ -456,9 +980,11 @@ pub fn DownloadResults(props: Props) -> Element {
             .results
             .iter()
             .flat_map(|group| group.items.iter())
-            .filter(|item| selected_ids.contains(&get_track_id(item)))
+            .filter(|item| selected_ids.contains(&track_selection_key(item)))
             .cloned()
             .collect();
+
+        drop(selected_ids);
 
         if items_to_download.is_empty() {
             return;
@@ -473,7 +999,9 @@ pub fn DownloadResults(props: Props) -> Element {
     let filter_entries = backend_filter_entries(&results, &props.backend_statuses);
     let show_backend_filters = filter_entries.len() > 1;
     let active_filter = active_backend_filter();
-    let visible_results: Vec<DownloadableGroup> = match active_filter.as_deref() {
+    let current_sort = active_sort();
+
+    let mut visible_results: Vec<DownloadableGroup> = match active_filter.as_deref() {
         Some(bid) => results
             .iter()
             .filter(|g| group_backend_id(g) == Some(bid))
@@ -481,12 +1009,31 @@ pub fn DownloadResults(props: Props) -> Element {
             .collect(),
         None => results.clone(),
     };
+    sort_groups_by(&mut visible_results, current_sort);
+
     let warnings: Vec<(&str, &str)> = props
         .backend_statuses
         .iter()
         .filter_map(|st| st.warning.as_deref().map(|w| (st.name.as_str(), w)))
         .collect();
-    let selected_count = selected_tracks.read().len();
+
+    let (selected_count, selected_backend_count) = {
+        let selected_ids = selected_tracks.read();
+        let selected_items: Vec<DownloadableItem> = results
+            .iter()
+            .flat_map(|g| g.items.iter())
+            .filter(|i| selected_ids.contains(&track_selection_key(i)))
+            .cloned()
+            .collect();
+        let total = selected_items.len();
+        let backends = partition_items_by_backend(selected_items).len();
+        (total, backends)
+    };
+    let inline_error = props
+        .error_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     rsx! {
         div { class: "bg-beet-surface border border-beet-border-subtle text-beet-text-primary p-4 sm:p-6 rounded-[16px] w-full max-w-3xl mx-auto font-display relative space-y-5",
@@ -568,6 +1115,38 @@ pub fn DownloadResults(props: Props) -> Element {
                 }
             }
 
+            // Sort selector pills
+            if !results.is_empty() {
+                div {
+                    class: "flex flex-wrap items-center gap-1.5",
+                    role: "group",
+                    aria_label: "Sort sources",
+                    span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary mr-1",
+                        "Sort"
+                    }
+                    for mode in SourceSort::ALL {
+                        {
+                            let is_active = current_sort == mode;
+                            let pill_cls = if is_active {
+                                "bg-beet-leaf-surface border-beet-leaf/40 text-beet-leaf-text"
+                            } else {
+                                "bg-beet-surface-low border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-default"
+                            };
+                            rsx! {
+                                button {
+                                    key: "sort-{mode.label()}",
+                                    r#type: "button",
+                                    aria_pressed: if is_active { "true" } else { "false" },
+                                    class: "inline-flex items-center h-7 px-2.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer {pill_cls}",
+                                    onclick: move |_| active_sort.set(mode),
+                                    "{mode.label()}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Non-fatal per-backend warning pills
             if !warnings.is_empty() {
                 div { class: "space-y-1.5",
@@ -619,8 +1198,22 @@ pub fn DownloadResults(props: Props) -> Element {
                 }
             }
 
+            // Inline error message shown next to action bar so selection stays visible
+            if let Some(err) = inline_error {
+                p {
+                    role: "alert",
+                    class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text",
+                    "{err}"
+                }
+            }
+
             // Sticky Studio "Start download" button (respects right drawer width & mobile bottom chrome)
-            div { class: "sticky bottom-4 z-30 flex justify-end pointer-events-none pt-3",
+            div { class: "sticky bottom-4 z-30 flex items-center justify-end gap-2.5 pointer-events-none pt-3",
+                if selected_backend_count > 1 {
+                    span { class: "pointer-events-auto text-[11px] tabular-nums-mono font-medium px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary shadow",
+                        "{selected_backend_count} sources"
+                    }
+                }
                 button {
                     r#type: "button",
                     class: "pointer-events-auto inline-flex items-center justify-center gap-2 h-12 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] shadow-lg hover:brightness-105 transition-[color,background-color,border-color,filter] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
@@ -784,6 +1377,7 @@ mod tests {
             title: format!("Come Over from {backend}"),
             artist: Some("Kowloon".into()),
             item_count: 1,
+            expected_count: None,
             total_size: 1,
             items: vec![item(backend, facts)],
             quality: "flac".into(),
@@ -927,5 +1521,571 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn formatting_helpers_handle_size_speed_duration_and_coverage() {
+        assert_eq!(format_bytes(0), None);
+        assert_eq!(format_bytes(512), Some("512 B".into()));
+        assert_eq!(format_bytes(180 * 1024), Some("180 KB".into()));
+        assert_eq!(format_bytes(42_500_000), Some("40.5 MB".into()));
+        assert_eq!(format_bytes(342 * 1024 * 1024), Some("342 MB".into()));
+        assert_eq!(format_bytes(1_331_439_862), Some("1.24 GB".into()));
+
+        assert_eq!(format_upload_speed(0), None);
+        assert_eq!(format_upload_speed(750), Some("750 B/s".into()));
+        assert_eq!(format_upload_speed(180 * 1024), Some("180 KB/s".into()));
+        assert_eq!(
+            format_upload_speed((4.2 * 1_048_576.0) as u64),
+            Some("4.2 MB/s".into())
+        );
+
+        assert_eq!(format_duration(0), None);
+        assert_eq!(format_duration(263), Some("04:23".into()));
+        assert_eq!(format_duration(65), Some("01:05".into()));
+        assert_eq!(format_duration(3661), Some("1:01:01".into()));
+
+        assert_eq!(
+            track_coverage_badge(16, Some(16)),
+            Some(CoverageBadge::Complete("16/16 tracks".into()))
+        );
+        assert_eq!(
+            track_coverage_badge(18, Some(16)),
+            Some(CoverageBadge::Complete("18/16 tracks".into()))
+        );
+        assert_eq!(
+            track_coverage_badge(4, Some(16)),
+            Some(CoverageBadge::Incomplete("4/16 tracks · Incomplete".into()))
+        );
+        assert_eq!(
+            track_coverage_badge(12, None),
+            Some(CoverageBadge::CountOnly("12 tracks".into()))
+        );
+        assert_eq!(track_coverage_badge(1, Some(1)), None);
+        assert_eq!(track_coverage_badge(1, None), None);
+    }
+
+    #[test]
+    fn remote_filename_and_peer_name_extract_meaningful_labels() {
+        let mut slsk_track = item("slskd", facts("flac"));
+        slsk_track.id = r"@@vinyl_ripper\Music\Kowloon\Come Over\CD2\01 - Wake Up (Live).flac".into();
+        assert_eq!(
+            display_remote_filename(&slsk_track),
+            Some("CD2/01 - Wake Up (Live).flac".into())
+        );
+
+        slsk_track.id = "/Music/Kowloon/Come Over/07 - Wake Up (Vinyl Rip).flac".into();
+        assert_eq!(
+            display_remote_filename(&slsk_track),
+            Some("07 - Wake Up (Vinyl Rip).flac".into())
+        );
+
+        slsk_track.id = "   ".into();
+        assert_eq!(display_remote_filename(&slsk_track), None);
+
+        let mut dc_group = group("airdcpp", None);
+        dc_group.source = "CID123@adc://hub.example:1511".into();
+        dc_group.items[0]
+            .facts
+            .backend_facts
+            .insert("nick".into(), "dc_audiophile".into());
+        dc_group.items[0]
+            .facts
+            .backend_facts
+            .insert("hub_name".into(), "FLAC Lounge".into());
+        assert_eq!(
+            display_peer_name(&dc_group),
+            Some("dc_audiophile · FLAC Lounge".into())
+        );
+
+        let slsk_group = group("slskd", None);
+        assert_eq!(display_peer_name(&slsk_group), Some("slskd-source".into()));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn peer_group(
+        id: &str,
+        backend: &str,
+        quality: &str,
+        score: f64,
+        item_count: usize,
+        speed: Option<u64>,
+        free_slot: Option<bool>,
+        queue: Option<u64>,
+    ) -> DownloadableGroup {
+        let mut f = facts(quality);
+        f.source_upload_speed = speed;
+        f.source_has_free_slot = free_slot;
+        f.source_queue_length = queue;
+        let mut g = DownloadableGroup {
+            source: format!("peer-{id}"),
+            group_id: id.into(),
+            title: format!("Album {id}"),
+            artist: Some("Artist".into()),
+            item_count,
+            expected_count: Some(16),
+            total_size: (item_count as u64) * 25 * 1024 * 1024,
+            items: vec![item(backend, f)],
+            quality: quality.into(),
+            score,
+        };
+        g.items[0].source = g.source.clone();
+        g
+    }
+
+    #[test]
+    fn sort_groups_by_orders_all_five_modes_correctly() {
+        let fast_mp3 = peer_group(
+            "fast_mp3",
+            "slskd",
+            "mp3",
+            0.80,
+            16,
+            Some(8_000_000),
+            Some(true),
+            Some(0),
+        );
+        let slow_queued_flac = peer_group(
+            "slow_queued_flac",
+            "slskd",
+            "flac",
+            0.92,
+            16,
+            Some(50_000),
+            Some(false),
+            Some(500),
+        );
+        let incomplete_fast_flac = peer_group(
+            "incomplete_fast_flac",
+            "slskd",
+            "flac",
+            0.60,
+            4,
+            Some(4_500_000),
+            Some(true),
+            Some(0),
+        );
+        let medium_open_flac = peer_group(
+            "medium_open_flac",
+            "slskd",
+            "flac",
+            0.95,
+            14,
+            Some(2_200_000),
+            Some(true),
+            Some(1),
+        );
+
+        fn ids(groups: &[DownloadableGroup]) -> Vec<&str> {
+            groups.iter().map(|g| g.group_id.as_str()).collect()
+        }
+
+        let mut g = vec![
+            fast_mp3.clone(),
+            slow_queued_flac.clone(),
+            incomplete_fast_flac.clone(),
+            medium_open_flac.clone(),
+        ];
+        sort_groups_by(&mut g, SourceSort::BestMatch);
+        assert_eq!(
+            ids(&g),
+            vec![
+                "medium_open_flac",
+                "slow_queued_flac",
+                "fast_mp3",
+                "incomplete_fast_flac"
+            ]
+        );
+
+        sort_groups_by(&mut g, SourceSort::Fastest);
+        assert_eq!(
+            ids(&g),
+            vec![
+                "fast_mp3",
+                "incomplete_fast_flac",
+                "medium_open_flac",
+                "slow_queued_flac"
+            ]
+        );
+
+        sort_groups_by(&mut g, SourceSort::MostTracks);
+        assert_eq!(
+            ids(&g),
+            vec![
+                "slow_queued_flac",
+                "fast_mp3",
+                "medium_open_flac",
+                "incomplete_fast_flac"
+            ]
+        );
+
+        sort_groups_by(&mut g, SourceSort::FreeSlot);
+        assert_eq!(
+            ids(&g),
+            vec![
+                "fast_mp3",
+                "incomplete_fast_flac",
+                "medium_open_flac",
+                "slow_queued_flac"
+            ]
+        );
+
+        sort_groups_by(&mut g, SourceSort::Lossless);
+        assert_eq!(
+            ids(&g),
+            vec![
+                "medium_open_flac",
+                "slow_queued_flac",
+                "incomplete_fast_flac",
+                "fast_mp3"
+            ]
+        );
+    }
+
+    #[test]
+    fn partition_items_by_backend_splits_mixed_selections_preserving_order() {
+        let mut s1 = item("slskd", facts("flac"));
+        s1.id = "01.flac".into();
+        let mut g1 = item("gdstudio", facts("flac"));
+        g1.id = "09.flac".into();
+        let mut s2 = item("slskd", facts("flac"));
+        s2.id = "02.flac".into();
+        let mut dc1 = item("airdcpp", facts("flac"));
+        dc1.id = "10.flac".into();
+        let mut g2 = item("gdstudio", facts("flac"));
+        g2.id = "11.flac".into();
+
+        let buckets = partition_items_by_backend(vec![s1, g1, s2, dc1, g2]);
+        let summary: Vec<(&str, Vec<&str>)> = buckets
+            .iter()
+            .map(|(b, items)| (b.as_str(), items.iter().map(|i| i.id.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("slskd", vec!["01.flac", "02.flac"]),
+                ("gdstudio", vec!["09.flac", "11.flac"]),
+                ("airdcpp", vec!["10.flac"]),
+            ]
+        );
+        assert!(partition_items_by_backend(vec![]).is_empty());
+    }
+
+    #[test]
+    fn download_results_renders_coverage_peer_health_filenames_durations_and_sort_pills() {
+        let mut complete_facts = FileFacts {
+            extension: Some("flac".into()),
+            bit_depth: Some(16),
+            sample_rate_hz: Some(44_100),
+            source_upload_speed: Some((4.2 * 1_048_576.0) as u64),
+            source_has_free_slot: Some(true),
+            source_queue_length: Some(0),
+            ..FileFacts::default()
+        };
+        complete_facts.bitrate_kbps = Some(980);
+        let mut t1 = item("slskd", complete_facts);
+        t1.id = r"@@hi_res_peer\Music\Come Over\CD1\01 - Wake Up (Studio).flac".into();
+        t1.title = "Wake Up".into();
+        t1.duration = Some(263);
+        t1.size = Some(31_457_280);
+
+        let complete_group = DownloadableGroup {
+            source: "hi_res_peer".into(),
+            group_id: "g-complete".into(),
+            title: "Come Over".into(),
+            artist: Some("Kowloon".into()),
+            item_count: 16,
+            expected_count: Some(16),
+            total_size: 342 * 1024 * 1024,
+            items: vec![t1],
+            quality: "flac".into(),
+            score: 0.96,
+        };
+
+        let incomplete_group = peer_group(
+            "g-partial",
+            "slskd",
+            "flac",
+            0.52,
+            4,
+            Some(180 * 1024),
+            Some(false),
+            Some(500),
+        );
+
+        let mut dom = VirtualDom::new_with_props(
+            |(results, err): (Vec<DownloadableGroup>, Option<String>)| {
+                let is_downloading = use_signal(|| false);
+                rsx! {
+                    DownloadResults {
+                        results,
+                        backend_statuses: vec![],
+                        unanswered_note: None,
+                        error_message: err,
+                        is_searching: false,
+                        is_downloading,
+                        on_download: |_| {},
+                        on_back: |_| {},
+                    }
+                }
+            },
+            (
+                vec![complete_group, incomplete_group],
+                Some("Soulseek rejected transfer".into()),
+            ),
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        // Sort pills ("Best Score", not "Best Match", so the top-card "Best match" badge stays unique)
+        for label in ["Best Score", "Fastest", "Most Tracks", "Free Slot", "Lossless"] {
+            assert!(html.contains(label), "missing sort pill {label}: {html}");
+        }
+        assert_eq!(
+            html.to_ascii_lowercase().matches("best match").count(),
+            1,
+            "expected exactly one 'Best match' occurrence (the top candidate badge): {html}"
+        );
+        // Coverage pills (complete + incomplete)
+        assert!(html.contains("16/16 tracks"), "{html}");
+        assert!(html.contains("4/16 tracks · Incomplete"), "{html}");
+        // Peer health & size
+        assert!(html.contains("342 MB"), "{html}");
+        assert!(html.contains("4.2 MB/s"), "{html}");
+        assert!(html.contains("Free slot"), "{html}");
+        assert!(html.contains("hi_res_peer"), "{html}");
+        assert!(html.contains("Queue: 500"), "{html}");
+        assert!(html.contains("180 KB/s"), "{html}");
+        // Expanded track row: remote filename + MM:SS duration + file size
+        assert!(html.contains("CD1/01 - Wake Up (Studio).flac"), "{html}");
+        assert!(html.contains("04:23"), "{html}");
+        assert!(html.contains("30.0 MB"), "{html}");
+        // Inline error alert inside a <p> element
+        assert!(
+            html.contains("<p role=\"alert\""),
+            "inline error must render inside a <p role=\"alert\"> element: {html}"
+        );
+        assert!(html.contains("Soulseek rejected transfer"), "{html}");
+    }
+
+    #[test]
+    fn inline_error_renders_inside_p_element_for_e2e_selector() {
+        let broken = "No metadata source plugin loaded";
+        let mut dom = VirtualDom::new_with_props(
+            |err: Option<String>| {
+                let is_downloading = use_signal(|| false);
+                rsx! {
+                    DownloadResults {
+                        results: vec![group("slskd", None)],
+                        backend_statuses: vec![],
+                        unanswered_note: None,
+                        error_message: err,
+                        is_searching: false,
+                        is_downloading,
+                        on_download: |_| {},
+                        on_back: |_| {},
+                    }
+                }
+            },
+            Some(format!("Soulseek: {broken}")),
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        let p_start = html
+            .find("<p role=\"alert\"")
+            .expect("expected <p role=\"alert\"> in rendered HTML");
+        let p_end = html[p_start..]
+            .find("</p>")
+            .map(|rel| p_start + rel)
+            .expect("expected closing </p> for alert");
+        let p_fragment = &html[p_start..p_end];
+        assert!(
+            p_fragment.contains(broken),
+            "expected error message inside <p role=\"alert\">, got: {p_fragment}"
+        );
+    }
+
+    #[test]
+    fn apply_deselected_keys_removes_only_succeeded_items_and_keeps_failed_selected() {
+        let mut slsk_ok = item("slskd", facts("flac"));
+        slsk_ok.id = "01 - Wake Up.flac".into();
+        let mut slsk_fail = item("slskd", facts("flac"));
+        slsk_fail.id = "02 - Come Over.flac".into();
+        let mut gd_fail = item("gdstudio", facts("flac"));
+        gd_fail.id = "track-99".into();
+
+        let ok_key = track_selection_key(&slsk_ok);
+        let slsk_fail_key = track_selection_key(&slsk_fail);
+        let gd_fail_key = track_selection_key(&gd_fail);
+
+        let mut selected: HashSet<String> = [
+            ok_key.clone(),
+            slsk_fail_key.clone(),
+            gd_fail_key.clone(),
+        ]
+        .into_iter()
+        .collect();
+
+        let removed = apply_deselected_keys(&mut selected, std::slice::from_ref(&ok_key));
+        assert_eq!(removed, 1);
+        assert!(!selected.contains(&ok_key));
+        assert!(selected.contains(&slsk_fail_key));
+        assert!(selected.contains(&gd_fail_key));
+    }
+
+    #[test]
+    fn group_list_distinguishes_same_group_id_and_source_across_backends() {
+        let mut g1 = group("slskd", None);
+        g1.group_id = "shared-album".into();
+        g1.source = "mirror".into();
+        let mut g2 = group("gdstudio", None);
+        g2.group_id = "shared-album".into();
+        g2.source = "mirror".into();
+
+        let html = render(vec![g1, g2], vec![Some(&SLSKD), Some(&GD)]);
+        assert!(html.contains(">Soulseek</span>"), "{html}");
+        assert!(html.contains(">NetEase (GD Studio)</span>"), "{html}");
+    }
+
+    #[test]
+    fn partial_failure_deselects_succeeded_tracks_and_retry_submits_only_failed() {
+        use crate::components::simple::click;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut t1 = item("slskd", facts("flac"));
+        t1.id = "01 - Wake Up.flac".into();
+        t1.title = "Wake Up".into();
+        let mut t2 = item("slskd", facts("flac"));
+        t2.id = "02 - Come Over.flac".into();
+        t2.title = "Come Over".into();
+        let t1_key = track_selection_key(&t1);
+
+        let g = DownloadableGroup {
+            source: "peer_a".into(),
+            group_id: "album-1".into(),
+            title: "Come Over".into(),
+            artist: Some("Kowloon".into()),
+            item_count: 2,
+            expected_count: Some(2),
+            total_size: 60_000_000,
+            items: vec![t1.clone(), t2.clone()],
+            quality: "flac".into(),
+            score: 0.95,
+        };
+
+        type SubmissionLog = Rc<RefCell<Vec<Vec<String>>>>;
+        let submissions: SubmissionLog = Rc::new(RefCell::new(Vec::new()));
+        let submissions_prop = submissions.clone();
+
+        let mut dom = VirtualDom::new_with_props(
+            |(results, succeeded_key, submissions): (
+                Vec<DownloadableGroup>,
+                String,
+                SubmissionLog,
+            )| {
+                let mut is_downloading = use_signal(|| false);
+                let mut deselect_keys = use_signal(Vec::<String>::new);
+                let mut err_msg = use_signal(|| None::<String>);
+
+                rsx! {
+                    DownloadResults {
+                        results,
+                        backend_statuses: vec![],
+                        unanswered_note: None,
+                        error_message: err_msg(),
+                        deselect_keys: Some(deselect_keys),
+                        is_searching: false,
+                        is_downloading,
+                        on_download: move |items: Vec<DownloadableItem>| {
+                            let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+                            let call_num = {
+                                let mut log = submissions.borrow_mut();
+                                log.push(ids);
+                                log.len()
+                            };
+                            is_downloading.set(false);
+                            if call_num == 1 {
+                                // Simulate partial failure: track 1 enqueued, track 2 failed.
+                                deselect_keys.set(vec![succeeded_key.clone()]);
+                                err_msg.set(Some(
+                                    "Queued 1 track, but failed on Soulseek: Peer rejected file"
+                                        .into(),
+                                ));
+                            } else {
+                                err_msg.set(None);
+                            }
+                        },
+                        on_back: |_| {},
+                    }
+                }
+            },
+            (vec![g], t1_key, submissions_prop),
+        );
+
+        let edits = dom.rebuild_to_vec().edits;
+        let clicks: Vec<dioxus::core::ElementId> = edits
+            .iter()
+            .filter_map(|edit| match edit {
+                dioxus::core::Mutation::NewEventListener { name, id } if *name == "click" => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        let dl_btn = edits
+            .iter()
+            .find_map(|edit| match edit {
+                dioxus::core::Mutation::SetAttribute { name, id, .. } if *name == "disabled" => {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("expected disabled Start download button");
+
+        let render_clean = |dom: &VirtualDom| dioxus_ssr::render(dom).replace("<!-- -->", "");
+
+        // Click listeners in Dioxus template build order:
+        // 0: Back, 1: Start download, 2: group header, 3: Select All, 4..=5: TrackItems, 6..=10: 5 sort pills
+        assert_eq!(clicks.len(), 11, "unexpected click listeners: {clicks:?}");
+        assert_eq!(dl_btn, clicks[1], "expected Start download at clicks[1]");
+
+        // Click "Select All"
+        click(&mut dom, clicks[3]);
+        let after_select = render_clean(&dom);
+        assert!(
+            after_select.contains("Download (2)"),
+            "expected both tracks selected: {after_select}"
+        );
+
+        // First submission: track 1 succeeds, track 2 fails -> track 1 must be unchecked automatically
+        click(&mut dom, dl_btn);
+        let after_partial = render_clean(&dom);
+        assert!(
+            after_partial.contains("Download (1)"),
+            "expected succeeded track deselected, leaving only 1 failed track: {after_partial}"
+        );
+        assert!(
+            after_partial.contains("<p role=\"alert\""),
+            "expected <p role=\"alert\"> for partial error: {after_partial}"
+        );
+        assert!(
+            after_partial.contains("Peer rejected file"),
+            "expected partial failure alert: {after_partial}"
+        );
+
+        // Retry download: only the failed track must be submitted (no double-submission)
+        click(&mut dom, dl_btn);
+        let log = submissions.borrow();
+        assert_eq!(log.len(), 2);
+        assert_eq!(
+            log[0],
+            vec![
+                "01 - Wake Up.flac".to_string(),
+                "02 - Come Over.flac".to_string()
+            ]
+        );
+        assert_eq!(log[1], vec!["02 - Come Over.flac".to_string()]);
     }
 }

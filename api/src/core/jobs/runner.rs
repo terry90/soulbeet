@@ -3,9 +3,10 @@
 //! its enqueue.
 
 use crate::auth::{UserCtx, UserId};
+use crate::config::{BeetsAlbumMode, CONFIG};
 use crate::core::acquire::{
-    alternates_from, backend_of, enqueue_and_watch, manual_batch_label, numbered, prepare_target,
-    Acquisition, NewBatch,
+    alternates_from, backend_of, catalog_expected_durations, enqueue_and_watch_with_policy,
+    manual_batch_label, numbered, prepare_target, Acquisition, NewBatch,
 };
 use crate::core::sources::{
     no_candidate_passed, start_stored_multi, usable_backends as server_usable_backends, view,
@@ -52,14 +53,16 @@ pub(crate) trait Effects: Send + Sync {
     /// its release MBID (D1).
     async fn hydrate(&self, query: &mut DownloadQuery) -> Result<(), Failure>;
     /// Enqueues `acquisition`'s files into `fresh` for `ctx` on `backend` and watches them,
-    /// recording every row in the ledger (`enqueue_and_watch`). A failure is already on the
-    /// slots it failed.
+    /// recording every row in the ledger (`enqueue_and_watch_with_policy`). A failure is already
+    /// on the slots it failed.
     async fn enqueue(
         &self,
         ctx: &UserCtx,
         backend: Arc<dyn DownloadBackend>,
         fresh: NewBatch,
         acquisition: Acquisition,
+        expected_durations: HashMap<u32, u32>,
+        lossy_fallback: LossyFallback,
     ) -> Result<Vec<QueuedDownload>, Failure>;
 }
 
@@ -202,8 +205,19 @@ impl Effects for LiveEffects {
         backend: Arc<dyn DownloadBackend>,
         fresh: NewBatch,
         acquisition: Acquisition,
+        expected_durations: HashMap<u32, u32>,
+        lossy_fallback: LossyFallback,
     ) -> Result<Vec<QueuedDownload>, Failure> {
-        enqueue_and_watch(&LEDGER, ctx, backend, fresh, acquisition).await
+        enqueue_and_watch_with_policy(
+            &LEDGER,
+            ctx,
+            backend,
+            fresh,
+            acquisition,
+            expected_durations,
+            lossy_fallback,
+        )
+        .await
     }
 }
 
@@ -225,7 +239,7 @@ pub(crate) enum Picked {
 /// neither flagged nor below the floor (`Candidate::automatic`).
 #[cfg(test)]
 pub(crate) fn pick(candidates: &[Candidate], options: &JobOptions) -> Picked {
-    pick_with_lossy(candidates, options, LossyFallback::Auto)
+    pick_with_lossy(candidates, options, LossyFallback::Auto, 0)
 }
 
 fn is_lossy_candidate(c: &Candidate) -> bool {
@@ -235,28 +249,43 @@ fn is_lossy_candidate(c: &Candidate) -> bool {
         .is_some_and(|item| delivery(&item.backend) == Delivery::LossyOnly)
 }
 
-/// Like `pick`, respecting `lossy` for lossy-only backend candidates: primary (as-found)
-/// candidates are preferred first, and a lossy-only candidate is only auto-picked when
-/// `lossy == LossyFallback::Auto`.
+fn is_complete_candidate(candidate: &Candidate, expected_tracks: usize) -> bool {
+    let expected = if expected_tracks > 0 {
+        u32::try_from(expected_tracks).ok()
+    } else {
+        candidate.group.expected_count.filter(|&n| n > 0)
+    };
+    match expected {
+        Some(expected) if expected > 1 => candidate.group.items.len() >= expected as usize,
+        _ => true,
+    }
+}
+
+/// Like `pick`, respecting `lossy` for lossy-only backend candidates and enforcing the album
+/// completeness gate: primary (as-found) candidates are preferred first, and a lossy-only
+/// candidate is only auto-picked when `lossy == LossyFallback::Auto`.
 pub(crate) fn pick_with_lossy(
     candidates: &[Candidate],
     options: &JobOptions,
     lossy: LossyFallback,
+    expected_tracks: usize,
 ) -> Picked {
     if options.pick == Pick::Review {
         return Picked::Choose;
     }
+    let passes = |c: &Candidate| {
+        c.automatic()
+            && c.group.score >= options.min_score
+            && is_complete_candidate(c, expected_tracks)
+    };
     if let Some(pos) = candidates
         .iter()
-        .position(|c| !is_lossy_candidate(c) && c.automatic() && c.group.score >= options.min_score)
+        .position(|c| !is_lossy_candidate(c) && passes(c))
     {
         return Picked::Auto(pos);
     }
     if lossy == LossyFallback::Auto {
-        if let Some(pos) = candidates
-            .iter()
-            .position(|c| c.automatic() && c.group.score >= options.min_score)
-        {
+        if let Some(pos) = candidates.iter().position(passes) {
             return Picked::Auto(pos);
         }
     }
@@ -548,7 +577,13 @@ impl Runner<'_> {
             .await
             .map(|u| u.lossy)
             .unwrap_or(LossyFallback::Never);
-        match pick_with_lossy(&view.candidates, self.options, lossy) {
+        let expected_tracks = match store::search_of(&self.acquire.db, &search_id, &self.ctx.id())
+            .await
+        {
+            Ok(Some(stored)) if !stored.query.tracks.is_empty() => stored.query.tracks.len(),
+            _ => self.job.wanted.tracks.len(),
+        };
+        match pick_with_lossy(&view.candidates, self.options, lossy, expected_tracks) {
             Picked::Choose => {
                 self.transition(Transition::AwaitChoice { search_id }).await;
                 None
@@ -626,10 +661,26 @@ impl Runner<'_> {
             ..StoredSpec::default()
         };
         let (query, spec) = match stored {
-            Some(stored) => (
-                stored.query.clone(),
-                stored.spec.clone().unwrap_or_else(spec),
-            ),
+            Some(stored) => {
+                let mut query = stored.query.clone();
+                if self.job.kind == JobKind::Album && query.tracks.is_empty() {
+                    self.acquire.effects.hydrate(&mut query).await?;
+                    if !query.tracks.is_empty() {
+                        if let Err(e) = self
+                            .acquire
+                            .ledger
+                            .update_search_query(id, query.clone())
+                            .await
+                        {
+                            warn!(
+                                "Job {}: could not persist hydrated query for search '{}': {}",
+                                self.job.id, id, e
+                            );
+                        }
+                    }
+                }
+                (query, stored.spec.clone().unwrap_or_else(spec))
+            }
             None => {
                 let mut query = self.job.wanted.clone();
                 if self.job.kind == JobKind::Album {
@@ -689,16 +740,27 @@ impl Runner<'_> {
     /// The queued job holding a download place: its slots' current picks enqueued into a batch
     /// of its own, the automatic candidates of its search standing by.
     async fn download(&self) {
-        let (backend, fresh, acquisition) = match self.request().await {
+        let (backend, fresh, acquisition, expected_durations) = match self.request().await {
             Ok(Some(request)) => request,
             // Queued with nothing to send: it gives up the place it holds by failing.
             Ok(None) => return self.fail(nothing_enqueued(), self.read_on()).await,
             Err(failure) => return self.fail(failure, self.read_on()).await,
         };
-        let enqueued = self
+        let lossy = self
             .acquire
             .effects
-            .enqueue(self.ctx, backend, fresh, acquisition);
+            .usable_backends(self.ctx)
+            .await
+            .map(|u| u.lossy)
+            .unwrap_or_default();
+        let enqueued = self.acquire.effects.enqueue(
+            self.ctx,
+            backend,
+            fresh,
+            acquisition,
+            expected_durations,
+            lossy,
+        );
         if let Err(failure) = enqueued.await {
             info!("Job {} could not enqueue: {}", self.job.id, failure.message);
         }
@@ -746,9 +808,18 @@ impl Runner<'_> {
     /// importing tracks as singletons and an album whole, skipping what the library has, and its
     /// slots' current picks with the automatic candidates of its search as alternates. None when
     /// it has no queued slot left.
+    #[allow(clippy::type_complexity)]
     async fn request(
         &self,
-    ) -> Result<Option<(Arc<dyn DownloadBackend>, NewBatch, Acquisition)>, Failure> {
+    ) -> Result<
+        Option<(
+            Arc<dyn DownloadBackend>,
+            NewBatch,
+            Acquisition,
+            HashMap<u32, u32>,
+        )>,
+        Failure,
+    > {
         let items = store::queued_picks(&self.acquire.db, &self.job.id)
             .await
             .map_err(|e| database_failure(Stage::Enqueue, e))?;
@@ -764,46 +835,96 @@ impl Runner<'_> {
         let target = prepare_target(&self.job.folder).await?;
         let duplicates = DuplicateRule::for_job(self.job.origin, Some(self.options))
             .for_delivery(shared::backends::delivery(&routed));
+        let (alternates, stored_query, candidate_expected) = self
+            .alternates_and_query(self.job.search_id.as_deref(), &picked)
+            .await?;
+        let query_for_durations = stored_query
+            .as_ref()
+            .filter(|q| !q.tracks.is_empty())
+            .unwrap_or(&self.job.wanted);
+        let expected_tracks = if !query_for_durations.tracks.is_empty() {
+            query_for_durations.tracks.len()
+        } else {
+            candidate_expected.unwrap_or(0)
+        };
+        let import_mode = resolve_runner_import_mode(
+            self.job.kind,
+            self.job.import_mode,
+            CONFIG.beets_album_mode(),
+            picked.len(),
+            expected_tracks,
+        );
         let fresh = NewBatch {
             batch_id: uuid::Uuid::new_v4().to_string(),
             label: manual_batch_label(&picked),
             backend: routed,
             target,
-            import_mode: match self.job.kind {
-                JobKind::Track => ImportMode::Singleton,
-                JobKind::Album => ImportMode::Album,
-            },
+            import_mode,
             duplicates,
             verify_policy: soulbeet::VerifyPolicy::Standard,
         };
+        let expected_durations = catalog_expected_durations(&items, query_for_durations);
         let acquisition = Acquisition {
             job: self.job.id.clone(),
-            alternates: self
-                .alternates(self.job.search_id.as_deref(), &picked)
-                .await?,
+            alternates,
             items,
             max_sources: self.options.max_sources as usize,
         };
-        Ok(Some((backend, fresh, acquisition)))
+        Ok(Some((backend, fresh, acquisition, expected_durations)))
     }
 
-    /// The automatic candidates of search `search_id` without `picked`, best first; none when
-    /// the search is gone or found nothing.
-    async fn alternates(
+    /// The automatic candidates of search `search_id` without `picked`, best first, along with
+    /// the stored search's hydrated query (when available) and the highest candidate
+    /// `expected_count` > 1 (defense in depth when a stored query lacks tracks); none when the
+    /// search is gone or found nothing.
+    async fn alternates_and_query(
         &self,
         search_id: Option<&str>,
         picked: &[DownloadableItem],
-    ) -> Result<Vec<DownloadableGroup>, Failure> {
+    ) -> Result<(Vec<DownloadableGroup>, Option<DownloadQuery>, Option<usize>), Failure> {
         let Some(search_id) = search_id else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None, None));
         };
         let stored = store::search_of(&self.acquire.db, search_id, &self.ctx.id())
             .await
             .map_err(|e| database_failure(Stage::Enqueue, e))?;
+        let query = stored.as_ref().map(|s| s.query.clone());
         let groups = stored.and_then(|s| s.candidates).unwrap_or_default();
+        let candidate_expected = groups
+            .iter()
+            .filter_map(|g| g.expected_count.filter(|&n| n > 1))
+            .max()
+            .map(|n| n as usize);
         let view = self.view(search_id, &groups, Stage::Enqueue).await?;
-        Ok(alternates_from(&view.automatic_groups(), picked))
+        Ok((
+            alternates_from(&view.automatic_groups(), picked),
+            query,
+            candidate_expected,
+        ))
     }
+}
+
+/// Resolves the beets `ImportMode` for a runner batch: respects an explicit `Singleton` on the
+/// job, always imports single-track jobs as `Singleton`, and downgrades partial album picks
+/// (`picked_count < expected_tracks`) to `Singleton` under `BeetsAlbumMode::Auto`.
+fn resolve_runner_import_mode(
+    kind: JobKind,
+    job_import_mode: ImportMode,
+    album_mode: BeetsAlbumMode,
+    picked_count: usize,
+    expected_tracks: usize,
+) -> ImportMode {
+    if job_import_mode == ImportMode::Singleton || kind == JobKind::Track {
+        return ImportMode::Singleton;
+    }
+    if kind == JobKind::Album
+        && album_mode == BeetsAlbumMode::Auto
+        && expected_tracks > 1
+        && picked_count < expected_tracks
+    {
+        return ImportMode::Singleton;
+    }
+    job_import_mode
 }
 
 #[cfg(test)]
@@ -967,6 +1088,8 @@ mod test_effects {
             _backend: Arc<dyn DownloadBackend>,
             fresh: NewBatch,
             acquisition: Acquisition,
+            _expected_durations: HashMap<u32, u32>,
+            _lossy_fallback: LossyFallback,
         ) -> Result<Vec<QueuedDownload>, Failure> {
             let answers = (acquisition.items.iter())
                 .map(|(_, item)| QueuedDownload {
@@ -2036,5 +2159,221 @@ mod tests {
         assert!(stats.rejection_counts.get("format_filtered").copied().unwrap_or(0) >= 1);
         let timeline = store::timeline_of(&acq.db, &job).await.unwrap();
         assert!(timeline.iter().any(|e| e.event == "search_diagnostics"));
+    }
+
+    #[test]
+    fn pick_with_lossy_rejects_incomplete_album_candidates_and_selects_complete_ones() {
+        let make_candidate = |source: &str, found_count: usize, expected: u32, score: f64| {
+            let items: Vec<DownloadableItem> = (1..=found_count)
+                .map(|i| item(source, &format!("Track {i}"), &format!("{source}/{i:02}.flac")))
+                .collect();
+            let mut g = group(source, items, score);
+            g.expected_count = Some(expected);
+            Candidate {
+                id: format!("s1:{source}"),
+                group: g,
+                recent_failures: 0,
+            }
+        };
+
+        let partial = make_candidate("peer_partial", 4, 16, 0.92);
+        assert_eq!(
+            pick_with_lossy(
+                std::slice::from_ref(&partial),
+                &auto(0.7),
+                LossyFallback::Ask,
+                16
+            ),
+            Picked::Choose
+        );
+        // Falls back to group.expected_count when expected_tracks == 0.
+        assert_eq!(
+            pick_with_lossy(
+                std::slice::from_ref(&partial),
+                &auto(0.7),
+                LossyFallback::Ask,
+                0
+            ),
+            Picked::Choose
+        );
+
+        let complete = make_candidate("peer_full", 16, 16, 0.85);
+        assert_eq!(
+            pick_with_lossy(&[partial, complete], &auto(0.7), LossyFallback::Ask, 16),
+            Picked::Auto(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_album_job_with_only_partial_coverage_waits_in_needs_source_choice() {
+        let (acq, effects) = Acquire::for_alice().await;
+        let expected_tracks: Vec<_> = (1..=16)
+            .map(|i| track("Kowloon", &format!("Track {i}")))
+            .collect();
+        effects.set_tracks(expected_tracks);
+        let partial_items: Vec<_> = (1..=4)
+            .map(|i| item("peer_a", &format!("Track {i}"), &format!("a/{i:02}.flac")))
+            .collect();
+        let mut partial_group = group("peer_a", partial_items, 0.90);
+        partial_group.expected_count = Some(16);
+        effects.stub().script_polls(found(vec![partial_group]));
+
+        let job = mcp_album_job(
+            &acq,
+            "Kowloon",
+            "Sixteen",
+            "6a09041b-0f79-3278-88d9-0552dd28d37f",
+        )
+        .await;
+        drive(&acq, &alice(), &job).await;
+        acq.ledger.settled().await;
+
+        assert!(
+            effects.enqueued().is_empty(),
+            "incomplete 4/16 album job must not auto-download"
+        );
+        assert_eq!(
+            store::job_state(&acq.db, &job).await,
+            Some(JobState::NeedsSourceChoice)
+        );
+    }
+
+    #[test]
+    fn resolve_runner_import_mode_respects_job_mode_and_downgrades_partial_albums() {
+        // Explicit Singleton on an Album job is preserved even for a full album.
+        assert_eq!(
+            resolve_runner_import_mode(
+                JobKind::Album,
+                ImportMode::Singleton,
+                BeetsAlbumMode::Always,
+                16,
+                16,
+            ),
+            ImportMode::Singleton
+        );
+        // Partial pick on an Album job in Auto mode downgrades to Singleton.
+        assert_eq!(
+            resolve_runner_import_mode(
+                JobKind::Album,
+                ImportMode::Album,
+                BeetsAlbumMode::Auto,
+                4,
+                16,
+            ),
+            ImportMode::Singleton
+        );
+        // Full pick on an Album job in Auto mode stays Album.
+        assert_eq!(
+            resolve_runner_import_mode(
+                JobKind::Album,
+                ImportMode::Album,
+                BeetsAlbumMode::Auto,
+                16,
+                16,
+            ),
+            ImportMode::Album
+        );
+        // Track jobs are always Singleton.
+        assert_eq!(
+            resolve_runner_import_mode(
+                JobKind::Track,
+                ImportMode::Album,
+                BeetsAlbumMode::Always,
+                1,
+                1,
+            ),
+            ImportMode::Singleton
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_request_uses_singleton_for_partial_album_pick_and_explicit_singleton_job() {
+        let (acq, effects) = Acquire::for_alice().await;
+        let expected_tracks: Vec<_> = (1..=16)
+            .map(|i| track("Kowloon", &format!("Track {i}")))
+            .collect();
+        let partial_items: Vec<_> = (1..=4)
+            .map(|i| item("peer_a", &format!("Track {i}"), &format!("a/{i:02}.flac")))
+            .collect();
+        let album = shared::metadata::Album {
+            id: "rel-16".into(),
+            title: "Sixteen".into(),
+            artist: "Kowloon".into(),
+            release_date: None,
+            first_release_date: None,
+            release_types: None,
+            mbid: None,
+            cover_url: None,
+        };
+        let query = DownloadQuery::new(expected_tracks).album(album);
+
+        // Case 1: Album job with ImportMode::Album but only 4 of 16 tracks picked.
+        let job_partial = "mcp-partial-album".to_string();
+        acq.ledger
+            .create(
+                crate::ledger::NewJob {
+                    id: job_partial.clone(),
+                    user: alice().id(),
+                    folder_id: "alice-folder".into(),
+                    wanted: query.clone(),
+                    import_mode: ImportMode::Album,
+                    state: JobState::Queued,
+                    search_id: Some("s-partial-runner".into()),
+                    picked: numbered(partial_items.clone()),
+                    kind: JobKind::Album,
+                    options: Some(auto(0.7)),
+                },
+                Some(crate::ledger::NewSearch {
+                    id: "s-partial-runner".into(),
+                    user: alice().id(),
+                    backend: None,
+                    query: query.clone(),
+                    spec: None,
+                }),
+            )
+            .await
+            .unwrap();
+        drive(&acq, &alice(), &job_partial).await;
+        acq.ledger.settled().await;
+
+        let enqueued = effects.enqueued();
+        assert_eq!(enqueued.len(), 1);
+        assert_eq!(enqueued[0].0.import_mode, ImportMode::Singleton);
+
+        // Case 2: Album job explicitly created with ImportMode::Singleton (full 16 tracks picked).
+        let full_items: Vec<_> = (1..=16)
+            .map(|i| item("peer_a", &format!("Track {i}"), &format!("b/{i:02}.flac")))
+            .collect();
+        let job_singleton = "mcp-singleton-album".to_string();
+        acq.ledger
+            .create(
+                crate::ledger::NewJob {
+                    id: job_singleton.clone(),
+                    user: alice().id(),
+                    folder_id: "alice-folder".into(),
+                    wanted: query.clone(),
+                    import_mode: ImportMode::Singleton,
+                    state: JobState::Queued,
+                    search_id: Some("s-singleton-runner".into()),
+                    picked: numbered(full_items),
+                    kind: JobKind::Album,
+                    options: Some(auto(0.7)),
+                },
+                Some(crate::ledger::NewSearch {
+                    id: "s-singleton-runner".into(),
+                    user: alice().id(),
+                    backend: None,
+                    query,
+                    spec: None,
+                }),
+            )
+            .await
+            .unwrap();
+        drive(&acq, &alice(), &job_singleton).await;
+        acq.ledger.settled().await;
+
+        let enqueued = effects.enqueued();
+        assert_eq!(enqueued.len(), 2);
+        assert_eq!(enqueued[1].0.import_mode, ImportMode::Singleton);
     }
 }

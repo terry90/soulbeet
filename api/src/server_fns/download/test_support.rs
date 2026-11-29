@@ -72,6 +72,7 @@ pub fn group(source: &str, items: Vec<DownloadableItem>, score: f64) -> Download
         title: "Come Over".to_string(),
         artist: Some("Kowloon".to_string()),
         item_count: items.len(),
+        expected_count: None,
         total_size: 0,
         items,
         quality: "FLAC".to_string(),

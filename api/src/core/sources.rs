@@ -18,7 +18,7 @@ use dioxus::logger::tracing::{debug, warn};
 use serde::Serialize;
 use shared::backends::{delivery, BackendMeta, Delivery};
 use shared::download::{
-    DownloadQuery, DownloadableGroup, FileFacts, SearchPriority, SearchResult, SearchSpec,
+    DownloadQuery, DownloadableGroup, DownloadableItem, SearchPriority, SearchResult, SearchSpec,
     SearchState, SearchStats,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -941,10 +941,19 @@ async fn run_usable_in_line(
             search_tier_tracked(&searches, &id, &usable.primary, &search).await
         };
         let primary_view = view(&id, &found.groups, &spec.filters, &failures, &excluded);
-        let has_qualifying_primary = primary_view
-            .candidates
-            .iter()
-            .any(|c| c.automatic() && c.group.score >= min_score);
+        let query_tracks = search.tracks.len();
+        let has_qualifying_primary = primary_view.candidates.iter().any(|c| {
+            let expected = if query_tracks > 0 {
+                u32::try_from(query_tracks).ok()
+            } else {
+                c.group.expected_count.filter(|&n| n > 0)
+            };
+            let complete = match expected {
+                Some(n) if n > 1 => c.group.items.len() >= n as usize,
+                _ => true,
+            };
+            c.automatic() && c.group.score >= min_score && complete
+        });
         if !has_qualifying_primary
             && !usable.last_resort.is_empty()
             && !spec.filters.lossless_only
@@ -1137,16 +1146,82 @@ impl CandidateView {
 }
 
 /// D6: extensions that are always lossless. `m4a` holds AAC or ALAC alike, so it is not one.
-const LOSSLESS: [&str; 6] = ["flac", "wav", "aiff", "aif", "ape", "wv"];
+const LOSSLESS: [&str; 7] = ["flac", "alac", "wav", "aiff", "aif", "ape", "wv"];
 
-/// Whether a file with `facts` passes `filters`; one that does not is counted in `dropped`
-/// under the first filter it fails and returns a machine-readable rejection reason. What the
-/// source did not report fails the filter that asks for it.
+fn item_extension(item: &DownloadableItem) -> Option<&str> {
+    item.facts
+        .extension
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .or_else(|| {
+            let base = item.id.rsplit(['/', '\\']).next().unwrap_or(&item.id);
+            base.rsplit_once('.')
+                .map(|(_, ext)| ext)
+                .filter(|e| !e.is_empty())
+        })
+}
+
+fn is_lossless_ext(ext: Option<&str>) -> bool {
+    ext.is_some_and(|e| LOSSLESS.iter().any(|l| e.eq_ignore_ascii_case(l)))
+}
+
+fn is_lossless_item(item: &DownloadableItem) -> bool {
+    if let Some(ext) = item_extension(item) {
+        return is_lossless_ext(Some(ext));
+    }
+    shared::download::is_lossless_format(&item.quality)
+}
+
+fn backend_omits_bitrate(backend: &str) -> bool {
+    matches!(
+        backend,
+        shared::airdcpp::BACKEND_ID | shared::archive::BACKEND_ID | shared::ytdlp::BACKEND_ID
+    )
+}
+
+fn effective_bitrate_kbps(item: &DownloadableItem) -> Option<u32> {
+    if let Some(kbps) = item.facts.bitrate_kbps.filter(|&b| b > 0) {
+        return Some(kbps);
+    }
+    if let Some(kbps) = item
+        .facts
+        .backend_facts
+        .get("estimated_kbps")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&b| b > 0)
+    {
+        return Some(kbps);
+    }
+    if let (Some(size), Some(duration)) = (item.size, item.duration) {
+        if size > 0 && duration > 0 {
+            let estimated = ((size as f64 * 8.0) / (f64::from(duration) * 1000.0)).round() as u32;
+            if estimated > 0 {
+                return Some(estimated);
+            }
+        }
+    }
+    None
+}
+
+fn passes_min_bitrate(item: &DownloadableItem, min_kbps: u32) -> bool {
+    if is_lossless_item(item) {
+        return true;
+    }
+    match effective_bitrate_kbps(item) {
+        Some(kbps) => kbps >= min_kbps,
+        None => backend_omits_bitrate(&item.backend) && item_extension(item).is_some(),
+    }
+}
+
+/// Whether `item` passes `filters`; one that does not is counted in `dropped` under the first
+/// filter it fails and returns a machine-readable rejection reason.
 fn filter_rejection(
-    facts: &FileFacts,
+    item: &DownloadableItem,
     filters: &SourceFilters,
     dropped: &mut DroppedByFilter,
 ) -> Option<&'static str> {
+    let facts = &item.facts;
     let extension = facts.extension.as_deref();
     let (failed, reason) = if !filters.formats.is_empty()
         && !extension.is_some_and(|e| filters.formats.iter().any(|f| f == e))
@@ -1154,10 +1229,10 @@ fn filter_rejection(
         (&mut dropped.format, REASON_FORMAT_FILTERED)
     } else if filters
         .min_bitrate_kbps
-        .is_some_and(|min| !facts.bitrate_kbps.is_some_and(|kbps| kbps >= min))
+        .is_some_and(|min| !passes_min_bitrate(item, min))
     {
         (&mut dropped.bitrate, "bitrate_filtered")
-    } else if filters.lossless_only && !extension.is_some_and(|e| LOSSLESS.contains(&e)) {
+    } else if filters.lossless_only && !is_lossless_ext(extension) {
         (&mut dropped.not_lossless, REASON_FORMAT_FILTERED)
     } else if filters
         .max_queue_length
@@ -1172,8 +1247,9 @@ fn filter_rejection(
 }
 
 /// The stored groups of search `search_id` that pass `filters` (D6) and whose source is not in
-/// `excluded`, each keeping only the files that pass and its stored index in its id (D3), in
-/// stored order, empty groups dropped. `failures` holds each source's recent failures.
+/// `excluded`, each keeping only the files that pass and its stored index in its id (D3),
+/// recomputing group scores when items are filtered out and re-sorting best-score first within
+/// each delivery tier, empty groups dropped. `failures` holds each source's recent failures.
 pub fn view(
     search_id: &str,
     groups: &[DownloadableGroup],
@@ -1202,7 +1278,7 @@ pub fn view(
         }
         let mut items = Vec::with_capacity(group.items.len());
         for item in &group.items {
-            if let Some(reason) = filter_rejection(&item.facts, filters, &mut dropped) {
+            if let Some(reason) = filter_rejection(item, filters, &mut dropped) {
                 filter_rejections.record(
                     item.source.clone(),
                     item.id.clone(),
@@ -1219,10 +1295,22 @@ pub fn view(
         let group = if items.len() == group.items.len() {
             group.clone()
         } else {
+            let item_count = items.len();
+            let mean_match =
+                items.iter().map(|i| i.match_score).sum::<f64>() / item_count as f64;
+            let mean_quality =
+                items.iter().map(|i| i.quality_score).sum::<f64>() / item_count as f64;
+            let completeness = match group.expected_count.filter(|&n| n > 0) {
+                Some(expected) => (item_count as f64 / f64::from(expected)).min(1.0),
+                None => (item_count as f64 / group.items.len().max(1) as f64).min(1.0),
+            };
+            let score =
+                soulbeet::matching::score::group_score(mean_match, completeness, mean_quality);
             DownloadableGroup {
-                item_count: items.len(),
+                item_count,
                 total_size: items.iter().filter_map(|item| item.size).sum(),
                 items,
+                score,
                 ..group.clone()
             }
         };
@@ -1232,6 +1320,20 @@ pub fn view(
             group,
         });
     }
+    candidates.sort_by(|a, b| {
+        let is_lossy = |c: &Candidate| {
+            c.group
+                .items
+                .first()
+                .is_some_and(|item| delivery(&item.backend) == Delivery::LossyOnly)
+        };
+        is_lossy(a).cmp(&is_lossy(b)).then_with(|| {
+            b.group
+                .score
+                .partial_cmp(&a.group.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
     CandidateView {
         candidates,
         dropped_by_filter: dropped,
@@ -1766,9 +1868,22 @@ mod tests {
         };
         assert_eq!(
             ids(&view("s1", &groups, &bitrate, &HashMap::new(), &[])),
-            vec!["s1:1", "s1:2"],
-            "a file with no bitrate fails a bitrate filter"
+            vec!["s1:0", "s1:1", "s1:2"],
+            "lossless FLAC with bitrate_kbps: None still passes a bitrate filter"
         );
+        // A lossy slskd file with no bitrate, no size, and no duration fails min_bitrate_kbps.
+        let mut unknown_mp3 = file("peer_d", "d/01.mp3", facts("mp3", None, 0));
+        unknown_mp3.size = None;
+        unknown_mp3.duration = None;
+        let unknown_view = view(
+            "s1",
+            &[group("peer_d", vec![unknown_mp3], 0.8)],
+            &bitrate,
+            &HashMap::new(),
+            &[],
+        );
+        assert!(unknown_view.candidates.is_empty());
+        assert_eq!(unknown_view.dropped_by_filter.bitrate, 1);
         let without_a = view(
             "s1",
             &groups,
@@ -2490,5 +2605,198 @@ mod tests {
             UserActionCode::ConfigureBackend
         );
         assert_eq!(f.cause.unwrap().raw, "slskd URL not configured");
+    }
+
+    #[test]
+    fn filtered_group_recomputes_score_below_threshold_and_ranks_below_complete_group() {
+        // Group A originally had 16 tracks (4 FLAC + 12 low-bitrate 128k MP3) with a high pre-filter score.
+        let mut mixed_items = Vec::new();
+        for i in 1..=4 {
+            let mut flac = file("peer_mixed", &format!("m/{i:02}.flac"), facts("flac", Some(900), 0));
+            flac.match_score = 1.0;
+            flac.quality_score = 1.0;
+            mixed_items.push(flac);
+        }
+        for i in 5..=16 {
+            let mut mp3 = file("peer_mixed", &format!("m/{i:02}.mp3"), facts("mp3", Some(128), 0));
+            mp3.match_score = 1.0;
+            mp3.quality_score = 0.5;
+            mixed_items.push(mp3);
+        }
+        let mut mixed_group = group("peer_mixed", mixed_items, 0.95);
+        mixed_group.expected_count = Some(16);
+
+        // Group B has all 16 tracks in 320k MP3 with score 0.88.
+        let mut complete_items = Vec::new();
+        for i in 1..=16 {
+            let mut mp3 = file("peer_full", &format!("f/{i:02}.mp3"), facts("mp3", Some(320), 0));
+            mp3.match_score = 1.0;
+            mp3.quality_score = 0.70;
+            complete_items.push(mp3);
+        }
+        let mut complete_group = group("peer_full", complete_items, 0.88);
+        complete_group.expected_count = Some(16);
+
+        let filters = SourceFilters {
+            min_bitrate_kbps: Some(256),
+            ..Default::default()
+        };
+        let shown = view(
+            "s1",
+            &[mixed_group, complete_group],
+            &filters,
+            &HashMap::new(),
+            &[],
+        );
+
+        assert_eq!(shown.candidates.len(), 2);
+        // Complete 16/16 group (original index 1) must now rank ahead of filtered 4/16 group (original index 0).
+        assert_eq!(shown.candidates[0].id, "s1:1");
+        assert_eq!(shown.candidates[0].group.source, "peer_full");
+        assert_eq!(shown.candidates[0].group.item_count, 16);
+
+        assert_eq!(shown.candidates[1].id, "s1:0");
+        assert_eq!(shown.candidates[1].group.source, "peer_mixed");
+        assert_eq!(shown.candidates[1].group.item_count, 4);
+        assert!(
+            shown.candidates[1].group.score < 0.70,
+            "filtered 4/16 group score should drop well below 0.70, got {}",
+            shown.candidates[1].group.score
+        );
+        assert!(shown.candidates[0].group.score > shown.candidates[1].group.score);
+    }
+
+    #[test]
+    fn min_bitrate_passes_lossless_estimated_320_and_non_reporting_backends_while_rejecting_128() {
+        // 1. Lossless formats with bitrate_kbps: None always pass min_bitrate_kbps: Some(320).
+        for ext in ["flac", "alac", "wav", "aiff", "ape", "wv"] {
+            let mut lossless_item = file(
+                "peer_lossless",
+                &format!("l/01.{ext}"),
+                facts(ext, None, 0),
+            );
+            lossless_item.size = None;
+            lossless_item.duration = None;
+            let shown = view(
+                "s1",
+                &[group("peer_lossless", vec![lossless_item], 0.9)],
+                &SourceFilters {
+                    min_bitrate_kbps: Some(320),
+                    ..Default::default()
+                },
+                &HashMap::new(),
+                &[],
+            );
+            assert_eq!(
+                shown.candidates.len(),
+                1,
+                "{ext} with bitrate_kbps: None must pass min_bitrate_kbps: Some(320)"
+            );
+        }
+
+        // 2. MP3 with bitrate_kbps: None + size/duration estimating 320 kbps passes 320 kbps floor.
+        let mut est_320 = file("peer_est", "e/01.mp3", facts("mp3", None, 0));
+        est_320.size = Some(8_000_000); // 8 MB over 200s = 320 kbps
+        est_320.duration = Some(200);
+        let shown_est = view(
+            "s1",
+            &[group("peer_est", vec![est_320], 0.85)],
+            &SourceFilters {
+                min_bitrate_kbps: Some(320),
+                ..Default::default()
+            },
+            &HashMap::new(),
+            &[],
+        );
+        assert_eq!(shown_est.candidates.len(), 1);
+
+        // 3. MP3 128 kbps is rejected by min_bitrate_kbps: Some(192).
+        let low_mp3 = file("peer_low", "low/01.mp3", facts("mp3", Some(128), 0));
+        let shown_low = view(
+            "s1",
+            &[group("peer_low", vec![low_mp3], 0.85)],
+            &SourceFilters {
+                min_bitrate_kbps: Some(192),
+                ..Default::default()
+            },
+            &HashMap::new(),
+            &[],
+        );
+        assert!(shown_low.candidates.is_empty());
+        assert_eq!(shown_low.dropped_by_filter.bitrate, 1);
+
+        // 4. AirDC++, Internet Archive, and YouTube Music files with bitrate_kbps: None
+        //    and no size/duration are not silently dropped by min_bitrate_kbps.
+        for (backend, ext) in [
+            (shared::airdcpp::BACKEND_ID, "mp3"),
+            (shared::archive::BACKEND_ID, "mp3"),
+            (shared::ytdlp::BACKEND_ID, "opus"),
+        ] {
+            let mut item = DownloadableItem {
+                size: None,
+                duration: None,
+                facts: FileFacts {
+                    extension: Some(ext.into()),
+                    bitrate_kbps: None,
+                    ..FileFacts::default()
+                },
+                ..item_on(backend, "src", "One", &format!("dir/01.{ext}"))
+            };
+            item.quality = ext.to_uppercase();
+            let shown = view(
+                "s1",
+                &[group("src", vec![item], 0.85)],
+                &SourceFilters {
+                    min_bitrate_kbps: Some(256),
+                    ..Default::default()
+                },
+                &HashMap::new(),
+                &[],
+            );
+            assert_eq!(
+                shown.candidates.len(),
+                1,
+                "{backend} file with bitrate_kbps: None must not be silently dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn view_rescores_completeness_proportionally_when_expected_count_is_none() {
+        let mut flac = file("peer_mix", "mix/01.flac", facts("flac", Some(900), 0));
+        flac.match_score = 1.0;
+        flac.quality_score = 1.0;
+        let mp3s: Vec<DownloadableItem> = (2..=4)
+            .map(|i| {
+                let mut m = file("peer_mix", &format!("mix/{i:02}.mp3"), facts("mp3", Some(320), 0));
+                m.match_score = 1.0;
+                m.quality_score = 0.8;
+                m
+            })
+            .collect();
+        let mut items = vec![flac];
+        items.extend(mp3s);
+        let mut g = group("peer_mix", items, 0.95);
+        g.expected_count = None;
+
+        let shown = view(
+            "s1",
+            &[g],
+            &SourceFilters {
+                formats: vec!["flac".into()],
+                ..Default::default()
+            },
+            &HashMap::new(),
+            &[],
+        );
+        assert_eq!(shown.candidates.len(), 1);
+        let rescored = &shown.candidates[0].group;
+        assert_eq!(rescored.item_count, 1);
+        let expected_score = soulbeet::matching::score::group_score(1.0, 0.25, 1.0);
+        assert!(
+            (rescored.score - expected_score).abs() < 1e-9,
+            "expected rescored completeness 1/4 ({expected_score}), got {}",
+            rescored.score
+        );
     }
 }

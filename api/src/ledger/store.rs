@@ -86,6 +86,7 @@ pub struct JobRecord {
     pub batch_id: String,
     pub origin: BatchOrigin,
     pub kind: JobKind,
+    pub import_mode: soulbeet::ImportMode,
     pub wanted: DownloadQuery,
     /// None for a web UI job.
     pub options: Option<JobOptions>,
@@ -120,6 +121,7 @@ struct JobRow {
     batch_id: String,
     origin: String,
     kind: String,
+    import_mode: String,
     wanted: String,
     options: Option<String>,
     state: String,
@@ -136,7 +138,7 @@ struct JobRow {
 /// The query of a JobRow, from `jobs j` joined with its user `u`, folder `f` and batch `b`.
 const JOB_SELECT: &str = "SELECT j.id, j.user_id, u.username, u.role, j.folder_id, \
             f.user_id AS folder_owner, f.name AS folder_name, f.path AS folder_path, \
-            j.batch_id, b.origin, j.kind, j.wanted, j.options, \
+            j.batch_id, b.origin, j.kind, j.import_mode, j.wanted, j.options, \
             j.state, j.search_id, j.excluded_sources, j.created_at, j.updated_at, \
             j.changed_seq, j.user_seq, j.failure, \
             j.monitor_batch_id IS NOT NULL OR j.request IS NOT NULL AS sent \
@@ -231,6 +233,8 @@ fn job_of(row: JobRow) -> Result<JobRecord, sqlx::Error> {
         batch_id: row.batch_id,
         origin: origin_named(&row.origin)?,
         kind: kind_named(&row.kind)?,
+        import_mode: import_mode_named(&row.import_mode)
+            .map_err(|e| sqlx::Error::Decode(e.0.into()))?,
         wanted: json(&row.wanted)?,
         options: row.options.as_deref().map(json).transpose()?,
         state: state_named(&row.state)?,

@@ -329,7 +329,7 @@ impl Task {
             }
         }
         let wanted = self.wanted.clone();
-        let (group, below) = matching::group(
+        let (mut group, below) = matching::group(
             &name,
             &reads,
             &wanted,
@@ -337,6 +337,24 @@ impl Task {
             self.keep_below_floor,
         );
         self.stats.below_floor += below;
+        if let Some(ref mut grp) = group {
+            // Preserve the full requested track count and guard against auto-selecting a timed-out
+            // or cut-short partial album (even if >= 80% of tracks resolved before the deadline).
+            grp.expected_count = (!wanted.tracks.is_empty())
+                .then(|| u32::try_from(wanted.tracks.len()).ok())
+                .flatten();
+            if self.cut.is_some() && grp.items.len() < wanted.tracks.len() {
+                for item in &mut grp.items {
+                    item.below_floor = true;
+                    item.facts
+                        .backend_facts
+                        .insert("partial_timeout".into(), true.into());
+                }
+                grp.score = grp
+                    .score
+                    .min(crate::matching::score::MIN_SCORE_THRESHOLD - 0.01);
+            }
+        }
         self.groups.extend(group);
     }
 
@@ -732,12 +750,83 @@ mod tests {
             "the third call waits for the budget"
         );
         assert_eq!(result.groups[0].items.len(), 1);
+        assert_eq!(result.groups[0].expected_count, Some(2));
+        assert!(
+            result.groups[0].score < 0.70,
+            "timed-out partial album must never pass auto-select threshold: {}",
+            result.groups[0].score
+        );
+        assert!(result.groups[0].items.iter().all(|i| i.below_floor));
+        assert_eq!(
+            result.groups[0].items[0].facts.backend_facts["partial_timeout"],
+            true
+        );
         let note = result.stats.unanswered_note.unwrap();
         assert!(
             note.starts_with("1 tracks were not checked within the search's 0 s"),
             "{note}"
         );
         assert!(note.contains("at most 2 calls per 5 minutes"), "{note}");
+    }
+
+    #[tokio::test]
+    async fn a_mostly_resolved_timed_out_album_cannot_auto_select_and_reports_full_expected_count()
+    {
+        // 1 listing call + 4 track resolve calls = 5 calls allowed; 5th track hits the budget
+        // deadline, leaving 4/5 resolved (80% complete). It must still report expected_count=5
+        // and stay strictly below the 0.70 auto-select threshold.
+        let limits = Limits {
+            calls: 5,
+            search_deadline: Duration::from_millis(400),
+            ..fast()
+        };
+        let (base, _) = double(
+            vec![
+                Some(fixture("s1_album_search.json")),
+                None,
+                None,
+                None,
+                None,
+                None,
+            ],
+            vec![
+                flac_file(320, 1),
+                flac_file(212, 2),
+                flac_file(298, 3),
+                flac_file(225, 4),
+                flac_file(197, 5),
+            ],
+        );
+        let api = Arc::new(api_at(&base, &limits));
+        let searches = Searches::default();
+        let spec = album_spec(
+            "Daft Punk",
+            "Discovery",
+            &[
+                "One More Time",
+                "Aerodynamic",
+                "Digital Love",
+                "Harder, Better, Faster, Stronger",
+                "Crescendolls",
+            ],
+        );
+        let id = searches.start(&api, &limits, &spec).unwrap();
+        let result = ended(&searches, &id).await;
+        assert_eq!(result.state, SearchState::TimedOut);
+        assert_eq!(result.groups.len(), 1);
+        let grp = &result.groups[0];
+        assert_eq!(grp.item_count, 4);
+        assert_eq!(grp.expected_count, Some(5));
+        assert!(
+            grp.score < 0.70,
+            "4/5 timed-out album must never pass auto-select: {}",
+            grp.score
+        );
+        assert!(grp.items.iter().all(|i| i.below_floor));
+        assert!(grp
+            .items
+            .iter()
+            .all(|i| i.facts.backend_facts["partial_timeout"] == true));
     }
 
     #[tokio::test]

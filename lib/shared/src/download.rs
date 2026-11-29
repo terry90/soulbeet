@@ -305,6 +305,9 @@ pub struct DownloadableGroup {
     pub artist: Option<String>,
     /// Number of items in group
     pub item_count: usize,
+    /// Number of tracks requested by the search query, when known (e.g. 16 for a 16-track album).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_count: Option<u32>,
     /// Total size in bytes
     pub total_size: u64,
     /// Items in this group
@@ -318,6 +321,13 @@ pub struct DownloadableGroup {
 impl DownloadableGroup {
     pub fn size_mb(&self) -> u64 {
         self.total_size / (1024 * 1024)
+    }
+
+    /// Fraction of expected tracks present in this group, in `0.0..=1.0`, when `expected_count`
+    /// is known and non-zero.
+    pub fn completeness(&self) -> Option<f64> {
+        let expected = self.expected_count.filter(|&n| n > 0)?;
+        Some((self.item_count as f64 / f64::from(expected)).min(1.0))
     }
 }
 
@@ -717,26 +727,33 @@ pub fn batch_folder(label: &str, batch_id: &str) -> String {
     format!("{label} [{short}]")
 }
 
-/// How good a file's format is, on the one scale every backend scores on: the format's weight
-/// plus its bitrate's term, uncapped. A backend's `quality_score` is this plus its own terms,
-/// capped at 1.0.
+/// How good a file's format is, on the one scale every backend scores on.
+///
+/// Lossless formats sit below `1.0` (e.g., `0.85` for FLAC) and never receive a lossy bitrate
+/// bonus so backends keep headroom (`0.15`) to differentiate peers by free upload slots, upload
+/// speed, and queue length without clamping every lossless file to `1.0`.
 pub fn format_score(extension: &str, bitrate_kbps: Option<u32>) -> f64 {
-    let mut score = match extension {
-        "flac" => 1.0,
-        "wav" => 0.85,
-        "m4a" | "aac" => 0.65,
-        "ogg" => 0.6,
+    let ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    match ext.as_str() {
+        // Lossless formats: bitrate reflects audio complexity/bit-depth, not lossy quality.
+        "flac" | "alac" | "ape" | "wv" | "wavpack" => return 0.85,
+        "wav" | "aiff" | "aif" | "dsd" | "dsf" | "dff" | "pcm" => return 0.80,
+        _ => {}
+    }
+    let mut score = match ext.as_str() {
+        "m4a" | "aac" => 0.60,
+        "ogg" => 0.57,
         "mp3" => 0.55,
-        "wma" => 0.4,
-        _ => 0.3,
+        "wma" => 0.40,
+        _ => 0.30,
     };
     if let Some(br) = bitrate_kbps {
         if br >= 320 {
-            score += 0.2;
+            score += 0.15;
         } else if br >= 256 {
-            score += 0.1;
+            score += 0.08;
         } else if br < 128 {
-            score -= 0.3;
+            score -= 0.30;
         }
     }
     score
@@ -1153,6 +1170,9 @@ pub enum ManualReason {
     /// Only groups of the lossy-only `backend` score at the floor, and the user is asked before
     /// lossy files are taken.
     LossyOnly { backend: String },
+    /// An album search only found partial track coverage (`found` of `expected` tracks), so
+    /// auto-download paused for manual source selection instead of downloading an incomplete album.
+    IncompleteAlbum { found: u32, expected: u32 },
 }
 
 #[cfg(test)]
@@ -1178,6 +1198,16 @@ mod tests {
         let wire = serde_json::json!({"lossy_only": {"backend": "ytdlp"}});
         assert_eq!(serde_json::to_value(&lossy).unwrap(), wire);
         assert_eq!(serde_json::from_value::<ManualReason>(wire).unwrap(), lossy);
+        let incomplete = ManualReason::IncompleteAlbum {
+            found: 4,
+            expected: 16,
+        };
+        let incomplete_wire = serde_json::json!({"incomplete_album": {"found": 4, "expected": 16}});
+        assert_eq!(serde_json::to_value(&incomplete).unwrap(), incomplete_wire);
+        assert_eq!(
+            serde_json::from_value::<ManualReason>(incomplete_wire).unwrap(),
+            incomplete
+        );
     }
 
     /// Stats and file facts stored before a field was added still read.
@@ -1429,24 +1459,64 @@ mod tests {
     }
 
     #[test]
-    fn a_format_scores_its_weight_and_bitrate_uncapped() {
+    fn a_format_scores_lossless_with_headroom_and_lossy_below_lossless() {
         for (ext, bitrate, score) in [
-            ("flac", None, 1.0),
-            ("flac", Some(1411), 1.2),
-            ("wav", None, 0.85),
-            ("m4a", Some(256), 0.75),
-            ("aac", None, 0.65),
-            ("ogg", Some(160), 0.6),
-            ("mp3", Some(320), 0.75),
-            ("mp3", Some(96), 0.55 - 0.3),
-            ("wma", None, 0.4),
-            ("opus", None, 0.3),
+            ("flac", None, 0.85),
+            ("flac", Some(1411), 0.85),
+            ("flac", Some(98), 0.85),
+            ("FLAC", Some(956), 0.85),
+            ("alac", Some(900), 0.85),
+            ("ape", Some(1000), 0.85),
+            ("wv", None, 0.85),
+            ("wav", None, 0.80),
+            ("wav", Some(1411), 0.80),
+            ("aiff", Some(1411), 0.80),
+            ("m4a", Some(320), 0.75),
+            ("m4a", Some(256), 0.68),
+            ("aac", None, 0.60),
+            ("ogg", Some(160), 0.57),
+            ("mp3", Some(320), 0.70),
+            ("mp3", Some(256), 0.63),
+            ("mp3", Some(192), 0.55),
+            ("mp3", Some(96), 0.25),
+            ("wma", None, 0.40),
+            ("opus", None, 0.30),
         ] {
             assert!(
                 (format_score(ext, bitrate) - score).abs() < 1e-12,
-                "{ext} {bitrate:?}"
+                "{ext} {bitrate:?}: got {}, expected {score}",
+                format_score(ext, bitrate)
             );
         }
+        // Lossless formats stay strictly below 1.0 so peer health signals are never clamped away,
+        // and clearly above high-bitrate lossy formats.
+        assert!(format_score("flac", Some(1411)) < 1.0);
+        assert!(format_score("flac", Some(1411)) > format_score("mp3", Some(320)));
+        assert!(format_score("wav", Some(1411)) > format_score("mp3", Some(320)));
+    }
+
+    #[test]
+    fn downloadable_group_deserializes_legacy_json_without_expected_count() {
+        let legacy = r#"{
+            "source": "peer_a",
+            "group_id": "Music/Album",
+            "title": "Album",
+            "artist": "Artist",
+            "item_count": 4,
+            "total_size": 1024,
+            "items": [],
+            "quality": "flac",
+            "score": 0.5
+        }"#;
+        let parsed: DownloadableGroup = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.expected_count, None);
+        assert_eq!(parsed.completeness(), None);
+
+        let with_expected = DownloadableGroup {
+            expected_count: Some(16),
+            ..parsed
+        };
+        assert_eq!(with_expected.completeness(), Some(0.25));
     }
 
     #[test]

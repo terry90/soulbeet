@@ -3,6 +3,7 @@ use crate::matching::assign::assign_tracks;
 use crate::matching::diagnostics::{classify_path_rejection, RejectionCollector, REASON_LOCKED_ONLY};
 use crate::matching::path::{rank_match, release_folder, remote_folder, Ranked, WantedTrack};
 use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
+use crate::matching::version::path_version_veto;
 use crate::slskd::models::SearchResponse;
 use itertools::Itertools;
 use shared::download::RejectedCandidateSummary;
@@ -51,12 +52,22 @@ pub fn process_search_responses(
     let mut below_floor = 0;
     let mut rejections = RejectionCollector::default();
     let mut scored_files: Vec<(Vec<Candidate>, SearchResult)> = Vec::new();
-    // A file that shares no word with any wanted title is none of them,
-    // whatever its folder and length say. Every ranking of a file has the
-    // same title score.
-    let under = |r: &Ranked| {
-        r.result.total_score < MIN_SCORE_THRESHOLD
+    // A file that shares no word with any wanted title, scores under the floor,
+    // or names a recording version the query did not ask for (live, remix, karaoke, etc.)
+    // is rejected, or flagged `below_floor` when `keep_below_floor` is set.
+    let under = |filename: &str, r: &Ranked| {
+        if r.result.total_score < MIN_SCORE_THRESHOLD
             || (r.track.is_some() && r.result.track_score == 0.0)
+        {
+            return true;
+        }
+        let wanted_title = r
+            .track
+            .and_then(|idx| expected_tracks.get(idx))
+            .map(|t| t.title.as_str())
+            .unwrap_or("");
+        let wanted_artist = (!searched_artist.trim().is_empty()).then_some(searched_artist);
+        path_version_veto(filename, wanted_artist, wanted_title, searched_album)
     };
     for resp in responses {
         if resp.files.is_empty() && resp.locked_file_count > 0 {
@@ -87,14 +98,16 @@ pub fn process_search_responses(
                 file.length,
             );
 
-            // Best first, so the first is the file's own score.
-            let flagged = under(&ranked[0]);
+            // Best first; flagged when every ranked assignment for this file falls below the floor
+            // or triggers version_veto.
+            let flagged = ranked.iter().all(|r| under(&file.filename, r));
             if flagged {
                 below_floor += 1;
                 let reason = classify_path_rejection(
                     &file.filename,
                     &ranked[0],
                     Some(searched_artist),
+                    searched_album,
                     expected_tracks,
                     file.length,
                 );
@@ -129,8 +142,9 @@ pub fn process_search_responses(
             let candidates = ranked
                 .into_iter()
                 .filter_map(|r| {
+                    let is_below = under(&file.filename, &r);
                     Some(Candidate {
-                        below_floor: under(&r),
+                        below_floor: is_below,
                         track: r.track?,
                         result: r.result,
                     })
@@ -242,6 +256,9 @@ fn find_best_albums(
                 album_title,
                 artist: Some(artist),
                 track_count: final_tracks.len(),
+                expected_count: (!expected_tracks.is_empty())
+                    .then(|| u32::try_from(expected_tracks.len()).ok())
+                    .flatten(),
                 total_size,
                 tracks: final_tracks,
                 dominant_quality,
@@ -536,5 +553,121 @@ mod tests {
         // Closest candidate (matched title, wrong duration) ranks first.
         assert_eq!(processed.top_rejected[0].reason, REASON_DURATION_DELTA);
         assert_eq!(processed.top_rejected[0].source, "bad_peer");
+    }
+
+    #[test]
+    fn version_veto_rejects_live_remix_karaoke_for_studio_queries_and_allows_when_requested() {
+        use crate::matching::diagnostics::REASON_VERSION_VETO;
+
+        let mk_file = |name: &str| SearchResponseFile {
+            filename: name.into(),
+            size: 30_000_000,
+            bit_rate: Some(1411),
+            length: Some(240),
+            sample_rate: Some(44100),
+            bit_depth: Some(16),
+            extension: Some("flac".into()),
+            is_variable_bit_rate: None,
+        };
+        let resp = |user: &str, files: Vec<SearchResponseFile>| SearchResponse {
+            username: user.into(),
+            files,
+            has_free_upload_slot: true,
+            upload_speed: 2_000_000,
+            queue_length: 0,
+            locked_file_count: 0,
+        };
+
+        let responses = vec![
+            resp(
+                "live_stem_peer",
+                vec![mk_file("Music\\Kowloon\\Come Over\\01 - Wake Up (Live at Wembley).flac")],
+            ),
+            resp(
+                "live_folder_peer",
+                vec![mk_file("Music\\Kowloon\\Come Over (Live at Wembley)\\01 - Wake Up.flac")],
+            ),
+            resp(
+                "remix_peer",
+                vec![mk_file("Music\\Kowloon\\Come Over\\01 - Wake Up (Club Remix).flac")],
+            ),
+            resp(
+                "karaoke_peer",
+                vec![mk_file("Music\\Kowloon\\Come Over\\01 - Wake Up (Karaoke Version).flac")],
+            ),
+            resp(
+                "slowed_peer",
+                vec![mk_file("Music\\Kowloon\\Come Over\\01 - Wake Up (Slowed + Reverb).flac")],
+            ),
+            resp(
+                "studio_peer",
+                vec![mk_file("Music\\Kowloon\\Come Over\\01 - Wake Up.flac")],
+            ),
+        ];
+
+        // Studio query: ONLY the studio FLAC passes; all 5 variants are rejected with REASON_VERSION_VETO.
+        let studio_wanted = wanted(&[("Wake Up", 240)]);
+        let processed = process_search_responses(
+            &responses,
+            "Kowloon",
+            Some("Come Over"),
+            &studio_wanted,
+            false,
+        );
+        assert_eq!(processed.albums.len(), 1);
+        assert_eq!(processed.albums[0].username, "studio_peer");
+        assert_eq!(processed.albums[0].expected_count, Some(1));
+        assert_eq!(
+            processed.rejection_counts.get(REASON_VERSION_VETO),
+            Some(&5)
+        );
+
+        // When keep_below_floor is true, vetoed tracks are kept but flagged `below_floor = true`.
+        let kept = process_search_responses(
+            &responses,
+            "Kowloon",
+            Some("Come Over"),
+            &studio_wanted,
+            true,
+        );
+        let remix_album = kept
+            .albums
+            .iter()
+            .find(|a| a.username == "remix_peer")
+            .unwrap();
+        assert!(remix_album.tracks[0].below_floor);
+
+        // Explicit Live query allows Live files.
+        let live_wanted = wanted(&[("Wake Up (Live)", 240)]);
+        let live_processed = process_search_responses(
+            &responses[..2],
+            "Kowloon",
+            Some("Come Over (Live)"),
+            &live_wanted,
+            false,
+        );
+        assert_eq!(live_processed.albums.len(), 2);
+        assert!(live_processed
+            .albums
+            .iter()
+            .all(|a| !a.tracks[0].below_floor));
+
+        // Explicit MTV Unplugged album query allows Live/Unplugged recordings.
+        let unplugged_resp = vec![resp(
+            "nirvana_peer",
+            vec![mk_file(
+                "Music\\Nirvana\\MTV Unplugged in New York (Live)\\01 - About a Girl.flac",
+            )],
+        )];
+        let unplugged_wanted = wanted(&[("About a Girl", 240)]);
+        let unplugged_processed = process_search_responses(
+            &unplugged_resp,
+            "Nirvana",
+            Some("MTV Unplugged in New York"),
+            &unplugged_wanted,
+            false,
+        );
+        assert_eq!(unplugged_processed.albums.len(), 1);
+        assert!(!unplugged_processed.albums[0].tracks[0].below_floor);
     }
 }

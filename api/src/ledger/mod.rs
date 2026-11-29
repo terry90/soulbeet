@@ -995,16 +995,33 @@ impl Ledger {
         .await
     }
 
+    /// Persists an updated (e.g. track-hydrated) query back into `searches.query`.
+    pub async fn update_search_query(
+        &self,
+        search_id: &str,
+        query: DownloadQuery,
+    ) -> Result<(), LedgerError> {
+        let search_id = search_id.to_string();
+        self.write(|reply| Write::UpdateSearchQuery {
+            search_id,
+            query: Box::new(query),
+            reply,
+        })
+        .await
+    }
+
     /// The oldest job of `user` waiting for a source from `search_id` into
     /// `folder_id`, now queued with `picked` as its slots; None when there is
     /// none. One conditional write in the writer, so of two claims only one
-    /// gets the job.
+    /// gets the job. When `override_import_mode` is `Some`, `jobs.import_mode`
+    /// is updated atomically in the same transaction.
     pub async fn claim_source_choice(
         &self,
         user: &UserId,
         search_id: &str,
         folder_id: &str,
         picked: Vec<(u32, DownloadableItem)>,
+        override_import_mode: Option<ImportMode>,
     ) -> Result<Option<ClaimedJob>, LedgerError> {
         let (user, search_id, folder_id) =
             (user.clone(), search_id.to_string(), folder_id.to_string());
@@ -1013,6 +1030,7 @@ impl Ledger {
             search_id,
             folder_id,
             picked,
+            override_import_mode,
             reply,
         })
         .await
@@ -1425,8 +1443,8 @@ mod tests {
         let user = UserId::new("alice");
         let picked = || vec![(0, item("peer_a", "One", "a/01.flac"))];
         let (a, b) = tokio::join!(
-            ledger.claim_source_choice(&user, "s1", &alice, picked()),
-            ledger.claim_source_choice(&user, "s1", &alice, picked())
+            ledger.claim_source_choice(&user, "s1", &alice, picked(), None),
+            ledger.claim_source_choice(&user, "s1", &alice, picked(), None)
         );
         let (a, b) = (a.unwrap(), b.unwrap());
         let mode = a
@@ -1490,13 +1508,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             ledger
-                .claim_source_choice(&UserId::new("bob"), "s1", &bob, vec![])
+                .claim_source_choice(&UserId::new("bob"), "s1", &bob, vec![], None)
                 .await,
             Ok(None)
         );
         assert_eq!(
             ledger
-                .claim_source_choice(&UserId::new("alice"), "s1", &bob, vec![])
+                .claim_source_choice(&UserId::new("alice"), "s1", &bob, vec![], None)
                 .await,
             Ok(None)
         );
@@ -2150,7 +2168,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             ledger
-                .claim_source_choice(&UserId::new("alice"), "s1", "f1", vec![])
+                .claim_source_choice(&UserId::new("alice"), "s1", "f1", vec![], None)
                 .await,
             Ok(None)
         );
@@ -2646,7 +2664,7 @@ mod tests {
             async move {
                 let picked = vec![(0, item("peer_a", "Two", "02.flac"))];
                 ledger
-                    .claim_source_choice(&user, "s1", &alice, picked)
+                    .claim_source_choice(&user, "s1", &alice, picked, None)
                     .await
             }
         })

@@ -42,6 +42,25 @@ fn replacement_duration_mismatch(new_s: u32, old_s: u32) -> Failure {
     )
 }
 
+/// A removal refused because the newly imported tracks do not cover every
+/// existing library track that would be deleted (for example, a Standard
+/// edition replacing a Deluxe edition or a partial track subset).
+fn replacement_incomplete_coverage(
+    uncovered: usize,
+    existing_count: usize,
+    imported_count: usize,
+) -> Failure {
+    Failure::new(
+        FailureCode::ReplacementDurationMismatch,
+        Stage::Delete,
+        RetryAdvice::NotRetryable,
+        format!(
+            "Refused automatic replacement: {uncovered} of {existing_count} existing track(s) \
+             would be lost because the {imported_count} imported track(s) do not cover them"
+        ),
+    )
+}
+
 /// Track ordering and duration extracted for replacement comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TrackDuration {
@@ -60,14 +79,67 @@ fn check_pair_duration(old_s: u32, new_s: u32) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Compares existing and newly imported track durations without relying on
-/// arbitrary filesystem/list ordering:
-/// - 1-to-1 singleton replacements compare directly.
-/// - Multi-track albums match tracks by `(disc, track_no)` when tags are present,
-///   deduplicating multiple existing copies of the same album by key before comparing.
-/// - Untagged multi-track albums with equal track counts compare sorted durations.
-/// - Untagged multi-track albums where `existing.len()` is a multiple of `imported.len()`
-///   normalize total duration per copy so duplicate existing copies do not false-fail.
+/// Verifies that every sorted duration in `old_durs` can be paired with a
+/// distinct duration in `new_durs` within `check_pair_duration` tolerance.
+/// Because both lower and upper tolerance bounds are monotonically
+/// non-decreasing in `old_s`, greedy two-pointer matching is exact.
+fn check_unkeyed_superset_durations(old_durs: &[u32], new_durs: &[u32]) -> Result<(), Failure> {
+    let mut j = 0;
+    for &old_s in old_durs {
+        let tol = DURATION_GUARD_MIN_TOLERANCE_S.max(old_s / 10);
+        let min_ok = old_s.saturating_sub(tol);
+        let max_ok = old_s.saturating_add(tol);
+        while j < new_durs.len() && new_durs[j] < min_ok {
+            j += 1;
+        }
+        if j < new_durs.len() && new_durs[j] <= max_ok {
+            j += 1;
+        } else {
+            let closest = new_durs
+                .iter()
+                .copied()
+                .min_by_key(|&n| n.abs_diff(old_s))
+                .unwrap_or(0);
+            return Err(replacement_duration_mismatch(closest, old_s));
+        }
+    }
+    Ok(())
+}
+
+/// Collapses duplicate existing copies sharing a `(disc, track)` key into distinct tracks:
+/// files with compatible durations (within `check_pair_duration`) represent duplicate copies of
+/// the same recording, while files with incompatible durations represent distinct tracks
+/// (for example, a multi-disc album whose files lack `DISCNUMBER` tags).
+fn distinct_existing_durations(durs: &[Option<u32>]) -> Vec<Option<u32>> {
+    let mut known: Vec<u32> = durs.iter().copied().flatten().filter(|&d| d > 0).collect();
+    if known.is_empty() {
+        return vec![None];
+    }
+    known.sort_unstable();
+    let mut distinct: Vec<u32> = Vec::new();
+    for d in known {
+        if !distinct
+            .iter()
+            .any(|&rep| check_pair_duration(rep, d).is_ok())
+        {
+            distinct.push(d);
+        }
+    }
+    distinct.into_iter().map(Some).collect()
+}
+
+/// Compares existing and newly imported tracks for coverage and duration parity
+/// before deleting existing library copies:
+/// - 1-to-1 singleton replacements compare durations directly.
+/// - Multi-track replacements with `(disc, track)` tags on both sides require
+///   every distinct existing track per `(disc, track)` key to be covered by
+///   `imported` (allowing duplicate existing copies with compatible durations
+///   to collapse into one replacement while refusing untagged multi-disc
+///   overwrites, Standard-over-Deluxe, or partial subsets), then verify
+///   durations on every covered key and any unkeyed existing tracks against
+///   unmatched imported tracks.
+/// - When either side lacks `(disc, track)` tags, replacement is refused if
+///   `imported.len() < existing.len()`; otherwise sorted durations are verified.
 fn compare_replacement_tracks(
     existing: &[TrackDuration],
     imported: &[TrackDuration],
@@ -83,62 +155,210 @@ fn compare_replacement_tracks(
         return Ok(());
     }
 
-    let mut old_by_key: std::collections::BTreeMap<(u32, u32), u32> =
+    type DiscTrack = (u32, u32);
+    struct ImportedEntry {
+        key: Option<DiscTrack>,
+        duration: Option<u32>,
+    }
+
+    let mut old_by_key: std::collections::BTreeMap<DiscTrack, Vec<Option<u32>>> =
         std::collections::BTreeMap::new();
+    let mut old_unkeyed: Vec<Option<u32>> = Vec::new();
     for t in existing {
-        if let (Some(track_no), Some(dur)) = (t.track, t.duration_s.filter(|&d| d > 0)) {
-            let key = (t.disc.unwrap_or(1), track_no);
-            old_by_key.entry(key).or_insert(dur);
+        let dur = t.duration_s.filter(|&d| d > 0);
+        if let Some(track_no) = t.track.filter(|&n| n > 0) {
+            let key = (t.disc.filter(|&d| d > 0).unwrap_or(1), track_no);
+            old_by_key.entry(key).or_default().push(dur);
+        } else {
+            old_unkeyed.push(dur);
         }
     }
-    let mut new_by_key: std::collections::BTreeMap<(u32, u32), u32> =
+
+    let mut new_entries: Vec<ImportedEntry> = Vec::with_capacity(imported.len());
+    let mut new_by_key: std::collections::BTreeMap<DiscTrack, Vec<usize>> =
         std::collections::BTreeMap::new();
     for t in imported {
-        if let (Some(track_no), Some(dur)) = (t.track, t.duration_s.filter(|&d| d > 0)) {
-            let key = (t.disc.unwrap_or(1), track_no);
-            new_by_key.entry(key).or_insert(dur);
+        let dur = t.duration_s.filter(|&d| d > 0);
+        let key = t
+            .track
+            .filter(|&n| n > 0)
+            .map(|track_no| (t.disc.filter(|&d| d > 0).unwrap_or(1), track_no));
+        let idx = new_entries.len();
+        new_entries.push(ImportedEntry { key, duration: dur });
+        if let Some(k) = key {
+            new_by_key.entry(k).or_default().push(idx);
         }
     }
 
-    let has_keyed_overlap =
-        !old_by_key.is_empty() && new_by_key.keys().any(|k| old_by_key.contains_key(k));
-    if has_keyed_overlap {
-        for (key, &new_s) in &new_by_key {
-            if let Some(&old_s) = old_by_key.get(key) {
-                check_pair_duration(old_s, new_s)?;
+    if !old_by_key.is_empty() && !new_by_key.is_empty() {
+        let old_distinct: std::collections::BTreeMap<DiscTrack, Vec<Option<u32>>> = old_by_key
+            .iter()
+            .map(|(&k, durs)| (k, distinct_existing_durations(durs)))
+            .collect();
+        let total_distinct_existing: usize =
+            old_distinct.values().map(Vec::len).sum::<usize>() + old_unkeyed.len();
+
+        let missing_keys: usize = old_distinct
+            .iter()
+            .filter(|(k, _)| !new_by_key.contains_key(*k))
+            .map(|(_, durs)| durs.len())
+            .sum();
+        if missing_keys > 0 {
+            return Err(replacement_incomplete_coverage(
+                missing_keys,
+                total_distinct_existing,
+                imported.len(),
+            ));
+        }
+
+        let mut used = vec![false; new_entries.len()];
+
+        // First match unambiguous single-track keys to their exact imported key.
+        for (&key, distinct) in &old_distinct {
+            if distinct.len() != 1 {
+                continue;
+            }
+            let candidates = &new_by_key[&key];
+            match distinct[0] {
+                Some(old_s) => {
+                    let matched = candidates
+                        .iter()
+                        .copied()
+                        .filter(|&idx| !used[idx])
+                        .min_by_key(|&idx| match new_entries[idx].duration {
+                            Some(new_s) => (
+                                usize::from(check_pair_duration(old_s, new_s).is_err()),
+                                new_s.abs_diff(old_s),
+                            ),
+                            None => (0, u32::MAX),
+                        });
+                    match matched {
+                        Some(idx) => {
+                            if let Some(new_s) = new_entries[idx].duration {
+                                check_pair_duration(old_s, new_s)?;
+                            }
+                            used[idx] = true;
+                        }
+                        None => {
+                            return Err(replacement_incomplete_coverage(
+                                1,
+                                total_distinct_existing,
+                                imported.len(),
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    if let Some(&idx) = candidates.iter().find(|&&idx| !used[idx]) {
+                        used[idx] = true;
+                    }
+                }
+            }
+        }
+
+        // Next match colliding keys (multiple distinct durations on the same `(disc, track)`,
+        // such as an untagged multi-disc album). Every distinct duration must match a separate
+        // unused imported track with the same track number (on the same disc, or another disc
+        // when the existing files defaulted to disc 1).
+        for (&(disc, track_no), distinct) in &old_distinct {
+            if distinct.len() <= 1 {
+                continue;
+            }
+            for old_dur in distinct {
+                let mut eligible: Vec<usize> = new_entries
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, entry)| {
+                        !used[idx]
+                            && match entry.key {
+                                Some((nd, nt)) => nt == track_no && (nd == disc || disc == 1),
+                                None => false,
+                            }
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                if eligible.is_empty() {
+                    return Err(replacement_incomplete_coverage(
+                        1,
+                        total_distinct_existing,
+                        imported.len(),
+                    ));
+                }
+                match *old_dur {
+                    Some(old_s) => {
+                        eligible.sort_by_key(|&idx| {
+                            let same_disc =
+                                usize::from(new_entries[idx].key != Some((disc, track_no)));
+                            match new_entries[idx].duration {
+                                Some(new_s) => (
+                                    usize::from(check_pair_duration(old_s, new_s).is_err()),
+                                    same_disc,
+                                    new_s.abs_diff(old_s),
+                                ),
+                                None => (0, same_disc, u32::MAX),
+                            }
+                        });
+                        let best = eligible[0];
+                        if let Some(new_s) = new_entries[best].duration {
+                            check_pair_duration(old_s, new_s)?;
+                        }
+                        used[best] = true;
+                    }
+                    None => {
+                        used[eligible[0]] = true;
+                    }
+                }
+            }
+        }
+
+        if !old_unkeyed.is_empty() {
+            let unmatched_imported: Vec<Option<u32>> = new_entries
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| !used[idx])
+                .map(|(_, entry)| entry.duration)
+                .collect();
+            if unmatched_imported.len() < old_unkeyed.len() {
+                return Err(replacement_incomplete_coverage(
+                    old_unkeyed.len() - unmatched_imported.len(),
+                    total_distinct_existing,
+                    imported.len(),
+                ));
+            }
+            let mut old_known: Vec<u32> = old_unkeyed.iter().copied().flatten().collect();
+            if !old_known.is_empty() && unmatched_imported.iter().all(Option::is_some) {
+                let mut new_known: Vec<u32> =
+                    unmatched_imported.iter().copied().flatten().collect();
+                old_known.sort_unstable();
+                new_known.sort_unstable();
+                check_unkeyed_superset_durations(&old_known, &new_known)?;
             }
         }
         return Ok(());
     }
 
-    if existing.len() == imported.len() {
-        if existing.iter().all(|t| t.duration_s.is_some_and(|s| s > 0))
-            && imported.iter().all(|t| t.duration_s.is_some_and(|s| s > 0))
-        {
-            let mut old_durs: Vec<u32> = existing.iter().filter_map(|t| t.duration_s).collect();
-            let mut new_durs: Vec<u32> = imported.iter().filter_map(|t| t.duration_s).collect();
-            old_durs.sort_unstable();
-            new_durs.sort_unstable();
-            for (old_s, new_s) in old_durs.into_iter().zip(new_durs) {
-                check_pair_duration(old_s, new_s)?;
-            }
-        }
-        return Ok(());
+    if imported.len() < existing.len() {
+        return Err(replacement_incomplete_coverage(
+            existing.len() - imported.len(),
+            existing.len(),
+            imported.len(),
+        ));
     }
 
     if existing.iter().all(|t| t.duration_s.is_some_and(|s| s > 0))
         && imported.iter().all(|t| t.duration_s.is_some_and(|s| s > 0))
     {
-        let old_raw_total: u32 = existing.iter().filter_map(|t| t.duration_s).sum();
-        let old_total = if existing.len() > imported.len()
-            && existing.len().is_multiple_of(imported.len())
-        {
-            old_raw_total / (existing.len() / imported.len()) as u32
+        let mut old_durs: Vec<u32> = existing.iter().filter_map(|t| t.duration_s).collect();
+        let mut new_durs: Vec<u32> = imported.iter().filter_map(|t| t.duration_s).collect();
+        old_durs.sort_unstable();
+        new_durs.sort_unstable();
+        if old_durs.len() == new_durs.len() {
+            for (old_s, new_s) in old_durs.into_iter().zip(new_durs) {
+                check_pair_duration(old_s, new_s)?;
+            }
         } else {
-            old_raw_total
-        };
-        let new_total: u32 = imported.iter().filter_map(|t| t.duration_s).sum();
-        check_pair_duration(old_total, new_total)?;
+            check_unkeyed_superset_durations(&old_durs, &new_durs)?;
+        }
     }
     Ok(())
 }
@@ -908,6 +1128,261 @@ mod tests {
             &[td(1, 1, 240), td(1, 2, 180)],
         )
         .is_ok());
+
+        // Partial coverage over duplicate existing copies must still fail.
+        let partial_dup = compare_replacement_tracks(
+            &[td(1, 1, 240), td(1, 1, 240), td(1, 2, 180)],
+            &[td(1, 1, 240)],
+        )
+        .unwrap_err();
+        assert_eq!(partial_dup.code, FailureCode::ReplacementDurationMismatch);
+        assert!(partial_dup.message.contains("1 of 2"));
+    }
+
+    #[test]
+    fn compare_replacement_tracks_refuses_standard_over_deluxe_and_partial_subsets() {
+        let td = |disc, track, dur| TrackDuration {
+            disc: Some(disc),
+            track: Some(track),
+            duration_s: Some(dur),
+        };
+        let album = |range: std::ops::RangeInclusive<u32>| -> Vec<TrackDuration> {
+            range.map(|n| td(1, n, 180 + n * 5)).collect()
+        };
+
+        // 10-track Standard over 15-track Deluxe: 5 bonus tracks would be lost -> REFUSED.
+        let err = compare_replacement_tracks(&album(1..=15), &album(1..=10)).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+        assert!(
+            err.message.contains("5 of 15") && err.message.contains("10 imported"),
+            "unexpected message: {}",
+            err.message
+        );
+
+        // 2 missing tracks (11, 12) over 10 existing tracks (1..10): previously bypassed via
+        // the `10 % 2 == 0` modulo heuristic -> REFUSED.
+        let err = compare_replacement_tracks(&album(1..=10), &album(11..=12)).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+        assert!(
+            err.message.contains("10 of 10") && err.message.contains("2 imported"),
+            "unexpected message: {}",
+            err.message
+        );
+
+        // 2 overlapping tracks (1, 2) over 10 existing tracks (1..10) -> REFUSED.
+        let err = compare_replacement_tracks(&album(1..=10), &album(1..=2)).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+        assert!(
+            err.message.contains("8 of 10") && err.message.contains("2 imported"),
+            "unexpected message: {}",
+            err.message
+        );
+
+        // 2 untagged tracks over 10 untagged existing tracks (even with matching per-track
+        // duration so `10 % 2 == 0` previously returned Ok) -> REFUSED.
+        let untagged = |count: usize, dur: u32| -> Vec<TrackDuration> {
+            vec![
+                TrackDuration {
+                    disc: None,
+                    track: None,
+                    duration_s: Some(dur),
+                };
+                count
+            ]
+        };
+        let err = compare_replacement_tracks(&untagged(10, 200), &untagged(2, 200)).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+        assert!(
+            err.message.contains("8 of 10") && err.message.contains("2 imported"),
+            "unexpected message: {}",
+            err.message
+        );
+
+        // Same track count but disjoint keys (e.g. tracks 11..20 over 1..10) -> REFUSED.
+        let err = compare_replacement_tracks(&album(1..=10), &album(11..=20)).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+
+        // Existing tracks with missing track numbers alongside keyed tracks: never allow fewer
+        // imported files than existing files.
+        let mut mixed_existing = album(1..=2);
+        mixed_existing.push(TrackDuration {
+            disc: None,
+            track: None,
+            duration_s: Some(210),
+        });
+        let err = compare_replacement_tracks(&mixed_existing, &album(1..=2)).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+    }
+
+    #[test]
+    fn compare_replacement_tracks_allows_deluxe_upgrade_exact_match_and_singleton() {
+        let td = |disc, track, dur| TrackDuration {
+            disc: Some(disc),
+            track: Some(track),
+            duration_s: Some(dur),
+        };
+        let album = |range: std::ops::RangeInclusive<u32>| -> Vec<TrackDuration> {
+            range.map(|n| td(1, n, 180 + n * 5)).collect()
+        };
+
+        // 15-track Deluxe over 10-track Standard (all existing 1..10 covered, matching durations) -> ALLOWED.
+        assert!(compare_replacement_tracks(&album(1..=10), &album(1..=15)).is_ok());
+
+        // 15-track Deluxe over 10-track Standard where one covered track's duration mismatches -> REFUSED.
+        let mut bad_deluxe = album(1..=15);
+        bad_deluxe[2].duration_s = Some(60);
+        let err = compare_replacement_tracks(&album(1..=10), &bad_deluxe).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+
+        // 10-track exact match -> ALLOWED.
+        assert!(compare_replacement_tracks(&album(1..=10), &album(1..=10)).is_ok());
+
+        // 10-track exact match with duration mismatch -> REFUSED.
+        let mut bad_exact = album(1..=10);
+        bad_exact[4].duration_s = Some(90);
+        let err = compare_replacement_tracks(&album(1..=10), &bad_exact).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+
+        // 1-to-1 singleton upgrade (even with differing track numbers) -> ALLOWED when duration matches.
+        assert!(compare_replacement_tracks(&[td(1, 7, 210)], &[td(1, 3, 212)]).is_ok());
+        let err = compare_replacement_tracks(&[td(1, 7, 210)], &[td(1, 3, 90)]).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+
+        // Untagged superset (e.g. untagged 2-track album upgraded to 3 tracks) -> ALLOWED when
+        // every existing duration matches a distinct imported track, REFUSED when wrong durations.
+        let untagged = |durs: &[u32]| -> Vec<TrackDuration> {
+            durs.iter()
+                .map(|&d| TrackDuration {
+                    disc: None,
+                    track: None,
+                    duration_s: Some(d),
+                })
+                .collect()
+        };
+        assert!(compare_replacement_tracks(&untagged(&[180, 240]), &untagged(&[240, 180, 300])).is_ok());
+        assert!(compare_replacement_tracks(&untagged(&[180, 240]), &untagged(&[90, 95, 100])).is_err());
+    }
+
+    #[test]
+    fn compare_replacement_tracks_refuses_untagged_multidisc_overwrite_and_checks_unkeyed_durations() {
+        let no_disc = |track, dur| TrackDuration {
+            disc: None,
+            track: Some(track),
+            duration_s: Some(dur),
+        };
+        let tagged = |disc, track, dur| TrackDuration {
+            disc: Some(disc),
+            track: Some(track),
+            duration_s: Some(dur),
+        };
+        let unkeyed = |dur| TrackDuration {
+            disc: None,
+            track: None,
+            duration_s: Some(dur),
+        };
+
+        // 2-disc album missing DISCNUMBER tags (distinct durations on same track numbers)
+        // replaced by a 1-disc album -> MUST BE REFUSED.
+        let existing_2disc_no_disc = vec![
+            no_disc(1, 180),
+            no_disc(2, 200),
+            no_disc(1, 320),
+            no_disc(2, 295),
+        ];
+        let imported_1disc = vec![tagged(1, 1, 180), tagged(1, 2, 200)];
+        let err = compare_replacement_tracks(&existing_2disc_no_disc, &imported_1disc).unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+
+        // Same untagged 2-disc album replaced by a properly tagged 2-disc album covering all
+        // distinct durations -> ALLOWED.
+        let imported_2disc = vec![
+            tagged(1, 1, 180),
+            tagged(1, 2, 200),
+            tagged(2, 1, 320),
+            tagged(2, 2, 295),
+        ];
+        assert!(compare_replacement_tracks(&existing_2disc_no_disc, &imported_2disc).is_ok());
+
+        // True duplicate copies (same track numbers AND identical/compatible durations)
+        // replaced by a single clean copy -> ALLOWED.
+        let existing_true_dups = vec![
+            no_disc(1, 180),
+            no_disc(2, 200),
+            no_disc(1, 181),
+            no_disc(2, 200),
+        ];
+        assert!(compare_replacement_tracks(&existing_true_dups, &imported_1disc).is_ok());
+
+        // Unkeyed existing track alongside keyed tracks: unmatched imported track must match
+        // the unkeyed existing track's duration, not merely satisfy count parity.
+        let mixed_existing = vec![tagged(1, 1, 180), tagged(1, 2, 200), unkeyed(300)];
+        let imported_wrong_unkeyed_dur =
+            vec![tagged(1, 1, 180), tagged(1, 2, 200), tagged(1, 3, 90)];
+        let err = compare_replacement_tracks(&mixed_existing, &imported_wrong_unkeyed_dur)
+            .unwrap_err();
+        assert_eq!(err.code, FailureCode::ReplacementDurationMismatch);
+
+        let imported_matching_unkeyed_dur =
+            vec![tagged(1, 1, 180), tagged(1, 2, 200), tagged(1, 3, 305)];
+        assert!(
+            compare_replacement_tracks(&mixed_existing, &imported_matching_unkeyed_dur).is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn settle_removals_keeps_existing_album_when_replacement_has_fewer_tracks() {
+        let wav_200 = soulbeet::verify::encode_test_wav_pcm16(8_000, &vec![0.1; 8_000 * 200]);
+        let lib = Library::new().await;
+        let stub = StubImporter::new();
+        let target = lib.root.join("music/alice");
+
+        let mut existing = Vec::new();
+        for n in 1..=4 {
+            let song_id = format!("s-t{n}");
+            let rel = format!("Album/{n:02}.flac");
+            lib.song(&song_id, &format!("alice/{rel}"), &wav_200);
+            lib.fake.rates("alice", &song_id, 1);
+            existing.push(earlier(&rel, &format!("Track {n}")));
+        }
+        let mut imported_items = Vec::new();
+        for n in 1..=2 {
+            let copy = new_copy(10 + u64::from(n), n);
+            let abs = target.join(&copy.1);
+            std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            std::fs::write(&abs, &wav_200).unwrap();
+            imported_items.push(copy);
+        }
+
+        let rem = WantedRemoval {
+            existing,
+            imported: imported_items,
+        };
+        let settled = settle_removals(
+            &lib.guard(),
+            &stub,
+            &lib.alice(),
+            Removals::Guarded(&Origin::Ui),
+            &[],
+            &target,
+            imported_with(vec![rem]),
+        )
+        .await;
+
+        assert_eq!(settled.replaced.len(), 1);
+        match &settled.replaced[0].outcome {
+            ReplacementOutcome::Kept { failure } => {
+                assert_eq!(failure.code, FailureCode::ReplacementDurationMismatch);
+                assert!(failure.message.contains("2 of 4"));
+            }
+            other => panic!("expected Kept on partial album replacement, got {other:?}"),
+        }
+        for n in 1..=4 {
+            assert!(
+                target.join(format!("Album/{n:02}.flac")).exists(),
+                "existing track {n} must not be deleted"
+            );
+        }
+        assert!(stub.forgets().is_empty() && stub.relocations().is_empty());
     }
 
     #[tokio::test]
