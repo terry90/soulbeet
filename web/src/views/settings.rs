@@ -1,12 +1,13 @@
 use api::auth::SsoLinkResult;
 use dioxus::prelude::*;
+use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
     AccountPanel, AppConfigManager, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
     FolderAdminPanel, FolderManager, RemoteAccessPanel, SecurityStatusPanel, UserManager,
 };
-use ui::{IconLibrary, IconSlidersHorizontal};
+use ui::{use_system_health, IconLibrary, IconSlidersHorizontal, LibraryImportModal};
 
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub(crate) enum SettingsTab {
     #[default]
     Library,
@@ -96,6 +97,7 @@ pub fn SettingsPage() -> Element {
                     SettingsTab::Library => rsx! {
                         div { class: "space-y-6",
                             FolderManager {}
+                            ExistingLibraryImportPanel {}
                             DeletionChecksPanel {}
                             if auth.is_admin() {
                                 FolderAdminPanel {}
@@ -119,6 +121,7 @@ pub fn SettingsPage() -> Element {
                                 RemoteAccessPanel {}
                             }
                             ConnectionStatusPanel {}
+                            StorageHealthPanel {}
                         }
                     },
                 }
@@ -175,6 +178,147 @@ fn IconUsers(#[props(default = 15)] size: u32) -> Element {
             circle { cx: "9", cy: "7", r: "4" }
             path { d: "M22 21v-2a4 4 0 0 0-3-3.87" }
             path { d: "M16 3.13a4 4 0 0 1 0 7.75" }
+        }
+    }
+}
+
+/// Always-accessible panel for scanning and importing audio files already present
+/// under `/music`, even when 0 tracks are currently indexed.
+#[component]
+fn ExistingLibraryImportPanel() -> Element {
+    let nav = use_navigator();
+    let mut import_modal_open = use_signal(|| false);
+
+    rsx! {
+        div { class: "bg-beet-surface-low border border-beet-border-subtle p-6 rounded-[14px]",
+            div { class: "flex flex-wrap items-start justify-between gap-4",
+                div { class: "space-y-1.5 max-w-xl",
+                    h2 { class: "text-lg font-semibold text-beet-text-primary font-display tracking-tight",
+                        "Existing Library Import"
+                    }
+                    p { class: "text-xs text-beet-text-secondary leading-relaxed",
+                        "Scan MP3 or FLAC files already on disk under your library folder and register or tag them with beets. Available anytime, including fresh setups with 0 indexed tracks."
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center justify-center gap-2 px-4 h-10 text-sm font-semibold rounded-[10px] bg-beet-accent-solid text-beet-text-primary hover:brightness-110 transition-all cursor-pointer shrink-0",
+                    onclick: move |_| import_modal_open.set(true),
+                    IconLibrary { size: 16 }
+                    span { "Import Existing Library" }
+                }
+            }
+            LibraryImportModal {
+                open: import_modal_open,
+                on_started: move |_| {
+                    nav.push(crate::Route::ActivityPage {});
+                },
+            }
+        }
+    }
+}
+
+/// Storage & mount diagnostics panel under Settings > Config. Auto-expands whenever
+/// `/data` filesystem checks or `DOWNLOAD_PATH` / `slskd` volume probes report
+/// Degraded or Broken status.
+#[component]
+fn StorageHealthPanel() -> Element {
+    let health = use_system_health();
+    let storage = health.get().storage;
+    rsx! {
+        StorageHealthCard { storage }
+    }
+}
+
+#[component]
+pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
+    let auto_open = matches!(storage.level, HealthLevel::Degraded | HealthLevel::Broken);
+    let mut open = use_signal(|| auto_open);
+    let mut last_auto_open = use_signal(|| auto_open);
+
+    if auto_open != last_auto_open() {
+        last_auto_open.set(auto_open);
+        if auto_open {
+            open.set(true);
+        }
+    }
+
+    let (dot_class, summary) = match storage.level {
+        HealthLevel::Checking => ("bg-beet-text-tertiary animate-pulse", "Checking..."),
+        HealthLevel::Ready => ("bg-beet-leaf-solid", "Healthy"),
+        HealthLevel::Degraded => ("bg-beet-gold", "Warnings detected"),
+        HealthLevel::Broken => ("bg-beet-crimson-text", "Storage error"),
+    };
+    let has_details = !storage.issues.is_empty() || !storage.facts.is_empty();
+
+    rsx! {
+        div { class: "bg-beet-surface-low border border-beet-border-subtle p-6 rounded-[14px]",
+            h2 { class: "text-lg font-semibold mb-4 text-beet-text-primary font-display tracking-tight",
+                "Storage & Mount Health"
+            }
+            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+                h3 { class: "text-sm font-semibold text-beet-text-primary mb-2",
+                    "Data & Downloads Volumes"
+                }
+                div { class: "flex items-center gap-2 mb-2",
+                    span { class: "w-2 h-2 rounded-full shrink-0 {dot_class}" }
+                    span { class: "text-xs font-medium text-beet-text-primary", "{summary}" }
+                }
+                p { class: "text-xs text-beet-text-secondary leading-relaxed",
+                    "Checks that /data sits on local disk for SQLite safety, DOWNLOAD_PATH is readable and writable, and slskd shares the same physical downloads mount."
+                }
+                if has_details {
+                    div { class: "mt-2.5",
+                        button {
+                            r#type: "button",
+                            class: "text-xs font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer underline decoration-dotted underline-offset-4 transition-colors",
+                            aria_expanded: open(),
+                            onclick: move |_| open.toggle(),
+                            if open() { "Hide details" } else { "Show details" }
+                        }
+                        if open() {
+                            div { class: "mt-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-3 text-xs",
+                                if !storage.issues.is_empty() {
+                                    ul { class: "space-y-2",
+                                        for issue in storage.issues.iter() {
+                                            {
+                                                let sev_class = match issue.severity {
+                                                    HealthLevel::Broken => "text-beet-crimson-text shrink-0",
+                                                    HealthLevel::Degraded => "text-beet-gold shrink-0",
+                                                    HealthLevel::Ready | HealthLevel::Checking => "text-beet-text-tertiary shrink-0",
+                                                };
+                                                rsx! {
+                                                    li {
+                                                        div { class: "flex items-baseline gap-2",
+                                                            span { class: "tabular-nums-mono text-[11px] font-semibold {sev_class}",
+                                                                "{issue.severity.chip()}"
+                                                            }
+                                                            span { class: "text-beet-text-primary", "{issue.title}" }
+                                                        }
+                                                        if !issue.detail.is_empty() {
+                                                            p { class: "text-beet-text-secondary mt-0.5 whitespace-pre-wrap break-words leading-relaxed",
+                                                                "{issue.detail}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !storage.facts.is_empty() {
+                                    dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 tabular-nums-mono",
+                                        for (name, value) in storage.facts.iter() {
+                                            dt { class: "text-beet-text-tertiary", "{name}" }
+                                            dd { class: "text-beet-text-secondary break-all", "{value}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

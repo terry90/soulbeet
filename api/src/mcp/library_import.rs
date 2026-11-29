@@ -559,6 +559,7 @@ mod tests {
         let music = root.join("music/alice");
         std::fs::create_dir_all(music.join("Artist/Album")).unwrap();
         std::fs::write(music.join("Artist/Album/01.flac"), b"audio1").unwrap();
+        std::fs::write(music.join("Artist/Album/02.flac"), b"audio1b").unwrap();
         std::fs::write(music.join("loose.flac"), b"audio2").unwrap();
 
         let db = test_db::migrated().await;

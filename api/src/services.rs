@@ -12,12 +12,13 @@ use shared::failure::{
     Failure, FailureCode, RetryAdvice, Service, Stage, UserAction, UserActionCode,
 };
 #[cfg(feature = "server")]
+use shared::system::{HealthIssue, HealthLevel, StorageHealth};
+#[cfg(feature = "server")]
 use soulbeet::{
     airdcpp::{AirdcppBackend, AirdcppError, Missing},
     archive::{ArchiveBackend, EngineCell, EngineSettings},
     beets::{BeetsImporter, BeetsSettings},
     gdstudio::GdStudioBackend,
-    navidrome::NavidromeClientBuilder,
     slskd::{DownloadConfig, SoulseekClientBuilder},
     ytdlp::YtDlpBackend,
     BackendError, DownloadBackend, MusicImporter, NavidromeClient,
@@ -187,6 +188,7 @@ pub const SWITCHES_AT: &str = "Settings > Config > Connections";
 async fn init_download_backend(id: &str) -> Result<Arc<dyn DownloadBackend>, BackendLookupError> {
     match id {
         downloaders::SLSKD => {
+            bootstrap_slskd_from_env().await;
             let url = AppConfig::get(keys::SLSKD_URL)
                 .await
                 .map_err(BackendLookupError::Settings)?;
@@ -727,6 +729,31 @@ impl NavidromeLookupError {
 }
 
 #[cfg(feature = "server")]
+pub(crate) async fn build_navidrome_client_in(
+    db: &sqlx::SqlitePool,
+    key: &crate::secret_key::SecretKey,
+    user: &crate::models::user::User,
+    url: Option<&str>,
+    proxy_user_header: Option<&str>,
+) -> Result<NavidromeClient, NavidromeLookupError> {
+    let url = url.ok_or(NavidromeLookupError::NoServer)?;
+    let proxy_header = proxy_user_header.map(str::trim).filter(|h| !h.is_empty());
+    let password = match stored_password_in(db, key, user).await {
+        Ok(password) => Some(password),
+        Err(NavidromeLookupError::NotLinked) if proxy_header.is_some() => None,
+        Err(e) => return Err(e),
+    };
+
+    crate::server_fns::auth::build_navidrome_client_for_user(
+        url,
+        &user.username,
+        password.as_deref(),
+        proxy_header,
+    )
+    .map_err(NavidromeLookupError::Client)
+}
+
+#[cfg(feature = "server")]
 pub async fn navidrome_client_for_user(
     user_id: &str,
 ) -> Result<Arc<NavidromeClient>, NavidromeLookupError> {
@@ -740,18 +767,14 @@ pub async fn navidrome_client_for_user(
         .map_err(NavidromeLookupError::Database)?
         .ok_or(NavidromeLookupError::UserNotFound)?;
 
-    let password = stored_password_in(&crate::db::DB, crate::secret_key::current(), &user).await?;
-
-    let url = crate::config::CONFIG
-        .navidrome_url()
-        .ok_or(NavidromeLookupError::NoServer)?;
-
-    let client = NavidromeClientBuilder::new()
-        .base_url(url)
-        .username(&user.username)
-        .password(&password)
-        .build()
-        .map_err(NavidromeLookupError::Client)?;
+    let client = build_navidrome_client_in(
+        &crate::db::DB,
+        crate::secret_key::current(),
+        &user,
+        crate::config::CONFIG.navidrome_url(),
+        crate::config::CONFIG.navidrome_proxy_user_header(),
+    )
+    .await?;
 
     let client = Arc::new(client);
     NAVIDROME_CLIENTS
@@ -813,6 +836,8 @@ pub async fn store_passwords_under_the_current_key() {
             "Could not store Navidrome passwords again under the secret key in use: {e}"
         ),
     }
+    bootstrap_slskd_from_env().await;
+    log_data_storage_warning_once();
 }
 
 /// `store_passwords_under_the_current_key` on `db`: how many it stored again.
@@ -879,6 +904,7 @@ pub async fn evict_navidrome_client(user_id: &str) {
 pub async fn reload_providers() {
     // The form saved changes only slskd's settings: the other backends keep running.
     DOWNLOAD_BACKENDS.forget(downloaders::SLSKD).await;
+    invalidate_storage_health_cache().await;
     // MUSIC_IMPORTERS stays: importers are built from the environment only,
     // and dropping one would drop its cached health.
     NAVIDROME_CLIENTS.write().await.clear();
@@ -886,9 +912,550 @@ pub async fn reload_providers() {
 
 #[cfg(feature = "server")]
 pub async fn is_slskd_configured() -> bool {
+    bootstrap_slskd_from_env().await;
     let url = AppConfig::get(keys::SLSKD_URL).await.ok().flatten();
     let api_key = AppConfig::get(keys::SLSKD_API_KEY).await.ok().flatten();
     matches!((url, api_key), (Some(u), Some(k)) if !u.is_empty() && !k.is_empty())
+}
+
+/// Sentinel key tracking whether `SLSKD_URL` / `SLSKD_API_KEY` env bootstrap has run.
+#[cfg(feature = "server")]
+pub(crate) const SLSKD_ENV_BOOTSTRAPPED_KEY: &str = "slskd_env_bootstrapped";
+
+/// Bootstraps initial `slskd_url` (and optional `slskd_api_key`) into `app_config`
+/// from `SLSKD_URL` / `SLSKD_API_KEY` environment variables when `slskd_url` is not
+/// yet configured. Runs at most once per database so admins can edit or clear the
+/// values in Settings afterwards.
+#[cfg(feature = "server")]
+pub async fn bootstrap_slskd_from_env() {
+    let env_url = std::env::var("SLSKD_URL").ok();
+    let env_api_key = std::env::var("SLSKD_API_KEY").ok();
+    if let Err(e) =
+        bootstrap_slskd_from_env_in(&crate::db::DB, env_url.as_deref(), env_api_key.as_deref())
+            .await
+    {
+        tracing::warn!("Could not bootstrap slskd settings from environment: {e}");
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn bootstrap_slskd_from_env_in(
+    db: &sqlx::SqlitePool,
+    env_url: Option<&str>,
+    env_api_key: Option<&str>,
+) -> Result<bool, String> {
+    let url = env_url.map(str::trim).filter(|s| !s.is_empty());
+    let api_key = env_api_key.map(str::trim).filter(|s| !s.is_empty());
+    let Some(url) = url else {
+        return Ok(false);
+    };
+
+    let existing_url = AppConfig::get_in(db, keys::SLSKD_URL).await?;
+    if existing_url.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+        if AppConfig::get_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY)
+            .await?
+            .as_deref()
+            != Some("true")
+        {
+            AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
+        }
+        return Ok(false);
+    }
+
+    let already_bootstrapped = AppConfig::get_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY).await?;
+    if already_bootstrapped.as_deref() == Some("true") {
+        return Ok(false);
+    }
+
+    AppConfig::set_in(db, keys::SLSKD_URL, url).await?;
+    if let Some(key) = api_key {
+        let existing_key = AppConfig::get_in(db, keys::SLSKD_API_KEY).await?;
+        if existing_key.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            AppConfig::set_in(db, keys::SLSKD_API_KEY, key).await?;
+        }
+    }
+    AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    tracing::info!(
+        "Bootstrapped slskd connection from SLSKD_URL environment variable (editable in Settings > Config > Connections)"
+    );
+    Ok(true)
+}
+
+/// Linux `statfs.f_type` magic numbers for network filesystems where SQLite locking
+/// is unreliable.
+#[cfg(feature = "server")]
+pub const NFS_SUPER_MAGIC: u64 = 0x6969;
+#[cfg(feature = "server")]
+pub const SMB_SUPER_MAGIC: u64 = 0x517b;
+#[cfg(feature = "server")]
+pub const CIFS_SUPER_MAGIC: u64 = 0xff53_4d42;
+#[cfg(feature = "server")]
+pub const SMB2_SUPER_MAGIC: u64 = 0xfe53_4d42;
+#[cfg(feature = "server")]
+pub const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
+
+/// Whether a data directory filesystem is safe for SQLite (`Local`) or backed by
+/// network storage (`Network`).
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataFsKind {
+    Local,
+    Network(&'static str),
+}
+
+/// Classifies a Linux `statfs.f_type` magic value (and optional `/proc/mounts`
+/// filesystem type for FUSE mounts) as local or network storage.
+#[cfg(feature = "server")]
+pub fn classify_data_fs(f_type: u64, mount_fstype: Option<&str>) -> DataFsKind {
+    match f_type & 0xffff_ffff {
+        NFS_SUPER_MAGIC => DataFsKind::Network("NFS"),
+        SMB_SUPER_MAGIC => DataFsKind::Network("SMB"),
+        CIFS_SUPER_MAGIC => DataFsKind::Network("CIFS/SMB"),
+        SMB2_SUPER_MAGIC => DataFsKind::Network("SMB2/3"),
+        FUSE_SUPER_MAGIC => {
+            if let Some(fstype) = mount_fstype {
+                let lower = fstype.to_ascii_lowercase();
+                let is_remote = [
+                    "sshfs",
+                    "rclone",
+                    "s3fs",
+                    "gcsfuse",
+                    "gluster",
+                    "ceph",
+                    "davfs",
+                    "cifs",
+                    "smb",
+                    "nfs",
+                    "ftp",
+                    "curlftpfs",
+                    "webdav",
+                    "afp",
+                ]
+                .iter()
+                .any(|needle| lower.contains(needle));
+                if is_remote {
+                    return DataFsKind::Network("remote FUSE");
+                }
+            }
+            DataFsKind::Local
+        }
+        _ => DataFsKind::Local,
+    }
+}
+
+/// Unescapes octal sequences (`\040`, `\011`, `\012`, `\134`) used in `/proc/mounts`.
+#[cfg(feature = "server")]
+fn unescape_proc_mount_path(raw: &str) -> String {
+    raw.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+/// Returns the filesystem type string from `/proc/mounts` for the deepest mountpoint
+/// containing `path`.
+#[cfg(feature = "server")]
+pub(crate) fn mount_fstype_from_proc_mounts(proc_mounts: &str, path: &Path) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for line in proc_mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(_source) = fields.next() else {
+            continue;
+        };
+        let Some(raw_mount) = fields.next() else {
+            continue;
+        };
+        let Some(fstype) = fields.next() else {
+            continue;
+        };
+        let mount_path = PathBuf::from(unescape_proc_mount_path(raw_mount));
+        if path == mount_path || path.starts_with(&mount_path) {
+            let len = mount_path.as_os_str().len();
+            if best.as_ref().is_none_or(|(best_len, _)| len > *best_len) {
+                best = Some((len, fstype.to_string()));
+            }
+        }
+    }
+    best.map(|(_, fstype)| fstype)
+}
+
+/// Inspects the filesystem backing `dir` using Linux `statfs` and `/proc/mounts`.
+#[cfg(all(feature = "server", target_os = "linux"))]
+pub(crate) fn inspect_data_dir_fs(dir: &Path) -> Option<(DataFsKind, String)> {
+    let stat = rustix::fs::statfs(dir).ok()?;
+    let magic = (stat.f_type as u64) & 0xffff_ffff;
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mount_fstype = std::fs::read_to_string("/proc/mounts")
+        .ok()
+        .and_then(|content| mount_fstype_from_proc_mounts(&content, &canonical));
+    let kind = classify_data_fs(magic, mount_fstype.as_deref());
+    let label = mount_fstype.unwrap_or_else(|| format!("0x{magic:x}"));
+    Some((kind, label))
+}
+
+#[cfg(all(feature = "server", not(target_os = "linux")))]
+pub(crate) fn inspect_data_dir_fs(_dir: &Path) -> Option<(DataFsKind, String)> {
+    None
+}
+
+/// Directory containing Soulbeet's SQLite database and `beets-libraries`.
+#[cfg(feature = "server")]
+pub(crate) fn data_dir_for_database_url(database_url: &str) -> Option<PathBuf> {
+    let file = crate::db::database_file(database_url)?;
+    let parent = file.parent()?;
+    if parent.as_os_str().is_empty() {
+        Some(PathBuf::from("."))
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// Logs an actionable startup warning once if the `/data` directory sits on NFS/SMB
+/// or remote FUSE storage.
+#[cfg(feature = "server")]
+pub fn log_data_storage_warning_once() {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        let Some(dir) = data_dir_for_database_url(crate::config::CONFIG.database_url()) else {
+            return;
+        };
+        if let Some((DataFsKind::Network(label), raw_fstype)) = inspect_data_dir_fs(&dir) {
+            tracing::warn!(
+                "Soulbeet data directory {} is mounted on {} ({}). SQLite databases (soulbeet.db and beets libraries) risk locking errors or corruption on NFS/SMB shares. Move /data to a local disk; your /music folder can stay on network storage.",
+                dir.display(),
+                label,
+                raw_fstype
+            );
+        }
+    });
+}
+
+#[cfg(feature = "server")]
+const STORAGE_HEALTH_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(feature = "server")]
+static STORAGE_HEALTH_CACHE: LazyLock<RwLock<Option<(std::time::Instant, StorageHealth)>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+#[cfg(feature = "server")]
+static STORAGE_HEALTH_REFRESH: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+#[cfg(feature = "server")]
+async fn invalidate_storage_health_cache() {
+    *STORAGE_HEALTH_CACHE.write().await = None;
+}
+
+/// RAII guard for the temporary probe folder created inside `DOWNLOAD_PATH`.
+/// Ensures the folder is removed on drop (including task cancellation) if async
+/// cleanup has not already succeeded.
+#[cfg(feature = "server")]
+struct ProbeDirGuard(Option<PathBuf>);
+
+#[cfg(feature = "server")]
+impl ProbeDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    async fn remove(mut self) {
+        if let Some(path) = self.0.as_ref() {
+            if tokio::fs::remove_dir(path).await.is_ok() {
+                self.0 = None;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl Drop for ProbeDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir(path);
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+async fn cached_storage_health_with<F, Fut>(
+    cache: &RwLock<Option<(std::time::Instant, StorageHealth)>>,
+    refresh_lock: &tokio::sync::Mutex<()>,
+    ttl: std::time::Duration,
+    probe: F,
+) -> StorageHealth
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = StorageHealth>,
+{
+    {
+        let cached = cache.read().await;
+        if let Some((at, health)) = &*cached {
+            if at.elapsed() < ttl {
+                return health.clone();
+            }
+        }
+    }
+
+    let _refresh_guard = refresh_lock.lock().await;
+    {
+        let cached = cache.read().await;
+        if let Some((at, health)) = &*cached {
+            if at.elapsed() < ttl {
+                return health.clone();
+            }
+        }
+    }
+
+    let health = probe().await;
+    *cache.write().await = Some((std::time::Instant::now(), health.clone()));
+    health
+}
+
+/// Cached storage and mount diagnostics (`/data` filesystem, `DOWNLOAD_PATH` access,
+/// and `slskd` download directory visibility).
+#[cfg(feature = "server")]
+pub async fn storage_health() -> StorageHealth {
+    cached_storage_health_with(
+        &STORAGE_HEALTH_CACHE,
+        &STORAGE_HEALTH_REFRESH,
+        STORAGE_HEALTH_TTL,
+        || async {
+            bootstrap_slskd_from_env().await;
+            let slskd_url = AppConfig::get(keys::SLSKD_URL).await.ok().flatten();
+            let slskd_key = AppConfig::get(keys::SLSKD_API_KEY).await.ok().flatten();
+            let slskd = match (slskd_url.as_deref(), slskd_key.as_deref()) {
+                (Some(u), Some(k)) if !u.trim().is_empty() && !k.trim().is_empty() => {
+                    Some((u.trim(), k.trim()))
+                }
+                _ => None,
+            };
+            let data_dir = data_dir_for_database_url(crate::config::CONFIG.database_url());
+            let download_path = crate::config::CONFIG.download_path().clone();
+
+            probe_storage_health(data_dir.as_deref(), &download_path, slskd).await
+        },
+    )
+    .await
+}
+
+/// Checks whether a slskd `GET /api/v0/files/downloads/directories` JSON response
+/// contains `probe_name`. Returns `None` if the JSON shape is unrecognized so we
+/// avoid false positives against older/custom slskd versions.
+#[cfg(feature = "server")]
+pub(crate) fn slskd_listing_contains_dir(
+    json: &serde_json::Value,
+    probe_name: &str,
+) -> Option<bool> {
+    let entries = json
+        .as_array()
+        .or_else(|| json.get("directories").and_then(serde_json::Value::as_array))?;
+
+    let slash_suffix = format!("/{probe_name}");
+    let backslash_suffix = format!("\\{probe_name}");
+    let found = entries.iter().any(|entry| {
+        entry.get("name").and_then(serde_json::Value::as_str) == Some(probe_name)
+            || entry
+                .get("fullName")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|full| {
+                    full == probe_name
+                        || full.ends_with(&slash_suffix)
+                        || full.ends_with(&backslash_suffix)
+                })
+    });
+    Some(found)
+}
+
+/// Runs storage probes against `data_dir`, `download_path`, and optionally a live
+/// `slskd` server `(base_url, api_key)`.
+#[cfg(feature = "server")]
+pub(crate) async fn probe_storage_health(
+    data_dir: Option<&Path>,
+    download_path: &Path,
+    slskd: Option<(&str, &str)>,
+) -> StorageHealth {
+    let mut issues = Vec::new();
+    let mut facts = Vec::new();
+
+    // 1. Check /data filesystem type on Linux.
+    if let Some(dir) = data_dir {
+        facts.push(("Data path".to_string(), dir.display().to_string()));
+        if let Some((kind, raw_fstype)) = inspect_data_dir_fs(dir) {
+            match kind {
+                DataFsKind::Network(label) => {
+                    facts.push((
+                        "Data filesystem".to_string(),
+                        format!("{raw_fstype} ({label})"),
+                    ));
+                    issues.push(HealthIssue {
+                        severity: HealthLevel::Degraded,
+                        title: format!("Data directory is on {label} network storage"),
+                        detail: format!(
+                            "{} is mounted on {label} ({raw_fstype}). SQLite databases (soulbeet.db and beets libraries) risk locking errors or corruption on network filesystems. Move /data to a local disk; your /music folder can stay on network storage.",
+                            dir.display()
+                        ),
+                    });
+                }
+                DataFsKind::Local => {
+                    facts.push(("Data filesystem".to_string(), raw_fstype));
+                }
+            }
+        }
+    }
+
+    // 2. Check DOWNLOAD_PATH exists, is a directory, and is readable + writable.
+    facts.push((
+        "Download path".to_string(),
+        download_path.display().to_string(),
+    ));
+    let mut probe_dir_created: Option<(String, ProbeDirGuard)> = None;
+    match tokio::fs::metadata(download_path).await {
+        Err(e) => {
+            issues.push(HealthIssue {
+                severity: HealthLevel::Broken,
+                title: "DOWNLOAD_PATH is missing or unreachable".to_string(),
+                detail: format!(
+                    "Soulbeet cannot access DOWNLOAD_PATH at {} ({e}). Mount your downloads volume into the Soulbeet container.",
+                    download_path.display()
+                ),
+            });
+        }
+        Ok(meta) if !meta.is_dir() => {
+            issues.push(HealthIssue {
+                severity: HealthLevel::Broken,
+                title: "DOWNLOAD_PATH is not a directory".to_string(),
+                detail: format!(
+                    "DOWNLOAD_PATH ({}) points to a file instead of a directory.",
+                    download_path.display()
+                ),
+            });
+        }
+        Ok(_) => {
+            if let Err(e) = tokio::fs::read_dir(download_path).await {
+                issues.push(HealthIssue {
+                    severity: HealthLevel::Broken,
+                    title: "DOWNLOAD_PATH is not readable".to_string(),
+                    detail: format!(
+                        "Soulbeet cannot read DOWNLOAD_PATH at {} ({e}). Check container volume permissions.",
+                        download_path.display()
+                    ),
+                });
+            } else {
+                let probe_name = format!(".soulbeet-probe-{}", uuid::Uuid::new_v4().simple());
+                let probe_path = download_path.join(&probe_name);
+                match tokio::fs::create_dir(&probe_path).await {
+                    Ok(()) => {
+                        probe_dir_created = Some((probe_name, ProbeDirGuard::new(probe_path)));
+                    }
+                    Err(e) => {
+                        issues.push(HealthIssue {
+                            severity: HealthLevel::Broken,
+                            title: "DOWNLOAD_PATH is not writable".to_string(),
+                            detail: format!(
+                                "Soulbeet cannot write to DOWNLOAD_PATH at {} ({e}). Check container volume permissions so downloads can be staged and cleaned up.",
+                                download_path.display()
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Check slskd's downloads directory visibility while the probe folder exists.
+    if let (Some((probe_name, probe_guard)), Some((base_url, api_key))) =
+        (probe_dir_created.take(), slskd)
+    {
+        if let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+        {
+            let trimmed = base_url.trim_end_matches('/');
+            let options_fut = async {
+                let resp = client
+                    .get(format!("{trimmed}/api/v0/options"))
+                    .header("X-API-Key", api_key)
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let options = resp.json::<serde_json::Value>().await.ok()?;
+                options["directories"]["downloads"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let dirs_fut = async {
+                let resp = client
+                    .get(format!(
+                        "{trimmed}/api/v0/files/downloads/directories?recursive=false"
+                    ))
+                    .header("X-API-Key", api_key)
+                    .send()
+                    .await
+                    .ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                resp.json::<serde_json::Value>().await.ok()
+            };
+
+            let (slskd_downloads_dir, dirs_listing) = tokio::join!(options_fut, dirs_fut);
+            if let Some(dir) = &slskd_downloads_dir {
+                facts.push(("slskd downloads dir".to_string(), dir.clone()));
+            }
+            if let Some(listing) = dirs_listing {
+                match slskd_listing_contains_dir(&listing, &probe_name) {
+                    Some(true) => {
+                        facts.push((
+                            "slskd volume check".to_string(),
+                            "Shared mount verified".to_string(),
+                        ));
+                    }
+                    Some(false) => {
+                        facts.push((
+                            "slskd volume check".to_string(),
+                            "Volume mismatch".to_string(),
+                        ));
+                        let slskd_clause = match &slskd_downloads_dir {
+                            Some(dir) => format!(" (configured for {dir})"),
+                            None => String::new(),
+                        };
+                        issues.push(HealthIssue {
+                            severity: HealthLevel::Degraded,
+                            title: "slskd downloads volume does not match DOWNLOAD_PATH"
+                                .to_string(),
+                            detail: format!(
+                                "Soulbeet created a test folder in {}, but slskd{slskd_clause} did not see it in its downloads directory. Transfers will fail to import until both containers bind-mount the same host folder to Soulbeet's DOWNLOAD_PATH and slskd's downloads directory.",
+                                download_path.display()
+                            ),
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+        probe_guard.remove().await;
+    } else if let Some((_, probe_guard)) = probe_dir_created.take() {
+        probe_guard.remove().await;
+    }
+
+    let level = if issues.iter().any(|i| i.severity == HealthLevel::Broken) {
+        HealthLevel::Broken
+    } else if issues.iter().any(|i| i.severity == HealthLevel::Degraded) {
+        HealthLevel::Degraded
+    } else {
+        HealthLevel::Ready
+    };
+
+    StorageHealth {
+        level,
+        issues,
+        facts,
+    }
 }
 
 #[cfg(all(test, feature = "server"))]
@@ -2270,5 +2837,549 @@ mod tests {
             ]
         );
         cell.stop().await;
+    }
+
+    #[tokio::test]
+    async fn slskd_env_bootstrap_seeds_once_and_respects_user_edits() {
+        let db = test_db::migrated().await;
+
+        // Blank env does nothing.
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("   "), Some("k")).await,
+            Ok(false)
+        );
+
+        // First bootstrap seeds both URL and API key.
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("secret-key")).await,
+            Ok(true)
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(),
+            Some("http://slskd:5030".to_string())
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_API_KEY).await.unwrap(),
+            Some("secret-key".to_string())
+        );
+
+        // Subsequent runs never overwrite admin changes in Settings.
+        AppConfig::set_in(&db, keys::SLSKD_URL, "http://custom:5030")
+            .await
+            .unwrap();
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("other")).await,
+            Ok(false)
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(),
+            Some("http://custom:5030".to_string())
+        );
+
+        // Clearing URL in Settings after initial bootstrap does not re-seed it.
+        AppConfig::delete_in(&db, keys::SLSKD_URL).await.unwrap();
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("other")).await,
+            Ok(false)
+        );
+        assert_eq!(AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn slskd_env_bootstrap_allows_url_only_without_api_key() {
+        let db = test_db::migrated().await;
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), None).await,
+            Ok(true)
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(),
+            Some("http://slskd:5030".to_string())
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_API_KEY).await.unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn slskd_env_bootstrap_records_sentinel_on_existing_install_and_settings_clear() {
+        use crate::server_fns::settings::{apply_app_config_update_in, AppConfigValues};
+
+        // Case 1: Upgraded DB already has slskd_url configured, no sentinel yet.
+        let db = test_db::migrated().await;
+        AppConfig::set_in(&db, keys::SLSKD_URL, "http://existing:5030")
+            .await
+            .unwrap();
+        assert_eq!(
+            AppConfig::get_in(&db, SLSKD_ENV_BOOTSTRAPPED_KEY)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // Startup runs bootstrap -> returns false and records sentinel.
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("env-key")).await,
+            Ok(false)
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, SLSKD_ENV_BOOTSTRAPPED_KEY)
+                .await
+                .unwrap(),
+            Some("true".to_string())
+        );
+
+        // Admin clears slskd_url -> second bootstrap call does NOT resurrect SLSKD_URL.
+        AppConfig::delete_in(&db, keys::SLSKD_URL).await.unwrap();
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("env-key")).await,
+            Ok(false)
+        );
+        assert_eq!(AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(), None);
+
+        // Case 2: Admin explicitly clears slskd_url in Settings before any env bootstrap ran.
+        let db2 = test_db::migrated().await;
+        AppConfig::set_in(&db2, keys::SLSKD_URL, "http://existing:5030")
+            .await
+            .unwrap();
+        apply_app_config_update_in(
+            &db2,
+            &AppConfigValues {
+                slskd_url: Some(String::new()),
+                slskd_api_key: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(AppConfig::get_in(&db2, keys::SLSKD_URL).await.unwrap(), None);
+        assert_eq!(
+            AppConfig::get_in(&db2, SLSKD_ENV_BOOTSTRAPPED_KEY)
+                .await
+                .unwrap(),
+            Some("true".to_string())
+        );
+        assert_eq!(
+            bootstrap_slskd_from_env_in(&db2, Some("http://slskd:5030"), Some("env-key")).await,
+            Ok(false)
+        );
+        assert_eq!(AppConfig::get_in(&db2, keys::SLSKD_URL).await.unwrap(), None);
+    }
+
+    #[test]
+    fn data_fs_classifier_flags_nfs_smb_and_remote_fuse() {
+        assert_eq!(
+            classify_data_fs(NFS_SUPER_MAGIC, Some("nfs4")),
+            DataFsKind::Network("NFS")
+        );
+        assert_eq!(
+            classify_data_fs(SMB_SUPER_MAGIC, Some("smbfs")),
+            DataFsKind::Network("SMB")
+        );
+        assert_eq!(
+            classify_data_fs(CIFS_SUPER_MAGIC, Some("cifs")),
+            DataFsKind::Network("CIFS/SMB")
+        );
+        assert_eq!(
+            classify_data_fs(SMB2_SUPER_MAGIC, Some("smb3")),
+            DataFsKind::Network("SMB2/3")
+        );
+        assert_eq!(
+            classify_data_fs(FUSE_SUPER_MAGIC, Some("fuse.sshfs")),
+            DataFsKind::Network("remote FUSE")
+        );
+        assert_eq!(
+            classify_data_fs(FUSE_SUPER_MAGIC, Some("fuse.rclone")),
+            DataFsKind::Network("remote FUSE")
+        );
+        assert_eq!(
+            classify_data_fs(FUSE_SUPER_MAGIC, Some("fuseblk")),
+            DataFsKind::Local
+        );
+        assert_eq!(classify_data_fs(FUSE_SUPER_MAGIC, None), DataFsKind::Local);
+        // ext4 magic (0xef53) is local
+        assert_eq!(classify_data_fs(0xef53, Some("ext4")), DataFsKind::Local);
+    }
+
+    #[test]
+    fn proc_mounts_parser_picks_deepest_matching_mountpoint() {
+        let sample = "\
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0
+192.168.1.10:/tank/data /data nfs4 rw,relatime 0 0
+sshfs#user@host:/mnt /data/remote\\040dir fuse.sshfs rw 0 0
+";
+        assert_eq!(
+            mount_fstype_from_proc_mounts(sample, Path::new("/data/soulbeet.db")),
+            Some("nfs4".to_string())
+        );
+        assert_eq!(
+            mount_fstype_from_proc_mounts(sample, Path::new("/data/remote dir/db")),
+            Some("fuse.sshfs".to_string())
+        );
+        assert_eq!(
+            mount_fstype_from_proc_mounts(sample, Path::new("/var/lib/other")),
+            Some("ext4".to_string())
+        );
+
+        // Blank or whitespace-only lines must not abort parsing before /data.
+        let with_blanks = "\n   \n/dev/nvme0n1p2 / ext4 rw 0 0\n\n\t\n192.168.1.10:/tank/data /data nfs4 rw 0 0\n";
+        assert_eq!(
+            mount_fstype_from_proc_mounts(with_blanks, Path::new("/data/soulbeet.db")),
+            Some("nfs4".to_string())
+        );
+    }
+
+    #[test]
+    fn slskd_listing_matcher_handles_array_and_object_shapes() {
+        let arr = serde_json::json!([
+            {"name": "album", "fullName": "/app/downloads/album"},
+            {"name": ".soulbeet-probe-123", "fullName": "/app/downloads/.soulbeet-probe-123"}
+        ]);
+        assert_eq!(
+            slskd_listing_contains_dir(&arr, ".soulbeet-probe-123"),
+            Some(true)
+        );
+        assert_eq!(
+            slskd_listing_contains_dir(&arr, ".soulbeet-probe-999"),
+            Some(false)
+        );
+
+        let obj = serde_json::json!({
+            "directories": [
+                {"name": "other", "fullName": "/app/downloads/.soulbeet-probe-abc"}
+            ]
+        });
+        assert_eq!(
+            slskd_listing_contains_dir(&obj, ".soulbeet-probe-abc"),
+            Some(true)
+        );
+        assert_eq!(
+            slskd_listing_contains_dir(&serde_json::json!({"unexpected": true}), "x"),
+            None
+        );
+    }
+
+    async fn start_mock_slskd(
+        options_body: serde_json::Value,
+        dirs_status: axum::http::StatusCode,
+        dirs_root: Option<PathBuf>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{routing::get, Json, Router};
+
+        let app = Router::new()
+            .route(
+                "/api/v0/options",
+                get(move || {
+                    let body = options_body.clone();
+                    async move { Json(body) }
+                }),
+            )
+            .route(
+                "/api/v0/files/downloads/directories",
+                get(move || {
+                    let root = dirs_root.clone();
+                    async move {
+                        if !dirs_status.is_success() {
+                            return (dirs_status, Json(serde_json::json!([])));
+                        }
+                        let mut entries = Vec::new();
+                        if let Some(dir) = root {
+                            if let Ok(read) = std::fs::read_dir(&dir) {
+                                for entry in read.flatten() {
+                                    if entry.path().is_dir() {
+                                        let name = entry.file_name().to_string_lossy().to_string();
+                                        let full = entry.path().display().to_string();
+                                        entries.push(serde_json::json!({
+                                            "name": name,
+                                            "fullName": full
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                        (dirs_status, Json(serde_json::Value::Array(entries)))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn storage_probe_detects_missing_matching_and_mismatched_download_volumes() {
+        // 1. Missing DOWNLOAD_PATH is Broken.
+        let missing = probe_storage_health(None, Path::new("/nonexistent/soulbeet-test-path"), None)
+            .await;
+        assert_eq!(missing.level, HealthLevel::Broken);
+        assert!(missing.issues[0].title.contains("DOWNLOAD_PATH"));
+
+        // 2. Shared volume between Soulbeet and slskd is Ready and leaves no probe folder behind.
+        let shared_dir = tempfile::tempdir().unwrap();
+        let (url, server) = start_mock_slskd(
+            serde_json::json!({"directories": {"downloads": "/app/downloads"}}),
+            axum::http::StatusCode::OK,
+            Some(shared_dir.path().to_path_buf()),
+        )
+        .await;
+        let ok = probe_storage_health(None, shared_dir.path(), Some((&url, "test-key"))).await;
+        assert_eq!(ok.level, HealthLevel::Ready, "{ok:?}");
+        assert!(ok.issues.is_empty());
+        assert!(ok
+            .facts
+            .iter()
+            .any(|(k, v)| k == "slskd downloads dir" && v == "/app/downloads"));
+        assert!(ok
+            .facts
+            .iter()
+            .any(|(k, v)| k == "slskd volume check" && v == "Shared mount verified"));
+        assert_eq!(std::fs::read_dir(shared_dir.path()).unwrap().count(), 0);
+        server.abort();
+
+        // 3. Mismatched volume (slskd looks at a different folder) surfaces a Degraded warning.
+        let soulbeet_dir = tempfile::tempdir().unwrap();
+        let slskd_other_dir = tempfile::tempdir().unwrap();
+        let (url, server) = start_mock_slskd(
+            serde_json::json!({"directories": {"downloads": "/app/downloads"}}),
+            axum::http::StatusCode::OK,
+            Some(slskd_other_dir.path().to_path_buf()),
+        )
+        .await;
+        let mismatch =
+            probe_storage_health(None, soulbeet_dir.path(), Some((&url, "test-key"))).await;
+        assert_eq!(mismatch.level, HealthLevel::Degraded, "{mismatch:?}");
+        assert_eq!(mismatch.issues.len(), 1);
+        assert!(mismatch.issues[0].title.contains("volume does not match"));
+        assert!(mismatch.issues[0].detail.contains("/app/downloads"));
+        assert_eq!(std::fs::read_dir(soulbeet_dir.path()).unwrap().count(), 0);
+        server.abort();
+
+        // 4. Non-200 on files listing does not create a false positive mismatch.
+        let (url, server) = start_mock_slskd(
+            serde_json::json!({"directories": {"downloads": "/app/downloads"}}),
+            axum::http::StatusCode::FORBIDDEN,
+            None,
+        )
+        .await;
+        let forbidden =
+            probe_storage_health(None, soulbeet_dir.path(), Some((&url, "test-key"))).await;
+        assert_eq!(forbidden.level, HealthLevel::Ready, "{forbidden:?}");
+        assert!(forbidden.issues.is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn storage_probe_guard_cleans_up_on_drop_and_task_cancellation() {
+        use axum::{routing::get, Json, Router};
+
+        // Direct guard drop removes directory without async remove().
+        let direct_dir = tempfile::tempdir().unwrap();
+        let direct_probe = direct_dir.path().join(".soulbeet-probe-direct");
+        std::fs::create_dir(&direct_probe).unwrap();
+        {
+            let _guard = ProbeDirGuard::new(direct_probe.clone());
+            assert!(direct_probe.exists());
+        }
+        assert!(!direct_probe.exists());
+
+        // Cancelling probe_storage_health mid-flight (stalled slskd) removes the probe folder via Drop.
+        let stall_dir = tempfile::tempdir().unwrap();
+        let hit_notify = Arc::new(tokio::sync::Notify::new());
+        let hit_clone = hit_notify.clone();
+        let app = Router::new()
+            .route(
+                "/api/v0/options",
+                get(|| async {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    Json(serde_json::json!({}))
+                }),
+            )
+            .route(
+                "/api/v0/files/downloads/directories",
+                get(move || {
+                    let n = hit_clone.clone();
+                    async move {
+                        n.notify_one();
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                        Json(serde_json::json!([]))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let dir_path = stall_dir.path().to_path_buf();
+        let url = format!("http://{addr}");
+        let probe_task = tokio::spawn(async move {
+            probe_storage_health(None, &dir_path, Some((&url, "test-key"))).await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), hit_notify.notified())
+            .await
+            .expect("stalled slskd endpoint was not reached");
+        // Probe folder exists while the slskd probe is in flight.
+        assert_eq!(std::fs::read_dir(stall_dir.path()).unwrap().count(), 1);
+
+        probe_task.abort();
+        let _ = probe_task.await;
+        assert_eq!(std::fs::read_dir(stall_dir.path()).unwrap().count(), 0);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn storage_health_coalesces_concurrent_cold_refreshes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = Arc::new(RwLock::new(None::<(std::time::Instant, StorageHealth)>));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let cache = cache.clone();
+            let lock = lock.clone();
+            let probes = probes.clone();
+            let barrier = barrier.clone();
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                cached_storage_health_with(
+                    &cache,
+                    &lock,
+                    std::time::Duration::from_secs(60),
+                    || {
+                        let probes = probes.clone();
+                        async move {
+                            probes.fetch_add(1, Ordering::SeqCst);
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            StorageHealth {
+                                level: HealthLevel::Ready,
+                                issues: vec![],
+                                facts: vec![("probe".into(), "ok".into())],
+                            }
+                        }
+                    },
+                )
+                .await
+            }));
+        }
+
+        for h in handles {
+            let res = h.await.unwrap();
+            assert_eq!(res.level, HealthLevel::Ready);
+        }
+        assert_eq!(probes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn navidrome_client_falls_back_to_proxy_user_header_when_not_linked() {
+        use axum::http::HeaderMap;
+        use axum::routing::get;
+        use crate::models::user::User;
+
+        let db = test_db::migrated().await;
+        sqlx::query("UPDATE users SET navidrome_token = NULL WHERE id = ?")
+            .bind(SEEDED_ADMIN_ID)
+            .execute(&db)
+            .await
+            .unwrap();
+        let user = User::find_by_id_in(&db, SEEDED_ADMIN_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        let key = crate::secret_key::SecretKey::new("secret".into());
+
+        // Without NAVIDROME_URL, an unlinked user fails with NoServer (local-only install).
+        let err = build_navidrome_client_in(&db, &key, &user, None, None)
+            .await
+            .err()
+            .expect("missing server url should fail with NoServer");
+        assert!(matches!(err, NavidromeLookupError::NoServer), "{err:?}");
+
+        // Without NAVIDROME_PROXY_USER_HEADER, an unlinked user fails with NotLinked.
+        let err = build_navidrome_client_in(
+            &db,
+            &key,
+            &user,
+            Some("http://127.0.0.1:4533"),
+            None,
+        )
+        .await
+        .err()
+        .expect("unlinked user without proxy header should fail");
+        assert!(matches!(err, NavidromeLookupError::NotLinked), "{err:?}");
+
+        // With NAVIDROME_PROXY_USER_HEADER, an unlinked user falls back to proxy-header auth.
+        let seen_user = Arc::new(tokio::sync::Mutex::new(None::<String>));
+        let seen_clone = seen_user.clone();
+        let app = axum::Router::new().route(
+            "/rest/ping",
+            get(move |headers: HeaderMap| {
+                let seen = seen_clone.clone();
+                async move {
+                    let val = headers
+                        .get("remote-user")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    *seen.lock().await = val;
+                    axum::Json(serde_json::json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1"
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = build_navidrome_client_in(
+            &db,
+            &key,
+            &user,
+            Some(&format!("http://{addr}")),
+            Some("Remote-User"),
+        )
+        .await
+        .expect("proxy-header fallback client should build");
+        client.ping().await.expect("proxy-header ping should succeed");
+        assert_eq!(seen_user.lock().await.as_deref(), Some(user.username.as_str()));
+        server.abort();
+
+        // An unreadable stored password still fails with PasswordUnreadable rather than silently falling back.
+        sqlx::query("UPDATE users SET navidrome_token = 'corrupt-ciphertext' WHERE id = ?")
+            .bind(SEEDED_ADMIN_ID)
+            .execute(&db)
+            .await
+            .unwrap();
+        let corrupt_user = User::find_by_id_in(&db, SEEDED_ADMIN_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        let err = build_navidrome_client_in(
+            &db,
+            &key,
+            &corrupt_user,
+            Some("http://127.0.0.1:4533"),
+            Some("Remote-User"),
+        )
+        .await
+        .err()
+        .expect("corrupt stored password should fail");
+        assert!(
+            matches!(err, NavidromeLookupError::PasswordUnreadable),
+            "{err:?}"
+        );
     }
 }

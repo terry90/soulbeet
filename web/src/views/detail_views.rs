@@ -4,13 +4,15 @@
 //! - `/artist/:id` (`ArtistDetailPage`)
 
 use dioxus::prelude::*;
+use shared::download::DownloadQuery;
+use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
 use ui::{
     format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
     web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconChevronLeft, IconCopy,
-    IconDisc3, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconPencil, IconPlay,
-    IconRadio, IconShare2, IconShuffle, IconTrash2, IconUser, PlayerTrack, PlaylistArtwork,
-    ShareModalTarget, TrackRow, TrackRowState,
+    IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal,
+    IconPencil, IconPlay, IconRadio, IconShare2, IconShuffle, IconTrash2, IconUser, IconX,
+    PlayerTrack, PlaylistArtwork, ShareModalTarget, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -18,6 +20,7 @@ use crate::navidrome_web::{
     fetch_album_detail, fetch_album_tracks, fetch_artist_detail, fetch_playlist_detail,
     SubsonicAlbumSummary, SubsonicArtistSummary, SubsonicPlaylistSummary,
 };
+use crate::views::search::AlbumEditionsPickerModal;
 use crate::web_player::use_studio;
 use crate::Route;
 
@@ -641,12 +644,41 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut art_failed = use_signal(|| false);
     let mut req_id = use_signal(|| 0u64);
 
+    // Release-group Editions Picker & switched-edition tracklist preview
+    let mut editions_open = use_signal(|| false);
+    let mut editions_loading = use_signal(|| false);
+    let mut editions_list = use_signal(Vec::<AlbumEdition>::new);
+    let mut editions_error = use_signal(|| None::<String>);
+    let mut editions_req_id = use_signal(|| 0u64);
+    let mut editions_loaded_for = use_signal(|| None::<String>);
+
+    let mut active_edition = use_signal(|| None::<AlbumEdition>);
+    let mut edition_detail = use_signal(|| None::<CatalogAlbumDetail>);
+    let mut edition_detail_loading = use_signal(|| false);
+    let mut edition_detail_error = use_signal(|| None::<String>);
+    let mut edition_detail_req_id = use_signal(|| 0u64);
+    let mut edition_downloading = use_signal(|| false);
+
     use_effect(move || {
         let aid = target_id();
         album.set(None);
         tracks.set(Vec::new());
         error.set(None);
         art_failed.set(false);
+        editions_open.set(false);
+        editions_loading.set(false);
+        editions_list.set(Vec::new());
+        editions_error.set(None);
+        editions_loaded_for.set(None);
+        active_edition.set(None);
+        edition_detail.set(None);
+        edition_detail_loading.set(false);
+        edition_detail_error.set(None);
+        edition_downloading.set(false);
+        let next_ed = editions_req_id.peek().wrapping_add(1);
+        editions_req_id.set(next_ed);
+        let next_ed_det = edition_detail_req_id.peek().wrapping_add(1);
+        edition_detail_req_id.set(next_ed_det);
         let boot = studio.bootstrap.read().clone();
         let Some(boot) = boot else {
             loading.set(true);
@@ -846,7 +878,238 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         IconShare2 { size: 14 }
                                         span { "Share Album" }
                                     }
+                                    {
+                                        let ed_alb_id = alb.id.clone();
+                                        let ed_alb_artist = alb.artist.clone();
+                                        let ed_alb_title = alb.name.clone();
+                                        let ed_count = editions_list.read().len();
+                                        rsx! {
+                                            button {
+                                                r#type: "button",
+                                                disabled: offline_only,
+                                                class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-beet-accent-text text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                aria_label: "Browse album editions",
+                                                title: "Browse pressings and switch edition",
+                                                onclick: move |_| {
+                                                    editions_open.set(true);
+                                                    if editions_loaded_for.peek().as_deref() == Some(ed_alb_id.as_str()) {
+                                                        return;
+                                                    }
+                                                    let next_req = editions_req_id.peek().wrapping_add(1);
+                                                    editions_req_id.set(next_req);
+                                                    editions_loading.set(true);
+                                                    editions_error.set(None);
+                                                    let aid_c = ed_alb_id.clone();
+                                                    let artist_c = ed_alb_artist.clone();
+                                                    let title_c = ed_alb_title.clone();
+                                                    spawn(async move {
+                                                        let res = auth
+                                                            .call(api::find_album_editions(api::AlbumEditionsQuery {
+                                                                id: None,
+                                                                artist: Some(artist_c),
+                                                                title: Some(title_c),
+                                                            }))
+                                                            .await;
+                                                        if *editions_req_id.peek() != next_req {
+                                                            return;
+                                                        }
+                                                        match res {
+                                                            Ok(list) => {
+                                                                editions_loaded_for.set(Some(aid_c));
+                                                                editions_list.set(list);
+                                                                editions_error.set(None);
+                                                            }
+                                                            Err(err) => {
+                                                                editions_error.set(Some(friendly_error(&err)));
+                                                            }
+                                                        }
+                                                        editions_loading.set(false);
+                                                    });
+                                                },
+                                                IconDisc3 { size: 14 }
+                                                span { "Editions" }
+                                                if ed_count > 0 {
+                                                    span { class: "tabular-nums-mono text-[10px] opacity-85",
+                                                        "{ed_count}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+                        }
+
+                        // Switched Edition Tracklist Panel (when user picks an alternate pressing)
+                        if let Some(sel_ed) = active_edition.read().clone() {
+                            section { class: "rounded-[16px] bg-beet-surface-low border border-beet-accent/35 p-4 sm:p-5 space-y-4",
+                                div { class: "flex flex-wrap items-start justify-between gap-3 border-b border-beet-border-subtle pb-3.5",
+                                    div { class: "min-w-0 space-y-1",
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text",
+                                                "SELECTED EDITION"
+                                            }
+                                            if let Some(ref yr) = sel_ed.year {
+                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-secondary", "{yr}" }
+                                            }
+                                            if let Some(ref country) = sel_ed.country {
+                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary", "· {country}" }
+                                            }
+                                            if let Some(ref fmt) = sel_ed.format {
+                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary", "· {fmt}" }
+                                            }
+                                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                "· {sel_ed.track_count} tracks"
+                                            }
+                                        }
+                                        h2 { class: "text-[17px] font-semibold text-beet-text-primary break-words",
+                                            "{sel_ed.title}"
+                                        }
+                                        if let Some(ref disambig) = sel_ed.disambiguation {
+                                            p { class: "text-[12px] text-beet-accent-text",
+                                                "{disambig}"
+                                            }
+                                        }
+                                    }
+                                    div { class: "flex items-center gap-2 shrink-0",
+                                        if let Some(det) = edition_detail.read().clone() {
+                                            {
+                                                let det_dl = det.clone();
+                                                let busy = edition_downloading();
+                                                rsx! {
+                                                    button {
+                                                        r#type: "button",
+                                                        disabled: busy,
+                                                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 transition-[filter] cursor-pointer",
+                                                        onclick: move |_| {
+                                                            if *edition_downloading.peek() {
+                                                                return;
+                                                            }
+                                                            edition_downloading.set(true);
+                                                            let album_model = det_dl.album.to_album();
+                                                            let track_models: Vec<_> = det_dl
+                                                                .tracks
+                                                                .iter()
+                                                                .map(|t| t.to_track())
+                                                                .collect();
+                                                            let title_toast = album_model.title.clone();
+                                                            spawn(async move {
+                                                                let query = DownloadQuery::new(track_models).album(album_model);
+                                                                match auth.call(api::auto_download(api::AutoDownloadRequest { query })).await {
+                                                                    Ok(api::AutoDownloadResult::Accepted { .. }) => {
+                                                                        studio.show_toast(format!("Queued download for \"{title_toast}\""));
+                                                                        studio.downloads_drawer_open.set(true);
+                                                                    }
+                                                                    Ok(api::AutoDownloadResult::Error(f)) => {
+                                                                        studio.show_toast(format!("Download failed: {}", f.message));
+                                                                    }
+                                                                    Err(err) => {
+                                                                        studio.show_toast(format!("Download failed: {}", friendly_error(&err)));
+                                                                    }
+                                                                }
+                                                                edition_downloading.set(false);
+                                                            });
+                                                        },
+                                                        if busy {
+                                                            IconLoader { size: 13, class: "animate-spin".to_string() }
+                                                        } else {
+                                                            IconDownload { size: 13 }
+                                                        }
+                                                        span { "Download Edition" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1 h-9 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                            onclick: move |_| {
+                                                active_edition.set(None);
+                                                edition_detail.set(None);
+                                                edition_detail_error.set(None);
+                                            },
+                                            IconX { size: 13 }
+                                            span { "Close" }
+                                        }
+                                    }
+                                }
+
+                                if edition_detail_loading() {
+                                    div { class: "py-6 flex items-center justify-center gap-2 text-beet-text-tertiary text-[12px]",
+                                        IconLoader { size: 15, class: "animate-spin text-beet-leaf-text".to_string() }
+                                        span { "Loading edition tracklist..." }
+                                    }
+                                } else if let Some(ref err) = edition_detail_error() {
+                                    p { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text",
+                                        "{err}"
+                                    }
+                                } else if let Some(det) = edition_detail.read().clone() {
+                                    if det.tracks.is_empty() {
+                                        p { class: "text-[12px] text-beet-text-tertiary py-3 text-center",
+                                            "No audio tracks listed for this edition."
+                                        }
+                                    } else {
+                                        ul { class: "list-none p-0 space-y-1",
+                                            for (idx, trk) in det.tracks.iter().enumerate() {
+                                                li {
+                                                    key: "ed-trk-{trk.id}-{idx}",
+                                                    class: "flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-[8px] bg-beet-surface/60 text-[13px]",
+                                                    div { class: "flex items-center gap-2.5 min-w-0",
+                                                        span { class: "w-5 text-right tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
+                                                            "{idx + 1}"
+                                                        }
+                                                        span { class: "text-beet-text-primary truncate", "{trk.title}" }
+                                                    }
+                                                    if let Some(ref dur) = trk.duration {
+                                                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
+                                                            "{dur}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if editions_open() {
+                            AlbumEditionsPickerModal {
+                                album_title: alb.name.clone(),
+                                album_artist: alb.artist.clone(),
+                                active_edition_id: active_edition.read().as_ref().map(|e| e.id.clone()),
+                                editions: editions_list.read().clone(),
+                                loading: editions_loading(),
+                                error: editions_error(),
+                                on_select: move |edition: AlbumEdition| {
+                                    editions_open.set(false);
+                                    let edition_id = edition.id.clone();
+                                    active_edition.set(Some(edition));
+                                    edition_detail.set(None);
+                                    edition_detail_error.set(None);
+                                    edition_detail_loading.set(true);
+                                    let next_req = edition_detail_req_id.peek().wrapping_add(1);
+                                    edition_detail_req_id.set(next_req);
+                                    spawn(async move {
+                                        let res = auth
+                                            .call(api::find_catalog_album(api::AlbumQuery { id: edition_id }))
+                                            .await;
+                                        if *edition_detail_req_id.peek() != next_req {
+                                            return;
+                                        }
+                                        match res {
+                                            Ok(det) => {
+                                                edition_detail.set(Some(det));
+                                                edition_detail_error.set(None);
+                                            }
+                                            Err(err) => {
+                                                edition_detail_error.set(Some(friendly_error(&err)));
+                                            }
+                                        }
+                                        edition_detail_loading.set(false);
+                                    });
+                                },
+                                on_close: move |_| editions_open.set(false),
                             }
                         }
 

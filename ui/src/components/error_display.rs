@@ -51,6 +51,18 @@ pub fn login_failure_message(error: &ServerFnError) -> String {
     }
 }
 
+/// What the login form shows when reverse-proxy sign-in fails.
+pub fn proxy_login_failure_message(error: &ServerFnError) -> String {
+    match error {
+        ServerFnError::ServerError {
+            code: api::REFUSAL_CODE | api::RATE_LIMITED_CODE | 401,
+            message,
+            ..
+        } if !message.trim().is_empty() => message.clone(),
+        _ => "Reverse proxy sign-in failed. Try again or sign in with your password.".to_string(),
+    }
+}
+
 /// Whether the server refused the request for a reason it gave for display.
 pub fn is_refusal(error: &ServerFnError) -> bool {
     matches!(
@@ -135,6 +147,28 @@ mod tests {
         assert_eq!(
             login_failure_message(&server_error(500, "database locked")),
             "Invalid username or password"
+        );
+    }
+
+    #[test]
+    fn proxy_login_failures_show_auth_and_refusal_messages_and_hide_server_errors() {
+        assert_eq!(
+            proxy_login_failure_message(&server_error(
+                401,
+                "Proxy header authentication failed: untrusted peer"
+            )),
+            "Proxy header authentication failed: untrusted peer"
+        );
+        assert_eq!(
+            proxy_login_failure_message(&server_error(
+                409,
+                "There is no Soulbeet account named 'alice'."
+            )),
+            "There is no Soulbeet account named 'alice'."
+        );
+        assert_eq!(
+            proxy_login_failure_message(&server_error(500, "database locked")),
+            "Reverse proxy sign-in failed. Try again or sign in with your password."
         );
     }
 }

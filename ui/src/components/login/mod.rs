@@ -6,6 +6,7 @@ use dioxus::prelude::*;
 use crate::{submitted_text, Autofill, FieldKind, FieldLook, IconLoader, Logo, TextInput};
 
 type LoginCallback = Callback<(String, String), Pin<Box<dyn Future<Output = Result<(), String>>>>>;
+type ProxyLoginCallback = Callback<(), Pin<Box<dyn Future<Output = Result<(), String>>>>>;
 
 /// The keys the login form submits its fields under.
 const USERNAME: &str = "username";
@@ -16,17 +17,26 @@ pub struct Props {
     login: LoginCallback,
     /// Name of the single sign-on provider, when one is configured
     sso_provider: Option<String>,
-    /// Why the last single sign-on attempt failed
+    /// Why the last single sign-on or reverse-proxy sign-in attempt failed
     sso_error: Option<String>,
     /// The authorize request to go back to once signed in
     return_to: Option<String>,
+    /// Callback to sign in via trusted reverse-proxy headers (`POST /api/auth/proxy-login`),
+    /// provided when `proxy_auth_enabled` is true.
+    #[props(default)]
+    proxy_login: Option<ProxyLoginCallback>,
+    /// True while an automatic reverse-proxy sign-in attempt is currently in flight.
+    #[props(default)]
+    proxy_attempting: bool,
 }
 
 #[component]
 pub fn Login(props: Props) -> Element {
     let mut error = use_signal(|| "".to_string());
     let mut is_submitting = use_signal(|| false);
-    // A failed password attempt replaces the single sign-on error.
+    let mut proxy_submitting = use_signal(|| false);
+    let proxy_busy = props.proxy_attempting || *proxy_submitting.read();
+    // A failed password or proxy button attempt replaces the initial error.
     let shown_error = if error().is_empty() {
         props.sso_error.clone().unwrap_or_default()
     } else {
@@ -51,6 +61,26 @@ pub fn Login(props: Props) -> Element {
             }
         });
     };
+
+    let handle_proxy_login = move |_| {
+        let Some(callback) = props.proxy_login else {
+            return;
+        };
+        if props.proxy_attempting || *proxy_submitting.read() {
+            return;
+        }
+        spawn(async move {
+            error.set("".to_string());
+            proxy_submitting.set(true);
+            if let Err(e) = callback.call(()).await {
+                error.set(e);
+            }
+            proxy_submitting.set(false);
+        });
+    };
+
+    let has_proxy = props.proxy_login.is_some();
+    let has_sso = props.sso_provider.is_some();
 
     rsx! {
       div { class: "flex flex-col items-center justify-center min-h-screen px-4 py-8 bg-beet-canvas text-beet-text-primary font-display",
@@ -156,26 +186,44 @@ pub fn Login(props: Props) -> Element {
             }
           }
 
-          if let Some(provider) = props.sso_provider {
+          if has_proxy || has_sso {
             div { class: "flex items-center gap-3 my-6",
               div { class: "flex-1 h-px bg-beet-border-subtle" }
               span { class: "text-xs text-beet-text-tertiary uppercase tracking-wider", "or" }
               div { class: "flex-1 h-px bg-beet-border-subtle" }
             }
-            // A native form, not a link: the router would handle a link
-            // inside the app, and this must be a full page load so the
-            // server can redirect to the provider. A post, so the browser
-            // sends its Origin: on plain http at a name, the server then
-            // knows to come back on http, as a password login does.
-            form { method: "post", action: api::auth::OIDC_LOGIN_PATH,
-              if let Some(back) = props.return_to {
-                input { "type": "hidden", name: "return_to", value: "{back}" }
+            div { class: "space-y-3",
+              if has_proxy {
+                button {
+                  class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
+                  "type": "button",
+                  disabled: proxy_busy || is_submitting(),
+                  onclick: handle_proxy_login,
+                  if proxy_busy {
+                    IconLoader { size: 16 }
+                    span { "Signing in with reverse proxy..." }
+                  } else {
+                    "Sign in with reverse proxy"
+                  }
+                }
               }
-              button {
-                class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
-                "type": "submit",
-                disabled: is_submitting(),
-                "Sign in with {provider}"
+              if let Some(provider) = props.sso_provider {
+                // A native form, not a link: the router would handle a link
+                // inside the app, and this must be a full page load so the
+                // server can redirect to the provider. A post, so the browser
+                // sends its Origin: on plain http at a name, the server then
+                // knows to come back on http, as a password login does.
+                form { method: "post", action: api::auth::OIDC_LOGIN_PATH,
+                  if let Some(back) = props.return_to {
+                    input { "type": "hidden", name: "return_to", value: "{back}" }
+                  }
+                  button {
+                    class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
+                    "type": "submit",
+                    disabled: is_submitting() || proxy_busy,
+                    "Sign in with {provider}"
+                  }
+                }
               }
             }
           }
@@ -361,5 +409,63 @@ mod tests {
         assert!(after.contains("Sign in"), "{after}");
         assert!(!after.contains("Signing in..."), "{after}");
         assert!(!after.contains("disabled=true"), "{after}");
+    }
+
+    #[test]
+    fn reverse_proxy_sign_in_button_renders_only_when_enabled() {
+        #[derive(Props, PartialEq, Clone)]
+        struct ProxyPage {
+            proxy_enabled: bool,
+            proxy_attempting: bool,
+            sso_provider: Option<String>,
+        }
+
+        let render_proxy = |proxy_enabled: bool, proxy_attempting: bool, sso_provider: Option<&str>| {
+            let mut dom = VirtualDom::new_with_props(
+                |page: ProxyPage| {
+                    let login: LoginCallback = Callback::new(|_| {
+                        Box::pin(async { Ok(()) })
+                            as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                    });
+                    let proxy_login: Option<ProxyLoginCallback> = page.proxy_enabled.then(|| {
+                        Callback::new(|_| {
+                            Box::pin(async { Ok(()) })
+                                as Pin<Box<dyn Future<Output = Result<(), String>>>>
+                        })
+                    });
+                    rsx! {
+                      Login {
+                        login,
+                        sso_provider: page.sso_provider,
+                        sso_error: None,
+                        return_to: None,
+                        proxy_login,
+                        proxy_attempting: page.proxy_attempting,
+                      }
+                    }
+                },
+                ProxyPage {
+                    proxy_enabled,
+                    proxy_attempting,
+                    sso_provider: sso_provider.map(Into::into),
+                },
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+
+        let disabled_html = render_proxy(false, false, None);
+        assert!(!disabled_html.contains("Sign in with reverse proxy"));
+
+        let enabled_html = render_proxy(true, false, None);
+        assert!(enabled_html.contains("Sign in with reverse proxy"));
+        assert!(!enabled_html.contains(api::auth::OIDC_LOGIN_PATH));
+
+        let busy_html = render_proxy(true, true, None);
+        assert!(busy_html.contains("Signing in with reverse proxy..."));
+
+        let both_html = render_proxy(true, false, Some("Authelia"));
+        assert!(both_html.contains("Sign in with reverse proxy"));
+        assert!(both_html.contains("Sign in with Authelia"));
     }
 }

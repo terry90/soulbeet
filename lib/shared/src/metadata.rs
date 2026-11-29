@@ -125,6 +125,32 @@ pub struct AlbumWithTracks {
     pub tracks: Vec<Track>,
 }
 
+/// An official audio edition (pressing) within an album's release group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumEdition {
+    /// Release identifier (MusicBrainz release MBID).
+    pub id: String,
+    /// Release title (e.g. "Abbey Road" or "Abbey Road (Super Deluxe)").
+    pub title: String,
+    /// Release year (YYYY) when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<String>,
+    /// ISO-3166 release country code (e.g. "GB", "US", "XW") when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Release disambiguation comment (e.g. "2009 Remastered Edition", "Deluxe Edition").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguation: Option<String>,
+    /// Audio-only track count across audio media (excluding DVD/Blu-ray/video discs).
+    pub track_count: u32,
+    /// Audio media format summary (e.g. "CD", "2xCD", "Digital Media", "12\" Vinyl").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Release group MBID this edition belongs to, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_group_id: Option<String>,
+}
+
 /// Which remote catalog provider served a unified search or detail lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

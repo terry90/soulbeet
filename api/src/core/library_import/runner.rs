@@ -3,12 +3,14 @@
 
 use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
+use crate::core::delete_guard::paths as navidrome_paths;
 use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library_import::scan::{
     resolve_and_validate_source_path_in, scan_unimported_units, validate_unit_before_beets,
 };
 use crate::core::scan::{start_scan_for, SCAN_ROLES};
+use crate::core::tracks::{trigger_and_wait_scan, wait_for_idle_scan, ScanWaitOutcome};
 use crate::db::DB;
 use crate::globals::send_user_event;
 use crate::import_queue::{import_failure, Duplicates, ImportJob, ImportQueue, IMPORT_QUEUE};
@@ -19,6 +21,7 @@ use crate::models::library_import::{
     reset_importing_items_for_batch_in, reset_items_to_pending_in, transition_batch_status_in,
     update_batch_status_in, update_item_result_in, NewLibraryImportBatch, NewLibraryImportItem,
 };
+use crate::models::user::User;
 use shared::download::{DownloadEvent, MatchChoices, MatchKind};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::library_import::{
@@ -27,19 +30,32 @@ use shared::library_import::{
     LibraryScanPreview,
 };
 use soulbeet::audio::collect_audio_files;
+use soulbeet::matching::path::is_disc_folder;
+use soulbeet::navidrome::models::NativeSong;
+use soulbeet::navidrome::StarTarget;
 use soulbeet::{
     DriverChoice, DuplicateRun, FailKind, ImportMode, ImportOutcome, ImportPlacement, ImportResult,
-    SkipReason,
+    ImportedItem, SkipReason,
 };
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tracing::{info, warn};
 
 /// Maximum number of contiguous same-kind units batched into one `register_in_place_batch` call.
 const REGISTER_CHUNK_SIZE: usize = 20;
+
+/// Maximum wait for an already-running Navidrome scan before snapshotting annotations.
+const ANNOTATION_IDLE_SCAN_WAIT_MAX: Duration = Duration::from_secs(30);
+
+/// Maximum wait for the post-import Navidrome scan before restoring annotations.
+pub(crate) const ANNOTATION_RESTORE_SCAN_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// Page size used when reading Navidrome songs during annotation snapshot/restore.
+const ANNOTATION_SONG_PAGE_SIZE: u32 = 500;
 
 #[derive(Default)]
 struct BatchControl {
@@ -543,6 +559,583 @@ pub(crate) fn classify_import_result(
     }
 }
 
+/// Navidrome user annotations captured before in-place `TagAndOrganize` moves and retags files.
+#[derive(Debug, Clone)]
+pub(crate) struct SavedAnnotation {
+    old_song_id: String,
+    old_path: PathBuf,
+    old_inode: Option<(u64, u64)>,
+    artist: String,
+    title: String,
+    recording_mbid: Option<String>,
+    rating: u8,
+    starred: bool,
+    /// `(playlist_id, occurrence_count)` for each user-owned static playlist containing the song.
+    static_playlists: Vec<(String, usize)>,
+}
+
+/// A saved Navidrome annotation paired with its post-move imported destination path and metadata.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingAnnotationRestore {
+    new_path: PathBuf,
+    imported_item: ImportedItem,
+    saved: SavedAnnotation,
+}
+
+fn file_inode(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Paginates all present songs visible to `navi`. Returns `Err` if fetching fails.
+async fn list_all_navidrome_songs(
+    navi: &soulbeet::navidrome::NavidromeClient,
+) -> Result<Vec<NativeSong>, soulbeet::NavidromeError> {
+    let mut songs = Vec::new();
+    let mut start = 0u32;
+    loop {
+        let page = navi
+            .list_songs(start, start + ANNOTATION_SONG_PAGE_SIZE)
+            .await?;
+        let count = page.songs.len() as u32;
+        songs.extend(page.songs);
+        if count < ANNOTATION_SONG_PAGE_SIZE || songs.len() as u64 >= page.total {
+            break;
+        }
+        start = start.saturating_add(ANNOTATION_SONG_PAGE_SIZE);
+    }
+    Ok(songs)
+}
+
+/// Snapshots Navidrome stars, ratings, and user-owned static playlist memberships for songs
+/// under `source_root` belonging to `target_paths` (pending batch items or a single resolved item)
+/// before in-place `TagAndOrganize` retags and moves files.
+/// Fetches user-owned static playlists once in O(playlists) rather than querying per song.
+/// Gracefully degrades with a warning if Navidrome is not linked or unreachable.
+pub(crate) async fn snapshot_navidrome_annotations(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    user_id: &UserId,
+    source_root: &Path,
+    target_paths: &[PathBuf],
+    music_path: Option<&Path>,
+) -> HashMap<PathBuf, SavedAnnotation> {
+    let mut snapshot = HashMap::new();
+    if target_paths.is_empty() {
+        return snapshot;
+    }
+
+    let navi = match navidrome.navidrome_of(user_id).await {
+        Ok(client) => client,
+        Err(e) => {
+            warn!(
+                "Skipping Navidrome annotation snapshot for in-place library import (user {}): {e}",
+                user_id
+            );
+            return snapshot;
+        }
+    };
+
+    let _ = wait_for_idle_scan(&navi, ANNOTATION_IDLE_SCAN_WAIT_MAX).await;
+
+    let owner_name = User::find_by_id_in(db, user_id.as_str())
+        .await
+        .ok()
+        .flatten()
+        .map(|u| u.username);
+
+    let songs = match list_all_navidrome_songs(&navi).await {
+        Ok(songs) => songs,
+        Err(e) => {
+            warn!(
+                "Could not list Navidrome songs to snapshot annotations before in-place library import (user {}): {e}",
+                user_id
+            );
+            return snapshot;
+        }
+    };
+
+    let source_canon = canonicalize_or_raw(source_root);
+    let mut target_files: HashSet<PathBuf> = HashSet::new();
+    let mut target_dirs: Vec<PathBuf> = Vec::new();
+    for path in target_paths {
+        let canon = canonicalize_or_raw(path);
+        if canon.is_dir() {
+            target_dirs.push(canon);
+        } else {
+            target_files.insert(canon);
+        }
+    }
+
+    let mut batch_songs: Vec<(PathBuf, NativeSong)> = Vec::new();
+    for song in songs {
+        let Ok((local, _)) =
+            navidrome_paths::local_file_learning(db, &song, music_path, user_id).await
+        else {
+            continue;
+        };
+        let local = canonicalize_or_raw(&local);
+        if !local.starts_with(&source_canon) {
+            continue;
+        }
+        let in_scope = target_files.contains(&local)
+            || target_dirs.iter().any(|dir| local.starts_with(dir));
+        if !in_scope {
+            continue;
+        }
+        batch_songs.push((local, song));
+    }
+
+    if batch_songs.is_empty() {
+        return snapshot;
+    }
+
+    // Fetch user-owned static playlists once (O(playlists) HTTP calls) and index song_id ->
+    // (playlist_id, occurrence_count) so duplicate entries in a static playlist are preserved.
+    let mut playlists_by_song: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    match navi.get_native_playlists().await {
+        Ok(playlists) => {
+            for playlist in playlists.into_iter().filter(|p| {
+                !p.is_smart()
+                    && owner_name
+                        .as_deref()
+                        .is_some_and(|owner| p.owner_name.eq_ignore_ascii_case(owner))
+            }) {
+                match navi.playlist_tracks(&playlist.id).await {
+                    Ok(Some(tracks)) => {
+                        let mut counts_in_playlist: HashMap<String, usize> = HashMap::new();
+                        for track in tracks {
+                            *counts_in_playlist.entry(track.song.id).or_insert(0) += 1;
+                        }
+                        for (song_id, count) in counts_in_playlist {
+                            playlists_by_song
+                                .entry(song_id)
+                                .or_default()
+                                .push((playlist.id.clone(), count));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        warn!(
+                            "Could not read Navidrome tracks for playlist {} while snapshotting annotations: {e}",
+                            playlist.id
+                        );
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            warn!(
+                "Could not list Navidrome playlists while snapshotting annotations for user {}: {e}",
+                user_id
+            );
+        }
+    }
+
+    for (local, song) in batch_songs {
+        let rating = song.rating;
+        let starred = song.starred;
+        let static_playlists = playlists_by_song.remove(&song.id).unwrap_or_default();
+        if rating > 0 || starred || !static_playlists.is_empty() {
+            let old_inode = file_inode(&local);
+            snapshot.insert(
+                local.clone(),
+                SavedAnnotation {
+                    old_song_id: song.id,
+                    old_path: local,
+                    old_inode,
+                    artist: song.artist,
+                    title: song.title,
+                    recording_mbid: song.mbz_recording_id,
+                    rating,
+                    starred,
+                    static_playlists,
+                },
+            );
+        }
+    }
+
+    if !snapshot.is_empty() {
+        info!(
+            "Snapshotted {} Navidrome annotation(s) before in-place library import for user {}",
+            snapshot.len(),
+            user_id
+        );
+    }
+    snapshot
+}
+
+fn norm_meta(s: &str) -> String {
+    s.trim().to_ascii_lowercase()
+}
+
+/// Pairs snapshotted Navidrome annotations from `unit_files` with the post-import `ImportedItem`s
+/// produced by beets, consuming matched entries from `snapshot`.
+pub(crate) fn match_annotations_to_imported(
+    unit_files: &[PathBuf],
+    is_album_dir: bool,
+    target_path: &Path,
+    imported_items: &[ImportedItem],
+    snapshot: &mut HashMap<PathBuf, SavedAnnotation>,
+) -> Vec<PendingAnnotationRestore> {
+    if snapshot.is_empty() || imported_items.is_empty() {
+        return Vec::new();
+    }
+
+    let mut unit_saved: Vec<SavedAnnotation> = Vec::new();
+    for file in unit_files {
+        let canon = canonicalize_or_raw(file);
+        if let Some(saved) = snapshot.remove(&canon).or_else(|| snapshot.remove(file)) {
+            unit_saved.push(saved);
+        }
+    }
+    if unit_saved.is_empty() {
+        return Vec::new();
+    }
+
+    struct ResolvedImport<'a> {
+        path: PathBuf,
+        inode: Option<(u64, u64)>,
+        item: &'a ImportedItem,
+    }
+
+    let resolved: Vec<ResolvedImport<'_>> = imported_items
+        .iter()
+        .map(|it| {
+            let full = if it.path.is_absolute() {
+                it.path.clone()
+            } else {
+                target_path.join(&it.path)
+            };
+            let canon = canonicalize_or_raw(&full);
+            let ino = file_inode(&canon);
+            ResolvedImport {
+                path: canon,
+                inode: ino,
+                item: it,
+            }
+        })
+        .collect();
+
+    let mut used = vec![false; resolved.len()];
+    let mut paired = Vec::with_capacity(unit_saved.len());
+
+    // Fast path for a single file unit: direct 1:1 pairing even when tags and path both changed.
+    if !is_album_dir && unit_saved.len() == 1 && resolved.len() == 1 {
+        let saved = unit_saved.pop().unwrap();
+        let r = &resolved[0];
+        paired.push(PendingAnnotationRestore {
+            new_path: r.path.clone(),
+            imported_item: r.item.clone(),
+            saved,
+        });
+        return paired;
+    }
+
+    let mut remaining_saved = Vec::new();
+    for saved in unit_saved {
+        let pick = resolved
+            .iter()
+            .enumerate()
+            .find(|(idx, r)| !used[*idx] && saved.old_inode.is_some() && r.inode == saved.old_inode)
+            .or_else(|| {
+                resolved
+                    .iter()
+                    .enumerate()
+                    .find(|(idx, r)| !used[*idx] && r.path == saved.old_path)
+            })
+            .or_else(|| {
+                let mbid = saved
+                    .recording_mbid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                resolved.iter().enumerate().find(|(idx, r)| {
+                    !used[*idx]
+                        && r.item
+                            .recording_mbid
+                            .as_deref()
+                            .is_some_and(|m| m.eq_ignore_ascii_case(mbid))
+                })
+            })
+            .or_else(|| {
+                let want_title = norm_meta(&saved.title);
+                let want_artist = norm_meta(&saved.artist);
+                if want_title.is_empty() {
+                    return None;
+                }
+                resolved
+                    .iter()
+                    .enumerate()
+                    .find(|(idx, r)| {
+                        !used[*idx]
+                            && norm_meta(&r.item.title) == want_title
+                            && (!want_artist.is_empty() && norm_meta(&r.item.artist) == want_artist)
+                    })
+                    .or_else(|| {
+                        resolved.iter().enumerate().find(|(idx, r)| {
+                            !used[*idx] && norm_meta(&r.item.title) == want_title
+                        })
+                    })
+            });
+
+        if let Some((idx, r)) = pick {
+            used[idx] = true;
+            paired.push(PendingAnnotationRestore {
+                new_path: r.path.clone(),
+                imported_item: r.item.clone(),
+                saved,
+            });
+        } else {
+            remaining_saved.push(saved);
+        }
+    }
+
+    // If exactly one saved annotation and one imported item remain unmatched, pair them.
+    let remaining_items: Vec<usize> = used
+        .iter()
+        .enumerate()
+        .filter_map(|(i, u)| (!*u).then_some(i))
+        .collect();
+    if remaining_saved.len() == 1 && remaining_items.len() == 1 {
+        let saved = remaining_saved.pop().unwrap();
+        let r = &resolved[remaining_items[0]];
+        paired.push(PendingAnnotationRestore {
+            new_path: r.path.clone(),
+            imported_item: r.item.clone(),
+            saved,
+        });
+    } else if !remaining_saved.is_empty() {
+        warn!(
+            "Could not match {} snapshotted Navidrome annotation(s) to post-import tracks",
+            remaining_saved.len()
+        );
+    }
+
+    paired
+}
+
+/// Triggers a Navidrome scan and restores snapshotted stars, ratings, and static playlist
+/// memberships onto the newly indexed song IDs. Gracefully degrades with warnings if Navidrome
+/// is unlinked, unreachable, or cannot trigger a scan.
+pub(crate) async fn restore_navidrome_annotations(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    user_id: &UserId,
+    target_path: &Path,
+    music_path: Option<&Path>,
+    pending: &[PendingAnnotationRestore],
+    scan_wait_max: Duration,
+) -> usize {
+    if pending.is_empty() {
+        return 0;
+    }
+
+    let navi = match navidrome.navidrome_of(user_id).await {
+        Ok(client) => client,
+        Err(e) => {
+            warn!(
+                "Navidrome is unavailable; skipping restoration of {} annotation(s) after in-place library import (user {}): {e}",
+                pending.len(),
+                user_id
+            );
+            return 0;
+        }
+    };
+
+    let scan_outcome = trigger_and_wait_scan(
+        db,
+        navidrome,
+        user_id,
+        &navi,
+        Stage::Import,
+        scan_wait_max,
+    )
+    .await;
+    match &scan_outcome {
+        ScanWaitOutcome::Completed => {}
+        ScanWaitOutcome::NoScanAccount => {
+            warn!(
+                "No Navidrome admin account available to trigger scan after in-place library import for user {}; attempting best-effort annotation restore anyway",
+                user_id
+            );
+        }
+        ScanWaitOutcome::TimedOut => {
+            warn!(
+                "Navidrome scan timed out after in-place library import for user {}; attempting best-effort annotation restore anyway",
+                user_id
+            );
+        }
+        ScanWaitOutcome::Failed(f) => {
+            warn!(
+                "Navidrome scan failed after in-place library import for user {}: {}; attempting best-effort annotation restore anyway",
+                user_id, f.message
+            );
+        }
+    }
+
+    let mut songs_by_path: HashMap<PathBuf, NativeSong> = HashMap::new();
+    match list_all_navidrome_songs(&navi).await {
+        Ok(songs) => {
+            let target_canon = canonicalize_or_raw(target_path);
+            for song in songs {
+                if let Ok((local, _)) =
+                    navidrome_paths::local_file_learning(db, &song, music_path, user_id).await
+                {
+                    songs_by_path.insert(local, song);
+                    continue;
+                }
+                let candidate = canonicalize_or_raw(&target_canon.join(&song.path));
+                if candidate.starts_with(&target_canon) {
+                    songs_by_path.insert(candidate, song);
+                }
+            }
+        }
+        Err(e) => {
+            warn!(
+                "Could not list Navidrome songs after scan for user {}: {e}",
+                user_id
+            );
+        }
+    }
+
+    let mut restored = 0usize;
+    for entry in pending {
+        let new_song_id = if let Some(song) = songs_by_path.get(&entry.new_path) {
+            Some(song.id.clone())
+        } else {
+            let query = entry
+                .imported_item
+                .recording_mbid
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&entry.imported_item.title);
+            let mut found_id = None;
+            if !query.is_empty() {
+                if let Ok(cands) = navi.find_songs(query, 0, 50).await {
+                    let _ = navidrome_paths::learn_in(db, &cands, &entry.new_path).await;
+                    for c in cands {
+                        if let Ok((local, _)) =
+                            navidrome_paths::local_file_learning(db, &c, music_path, user_id).await
+                        {
+                            if local == entry.new_path {
+                                found_id = Some(c.id);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            found_id
+        };
+
+        let Some(new_id) = new_song_id else {
+            warn!(
+                "Could not locate newly indexed Navidrome song at {} to restore annotations for user {}",
+                entry.new_path.display(),
+                user_id
+            );
+            continue;
+        };
+
+        if entry.saved.rating > 0 {
+            if let Err(e) = navi.set_rating(&new_id, entry.saved.rating).await {
+                warn!("Could not restore Navidrome rating on song {new_id}: {e}");
+            }
+        }
+        if entry.saved.starred {
+            if let Err(e) = navi.set_star(StarTarget::Song(&new_id), true).await {
+                warn!("Could not restore Navidrome star on song {new_id}: {e}");
+            }
+        }
+        for (pl_id, expected_count) in &entry.saved.static_playlists {
+            let existing_tracks = navi.playlist_tracks(pl_id).await.ok().flatten();
+            let current_new_count = existing_tracks
+                .as_ref()
+                .map(|tracks| tracks.iter().filter(|t| t.song.id == new_id).count())
+                .unwrap_or(0);
+            let missing_count = expected_count.saturating_sub(current_new_count);
+            let appended = if missing_count == 0 {
+                true
+            } else {
+                let to_add = vec![new_id.clone(); missing_count];
+                navi.append_playlist_tracks(pl_id, &to_add)
+                    .await
+                    .unwrap_or(false)
+            };
+            if appended && entry.saved.old_song_id != new_id {
+                if let Some(tracks) = existing_tracks {
+                    let old_indexes: Vec<usize> = tracks
+                        .iter()
+                        .filter(|t| t.song.id == entry.saved.old_song_id)
+                        .map(|t| (t.position.get() - 1) as usize)
+                        .collect();
+                    if !old_indexes.is_empty() {
+                        if let Err(e) = navi.remove_playlist_tracks(pl_id, &old_indexes).await {
+                            warn!(
+                                "Could not remove stale song {} from playlist {pl_id}: {e}",
+                                entry.saved.old_song_id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        restored += 1;
+    }
+
+    if restored == pending.len() {
+        info!(
+            "Restored {restored}/{} Navidrome annotation(s) after in-place library import for user {}",
+            pending.len(),
+            user_id
+        );
+    } else {
+        warn!(
+            "Restored only {restored}/{} Navidrome annotation(s) after in-place library import for user {}",
+            pending.len(),
+            user_id
+        );
+    }
+
+    restored
+}
+
+async fn collect_pending_scope_paths(db: &SqlitePool, batch_id: &str) -> Vec<PathBuf> {
+    const PAGE: u32 = 1000;
+    let mut paths = Vec::new();
+    let mut offset = 0u32;
+    loop {
+        let Ok((items, total)) = list_items_for_batch_in(
+            db,
+            batch_id,
+            Some(LibraryImportItemStatus::Pending),
+            PAGE,
+            offset,
+        )
+        .await
+        else {
+            break;
+        };
+        let count = items.len() as u32;
+        paths.extend(items.into_iter().map(|it| PathBuf::from(it.source_path)));
+        offset = offset.saturating_add(count);
+        if count < PAGE || u64::from(offset) >= total {
+            break;
+        }
+    }
+    paths
+}
+
 async fn run_batch_worker(
     coordinator: Arc<LibraryImportCoordinator>,
     db: SqlitePool,
@@ -553,11 +1146,45 @@ async fn run_batch_worker(
 ) {
     let batch_id = initial_batch.id.clone();
     let target_path = PathBuf::from(&initial_batch.target_path);
+    let source_root = PathBuf::from(&initial_batch.source_path);
     let in_place = is_source_in_place(&initial_batch.source_path, &initial_batch.target_path);
     let mode = initial_batch.mode;
+    let user_id = UserId::new(&initial_batch.user_id);
+    let music_path = crate::config::CONFIG.navidrome_music_path().map(PathBuf::from);
+
+    // Before in-place Tag & Organize retags and moves files (which changes Navidrome's PID and
+    // wipes stars, ratings, and static playlist memberships), snapshot existing annotations
+    // only for pending items in this batch.
+    let mut saved_annotations = if mode == LibraryImportMode::TagAndOrganize && in_place {
+        let pending_paths = collect_pending_scope_paths(&db, &batch_id).await;
+        snapshot_navidrome_annotations(
+            &db,
+            navidrome.as_ref(),
+            &user_id,
+            &source_root,
+            &pending_paths,
+            music_path.as_deref(),
+        )
+        .await
+    } else {
+        HashMap::new()
+    };
+    let mut pending_restores: Vec<PendingAnnotationRestore> = Vec::new();
 
     loop {
         if control.cancelled.load(Ordering::SeqCst) {
+            if !pending_restores.is_empty() {
+                restore_navidrome_annotations(
+                    &db,
+                    navidrome.as_ref(),
+                    &user_id,
+                    &target_path,
+                    music_path.as_deref(),
+                    &pending_restores,
+                    ANNOTATION_RESTORE_SCAN_WAIT_MAX,
+                )
+                .await;
+            }
             if let Ok(Some(b)) = cancel_batch_cas_in(&db, &batch_id).await {
                 emit_batch_event(&b, None).await;
             }
@@ -566,6 +1193,18 @@ async fn run_batch_worker(
         if control.paused.load(Ordering::SeqCst)
             && coordinator.try_release_if_paused(&batch_id, &initial_batch.user_id, &control)
         {
+            if !pending_restores.is_empty() {
+                restore_navidrome_annotations(
+                    &db,
+                    navidrome.as_ref(),
+                    &user_id,
+                    &target_path,
+                    music_path.as_deref(),
+                    &pending_restores,
+                    ANNOTATION_RESTORE_SCAN_WAIT_MAX,
+                )
+                .await;
+            }
             if transition_batch_status_in(
                 &db,
                 &batch_id,
@@ -634,6 +1273,11 @@ async fn run_batch_worker(
                     }
                 };
                 let files = collect_audio_files(&[source.as_path()]).await;
+                let tracked_files = if saved_annotations.is_empty() {
+                    Vec::new()
+                } else {
+                    files.clone()
+                };
                 let import_mode = if item.is_album_dir {
                     ImportMode::Album
                 } else {
@@ -664,6 +1308,17 @@ async fn run_batch_worker(
                     .await
                     .wait()
                     .await;
+                if let ImportOutcome::Imported { items, .. } = &outcome.result.outcome {
+                    if !tracked_files.is_empty() {
+                        pending_restores.extend(match_annotations_to_imported(
+                            &tracked_files,
+                            item.is_album_dir,
+                            &target_path,
+                            items,
+                            &mut saved_annotations,
+                        ));
+                    }
+                }
                 let (status, skip_kind, failure, choices) =
                     classify_import_result(&outcome.result, item.is_album_dir, None);
                 if let Ok((b, updated_item)) = update_item_result_in(
@@ -792,6 +1447,22 @@ async fn run_batch_worker(
         }
     }
 
+    // Restore any snapshotted Navidrome annotations for files already moved during in-place
+    // Tag & Organize before emitting final batch status (even on cancel/pause).
+    let restored_via_scan = !pending_restores.is_empty();
+    if restored_via_scan {
+        restore_navidrome_annotations(
+            &db,
+            navidrome.as_ref(),
+            &user_id,
+            &target_path,
+            music_path.as_deref(),
+            &pending_restores,
+            ANNOTATION_RESTORE_SCAN_WAIT_MAX,
+        )
+        .await;
+    }
+
     // Do not overwrite a concurrent cancel or pause that landed during the last item.
     if control.cancelled.load(Ordering::SeqCst) {
         if let Ok(Some(b)) = cancel_batch_cas_in(&db, &batch_id).await {
@@ -831,7 +1502,7 @@ async fn run_batch_worker(
     {
         if let Ok(Some(final_batch)) = get_batch_in(&db, &batch_id).await {
             emit_batch_event(&final_batch, None).await;
-            if final_batch.imported_units > 0 {
+            if final_batch.imported_units > 0 && !restored_via_scan {
                 trigger_navidrome_scan_best_effort(db, navidrome, UserId::new(&final_batch.user_id));
             }
         }
@@ -844,12 +1515,23 @@ fn canonicalize_or_raw(path: &Path) -> PathBuf {
 
 /// Exact matching between a reported beets item path and a library import unit:
 /// - For album-directory units, the reported item's immediate parent directory must equal the
-///   unit directory (canonicalized on both sides) so nested directories never cross-match.
+///   unit directory, or be a direct disc subfolder (`Disc 1`, `CD1`, etc.) of the unit
+///   directory, so unrelated nested directories never cross-match.
 /// - For singleton units, the reported item path must equal the unit file path.
 fn unit_matches_imported_path(unit: &LibraryImportItem, imported_canon: &Path) -> bool {
     let unit_canon = canonicalize_or_raw(Path::new(&unit.source_path));
     if unit.is_album_dir {
-        imported_canon.parent() == Some(unit_canon.as_path())
+        let Some(parent) = imported_canon.parent() else {
+            return false;
+        };
+        if parent == unit_canon.as_path() {
+            return true;
+        }
+        parent.parent() == Some(unit_canon.as_path())
+            && parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_disc_folder)
     } else {
         imported_canon == unit_canon
     }
@@ -1781,7 +2463,8 @@ mod tests {
         let album = alice_lib.join("Artist/BadAlbum");
         std::fs::create_dir_all(&album).unwrap();
         std::fs::write(album.join("01.flac"), b"ok").unwrap();
-        std::os::unix::fs::symlink(&outside, album.join("02.flac")).unwrap();
+        std::fs::write(album.join("02.flac"), b"ok").unwrap();
+        std::os::unix::fs::symlink(&outside, album.join("03.flac")).unwrap();
 
         let stub = Arc::new(StubImporter::new());
         let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
@@ -2057,5 +2740,286 @@ mod tests {
             .unwrap();
         assert_eq!(items[0].status, LibraryImportItemStatus::Importing);
         assert_eq!(items[1].status, LibraryImportItemStatus::Pending);
+    }
+
+    #[test]
+    fn unit_matches_imported_path_supports_collapsed_multidisc_subdirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let album = root.join("Pink Floyd/The Wall");
+        let disc1 = album.join("Disc 1");
+        let disc2 = album.join("CD2");
+        let unrelated = album.join("BonusFolder");
+        std::fs::create_dir_all(&disc1).unwrap();
+        std::fs::create_dir_all(&disc2).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
+        let t1 = disc1.join("01.flac");
+        let t2 = disc2.join("01.flac");
+        let t3 = unrelated.join("01.flac");
+        std::fs::write(&t1, b"a").unwrap();
+        std::fs::write(&t2, b"a").unwrap();
+        std::fs::write(&t3, b"a").unwrap();
+
+        let album_unit = LibraryImportItem {
+            id: "i".into(),
+            batch_id: "b".into(),
+            seq: 0,
+            source_path: album.to_string_lossy().into_owned(),
+            display_name: "Pink Floyd/The Wall".into(),
+            is_album_dir: true,
+            file_count: 2,
+            status: LibraryImportItemStatus::Importing,
+            skip_kind: None,
+            failure: None,
+            choices: None,
+            updated_at: String::new(),
+        };
+
+        assert!(unit_matches_imported_path(&album_unit, &t1));
+        assert!(unit_matches_imported_path(&album_unit, &t2));
+        // Non-disc nested folder must still NOT cross-match.
+        assert!(!unit_matches_imported_path(&album_unit, &t3));
+    }
+
+    #[tokio::test]
+    async fn in_place_tag_and_organize_preserves_navidrome_stars_ratings_and_playlists() {
+        use crate::test_navidrome::NavidromeStub;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (db, alice_lib, _) = setup_db_and_folder(&root).await;
+
+        let old_file = alice_lib.join("messy_song.flac");
+        let untouched_file = alice_lib.join("already_indexed_other.flac");
+        let new_dir = alice_lib.join("Artist/Album");
+        let new_file = new_dir.join("01 Clean Title.flac");
+        std::fs::write(&old_file, b"audio-bytes-here-1234").unwrap();
+        std::fs::write(&untouched_file, b"other-audio-bytes-999").unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+        std::fs::write(&new_file, b"audio-bytes-here-1234").unwrap();
+
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/getUser",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","user":{"username":"alice","adminRole":true}}}"#],
+        );
+        navi.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:05:00Z"}}}"#,
+            ],
+        );
+
+        let before_songs = serde_json::json!([
+            {
+                "id": "old-song-id",
+                "title": "Messy Song",
+                "artist": "Old Artist",
+                "album": "Old Album",
+                "albumArtist": "Old Artist",
+                "path": "messy_song.flac",
+                "size": 21,
+                "libraryId": 2,
+                "libraryPath": alice_lib.to_string_lossy(),
+                "missing": false,
+                "updatedAt": "2026-11-14T21:00:00Z",
+                "rating": 5,
+                "starred": true
+            },
+            {
+                "id": "untouched-song-id",
+                "title": "Untouched Track",
+                "artist": "Other Artist",
+                "album": "Other Album",
+                "albumArtist": "Other Artist",
+                "path": "already_indexed_other.flac",
+                "size": 21,
+                "libraryId": 2,
+                "libraryPath": alice_lib.to_string_lossy(),
+                "missing": false,
+                "updatedAt": "2026-11-14T21:00:00Z",
+                "rating": 4,
+                "starred": true
+            }
+        ])
+        .to_string();
+        let after_songs = serde_json::json!([{
+            "id": "new-song-id",
+            "title": "Clean Title",
+            "artist": "Artist",
+            "album": "Album",
+            "albumArtist": "Artist",
+            "path": "Artist/Album/01 Clean Title.flac",
+            "size": 21,
+            "libraryId": 2,
+            "libraryPath": alice_lib.to_string_lossy(),
+            "missing": false,
+            "updatedAt": "2026-11-14T21:05:00Z",
+            "rating": 0,
+            "starred": false
+        }])
+        .to_string();
+        navi.header("/api/song", "X-Total-Count", "2");
+        navi.answer("/api/song", &[&before_songs, &after_songs]);
+        // 1 user-owned static playlist, 1 smart playlist, 1 other-user playlist.
+        navi.answer(
+            "/api/playlist",
+            &[r#"[
+                {"id":"pl-fav","name":"Favorites","ownerName":"alice","public":false,"rules":null},
+                {"id":"pl-smart","name":"Smart","ownerName":"alice","public":false,"rules":{"all":[{"is":{"loved":true}}]}},
+                {"id":"pl-bob","name":"Bob's List","ownerName":"bob","public":true,"rules":null}
+            ]"#],
+        );
+        // old-song-id appears TWICE in pl-fav (positions 1 and 3) to test duplicate preservation (L4).
+        let pl_tracks = r#"[
+            {"id":"1","playlistId":"pl-fav","mediaFileId":"old-song-id","title":"Messy Song","artist":"Old Artist","album":"Old Album","albumArtist":"Old Artist","path":"messy_song.flac","size":21,"libraryId":2,"libraryPath":"","missing":false,"updatedAt":"2026-11-14T21:00:00Z"},
+            {"id":"2","playlistId":"pl-fav","mediaFileId":"untouched-song-id","title":"Untouched Track","artist":"Other Artist","album":"Other Album","albumArtist":"Other Artist","path":"already_indexed_other.flac","size":21,"libraryId":2,"libraryPath":"","missing":false,"updatedAt":"2026-11-14T21:00:00Z"},
+            {"id":"3","playlistId":"pl-fav","mediaFileId":"old-song-id","title":"Messy Song","artist":"Old Artist","album":"Old Album","albumArtist":"Old Artist","path":"messy_song.flac","size":21,"libraryId":2,"libraryPath":"","missing":false,"updatedAt":"2026-11-14T21:00:00Z"}
+        ]"#;
+        navi.answer("/api/playlist/pl-fav/tracks", &[pl_tracks, pl_tracks]);
+
+        // Snapshot before beets moves & retags ONLY old_file (not untouched_file).
+        let navidrome: Arc<dyn NavidromeOf> = Arc::new(NavidromeFor(Ok(navi.client())));
+        let uid = UserId::new("alice");
+        let mut snapshot = snapshot_navidrome_annotations(
+            &db,
+            navidrome.as_ref(),
+            &uid,
+            &alice_lib,
+            std::slice::from_ref(&old_file),
+            None,
+        )
+        .await;
+        // Untouched already-indexed song must NOT be snapshotted.
+        assert_eq!(snapshot.len(), 1);
+        assert!(snapshot.contains_key(&old_file));
+        assert!(!snapshot.contains_key(&untouched_file));
+        assert_eq!(
+            snapshot[&old_file].static_playlists,
+            vec![("pl-fav".to_string(), 2)]
+        );
+
+        // Verify O(playlists) HTTP calls: zero per-song `/api/song/*/playlists` calls,
+        // and smart/other-user playlists were never queried for tracks.
+        let snapshot_urls = navi.asked_with_queries();
+        assert!(
+            !snapshot_urls.iter().any(|u| u.contains("/playlists")),
+            "must not issue N+1 /api/song/*/playlists calls, got {snapshot_urls:?}"
+        );
+        assert!(
+            !snapshot_urls.iter().any(|u| u.contains("pl-smart") || u.contains("pl-bob")),
+            "must not query smart or other-user playlists, got {snapshot_urls:?}"
+        );
+        assert_eq!(
+            snapshot_urls.iter().filter(|u| u.starts_with("/api/playlist/pl-fav/tracks")).count(),
+            1
+        );
+
+        let imported_items = vec![ImportedItem {
+            path: PathBuf::from("Artist/Album/01 Clean Title.flac"),
+            recording_mbid: None,
+            artist: "Artist".into(),
+            title: "Clean Title".into(),
+            album: "Album".into(),
+            beets_id: Some(1),
+            release_mbid: None,
+            match_per_mille: Some(980),
+        }];
+        let pending = match_annotations_to_imported(
+            std::slice::from_ref(&old_file),
+            false,
+            &alice_lib,
+            &imported_items,
+            &mut snapshot,
+        );
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].new_path, new_file);
+
+        let restored = restore_navidrome_annotations(
+            &db,
+            navidrome.as_ref(),
+            &uid,
+            &alice_lib,
+            None,
+            &pending,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(restored, 1);
+
+        let ratings = navi.posted("/rest/setRating");
+        assert!(
+            ratings
+                .iter()
+                .any(|b| b.contains("id=new-song-id") && b.contains("rating=5")),
+            "expected setRating on new-song-id, got {ratings:?}"
+        );
+        let stars = navi.posted("/rest/star");
+        assert!(
+            stars.iter().any(|b| b.contains("id=new-song-id")),
+            "expected star on new-song-id, got {stars:?}"
+        );
+        let updates = navi.posted("/rest/updatePlaylist");
+        // Duplicate playlist membership (2x) must append new-song-id twice and remove both stale indexes (0 and 2).
+        assert!(
+            updates.iter().any(|b| {
+                b.contains("playlistId=pl-fav") && b.matches("songIdToAdd=new-song-id").count() == 2
+            }),
+            "expected duplicate songIdToAdd=new-song-id (x2) for pl-fav, got {updates:?}"
+        );
+        assert!(
+            updates.iter().any(|b| {
+                b.contains("playlistId=pl-fav")
+                    && b.contains("songIndexToRemove=0")
+                    && b.contains("songIndexToRemove=2")
+            }),
+            "expected removal of both stale indexes 0 and 2 for pl-fav, got {updates:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn in_place_tag_and_organize_gracefully_degrades_when_navidrome_is_unlinked() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (db, alice_lib, _) = setup_db_and_folder(&root).await;
+
+        let track = alice_lib.join("loose.flac");
+        std::fs::write(&track, b"audio").unwrap();
+
+        let stub = Arc::new(StubImporter::new());
+        stub.script(imported());
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+
+        let batch = start_batch_in(
+            coord,
+            &db,
+            queue,
+            test_navidrome(),
+            &alice_ctx(),
+            None,
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let b = get_batch_in(&db, &batch.id).await.unwrap().unwrap();
+                if b.status == LibraryImportBatchStatus::Completed {
+                    assert_eq!(b.imported_units, 1);
+                    assert_eq!(b.failed_units, 0);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("in-place batch should complete cleanly when Navidrome is not linked");
+
+        assert_eq!(stub.placements(), vec![ImportPlacement::MoveInPlace]);
     }
 }

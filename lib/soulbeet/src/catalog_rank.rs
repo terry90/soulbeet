@@ -469,7 +469,135 @@ pub fn dedup_artist_top_tracks(raw: Vec<DeezerSearchTrack>, limit: usize) -> Vec
         .collect()
 }
 
-fn album_edition_score(album: &DeezerSearchAlbum) -> f64 {
+/// Edition keywords a user can type to request a specific album pressing instead of
+/// collapsing to the base album.
+const EDITION_KEYWORDS: &[&str] = &[
+    "deluxe",
+    "remaster",
+    "remastered",
+    "anniversary",
+    "expanded",
+    "special",
+    "collector",
+    "collectors",
+    "super",
+    "bonus",
+    "reissue",
+    "mono",
+    "stereo",
+    "box",
+    "boxset",
+    "legacy",
+    "complete",
+    "extended",
+    "platinum",
+    "limited",
+    "explicit",
+    "clean",
+    "instrumental",
+    "acoustic",
+    "unplugged",
+    "demos",
+    "demo",
+    "sessions",
+    "archive",
+    "anthology",
+];
+
+fn is_edition_year_token(token: &str) -> bool {
+    token.len() == 4
+        && token.bytes().all(|b| b.is_ascii_digit())
+        && token
+            .parse::<u16>()
+            .is_ok_and(|y| (1900..=2099).contains(&y))
+}
+
+fn edition_tokens_match(query_tok: &str, candidate_tok: &str) -> bool {
+    if query_tok == candidate_tok {
+        return true;
+    }
+    matches!(
+        (query_tok, candidate_tok),
+        ("remaster", "remastered")
+            | ("remastered", "remaster")
+            | ("collector", "collectors")
+            | ("collectors", "collector")
+            | ("demo", "demos")
+            | ("demos", "demo")
+            | ("session", "sessions")
+            | ("sessions", "session")
+            | ("box", "boxset")
+            | ("boxset", "box")
+    )
+}
+
+/// Extracts explicit edition keywords and 4-digit years from a user search query.
+pub(crate) fn query_edition_tokens(query: &str) -> Vec<String> {
+    let folded = fold_search_text(query);
+    let mut out = Vec::new();
+    for tok in folded.split_whitespace() {
+        if (EDITION_KEYWORDS.contains(&tok) || is_edition_year_token(tok))
+            && !out.iter().any(|existing| existing == tok)
+        {
+            out.push(tok.to_string());
+        }
+    }
+    out
+}
+
+/// Counts how many `edition_tokens` explicitly match a candidate album's edition qualifier
+/// (tokens present in `title` beyond `canonical_album_key(title)`, any edition keyword in
+/// `title`, or any token in `disambiguation`).
+///
+/// Year tokens only match in the edition qualifier or `disambiguation` so searching an album
+/// whose base title is a year (e.g. `"1989"`) does not explode unrelated Deluxe pressings.
+pub(crate) fn album_edition_match_count(
+    title: &str,
+    disambiguation: Option<&str>,
+    edition_tokens: &[String],
+) -> usize {
+    if edition_tokens.is_empty() {
+        return 0;
+    }
+    let folded_title = fold_search_text(title);
+    let canon_title = canonical_album_key(title);
+    let canon_words: Vec<&str> = canon_title.split_whitespace().collect();
+    let title_words: Vec<&str> = folded_title.split_whitespace().collect();
+
+    // Words that belong to the edition suffix (present in folded_title beyond canon_title).
+    let mut qualifier_words: Vec<&str> = Vec::new();
+    for &w in &title_words {
+        if !canon_words.contains(&w) {
+            qualifier_words.push(w);
+        }
+    }
+
+    let folded_disambig = disambiguation.map(fold_search_text).unwrap_or_default();
+    let disambig_words: Vec<&str> = folded_disambig.split_whitespace().collect();
+
+    let mut matched = 0usize;
+    for qt in edition_tokens {
+        let qt_str = qt.as_str();
+        let in_qualifier = qualifier_words
+            .iter()
+            .any(|&w| edition_tokens_match(qt_str, w));
+        let in_disambig = disambig_words
+            .iter()
+            .any(|&w| edition_tokens_match(qt_str, w));
+        // Edition keywords (e.g. "deluxe", "remastered") can also appear unparenthesized in titles
+        // like "Abbey Road Super Deluxe" where canonical_album_key keeps them intact.
+        let in_title_keyword = !is_edition_year_token(qt_str)
+            && title_words
+                .iter()
+                .any(|&w| edition_tokens_match(qt_str, w));
+        if in_qualifier || in_disambig || in_title_keyword {
+            matched += 1;
+        }
+    }
+    matched
+}
+
+fn album_edition_score(album: &DeezerSearchAlbum, edition_tokens: &[String]) -> f64 {
     let mut s = 0.0;
     let is_comp = is_compilation_album_title(&album.title)
         || matches!(
@@ -495,7 +623,10 @@ fn album_edition_score(album: &DeezerSearchAlbum) -> f64 {
     if tracks >= 4 {
         s += 20.0;
     }
-    if fold_search_text(&album.title) == canonical_album_key(&album.title) {
+    let edition_matches = album_edition_match_count(&album.title, None, edition_tokens);
+    if edition_matches > 0 {
+        s += 25.0 * edition_matches as f64;
+    } else if fold_search_text(&album.title) == canonical_album_key(&album.title) {
         s += 10.0;
     }
     s += (tracks.min(20) as f64) * 0.2;
@@ -518,6 +649,7 @@ pub fn rank_and_dedup_deezer_albums(
     let intent = QueryVariantIntent::from_query(query);
     let folded_query = fold_search_text(query);
     let query_tokens: Vec<&str> = folded_query.split_whitespace().collect();
+    let edition_tokens = query_edition_tokens(query);
     let total_raw = raw.len();
 
     let mut groups: HashMap<(String, String), Vec<(usize, DeezerSearchAlbum)>> = HashMap::new();
@@ -530,11 +662,15 @@ pub fn rank_and_dedup_deezer_albums(
         {
             continue;
         }
-        let key = (
-            canonical_artist_key(&album.artist.name),
-            canonical_album_key(&album.title),
-        );
-        groups.entry(key).or_default().push((idx, album));
+        let artist_key = canonical_artist_key(&album.artist.name);
+        // When the query explicitly asks for an edition/year that matches this candidate,
+        // keep its distinct folded edition title instead of collapsing it into the base album.
+        let title_key = if album_edition_match_count(&album.title, None, &edition_tokens) > 0 {
+            fold_search_text(&album.title)
+        } else {
+            canonical_album_key(&album.title)
+        };
+        groups.entry((artist_key, title_key)).or_default().push((idx, album));
     }
 
     struct ScoredAlbum {
@@ -547,8 +683,8 @@ pub fn rank_and_dedup_deezer_albums(
     for (_, mut group) in groups {
         let first_idx = group.iter().map(|(i, _)| *i).min().unwrap_or(0);
         group.sort_by(|a, b| {
-            album_edition_score(&b.1)
-                .partial_cmp(&album_edition_score(&a.1))
+            album_edition_score(&b.1, &edition_tokens)
+                .partial_cmp(&album_edition_score(&a.1, &edition_tokens))
                 .unwrap_or(Ordering::Equal)
                 .then_with(|| a.0.cmp(&b.0))
         });
@@ -565,6 +701,11 @@ pub fn rank_and_dedup_deezer_albums(
         let mut score = coverage * 100.0;
         if all_exact {
             score += 40.0;
+        }
+
+        let edition_matches = album_edition_match_count(&winner.title, None, &edition_tokens);
+        if edition_matches > 0 {
+            score += 18.0 + (edition_matches as f64) * 6.0;
         }
 
         if !folded_query.is_empty() {
@@ -1330,5 +1471,74 @@ mod tests {
         let res_artists = rank_and_dedup_deezer_artists("Vitamin String Quartet", artists, 10);
         assert_eq!(res_artists.len(), 1);
         assert_eq!(res_artists[0].name, "Vitamin String Quartet");
+    }
+
+    #[test]
+    fn explicit_edition_queries_preserve_and_prioritize_matching_editions() {
+        let abbey_road_candidates = vec![
+            mk_album(1, "The Beatles", "Abbey Road", "album", 17),
+            mk_album(2, "The Beatles", "Abbey Road (2009 Remastered Edition)", "album", 17),
+            mk_album(3, "The Beatles", "Abbey Road (Super Deluxe Edition)", "album", 40),
+            mk_album(4, "The Beatles", "Abbey Road (50th Anniversary)", "album", 36),
+        ];
+
+        // Searching "Deluxe" preserves and ranks the Deluxe edition #1 instead of collapsing it.
+        let deluxe = rank_and_dedup_deezer_albums(
+            "The Beatles Abbey Road Deluxe",
+            abbey_road_candidates.clone(),
+            10,
+        );
+        assert_eq!(deluxe[0].id, "deezer:album:3");
+        assert_eq!(deluxe[0].title, "Abbey Road (Super Deluxe Edition)");
+        assert!(deluxe.iter().any(|a| a.id == "deezer:album:1"));
+
+        // Searching "Remaster" matches "Remastered" and ranks the 2009 Remastered Edition #1.
+        let remaster = rank_and_dedup_deezer_albums(
+            "Abbey Road Remaster",
+            abbey_road_candidates.clone(),
+            10,
+        );
+        assert_eq!(remaster[0].id, "deezer:album:2");
+        assert_eq!(remaster[0].title, "Abbey Road (2009 Remastered Edition)");
+
+        // Searching by edition year "2009" preserves and ranks the 2009 Remastered Edition #1.
+        let year_2009 = rank_and_dedup_deezer_albums(
+            "Abbey Road 2009",
+            abbey_road_candidates.clone(),
+            10,
+        );
+        assert_eq!(year_2009[0].id, "deezer:album:2");
+        assert_eq!(year_2009[0].title, "Abbey Road (2009 Remastered Edition)");
+
+        // Searching "Anniversary" preserves and ranks the 50th Anniversary edition #1.
+        let anniv = rank_and_dedup_deezer_albums(
+            "Abbey Road Anniversary",
+            abbey_road_candidates.clone(),
+            10,
+        );
+        assert_eq!(anniv[0].id, "deezer:album:4");
+        assert_eq!(anniv[0].title, "Abbey Road (50th Anniversary)");
+
+        // Searching without edition keywords still collapses editions to the clean base album.
+        let base = rank_and_dedup_deezer_albums("The Beatles Abbey Road", abbey_road_candidates, 10);
+        assert_eq!(base.len(), 1);
+        assert_eq!(base[0].id, "deezer:album:1");
+        assert_eq!(base[0].title, "Abbey Road");
+    }
+
+    #[test]
+    fn year_titled_base_album_does_not_explode_unrequested_deluxe_editions() {
+        let raw = vec![
+            mk_album(10, "Taylor Swift", "1989", "album", 13),
+            mk_album(11, "Taylor Swift", "1989 (Deluxe Edition)", "album", 16),
+        ];
+        // "1989" is the album title itself, not an edition suffix on "(Deluxe Edition)".
+        let res = rank_and_dedup_deezer_albums("Taylor Swift 1989", raw.clone(), 10);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].id, "deezer:album:10");
+
+        // Explicitly asking for Deluxe still surfaces the Deluxe Edition first.
+        let deluxe = rank_and_dedup_deezer_albums("Taylor Swift 1989 Deluxe", raw, 10);
+        assert_eq!(deluxe[0].id, "deezer:album:11");
     }
 }

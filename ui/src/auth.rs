@@ -1,17 +1,71 @@
 use api::auth::AuthResponse;
 use dioxus::prelude::*;
 
+#[cfg(target_arch = "wasm32")]
+const LOGGED_OUT_STORAGE_KEY: &str = "soulbeet_logged_out";
+
+fn read_logged_out_flag() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.session_storage().ok().flatten())
+            .and_then(|s| s.get_item(LOGGED_OUT_STORAGE_KEY).ok().flatten())
+            .as_deref()
+            == Some("1")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
+fn write_logged_out_flag(logged_out: bool) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.session_storage().ok().flatten()) {
+            if logged_out {
+                let _ = storage.set_item(LOGGED_OUT_STORAGE_KEY, "1");
+            } else {
+                let _ = storage.remove_item(LOGGED_OUT_STORAGE_KEY);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = logged_out;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Auth {
     state: Signal<Option<AuthResponse>>,
+    logged_out: Signal<bool>,
 }
 
 impl Auth {
     pub fn new(state: Signal<Option<AuthResponse>>) -> Self {
-        Self { state }
+        Self {
+            state,
+            logged_out: Signal::new(read_logged_out_flag()),
+        }
+    }
+
+    fn set_logged_out(&mut self, value: bool) {
+        self.logged_out.set(value);
+        write_logged_out_flag(value);
+    }
+
+    /// Synchronizes the initial server session probe result on app boot.
+    /// Clears any previous explicit sign-out flag if a valid session exists.
+    pub fn sync_initial(&mut self, response: Option<AuthResponse>) {
+        if response.is_some() {
+            self.set_logged_out(false);
+        }
+        self.state.set(response);
     }
 
     pub fn login(&mut self, response: AuthResponse) {
+        self.set_logged_out(false);
         self.state.set(Some(response));
     }
 
@@ -32,8 +86,15 @@ impl Auth {
 
     fn signed_out(&mut self, server: Result<(), ServerFnError>) -> Result<(), ServerFnError> {
         server?;
+        self.set_logged_out(true);
         self.state.set(None);
         Ok(())
+    }
+
+    /// True after the user explicitly clicked Sign out until they sign back in,
+    /// preventing automatic reverse-proxy login from creating a sign-out loop.
+    pub fn explicitly_logged_out(&self) -> bool {
+        *self.logged_out.read()
     }
 
     /// Check if a server error is an authentication error.
@@ -164,9 +225,23 @@ mod tests {
             }));
             assert!(failed.is_err());
             assert!(auth.is_logged_in());
+            assert!(!auth.explicitly_logged_out());
 
             auth.signed_out(Ok(())).unwrap();
             assert!(!auth.is_logged_in());
+            assert!(auth.explicitly_logged_out());
+
+            // Signing back in clears the explicit sign-out flag.
+            auth.login(AuthResponse {
+                username: "ann".to_string(),
+                user_id: "u1".to_string(),
+                navidrome_status: Default::default(),
+                role: Default::default(),
+                rename_allowed: false,
+                password_change_required: false,
+            });
+            assert!(auth.is_logged_in());
+            assert!(!auth.explicitly_logged_out());
         });
     }
 

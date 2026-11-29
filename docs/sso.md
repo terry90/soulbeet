@@ -89,6 +89,63 @@ With it off, a first sign-in under the name of an existing account is refused. T
 
 An account created through single sign-on has no password and no Navidrome password yet, and a banner says so. A Navidrome login with the same username does not join it, because the provider and Navidrome may give that name to different people. Instead, the user enters their Navidrome password under **Connect Navidrome** in Settings > Users. Soulbeet checks it with Navidrome for the account's own username and stores it. Any account can do this, also to store a Navidrome password that changed.
 
+Alternatively, if you run Navidrome with **Externalized Authentication** (`ND_REVERSEPROXYWHITELIST` and `ND_REVERSEPROXYUSERHEADER`), see the section below to let Soulbeet authenticate to Navidrome with a trusted user header instead of storing plaintext Navidrome passwords.
+
+## Reverse-proxy header authentication and Navidrome Externalized Auth
+
+Deployments behind forward-auth reverse proxies (such as Authelia, Authentik, Traefik, Caddy, or Nginx) often disable passwords in Navidrome and authenticate users with a header such as `Remote-User` or `X-Authentik-Username`. Soulbeet supports both directions of this setup as **opt-in** settings (both are disabled by default).
+
+### 1. Outbound header to Navidrome (`NAVIDROME_PROXY_USER_HEADER`)
+
+When Navidrome is configured with `ND_REVERSEPROXYWHITELIST` (matching Soulbeet's container or host subnet, for example `172.18.0.0/16` or `127.0.0.1/32`) and `ND_REVERSEPROXYUSERHEADER` (default `Remote-User`), set `NAVIDROME_PROXY_USER_HEADER` in Soulbeet to the exact same header name:
+
+```yaml
+services:
+  navidrome:
+    environment:
+      - ND_REVERSEPROXYWHITELIST=172.18.0.0/16
+      - ND_REVERSEPROXYUSERHEADER=Remote-User
+  soulbeet:
+    environment:
+      - NAVIDROME_URL=http://navidrome:4533
+      - NAVIDROME_PROXY_USER_HEADER=Remote-User
+```
+
+For any user without a stored Navidrome password (for example, users who signed in via OIDC or reverse-proxy header auth), Soulbeet sends `<NAVIDROME_PROXY_USER_HEADER>: <username>` on Navidrome Subsonic and native API requests and captures Navidrome's `X-ND-Authorization` JWT automatically. Users who do have a stored Navidrome password continue using standard password authentication.
+
+### 2. Inbound trusted proxy authentication (`TRUST_PROXY_AUTH_HEADER` + `TRUST_PROXY_AUTH_CIDRS`)
+
+To let a forward-auth reverse proxy sign users into Soulbeet via `POST /api/auth/proxy-login`:
+
+```yaml
+services:
+  soulbeet:
+    environment:
+      - TRUST_PROXY_AUTH_HEADER=Remote-User
+      - TRUST_PROXY_AUTH_CIDRS=127.0.0.1/32,172.18.0.0/16
+```
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `TRUST_PROXY_AUTH_HEADER` | Inbound HTTP header carrying the proxy-authenticated username (for example `Remote-User` or `X-Authentik-Username`). Never honored unless `TRUST_PROXY_AUTH_CIDRS` is also set and valid | disabled |
+| `TRUST_PROXY_AUTH_CIDRS` | Comma-separated IPv4/IPv6 CIDR allowlist of reverse-proxy peer IPs permitted to send `TRUST_PROXY_AUTH_HEADER` (for example `127.0.0.1/32,172.18.0.0/16,::1/128`). Invalid CIDRs fail closed and disable proxy header auth | disabled |
+| `NAVIDROME_PROXY_USER_HEADER` | Outbound HTTP header name sent by Soulbeet to Navidrome when Navidrome runs with `ReverseProxyWhitelist` + `ReverseProxyUserHeader` | disabled |
+
+How inbound proxy authentication behaves:
+
+-   **Strict fail-closed CIDR gate**: Soulbeet checks the actual TCP peer socket IP against `TRUST_PROXY_AUTH_CIDRS`. It never trusts `X-Forwarded-For` or `Forwarded` for this check, rejects requests with duplicate header values, and rejects all requests if `TRUST_PROXY_AUTH_CIDRS` is unset, empty, or contains any invalid CIDR.
+-   **Registration policy**: existing Soulbeet accounts matching the header username sign in immediately. For unknown usernames, `REGISTRATION=admin` refuses the login, `REGISTRATION=open` creates a passwordless standard user account, and `REGISTRATION=navidrome` creates a passwordless standard user account only when Navidrome verifies the user via `NAVIDROME_PROXY_USER_HEADER`. Newly provisioned accounts never receive the admin role automatically.
+
+### Security warnings (read before enabling)
+
+> [!CAUTION]
+> **Never expose Navidrome or Soulbeet directly to untrusted networks when reverse-proxy header authentication is enabled.**
+>
+> -   **Isolate Navidrome's port**: any host inside `ND_REVERSEPROXYWHITELIST` can impersonate any Navidrome user (including admins) by sending `Remote-User`. Bind Navidrome to a private container network or loopback interface so only Soulbeet and your reverse proxy can reach it.
+> -   **Keep `TRUST_PROXY_AUTH_CIDRS` as narrow as possible**: allowlist only the specific reverse proxy IP or internal proxy subnet (such as `127.0.0.1/32` or the dedicated proxy Docker bridge), never `0.0.0.0/0`.
+> -   **Strip client-supplied headers at the proxy**: configure your reverse proxy to unconditionally overwrite or drop any incoming `Remote-User` (or custom header) sent by browsers before setting the authenticated username.
+> -   **Account mapping**: anyone your trusted proxy names in `TRUST_PROXY_AUTH_HEADER` signs in as the matching Soulbeet account, including an admin account if the proxy sends the admin's username. Make sure users cannot choose arbitrary usernames at your identity provider.
+
 ## Notes
 
 -   **Signing out** of Soulbeet does not sign you out of the provider. On a shared computer, sign out at the provider too, or the next person to click **Sign in with ...** gets your account.

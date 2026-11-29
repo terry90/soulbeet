@@ -9,6 +9,7 @@ use shared::library_import::{
     LibraryImportBatch, LibraryImportItem, LibraryScanPreview, LibraryScanUnitPreview,
 };
 use soulbeet::audio::is_audio_path;
+use soulbeet::matching::path::is_disc_folder;
 use sqlx::SqlitePool;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -533,29 +534,126 @@ pub async fn scan_unimported_units(
     let mut singleton_units: u64 = 0;
     let mut total_files: u64 = 0;
 
+    let make_singleton = |file: PathBuf| {
+        let display_name = file
+            .strip_prefix(&source_canon)
+            .map(|rel| rel.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| {
+                file.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file.to_string_lossy().into_owned())
+            });
+        ScannedUnit {
+            source_path: file.clone(),
+            display_name,
+            is_album_dir: false,
+            file_count: 1,
+            audio_files: vec![file],
+        }
+    };
+
+    // Collapse multi-disc subdirectories (`Disc 1`, `Disc 2`, `CD1`, `CD 2`, `Disk 1`, etc.)
+    // under their shared parent album directory into a single album unit when:
+    // - the parent is strictly below `source_canon` and has no direct audio files of its own,
+    // - every audio-containing directory under the parent is a direct child disc folder, and
+    // - none of those disc folders contain already-indexed tracks.
+    let mut disc_children_by_parent: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for dir in &dirs_with_audio {
+        let is_disc = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_disc_folder);
+        if !is_disc {
+            continue;
+        }
+        let Some(parent) = dir.parent() else {
+            continue;
+        };
+        if parent == source_canon || !parent.starts_with(&source_canon) {
+            continue;
+        }
+        disc_children_by_parent
+            .entry(parent.to_path_buf())
+            .or_default()
+            .push(dir.clone());
+    }
+
+    let mut collapsed_disc_dirs: HashSet<PathBuf> = HashSet::new();
+    for (album_parent, mut disc_dirs) in disc_children_by_parent {
+        if dirs_with_audio.contains(&album_parent) {
+            continue;
+        }
+        let all_audio_descendants_are_direct_disc_children = dirs_with_audio
+            .iter()
+            .filter(|d| d.starts_with(&album_parent) && **d != album_parent)
+            .all(|d| {
+                d.parent() == Some(album_parent.as_path())
+                    && d.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(is_disc_folder)
+            });
+        if !all_audio_descendants_are_direct_disc_children {
+            continue;
+        }
+        let any_indexed = disc_dirs
+            .iter()
+            .any(|d| indexed_count_by_parent.get(d).copied().unwrap_or(0) > 0);
+        if any_indexed {
+            continue;
+        }
+
+        disc_dirs.sort();
+        let mut combined_files: Vec<PathBuf> = Vec::new();
+        for disc_dir in &disc_dirs {
+            if let Some(files) = unindexed_by_parent.get(disc_dir) {
+                combined_files.extend(files.iter().cloned());
+            }
+        }
+        if combined_files.is_empty() {
+            continue;
+        }
+
+        for disc_dir in disc_dirs {
+            collapsed_disc_dirs.insert(disc_dir);
+        }
+        combined_files.sort();
+
+        if combined_files.len() == 1 {
+            // A lone file inside a single disc folder is still a singleton, not a partial album.
+            units.push(make_singleton(combined_files.pop().unwrap()));
+            singleton_units += 1;
+            total_files += 1;
+        } else {
+            let display_name = album_parent
+                .strip_prefix(&source_canon)
+                .map(|rel| rel.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| album_parent.to_string_lossy().into_owned());
+            let count = combined_files.len() as u64;
+            units.push(ScannedUnit {
+                source_path: album_parent,
+                display_name,
+                is_album_dir: true,
+                file_count: count,
+                audio_files: combined_files,
+            });
+            album_units += 1;
+            total_files += count;
+        }
+    }
+
     for (parent_dir, mut files) in unindexed_by_parent {
+        if collapsed_disc_dirs.contains(&parent_dir) {
+            continue;
+        }
         files.sort();
         let is_root = parent_dir == source_canon;
         let is_partially_indexed = indexed_count_by_parent.get(&parent_dir).copied().unwrap_or(0) > 0;
         let has_nested_audio_dirs = dirs_with_audio_descendant.contains(&parent_dir);
+        let is_single_file_dir = files.len() == 1;
 
-        if is_root || is_partially_indexed || has_nested_audio_dirs {
+        if is_root || is_partially_indexed || has_nested_audio_dirs || is_single_file_dir {
             for file in files {
-                let display_name = file
-                    .strip_prefix(&source_canon)
-                    .map(|rel| rel.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| {
-                        file.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| file.to_string_lossy().into_owned())
-                    });
-                units.push(ScannedUnit {
-                    source_path: file.clone(),
-                    display_name,
-                    is_album_dir: false,
-                    file_count: 1,
-                    audio_files: vec![file],
-                });
+                units.push(make_singleton(file));
                 singleton_units += 1;
                 total_files += 1;
             }
@@ -640,10 +738,11 @@ mod tests {
         let indexed_file = target.join("Artist/PartialAlbum/01.flac");
         std::fs::write(&indexed_file, b"a").unwrap();
         std::fs::write(target.join("Artist/PartialAlbum/02.flac"), b"a").unwrap();
-        // Parent dir with loose file + nested audio subdir -> parent file is singleton, leaf subdir is album
-        std::fs::create_dir_all(target.join("Artist/Nested/CD1")).unwrap();
+        // Parent dir with loose file + nested multi-track audio subdir -> parent file is singleton, leaf subdir is album
+        std::fs::create_dir_all(target.join("Artist/Nested/BonusAlbum")).unwrap();
         std::fs::write(target.join("Artist/Nested/bonus.flac"), b"a").unwrap();
-        std::fs::write(target.join("Artist/Nested/CD1/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/Nested/BonusAlbum/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/Nested/BonusAlbum/02.flac"), b"a").unwrap();
         // Discovery, hidden, excluded dir files (must all be skipped)
         std::fs::write(target.join("Discovery/Balanced/disc.flac"), b"a").unwrap();
         std::fs::write(target.join(".hidden/secret.flac"), b"a").unwrap();
@@ -660,7 +759,7 @@ mod tests {
         assert_eq!(res.already_indexed_files, 1);
         assert_eq!(res.album_units, 2);
         assert_eq!(res.singleton_units, 3);
-        assert_eq!(res.total_files, 6);
+        assert_eq!(res.total_files, 7);
         assert_eq!(res.units.len(), 5);
 
         let by_name: HashMap<&str, &ScannedUnit> = res
@@ -670,14 +769,167 @@ mod tests {
             .collect();
         assert!(by_name["Artist/Album1"].is_album_dir);
         assert_eq!(by_name["Artist/Album1"].file_count, 2);
-        assert!(by_name["Artist/Nested/CD1"].is_album_dir);
-        assert_eq!(by_name["Artist/Nested/CD1"].file_count, 1);
+        assert!(by_name["Artist/Nested/BonusAlbum"].is_album_dir);
+        assert_eq!(by_name["Artist/Nested/BonusAlbum"].file_count, 2);
         assert!(!by_name["Artist/Nested/bonus.flac"].is_album_dir);
         assert_eq!(by_name["Artist/Nested/bonus.flac"].file_count, 1);
         assert!(!by_name["Artist/PartialAlbum/02.flac"].is_album_dir);
         assert_eq!(by_name["Artist/PartialAlbum/02.flac"].file_count, 1);
         assert!(!by_name["loose.flac"].is_album_dir);
         assert_eq!(by_name["loose.flac"].file_count, 1);
+    }
+
+    #[tokio::test]
+    async fn scan_collapses_multidisc_subdirs_into_single_album_unit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let target = root.join("music/alice");
+
+        // Standard "Disc 1" / "Disc 2" multi-disc album
+        std::fs::create_dir_all(target.join("Pink Floyd/The Wall/Disc 1")).unwrap();
+        std::fs::create_dir_all(target.join("Pink Floyd/The Wall/Disc 2")).unwrap();
+        std::fs::write(target.join("Pink Floyd/The Wall/Disc 1/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Pink Floyd/The Wall/Disc 1/02.flac"), b"a").unwrap();
+        std::fs::write(target.join("Pink Floyd/The Wall/Disc 2/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Pink Floyd/The Wall/Disc 2/02.flac"), b"a").unwrap();
+
+        // "CD1" / "CD 2" multi-disc album with 1 track per disc (2 total -> still 1 album unit)
+        std::fs::create_dir_all(target.join("Artist/Anthology/CD1")).unwrap();
+        std::fs::create_dir_all(target.join("Artist/Anthology/CD 2")).unwrap();
+        std::fs::write(target.join("Artist/Anthology/CD1/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/Anthology/CD 2/01.flac"), b"a").unwrap();
+
+        // "Disk 1" / "Disk 2" variant
+        std::fs::create_dir_all(target.join("Artist/BoxSet/Disk 1")).unwrap();
+        std::fs::create_dir_all(target.join("Artist/BoxSet/Disk 2")).unwrap();
+        std::fs::write(target.join("Artist/BoxSet/Disk 1/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/BoxSet/Disk 1/02.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/BoxSet/Disk 2/01.flac"), b"a").unwrap();
+
+        let res = scan_unimported_units(&target, &target, &HashSet::new(), &[])
+            .await
+            .unwrap();
+
+        assert_eq!(res.album_units, 3);
+        assert_eq!(res.singleton_units, 0);
+        assert_eq!(res.total_files, 9);
+        assert_eq!(res.units.len(), 3);
+
+        let by_name: HashMap<&str, &ScannedUnit> = res
+            .units
+            .iter()
+            .map(|u| (u.display_name.as_str(), u))
+            .collect();
+
+        let wall = by_name["Pink Floyd/The Wall"];
+        assert!(wall.is_album_dir);
+        assert_eq!(wall.source_path, target.join("Pink Floyd/The Wall"));
+        assert_eq!(wall.file_count, 4);
+        assert_eq!(wall.audio_files.len(), 4);
+
+        let anthology = by_name["Artist/Anthology"];
+        assert!(anthology.is_album_dir);
+        assert_eq!(anthology.source_path, target.join("Artist/Anthology"));
+        assert_eq!(anthology.file_count, 2);
+
+        let boxset = by_name["Artist/BoxSet"];
+        assert!(boxset.is_album_dir);
+        assert_eq!(boxset.source_path, target.join("Artist/BoxSet"));
+        assert_eq!(boxset.file_count, 3);
+    }
+
+    #[tokio::test]
+    async fn scan_treats_single_file_directories_as_singletons_and_keeps_multitrack_albums() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let target = root.join("music/alice");
+
+        // Single-file folders -> Singleton (is_album_dir = false)
+        std::fs::create_dir_all(target.join("Singles")).unwrap();
+        std::fs::write(target.join("Singles/Song.flac"), b"a").unwrap();
+        std::fs::create_dir_all(target.join("Artist/OneTrack")).unwrap();
+        std::fs::write(target.join("Artist/OneTrack/OnlyTrack.mp3"), b"a").unwrap();
+        std::fs::write(target.join("Artist/OneTrack/cover.jpg"), b"img").unwrap();
+        // Single-file inside a lone disc folder -> also Singleton
+        std::fs::create_dir_all(target.join("Artist/LoneDisc/CD1")).unwrap();
+        std::fs::write(target.join("Artist/LoneDisc/CD1/01.flac"), b"a").unwrap();
+
+        // Normal multi-track album stays Album
+        std::fs::create_dir_all(target.join("Artist/FullAlbum")).unwrap();
+        std::fs::write(target.join("Artist/FullAlbum/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/FullAlbum/02.flac"), b"a").unwrap();
+        std::fs::write(target.join("Artist/FullAlbum/03.flac"), b"a").unwrap();
+
+        let res = scan_unimported_units(&target, &target, &HashSet::new(), &[])
+            .await
+            .unwrap();
+
+        assert_eq!(res.album_units, 1);
+        assert_eq!(res.singleton_units, 3);
+        assert_eq!(res.total_files, 6);
+
+        let by_name: HashMap<&str, &ScannedUnit> = res
+            .units
+            .iter()
+            .map(|u| (u.display_name.as_str(), u))
+            .collect();
+
+        assert!(!by_name["Singles/Song.flac"].is_album_dir);
+        assert_eq!(
+            by_name["Singles/Song.flac"].source_path,
+            target.join("Singles/Song.flac")
+        );
+        assert!(!by_name["Artist/OneTrack/OnlyTrack.mp3"].is_album_dir);
+        assert!(!by_name["Artist/LoneDisc/CD1/01.flac"].is_album_dir);
+
+        assert!(by_name["Artist/FullAlbum"].is_album_dir);
+        assert_eq!(by_name["Artist/FullAlbum"].file_count, 3);
+    }
+
+    #[tokio::test]
+    async fn scan_does_not_collapse_mixed_parent_or_partially_indexed_multidisc() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let target = root.join("music/alice");
+
+        // Mixed parent: Artist has both a normal album and a CD1 sibling -> do not collapse into Artist
+        std::fs::create_dir_all(target.join("MixedArtist/RegularAlbum")).unwrap();
+        std::fs::create_dir_all(target.join("MixedArtist/CD1")).unwrap();
+        std::fs::write(target.join("MixedArtist/RegularAlbum/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("MixedArtist/RegularAlbum/02.flac"), b"a").unwrap();
+        std::fs::write(target.join("MixedArtist/CD1/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("MixedArtist/CD1/02.flac"), b"a").unwrap();
+
+        // Partially indexed multi-disc album: Disc 1 has 1 indexed track -> do not collapse whole parent
+        std::fs::create_dir_all(target.join("Band/DoubleAlbum/Disc 1")).unwrap();
+        std::fs::create_dir_all(target.join("Band/DoubleAlbum/Disc 2")).unwrap();
+        let indexed_track = target.join("Band/DoubleAlbum/Disc 1/01.flac");
+        std::fs::write(&indexed_track, b"a").unwrap();
+        std::fs::write(target.join("Band/DoubleAlbum/Disc 1/02.flac"), b"a").unwrap();
+        std::fs::write(target.join("Band/DoubleAlbum/Disc 2/01.flac"), b"a").unwrap();
+        std::fs::write(target.join("Band/DoubleAlbum/Disc 2/02.flac"), b"a").unwrap();
+
+        let mut indexed = HashSet::new();
+        indexed.insert(indexed_track);
+
+        let res = scan_unimported_units(&target, &target, &indexed, &[])
+            .await
+            .unwrap();
+
+        let by_name: HashMap<&str, &ScannedUnit> = res
+            .units
+            .iter()
+            .map(|u| (u.display_name.as_str(), u))
+            .collect();
+
+        assert!(!by_name.contains_key("MixedArtist"));
+        assert!(by_name["MixedArtist/RegularAlbum"].is_album_dir);
+        assert!(by_name["MixedArtist/CD1"].is_album_dir);
+
+        assert!(!by_name.contains_key("Band/DoubleAlbum"));
+        assert!(!by_name["Band/DoubleAlbum/Disc 1/02.flac"].is_album_dir);
+        assert!(by_name["Band/DoubleAlbum/Disc 2"].is_album_dir);
+        assert_eq!(by_name["Band/DoubleAlbum/Disc 2"].file_count, 2);
     }
 
     #[tokio::test]

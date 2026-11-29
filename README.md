@@ -23,23 +23,26 @@ Requires Docker and Docker Compose (AMD64 and ARM64 supported).
    ```bash
    curl -O https://raw.githubusercontent.com/terry90/soulbeet/master/compose.yaml
    ```
-   Optional: point to an existing music folder with `MUSIC_DIR=/path/to/music` (or download [`.env.example`](.env.example) as `.env` to customize paths, ports, or image tags).
+   Optional: point to an existing music folder with `MUSIC_DIR=/path/to/music` (or download [`.env.example`](.env.example) as `.env` to customize paths, ports, `SLSKD_API_KEY`, or image tags). Keep `./soulbeet-data` (`/data`) on a local disk so SQLite stays safe from NFS/SMB locking issues, and make sure `/downloads` and `/music` point to the same physical folders mounted into slskd (`/app/downloads`) and Navidrome (`/music`).
 
 2. **Start the stack** (Soulbeet, Navidrome, and slskd pre-wired together):
    ```bash
    docker compose up -d
    ```
 
-3. **Open `http://localhost:9765`**, sign in with `admin` / `admin`, and choose your new password. Your personal library folder (`/music/admin`) is created automatically, and no manual `SECRET_KEY` or `beets_config.yaml` setup is needed.
+3. **Create your Navidrome account and sign in to Soulbeet**:
+   - Open Navidrome at **`http://localhost:4533`** and create your first admin user (using the same username you want in Soulbeet, such as `admin`).
+   - Open Soulbeet at **`http://localhost:9765`**, sign in with `admin` / `admin`, and choose your new password. Your personal library folder (`/music/admin`) is created automatically, and no manual `SECRET_KEY` or `beets_config.yaml` setup is needed.
+   - Follow the **Admin Setup Checklist** on the Home page to link your Navidrome account (**Settings > Users**), add your slskd API key (or enable another download source in **Settings > Config > Connections**; `SLSKD_URL` is pre-filled from `compose.yaml`), and verify beets and storage mount health.
 
 Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, and YouTube Music (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`. See [Beets plugins](docs/beets-plugins.md) for tier details.
 
 ## Bringing an Existing Music Library?
 
-Already have MP3s or FLACs on disk? You can import them into Soulbeet in one click:
+Already have MP3s or FLACs on disk? You can import them into Soulbeet in one click (even when 0 tracks are currently indexed):
 
 1. Place your files in your personal folder (`/music/<username>`) or make sure your existing folder is mounted under `/music`.
-2. Open **Settings > Library** (or click the import banner on the **Home** page) and select **Import Existing Library**.
+2. Open **Settings > Library** (or use **Import Existing Library** from the Home setup card) and select **Import Existing Library**.
 3. Pick an import mode:
    - **Tag & Organize** (recommended): matches tracks with MusicBrainz, writes clean tags, and organizes files neatly into your library folder.
    - **Tag In-Place**: updates tags without moving or renaming your existing files.

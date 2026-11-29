@@ -20,7 +20,9 @@ pub(super) async fn sign_in_account(
     config: &OidcConfig,
 ) -> Result<User, SsoError> {
     let user = find_or_create_account(&DB, identity, config).await?;
-    Ok(sync_navidrome_status(&DB, user, CONFIG.navidrome_url().is_some()).await)
+    let navidrome_needs_password =
+        CONFIG.navidrome_url().is_some() && CONFIG.navidrome_proxy_user_header().is_none();
+    Ok(sync_navidrome_status(&DB, user, navidrome_needs_password).await)
 }
 
 /// Links `identity` to the account `user_id`, which started the link, when

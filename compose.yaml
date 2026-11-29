@@ -15,12 +15,16 @@ services:
       - DOWNLOAD_PATH=/downloads
       - NAVIDROME_URL=http://navidrome:4533
       - NAVIDROME_MUSIC_PATH=/music
+      - BEETS_ALBUM_MODE=${BEETS_ALBUM_MODE:-auto}
+      # Auto-bootstraps initial slskd URL (and optional API key) on first start; still editable in Settings.
+      - SLSKD_URL=${SLSKD_URL:-http://slskd:5030}
+      - SLSKD_API_KEY=${SLSKD_API_KEY:-}
       # Optional: leave unset to proxy Navidrome browsing, cover art, and streaming through
       # Soulbeet automatically (zero CORS setup or extra exposed ports). Set this only if you
       # want clients to connect and stream directly from a publicly reachable Navidrome URL.
       # - NAVIDROME_PUBLIC_URL=https://music.example.com
     volumes:
-      # Local disk required: holds soulbeet.db, auto-generated secret.key, and beets libraries
+      # Local disk required (not NFS/SMB): holds soulbeet.db, auto-generated secret.key, and beets libraries
       - ./soulbeet-data:/data
       # Must match the physical downloads folder mounted into slskd (/app/downloads)
       - ${DOWNLOADS_DIR:-./downloads}:/downloads

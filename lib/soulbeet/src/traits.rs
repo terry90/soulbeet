@@ -6,7 +6,7 @@ use shared::{
         SkipKind, SourcePresence,
     },
     failure::{Failure, UserAction},
-    metadata::{AlbumWithTracks, SearchResult as MetadataSearchResult},
+    metadata::{AlbumEdition, AlbumWithTracks, SearchResult as MetadataSearchResult},
     recommendation::{
         CandidateSet, KnownMusic, Listen, Neighbour, PlayedArtist, PlayedTrack, ProfileConfig,
         RecordingFacts, SignalReport, SourceErrors, TimePeriod, TrackRef, UserMusicProfile,
@@ -42,6 +42,14 @@ pub trait MetadataProvider: Send + Sync {
     ) -> std::result::Result<Vec<MetadataSearchResult>, MetadataError>;
 
     async fn get_album(&self, id: &str) -> std::result::Result<AlbumWithTracks, MetadataError>;
+
+    /// Lists distinct official audio editions (pressings) for an album release or release group.
+    async fn get_album_editions(
+        &self,
+        _id: &str,
+    ) -> std::result::Result<Vec<AlbumEdition>, MetadataError> {
+        Ok(Vec::new())
+    }
 }
 
 /// A source of files. Files of a `download` call land at

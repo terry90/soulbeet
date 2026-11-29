@@ -3,7 +3,7 @@ use musicbrainz_rs::{
         artist::{Artist, ArtistType},
         artist_credit::ArtistCredit,
         recording::Recording,
-        release::{Release, ReleaseStatus},
+        release::{Media, Release, ReleaseStatus},
         release_group::{ReleaseGroup, ReleaseGroupPrimaryType, ReleaseGroupSecondaryType},
         BrowseResult,
     },
@@ -12,9 +12,9 @@ use musicbrainz_rs::{
 use serde::Serialize;
 use shared::failure::{cut_chars, Service, RAW_MAX_CHARS};
 use shared::metadata::{
-    Album, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbum, CatalogAlbumDetail,
-    CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult, Track,
-    UnifiedCatalogSearch,
+    Album, AlbumEdition, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbum,
+    CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult,
+    Track, UnifiedCatalogSearch,
 };
 use shared::recommendation::{fold_name, without_marks};
 use shared::search_norm::{
@@ -853,7 +853,8 @@ fn rank_and_select_albums(
     }
 
     let intent = QueryVariantIntent::from_query(query);
-    let mut scored: Vec<(usize, Album, Option<String>, f64, String)> = Vec::new();
+    let edition_tokens = crate::catalog_rank::query_edition_tokens(query);
+    let mut scored: Vec<(usize, Album, Option<String>, f64, String, usize)> = Vec::new();
 
     for (idx, group) in release_groups.into_iter().enumerate() {
         let Some(album) = album_result(&group) else {
@@ -872,6 +873,16 @@ fn rank_and_select_albums(
         let artist_mbid = primary_artist_mbid(&group.artist_credit);
 
         let mut score = relevance_score(query, artist_filter, &album.artist, &album.title);
+        let group_disambig = (!group.disambiguation.trim().is_empty())
+            .then_some(group.disambiguation.as_str());
+        let edition_matches = crate::catalog_rank::album_edition_match_count(
+            &album.title,
+            group_disambig,
+            &edition_tokens,
+        );
+        if edition_matches > 0 {
+            score += 18.0 + (edition_matches as f64) * 6.0;
+        }
 
         let has_sec = |t: ReleaseGroupSecondaryType| group.secondary_types.contains(&t);
         let is_comp = has_sec(ReleaseGroupSecondaryType::Compilation)
@@ -914,7 +925,7 @@ fn rank_and_select_albums(
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| "9999".to_string());
 
-        scored.push((idx, album, artist_mbid, score, date));
+        scored.push((idx, album, artist_mbid, score, date, edition_matches));
     }
 
     scored.sort_by(|a, b| {
@@ -925,14 +936,16 @@ fn rank_and_select_albums(
 
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut selected = Vec::with_capacity(limit.min(scored.len()));
-    for (_, album, artist_mbid, _, _) in scored {
+    for (_, album, artist_mbid, _, _, edition_matches) in scored {
         if selected.len() >= limit {
             break;
         }
-        let key = (
-            canonical_artist_key(&album.artist),
-            canonical_album_key(&album.title),
-        );
+        let title_key = if edition_matches > 0 {
+            fold_search_text(&album.title)
+        } else {
+            canonical_album_key(&album.title)
+        };
+        let key = (canonical_artist_key(&album.artist), title_key);
         if seen.insert(key) {
             selected.push((album, artist_mbid));
         }
@@ -1625,33 +1638,121 @@ pub async fn find_catalog_album_detail(
     Ok(catalog_album_detail_from_release(release))
 }
 
-fn catalog_album_detail_from_release(release: Release) -> CatalogAlbumDetail {
+/// Returns true when a MusicBrainz medium format represents non-audio video or
+/// data-only media (DVD-Video, Blu-ray, VCD, LaserDisc, VHS, CD-ROM, Data CD, etc.)
+/// so bonus video discs do not inflate audio album tracklists.
+///
+/// Explicitly preserves audio-only high-resolution formats like `DVD-Audio`,
+/// `Blu-ray Audio`, and `SACD`.
+pub(crate) fn is_non_audio_medium_format(format: Option<&str>) -> bool {
+    let Some(raw) = format.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+
+    // High-resolution audio formats that contain "dvd" or "blu-ray" in their names.
+    if lower.contains("dvd-audio")
+        || lower.contains("dvd audio")
+        || lower.contains("blu-ray audio")
+        || lower.contains("bluray audio")
+        || lower.contains("pure audio")
+    {
+        return false;
+    }
+
+    lower.contains("dvd")
+        || lower.contains("blu-ray")
+        || lower.contains("bluray")
+        || lower == "bd-r"
+        || lower == "bd-rom"
+        || lower == "vcd"
+        || lower == "svcd"
+        || lower.contains("video cd")
+        || lower.contains("video")
+        || lower.contains("laserdisc")
+        || lower.contains("laser disc")
+        || lower == "vhs"
+        || lower == "s-vhs"
+        || lower.contains("betamax")
+        || lower.contains("betacam")
+        || lower == "umd"
+        || lower == "ced"
+        || lower == "hi8"
+        || lower == "video8"
+        || lower == "minidv"
+        || lower.contains("data cd")
+        || lower.contains("cd-rom")
+        || lower.contains("cdrom")
+        || lower == "cd-i"
+        || lower.contains("floppy")
+}
+
+/// Extracts audio-only tracks and their primary artist MBIDs from `release`,
+/// skipping non-audio media formats (e.g. bonus DVD-Video discs) and individual
+/// recordings flagged with `video == Some(true)`.
+fn extract_audio_tracks_with_artist_mbids(release: &Release) -> Vec<(Track, Option<String>)> {
     let release_artist_mbid = primary_artist_mbid(&release.artist_credit);
-    let mut track_artist_mbids = Vec::new();
+    let mut out = Vec::new();
+
     if let Some(media) = &release.media {
         for medium in media {
+            if is_non_audio_medium_format(medium.format.as_deref()) {
+                continue;
+            }
             if let Some(release_tracks) = &medium.tracks {
                 for track in release_tracks {
                     if let Some(recording) = &track.recording {
-                        let mbid = primary_artist_mbid(&recording.artist_credit)
+                        if recording.video == Some(true) {
+                            continue;
+                        }
+                        let artist_mbid = primary_artist_mbid(&recording.artist_credit)
                             .or_else(|| release_artist_mbid.clone());
-                        track_artist_mbids.push(mbid);
+                        out.push((
+                            Track {
+                                id: recording.id.clone(),
+                                title: recording.title.clone(),
+                                artist: credited_artist(&recording.artist_credit),
+                                album_id: Some(release.id.clone()),
+                                album_title: Some(release.title.clone()),
+                                release_date: release.date.as_ref().map(|d| d.0.clone()),
+                                duration: format_duration(&recording.length),
+                                mbid: Some(recording.id.clone()),
+                                release_mbid: Some(release.id.clone()),
+                            },
+                            artist_mbid,
+                        ));
                     }
                 }
             }
         }
     }
 
-    let found = album_from_release(release);
-    let mut album = CatalogAlbum::from_mb_album(found.album);
+    out
+}
+
+fn catalog_album_detail_from_release(release: Release) -> CatalogAlbumDetail {
+    let release_artist_mbid = primary_artist_mbid(&release.artist_credit);
+    let extracted = extract_audio_tracks_with_artist_mbids(&release);
+    let album_model = Album {
+        id: release.id.clone(),
+        title: release.title,
+        artist: credited_artist(&release.artist_credit),
+        release_date: release.date.map(|d| d.0),
+        mbid: Some(release.id),
+        cover_url: None,
+        release_types: release.release_group.as_ref().and_then(release_types),
+        first_release_date: release
+            .release_group
+            .and_then(|g| given(g.first_release_date.map(|d| d.0))),
+    };
+
+    let mut album = CatalogAlbum::from_mb_album(album_model);
     album.artist_id = release_artist_mbid;
-    if !found.tracks.is_empty() {
-        album.track_count = Some(found.tracks.len() as u32);
+    if !extracted.is_empty() {
+        album.track_count = Some(extracted.len() as u32);
     }
-    let tracks = found
-        .tracks
+    let tracks = extracted
         .into_iter()
-        .zip(track_artist_mbids)
         .map(|(track, artist_id)| {
             let mut ct = CatalogTrack::from_mb_track(track, None);
             ct.artist_id = artist_id;
@@ -1663,32 +1764,12 @@ fn catalog_album_detail_from_release(release: Release) -> CatalogAlbumDetail {
 
 /// `find_album`'s answer from the release it fetched.
 fn album_from_release(release: Release) -> AlbumWithTracks {
-    let mut tracks = Vec::new();
+    let tracks: Vec<Track> = extract_audio_tracks_with_artist_mbids(&release)
+        .into_iter()
+        .map(|(track, _)| track)
+        .collect();
 
-    // A release contains media (like CD 1, CD 2), and each medium has tracks.
-    if let Some(media) = &release.media {
-        for medium in media {
-            if let Some(release_tracks) = &medium.tracks {
-                for track in release_tracks {
-                    if let Some(recording) = &track.recording {
-                        tracks.push(Track {
-                            id: recording.id.clone(),
-                            title: recording.title.clone(),
-                            artist: credited_artist(&recording.artist_credit),
-                            album_id: Some(release.id.clone()),
-                            album_title: Some(release.title.clone()),
-                            release_date: release.date.as_ref().map(|d| d.0.clone()),
-                            duration: format_duration(&recording.length),
-                            mbid: Some(recording.id.clone()),
-                            release_mbid: Some(release.id.clone()),
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    // First, create the standalone Album object.
+    // Create the standalone Album object.
     let album = Album {
         id: release.id.clone(),
         title: release.title,
@@ -1703,6 +1784,454 @@ fn album_from_release(release: Release) -> AlbumWithTracks {
     };
 
     AlbumWithTracks { album, tracks }
+}
+
+/// Extracts a 4-digit release year (`YYYY`) from a MusicBrainz date string.
+fn extract_year(date: Option<&str>) -> Option<String> {
+    let raw = date?.trim();
+    if raw.len() >= 4 && raw.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
+        Some(raw[..4].to_string())
+    } else {
+        None
+    }
+}
+
+/// Summarizes the audio media formats of a release (e.g. `"CD"`, `"2xCD"`,
+/// `"Digital Media"`, `"CD + 12\" Vinyl"`).
+fn format_audio_media_summary(audio_media: &[&Media]) -> Option<String> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for m in audio_media {
+        let Some(fmt) = m.format.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some((_, count)) = counts.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(fmt))
+        {
+            *count += 1;
+        } else {
+            counts.push((fmt.to_string(), 1));
+        }
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let summary = counts
+        .into_iter()
+        .map(|(name, n)| if n > 1 { format!("{n}x{name}") } else { name })
+        .collect::<Vec<_>>()
+        .join(" + ");
+    Some(summary)
+}
+
+fn audio_track_count_for_medium(medium: &Media) -> u32 {
+    if is_non_audio_medium_format(medium.format.as_deref()) {
+        return 0;
+    }
+    if let Some(tracks) = medium.tracks.as_deref() {
+        tracks
+            .iter()
+            .filter(|t| {
+                t.recording
+                    .as_ref()
+                    .is_none_or(|rec| rec.video != Some(true))
+            })
+            .count() as u32
+    } else {
+        medium.track_count
+    }
+}
+
+fn format_preference_rank(format: Option<&str>) -> u8 {
+    let Some(f) = format.map(|s| s.to_ascii_lowercase()) else {
+        return 5;
+    };
+    if f.contains("digital") {
+        0
+    } else if f == "cd" || f.ends_with("xcd") || f.contains("cd") {
+        1
+    } else if f.contains("vinyl") {
+        2
+    } else if f.contains("sacd") || f.contains("dvd-audio") || f.contains("blu-ray audio") {
+        3
+    } else {
+        4
+    }
+}
+
+fn country_preference_rank(country: Option<&str>) -> u8 {
+    match country.map(str::trim) {
+        Some("XW") => 0,
+        Some("US") => 1,
+        Some("GB") => 2,
+        Some("XE") => 3,
+        Some(c) if !c.is_empty() => 4,
+        _ => 5,
+    }
+}
+
+/// Converts MusicBrainz release-group releases into deduplicated, sorted audio-only
+/// `AlbumEdition` entries. Keeps official audio releases when present (falling back
+/// to status-less releases if no official release exists, never bootlegs/promos),
+/// excludes DVD-Video/Blu-ray/data discs, deduplicates by
+/// `(title, disambiguation, track_count, year)`, and sorts earliest year + standard
+/// track count first.
+pub(crate) fn editions_from_releases(
+    releases: Vec<Release>,
+    release_group_id: Option<&str>,
+) -> Vec<AlbumEdition> {
+    let any_official_audio = releases.iter().any(|r| {
+        r.status == Some(ReleaseStatus::Official)
+            && r.media
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(audio_track_count_for_medium)
+                .sum::<u32>()
+                > 0
+    });
+
+    type DedupKey = (String, String, u32, String);
+    type EditionRank = (u8, u8, bool, String);
+    let mut best_by_key: HashMap<DedupKey, (EditionRank, AlbumEdition)> = HashMap::new();
+
+    for r in releases {
+        let status_ok = if any_official_audio {
+            r.status == Some(ReleaseStatus::Official)
+        } else {
+            r.status.is_none() || r.status == Some(ReleaseStatus::Official)
+        };
+        if !status_ok {
+            continue;
+        }
+
+        let media = r.media.as_deref().unwrap_or(&[]);
+        let audio_media: Vec<&Media> = media
+            .iter()
+            .filter(|m| !is_non_audio_medium_format(m.format.as_deref()))
+            .collect();
+        let track_count: u32 = audio_media.iter().map(|m| audio_track_count_for_medium(m)).sum();
+        if track_count == 0 {
+            continue;
+        }
+
+        let title = r.title.trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let year = extract_year(r.date.as_ref().map(|d| d.0.as_str()));
+        let country = r
+            .country
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let disambiguation = r
+            .disambiguation
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let format = format_audio_media_summary(&audio_media);
+
+        let key: DedupKey = (
+            fold_search_text(&title),
+            disambiguation
+                .as_deref()
+                .map(fold_search_text)
+                .unwrap_or_default(),
+            track_count,
+            year.clone().unwrap_or_default(),
+        );
+
+        let rank = (
+            format_preference_rank(format.as_deref()),
+            country_preference_rank(country.as_deref()),
+            r.date.is_none(),
+            r.id.clone(),
+        );
+
+        let edition = AlbumEdition {
+            id: r.id,
+            title,
+            year,
+            country,
+            disambiguation,
+            track_count,
+            format,
+            release_group_id: release_group_id.map(str::to_string),
+        };
+
+        match best_by_key.get(&key) {
+            Some((existing_rank, _)) if *existing_rank <= rank => {}
+            _ => {
+                best_by_key.insert(key, (rank, edition));
+            }
+        }
+    }
+
+    let mut editions: Vec<AlbumEdition> = best_by_key
+        .into_values()
+        .map(|(_, edition)| edition)
+        .collect();
+
+    editions.sort_by(|a, b| {
+        let a_no_year = a.year.is_none();
+        let b_no_year = b.year.is_none();
+        a_no_year
+            .cmp(&b_no_year)
+            .then_with(|| a.year.cmp(&b.year))
+            .then_with(|| a.track_count.cmp(&b.track_count))
+            .then_with(|| a.disambiguation.is_some().cmp(&b.disambiguation.is_some()))
+            .then_with(|| fold_search_text(&a.title).cmp(&fold_search_text(&b.title)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    editions
+}
+
+/// Fetches available official audio editions from MusicBrainz for `id` (which may be
+/// either a MusicBrainz release MBID or a release-group MBID).
+pub async fn find_album_editions(id: &str) -> Result<Vec<AlbumEdition>, MetadataError> {
+    find_album_editions_with(musicbrainz_client(), id).await
+}
+
+async fn find_album_editions_with(
+    client: &MusicBrainzClient,
+    id: &str,
+) -> Result<Vec<AlbumEdition>, MetadataError> {
+    let Ok(parsed) = uuid::Uuid::parse_str(id.trim()) else {
+        return Ok(Vec::new());
+    };
+    let canonical = parsed.hyphenated().to_string();
+
+    // First try treating `id` as a Release MBID to resolve its parent ReleaseGroup.
+    let rg_id = match with_retry("MusicBrainz release group lookup", || {
+        let rid = canonical.clone();
+        async move {
+            Release::fetch()
+                .id(&rid)
+                .with_release_groups()
+                .execute_with_client(client)
+                .await
+        }
+    })
+    .await
+    {
+        Ok(rel) if !rel.id.trim().is_empty() => rel
+            .release_group
+            .map(|rg| rg.id)
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| canonical.clone()),
+        Ok(_) | Err(MetadataError::NotFound { .. }) => canonical,
+        Err(e) => return Err(e),
+    };
+
+    find_album_editions_for_release_group_with(client, &rg_id).await
+}
+
+async fn find_album_editions_for_release_group_with(
+    client: &MusicBrainzClient,
+    release_group_id: &str,
+) -> Result<Vec<AlbumEdition>, MetadataError> {
+    let page = with_retry("MusicBrainz release-group editions", || {
+        let rg = release_group_id.to_string();
+        async move {
+            Release::browse()
+                .by_release_group(&rg)
+                .with_medias()
+                .limit(100)
+                .execute_with_client(client)
+                .await
+        }
+    })
+    .await?;
+
+    Ok(editions_from_releases(
+        page.entities,
+        Some(release_group_id),
+    ))
+}
+
+/// Resolves a MusicBrainz release group by `artist` and `title` (useful for Deezer
+/// or local Navidrome albums without a release MBID) and returns its official audio editions.
+pub async fn find_album_editions_by_artist_title(
+    artist: &str,
+    title: &str,
+) -> Result<Vec<AlbumEdition>, MetadataError> {
+    find_album_editions_by_artist_title_with(musicbrainz_client(), artist, title).await
+}
+
+fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
+    !needle.is_empty()
+        && needle.len() <= haystack.len()
+        && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
+    if rg_title.is_empty() || target_title.is_empty() {
+        return false;
+    }
+    if rg_title == target_title {
+        return true;
+    }
+    let rg_tokens: Vec<&str> = rg_title.split_whitespace().collect();
+    let target_tokens: Vec<&str> = target_title.split_whitespace().collect();
+    if rg_tokens.is_empty() || target_tokens.is_empty() {
+        return false;
+    }
+    let shorter_len = rg_title.len().min(target_title.len());
+    if shorter_len >= 3
+        && (contains_word_sequence(&rg_tokens, &target_tokens)
+            || contains_word_sequence(&target_tokens, &rg_tokens))
+    {
+        return true;
+    }
+    let rg_set: HashSet<&str> = rg_tokens.iter().copied().collect();
+    let target_set: HashSet<&str> = target_tokens.iter().copied().collect();
+    let shared = rg_set.intersection(&target_set).count();
+    let union = rg_set.union(&target_set).count();
+    shared >= 2 && shared * 2 >= union
+}
+
+fn edition_artist_matches(rg_artist: &str, target_artist: &str) -> bool {
+    if target_artist.is_empty() {
+        return true;
+    }
+    if rg_artist.is_empty() {
+        return false;
+    }
+    if rg_artist == target_artist {
+        return true;
+    }
+    let rg_tokens: Vec<&str> = rg_artist.split_whitespace().collect();
+    let target_tokens: Vec<&str> = target_artist.split_whitespace().collect();
+    if rg_tokens.is_empty() || target_tokens.is_empty() {
+        return false;
+    }
+    let shorter_len = rg_artist.len().min(target_artist.len());
+    if shorter_len >= 3
+        && (contains_word_sequence(&rg_tokens, &target_tokens)
+            || contains_word_sequence(&target_tokens, &rg_tokens))
+    {
+        return true;
+    }
+    let rg_set: HashSet<&str> = rg_tokens.iter().copied().collect();
+    let target_set: HashSet<&str> = target_tokens.iter().copied().collect();
+    let shared = rg_set.intersection(&target_set).count();
+    let union = rg_set.union(&target_set).count();
+    shared >= 2 && shared * 2 >= union
+}
+
+async fn find_album_editions_by_artist_title_with(
+    client: &MusicBrainzClient,
+    artist: &str,
+    title: &str,
+) -> Result<Vec<AlbumEdition>, MetadataError> {
+    let artist_trimmed = bound_query(artist);
+    let title_trimmed = bound_query(title);
+    if artist_trimmed.is_empty() || title_trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Prefer the canonical edition-stripped title when searching for the parent release group
+    // (e.g. "Abbey Road (2009 Remaster)" -> "abbey road") so we find the whole release group.
+    let base_title = canonical_album_key(title_trimmed);
+    let lookup_title = if !base_title.is_empty() {
+        base_title.as_str()
+    } else {
+        title_trimmed
+    };
+
+    let by_artist = Some((artist_trimmed, &[][..]));
+    let search_results = with_retry("MusicBrainz release-group search for editions", || {
+        let search_query = titled_query("releasegroup", lookup_title, "artist", by_artist);
+        async move {
+            ReleaseGroup::search(search_query)
+                .limit(15)
+                .with_releases()
+                .execute_with_client(client)
+                .await
+        }
+    })
+    .await?;
+
+    let target_artist = canonical_artist_key(artist_trimmed);
+    let target_title = {
+        let key = canonical_album_key(title_trimmed);
+        if key.is_empty() {
+            fold_search_text(title_trimmed)
+        } else {
+            key
+        }
+    };
+    if target_title.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let best_rg = search_results
+        .entities
+        .into_iter()
+        .filter(|rg| {
+            matches!(
+                rg.primary_type,
+                Some(ReleaseGroupPrimaryType::Album | ReleaseGroupPrimaryType::Ep) | None
+            )
+        })
+        .filter(|rg| {
+            let rg_artist = canonical_artist_key(&credited_artist(&rg.artist_credit));
+            let rg_title = {
+                let key = canonical_album_key(&rg.title);
+                if key.is_empty() {
+                    fold_search_text(&rg.title)
+                } else {
+                    key
+                }
+            };
+            edition_title_matches(&rg_title, &target_title)
+                && (target_artist.is_empty() || edition_artist_matches(&rg_artist, &target_artist))
+        })
+        .max_by(|a, b| {
+            let score_rg = |rg: &ReleaseGroup| -> i32 {
+                let mut s = 0;
+                let rg_artist = canonical_artist_key(&credited_artist(&rg.artist_credit));
+                let rg_title = {
+                    let key = canonical_album_key(&rg.title);
+                    if key.is_empty() {
+                        fold_search_text(&rg.title)
+                    } else {
+                        key
+                    }
+                };
+                if !target_artist.is_empty() && !rg_artist.is_empty() {
+                    if rg_artist == target_artist {
+                        s += 40;
+                    } else if rg_artist.contains(&target_artist)
+                        || target_artist.contains(&rg_artist)
+                    {
+                        s += 20;
+                    }
+                }
+                if rg_title == target_title {
+                    s += 50;
+                } else if rg_title.contains(&target_title) || target_title.contains(&rg_title) {
+                    s += 20;
+                }
+                if rg.primary_type == Some(ReleaseGroupPrimaryType::Album)
+                    && rg.secondary_types.is_empty()
+                {
+                    s += 15;
+                }
+                s + rg.releases.as_deref().map_or(0, |r| r.len().min(20) as i32)
+            };
+            score_rg(a).cmp(&score_rg(b))
+        });
+
+    let Some(rg) = best_rg else {
+        return Ok(Vec::new());
+    };
+    if rg.id.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    find_album_editions_for_release_group_with(client, &rg.id).await
 }
 
 /// An artist a MusicBrainz artist search found.
@@ -2064,6 +2593,10 @@ impl crate::MetadataProvider for MusicBrainzProvider {
 
     async fn get_album(&self, id: &str) -> Result<AlbumWithTracks, MetadataError> {
         find_album(id).await
+    }
+
+    async fn get_album_editions(&self, id: &str) -> Result<Vec<AlbumEdition>, MetadataError> {
+        find_album_editions(id).await
     }
 }
 
@@ -3823,5 +4356,435 @@ mod tests {
         let q = lucene(&titled_query("recording", &huge, "artistname", None));
         let expected_phrase = format!(r#"recording:"{}" AND NOT video:true"#, "é".repeat(MAX_QUERY_CHARS));
         assert_eq!(q, expected_phrase);
+    }
+
+    #[test]
+    fn non_audio_medium_formats_are_filtered_while_audio_formats_are_preserved() {
+        for rejected in [
+            "DVD",
+            "DVD-Video",
+            "DVD-R",
+            "Blu-ray",
+            "Blu-ray-R",
+            "VCD",
+            "SVCD",
+            "LaserDisc",
+            "VHS",
+            "Data CD",
+            "CD-ROM",
+            "HD-DVD",
+            "DualDisc (DVD-Video side)",
+        ] {
+            assert!(
+                is_non_audio_medium_format(Some(rejected)),
+                "expected {rejected:?} to be filtered out as non-audio"
+            );
+        }
+        for kept in [
+            None,
+            Some("CD"),
+            Some("Enhanced CD"),
+            Some("Digital Media"),
+            Some("12\" Vinyl"),
+            Some("Cassette"),
+            Some("SACD"),
+            Some("DVD-Audio"),
+            Some("Blu-ray Audio"),
+        ] {
+            assert!(
+                !is_non_audio_medium_format(kept),
+                "expected {kept:?} to be preserved as audio"
+            );
+        }
+    }
+
+    #[test]
+    fn album_from_release_and_catalog_detail_filter_dvd_video_and_video_recordings() {
+        let release_json = serde_json::json!({
+            "id": "11111111-2222-4333-8444-555555555555",
+            "title": "Hybrid Deluxe Album",
+            "status": "Official",
+            "date": "2009-09-09",
+            "artist-credit": [{
+                "name": "Example Band",
+                "joinphrase": "",
+                "artist": {
+                    "id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                    "name": "Example Band",
+                    "sort-name": "Example Band",
+                    "disambiguation": ""
+                }
+            }],
+            "media": [
+                {
+                    "position": 1,
+                    "format": "Enhanced CD",
+                    "track-count": 3,
+                    "tracks": [
+                        {
+                            "id": "trk-1",
+                            "number": "1",
+                            "position": 1,
+                            "title": "Opening Song",
+                            "recording": {
+                                "id": "rec-1",
+                                "title": "Opening Song",
+                                "length": 210000,
+                                "video": false
+                            }
+                        },
+                        {
+                            "id": "trk-2",
+                            "number": "2",
+                            "position": 2,
+                            "title": "Second Song",
+                            "recording": {
+                                "id": "rec-2",
+                                "title": "Second Song",
+                                "length": 195000,
+                                "video": null
+                            }
+                        },
+                        {
+                            "id": "trk-3",
+                            "number": "3",
+                            "position": 3,
+                            "title": "Music Video Bonus",
+                            "recording": {
+                                "id": "rec-video",
+                                "title": "Music Video Bonus",
+                                "length": 240000,
+                                "video": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "position": 2,
+                    "format": "DVD-Video",
+                    "track-count": 2,
+                    "tracks": [
+                        {
+                            "id": "dvd-1",
+                            "number": "1",
+                            "position": 1,
+                            "title": "Making Of Documentary",
+                            "recording": {
+                                "id": "rec-dvd-1",
+                                "title": "Making Of Documentary",
+                                "length": 1800000,
+                                "video": false
+                            }
+                        },
+                        {
+                            "id": "dvd-2",
+                            "number": "2",
+                            "position": 2,
+                            "title": "Live Concert Film",
+                            "recording": {
+                                "id": "rec-dvd-2",
+                                "title": "Live Concert Film",
+                                "length": 3600000,
+                                "video": true
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let release: Release = serde_json::from_value(release_json.clone()).unwrap();
+        let album = album_from_release(release);
+        let titles: Vec<&str> = album.tracks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, vec!["Opening Song", "Second Song"]);
+
+        let detail = catalog_album_detail_from_release(serde_json::from_value(release_json).unwrap());
+        assert_eq!(detail.album.track_count, Some(2));
+        assert_eq!(detail.tracks.len(), 2);
+        assert_eq!(detail.tracks[0].title, "Opening Song");
+        assert_eq!(detail.tracks[1].title, "Second Song");
+    }
+
+    #[test]
+    fn editions_from_releases_filters_non_audio_deduplicates_and_sorts() {
+        let releases: Vec<Release> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "rel-std-jp",
+                "title": "Abbey Road",
+                "status": "Official",
+                "date": "1969-09-26",
+                "country": "JP",
+                "disambiguation": "",
+                "media": [{"format": "12\" Vinyl", "track-count": 10}]
+            },
+            {
+                "id": "rel-std-gb",
+                "title": "Abbey Road",
+                "status": "Official",
+                "date": "1969-09-26",
+                "country": "GB",
+                "disambiguation": "",
+                "media": [{"format": "CD", "track-count": 10}]
+            },
+            {
+                "id": "rel-remaster-cd-dvd",
+                "title": "Abbey Road",
+                "status": "Official",
+                "date": "2009-09-09",
+                "country": "US",
+                "disambiguation": "2009 Remastered Edition",
+                "media": [
+                    {"format": "CD", "track-count": 12},
+                    {"format": "DVD-Video", "track-count": 9}
+                ]
+            },
+            {
+                "id": "rel-deluxe",
+                "title": "Abbey Road (Deluxe Edition)",
+                "status": "Official",
+                "date": "2019-09-27",
+                "country": "XW",
+                "disambiguation": "Deluxe Edition",
+                "media": [
+                    {"format": "CD", "track-count": 10},
+                    {"format": "CD", "track-count": 8},
+                    {"format": "Blu-ray", "track-count": 15}
+                ]
+            },
+            {
+                "id": "rel-dvd-only",
+                "title": "Abbey Road Video Disc",
+                "status": "Official",
+                "date": "2019-09-27",
+                "country": "GB",
+                "media": [{"format": "DVD-Video", "track-count": 12}]
+            },
+            {
+                "id": "rel-bootleg",
+                "title": "Abbey Road Bootleg",
+                "status": "Bootleg",
+                "date": "1970-01-01",
+                "country": "US",
+                "media": [{"format": "CD", "track-count": 14}]
+            }
+        ]))
+        .unwrap();
+
+        let editions = editions_from_releases(releases, Some("rg-abbey"));
+        assert_eq!(editions.len(), 3, "DVD-only, bootleg, and duplicate 1969 pressing removed");
+
+        // 1969 standard pressing prefers CD/GB over Vinyl/JP on dedup tie-break
+        assert_eq!(editions[0].id, "rel-std-gb");
+        assert_eq!(editions[0].year.as_deref(), Some("1969"));
+        assert_eq!(editions[0].country.as_deref(), Some("GB"));
+        assert_eq!(editions[0].track_count, 10);
+        assert_eq!(editions[0].format.as_deref(), Some("CD"));
+        assert_eq!(editions[0].release_group_id.as_deref(), Some("rg-abbey"));
+
+        // 2009 remaster excludes the 9-track DVD-Video disc
+        assert_eq!(editions[1].id, "rel-remaster-cd-dvd");
+        assert_eq!(editions[1].year.as_deref(), Some("2009"));
+        assert_eq!(
+            editions[1].disambiguation.as_deref(),
+            Some("2009 Remastered Edition")
+        );
+        assert_eq!(editions[1].track_count, 12);
+        assert_eq!(editions[1].format.as_deref(), Some("CD"));
+
+        // 2019 Deluxe combines 2 CDs into "2xCD" with 18 audio tracks (excluding 15-track Blu-ray)
+        assert_eq!(editions[2].id, "rel-deluxe");
+        assert_eq!(editions[2].year.as_deref(), Some("2019"));
+        assert_eq!(editions[2].track_count, 18);
+        assert_eq!(editions[2].format.as_deref(), Some("2xCD"));
+    }
+
+    #[tokio::test]
+    async fn find_album_editions_resolves_release_mbid_to_release_group_pressings() {
+        use crate::test_http::{serve_fn, Reply};
+
+        const REL_ID: &str = "11111111-2222-4333-8444-555555555555";
+        const RG_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+        let (base, seen) = serve_fn(|req| {
+            if req.target.starts_with(&format!("/ws/2/release/{REL_ID}")) {
+                Reply {
+                    status: 200,
+                    body: serde_json::json!({
+                        "id": REL_ID,
+                        "title": "Demo Album",
+                        "release-group": {
+                            "id": RG_ID,
+                            "title": "Demo Album"
+                        }
+                    })
+                    .to_string(),
+                }
+            } else if req.target.contains(&format!("release-group={RG_ID}")) {
+                Reply {
+                    status: 200,
+                    body: serde_json::json!({
+                        "release-count": 2,
+                        "release-offset": 0,
+                        "releases": [
+                            {
+                                "id": REL_ID,
+                                "title": "Demo Album",
+                                "status": "Official",
+                                "date": "2001-05-01",
+                                "country": "US",
+                                "media": [{"format": "CD", "track-count": 10}]
+                            },
+                            {
+                                "id": "22222222-3333-4444-8555-666666666666",
+                                "title": "Demo Album (Deluxe)",
+                                "status": "Official",
+                                "date": "2011-05-01",
+                                "country": "XW",
+                                "disambiguation": "10th Anniversary",
+                                "media": [{"format": "Digital Media", "track-count": 16}]
+                            }
+                        ]
+                    })
+                    .to_string(),
+                }
+            } else {
+                panic!("unexpected MB target: {}", req.target);
+            }
+        });
+
+        let client = stub_client(&base);
+        let editions = find_album_editions_with(&client, REL_ID).await.unwrap();
+        assert_eq!(editions.len(), 2);
+        assert_eq!(editions[0].id, REL_ID);
+        assert_eq!(editions[0].track_count, 10);
+        assert_eq!(editions[1].id, "22222222-3333-4444-8555-666666666666");
+        assert_eq!(editions[1].track_count, 16);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn find_album_editions_by_artist_title_rejects_unrelated_fuzzy_matches() {
+        use crate::test_http::{serve_fn, Reply};
+
+        const UNRELATED_RG: &str = "11111111-1111-4111-8111-111111111111";
+        const WRONG_TITLE_RG: &str = "22222222-2222-4222-8222-222222222222";
+        const WRONG_ARTIST_RG: &str = "33333333-3333-4333-8333-333333333333";
+
+        let (base, seen) = serve_fn(|req| {
+            if req.target.starts_with("/ws/2/release-group") {
+                Reply {
+                    status: 200,
+                    body: serde_json::json!({
+                        "created": "2026-01-01T00:00:00.000Z",
+                        "count": 3,
+                        "offset": 0,
+                        "release-groups": [
+                            {
+                                "id": UNRELATED_RG,
+                                "title": "Greatest Hits",
+                                "primary-type": "Album",
+                                "artist-credit": [{"name": "Famous Pop Star", "artist": {"id": "a1", "name": "Famous Pop Star", "sort-name": "Famous Pop Star"}}],
+                                "releases": [{"id": "r1", "title": "Greatest Hits"}, {"id": "r2", "title": "Greatest Hits"}]
+                            },
+                            {
+                                "id": WRONG_TITLE_RG,
+                                "title": "Completely Different Album",
+                                "primary-type": "Album",
+                                "artist-credit": [{"name": "Obscure Local Band", "artist": {"id": "a2", "name": "Obscure Local Band", "sort-name": "Obscure Local Band"}}],
+                                "releases": [{"id": "r3", "title": "Completely Different Album"}]
+                            },
+                            {
+                                "id": WRONG_ARTIST_RG,
+                                "title": "Garage Demo 1998",
+                                "primary-type": "Album",
+                                "artist-credit": [{"name": "Someone Else Entirely", "artist": {"id": "a3", "name": "Someone Else Entirely", "sort-name": "Someone Else Entirely"}}],
+                                "releases": [{"id": "r4", "title": "Garage Demo 1998"}]
+                            }
+                        ]
+                    })
+                    .to_string(),
+                }
+            } else {
+                panic!("must not browse releases for unrelated release-group: {}", req.target);
+            }
+        });
+
+        let client = stub_client(&base);
+        let editions = find_album_editions_by_artist_title_with(
+            &client,
+            "Obscure Local Band",
+            "Garage Demo 1998",
+        )
+        .await
+        .unwrap();
+        assert!(
+            editions.is_empty(),
+            "unrelated fuzzy MB matches must return empty editions, got {editions:?}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn find_album_editions_by_artist_title_accepts_matching_release_group() {
+        use crate::test_http::{serve_fn, Reply};
+
+        const RG_ID: &str = "44444444-4444-4444-8444-444444444444";
+        const REL_ID: &str = "55555555-5555-4555-8555-555555555555";
+
+        let (base, seen) = serve_fn(|req| {
+            if req.target.starts_with("/ws/2/release-group") {
+                Reply {
+                    status: 200,
+                    body: serde_json::json!({
+                        "created": "2026-01-01T00:00:00.000Z",
+                        "count": 1,
+                        "offset": 0,
+                        "release-groups": [
+                            {
+                                "id": RG_ID,
+                                "title": "Abbey Road",
+                                "primary-type": "Album",
+                                "artist-credit": [{"name": "The Beatles", "artist": {"id": "b1", "name": "The Beatles", "sort-name": "Beatles, The"}}],
+                                "releases": [{"id": REL_ID, "title": "Abbey Road"}]
+                            }
+                        ]
+                    })
+                    .to_string(),
+                }
+            } else if req.target.contains(&format!("release-group={RG_ID}")) {
+                Reply {
+                    status: 200,
+                    body: serde_json::json!({
+                        "release-count": 1,
+                        "release-offset": 0,
+                        "releases": [
+                            {
+                                "id": REL_ID,
+                                "title": "Abbey Road",
+                                "status": "Official",
+                                "date": "1969-09-26",
+                                "country": "GB",
+                                "media": [{"format": "CD", "track-count": 17}]
+                            }
+                        ]
+                    })
+                    .to_string(),
+                }
+            } else {
+                panic!("unexpected MB target: {}", req.target);
+            }
+        });
+
+        let client = stub_client(&base);
+        let editions = find_album_editions_by_artist_title_with(
+            &client,
+            "The Beatles",
+            "Abbey Road (2009 Remaster)",
+        )
+        .await
+        .unwrap();
+        assert_eq!(editions.len(), 1);
+        assert_eq!(editions[0].id, REL_ID);
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 }

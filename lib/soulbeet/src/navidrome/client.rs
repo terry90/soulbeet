@@ -14,10 +14,32 @@ pub const SUBSONIC_API_VERSION: &str = "1.16.1";
 pub const SUBSONIC_CLIENT_NAME: &str = "Soulbeet";
 const API_VERSION: &str = SUBSONIC_API_VERSION;
 const CLIENT_NAME: &str = SUBSONIC_CLIENT_NAME;
+/// Authentication mode used by [`NavidromeClient`] when calling Navidrome.
+#[derive(Clone, PartialEq, Eq)]
+pub enum NavidromeAuth {
+    /// Standard password authentication (Subsonic salt/token + `/auth/login` JWT).
+    Password(String),
+    /// Navidrome Externalized Authentication (`ReverseProxyWhitelist` + `ReverseProxyUserHeader`).
+    /// Sends `<header>: <username>` on native and Subsonic requests without a plaintext password.
+    ProxyHeader { header: String },
+}
+
+impl std::fmt::Debug for NavidromeAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password(_) => f.debug_tuple("Password").field(&"***").finish(),
+            Self::ProxyHeader { header } => f
+                .debug_struct("ProxyHeader")
+                .field("header", header)
+                .finish(),
+        }
+    }
+}
+
 pub struct NavidromeClient {
     pub(super) base_url: Url,
     pub(super) username: String,
-    password: String,
+    auth: NavidromeAuth,
     pub(super) client: Client,
     circuit_breaker: CircuitBreaker,
     native_token: tokio::sync::Mutex<Option<String>>,
@@ -29,6 +51,7 @@ pub struct NavidromeClientBuilder {
     base_url: Option<String>,
     username: Option<String>,
     password: Option<String>,
+    proxy_header: Option<String>,
 }
 
 impl NavidromeClientBuilder {
@@ -51,6 +74,13 @@ impl NavidromeClientBuilder {
         self
     }
 
+    /// Authenticate via Navidrome Externalized Authentication (`ReverseProxyUserHeader`)
+    /// by sending `<header_name>: <username>` on every request instead of a password.
+    pub fn proxy_header(mut self, header_name: &str) -> Self {
+        self.proxy_header = Some(header_name.to_string());
+        self
+    }
+
     pub fn build(self) -> Result<NavidromeClient> {
         let base_url_str = self
             .base_url
@@ -61,9 +91,36 @@ impl NavidromeClientBuilder {
         let username = self
             .username
             .ok_or_else(|| NavidromeError::Config("username missing".to_string()))?;
-        let password = self
-            .password
-            .ok_or_else(|| NavidromeError::Config("password missing".to_string()))?;
+
+        let auth = match (self.password, self.proxy_header) {
+            (Some(_), Some(_)) => {
+                return Err(NavidromeError::Config(
+                    "cannot configure both password and proxy_header".to_string(),
+                ));
+            }
+            (Some(password), None) => NavidromeAuth::Password(password),
+            (None, Some(raw_header)) => {
+                let header = raw_header.trim().to_string();
+                if header.is_empty()
+                    || reqwest::header::HeaderName::from_bytes(header.as_bytes()).is_err()
+                {
+                    return Err(NavidromeError::Config(format!(
+                        "invalid proxy_header name: '{raw_header}'"
+                    )));
+                }
+                if username.trim().is_empty()
+                    || reqwest::header::HeaderValue::from_str(&username).is_err()
+                {
+                    return Err(NavidromeError::Config(
+                        "username is not a valid HTTP header value for proxy auth".to_string(),
+                    ));
+                }
+                NavidromeAuth::ProxyHeader { header }
+            }
+            (None, None) => {
+                return Err(NavidromeError::Config("password missing".to_string()));
+            }
+        };
 
         let client = Client::builder()
             .connect_timeout(StdDuration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
@@ -75,7 +132,7 @@ impl NavidromeClientBuilder {
         Ok(NavidromeClient {
             base_url,
             username,
-            password,
+            auth,
             client,
             circuit_breaker: CircuitBreaker::default(),
             native_token: tokio::sync::Mutex::new(None),
@@ -85,6 +142,17 @@ impl NavidromeClientBuilder {
 }
 
 impl NavidromeClient {
+    /// Constructs a `NavidromeClient` using Navidrome Externalized Authentication
+    /// (`ReverseProxyWhitelist` + `ReverseProxyUserHeader`), sending `header_name: username`
+    /// without requiring a plaintext password.
+    pub fn with_proxy_user(base_url: &str, header_name: &str, username: &str) -> Result<Self> {
+        NavidromeClientBuilder::new()
+            .base_url(base_url)
+            .username(username)
+            .proxy_header(header_name)
+            .build()
+    }
+
     pub fn base_url(&self) -> &Url {
         &self.base_url
     }
@@ -93,9 +161,26 @@ impl NavidromeClient {
         &self.username
     }
 
+    /// Returns `true` when this client authenticates via an outbound reverse-proxy user header.
+    pub fn is_proxy_auth(&self) -> bool {
+        matches!(self.auth, NavidromeAuth::ProxyHeader { .. })
+    }
+
+    /// Returns `Some((header_name, username))` when proxy-header authentication is active.
+    pub fn proxy_auth_header(&self) -> Option<(&str, &str)> {
+        match &self.auth {
+            NavidromeAuth::ProxyHeader { header } => Some((header.as_str(), self.username.as_str())),
+            NavidromeAuth::Password(_) => None,
+        }
+    }
+
     /// Generates a fresh `(salt, token)` pair for Subsonic token auth
     /// (`token = md5(password + salt)`) without exposing the plaintext password.
+    /// Returns empty strings when authenticating via proxy-header mode.
     pub fn subsonic_credentials(&self) -> (String, String) {
+        let NavidromeAuth::Password(password) = &self.auth else {
+            return (String::new(), String::new());
+        };
         let salt: String = (0..12)
             .map(|_| {
                 let idx = rand::random::<u8>() % 36;
@@ -106,19 +191,30 @@ impl NavidromeClient {
                 }
             })
             .collect();
-        let token = format!("{:x}", md5::compute(format!("{}{}", self.password, salt)));
+        let token = format!("{:x}", md5::compute(format!("{}{}", password, salt)));
         (salt, token)
     }
 
     fn media_auth_params(&self) -> Vec<(&str, String)> {
-        let (salt, token) = self.subsonic_credentials();
-        vec![
-            ("u", self.username.clone()),
-            ("t", token),
-            ("s", salt),
-            ("v", API_VERSION.to_string()),
-            ("c", CLIENT_NAME.to_string()),
-        ]
+        match &self.auth {
+            NavidromeAuth::Password(_) => {
+                let (salt, token) = self.subsonic_credentials();
+                vec![
+                    ("u", self.username.clone()),
+                    ("t", token),
+                    ("s", salt),
+                    ("v", API_VERSION.to_string()),
+                    ("c", CLIENT_NAME.to_string()),
+                ]
+            }
+            NavidromeAuth::ProxyHeader { .. } => {
+                vec![
+                    ("u", self.username.clone()),
+                    ("v", API_VERSION.to_string()),
+                    ("c", CLIENT_NAME.to_string()),
+                ]
+            }
+        }
     }
 
     fn auth_params(&self) -> Vec<(&str, String)> {
@@ -172,6 +268,13 @@ impl NavidromeClient {
         }
 
         debug!("Navidrome request {}", endpoint);
+
+        let request = match &self.auth {
+            NavidromeAuth::Password(_) => request,
+            NavidromeAuth::ProxyHeader { header } => {
+                request.header(header.as_str(), self.username.as_str())
+            }
+        };
 
         // The request carries the Subsonic token and salt, a working
         // credential, so no error built here may include it.
@@ -913,12 +1016,21 @@ impl NavidromeClient {
             token: String,
         }
 
+        let password = match &self.auth {
+            NavidromeAuth::Password(pw) => pw.clone(),
+            NavidromeAuth::ProxyHeader { .. } => {
+                return Err(NavidromeError::Config(
+                    "native password login is not used in proxy-header auth mode".to_string(),
+                ));
+            }
+        };
+
         let resp = match self
             .client
             .post(url)
             .json(&LoginReq {
                 username: self.username.clone(),
-                password: self.password.clone(),
+                password,
             })
             .send()
             .await
@@ -961,7 +1073,8 @@ impl NavidromeClient {
 
     /// Send an authenticated native API request. Honors the circuit breaker,
     /// captures refreshed JWTs from `X-ND-Authorization`, and retries once on
-    /// 401 using single-flight re-authentication.
+    /// 401 using single-flight re-authentication (or proxy-header re-auth when
+    /// running in [`NavidromeAuth::ProxyHeader`] mode).
     pub(super) async fn native_request(
         &self,
         req: reqwest::RequestBuilder,
@@ -969,6 +1082,62 @@ impl NavidromeClient {
         if self.circuit_breaker.is_open().await {
             warn!("Circuit breaker open, rejecting Navidrome native request");
             return Err(NavidromeError::CircuitOpen);
+        }
+
+        if let NavidromeAuth::ProxyHeader { header } = &self.auth {
+            let cached_token = self.native_token.lock().await.clone();
+            let retry_req = req.try_clone();
+            let mut outbound = req.header(header.as_str(), self.username.as_str());
+            if let Some(ref token) = cached_token {
+                outbound = outbound.header("x-nd-authorization", format!("Bearer {token}"));
+            }
+            let resp = match outbound.send().await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    self.circuit_breaker.record_failure().await;
+                    return Err(transport(e));
+                }
+            };
+
+            // If a previously cached JWT expired, drop it and retry once with the proxy user header.
+            if resp.status().as_u16() == 401 {
+                self.circuit_breaker.record_success().await;
+                if let (Some(stale), Some(retry_req)) = (cached_token.as_deref(), retry_req) {
+                    {
+                        let mut guard = self.native_token.lock().await;
+                        if guard.as_deref() == Some(stale) {
+                            *guard = None;
+                        }
+                    }
+                    let resp = match retry_req
+                        .header(header.as_str(), self.username.as_str())
+                        .send()
+                        .await
+                    {
+                        Ok(resp) => resp,
+                        Err(e) => {
+                            self.circuit_breaker.record_failure().await;
+                            return Err(transport(e));
+                        }
+                    };
+                    if resp.status().is_server_error() {
+                        self.circuit_breaker.record_failure().await;
+                    } else {
+                        self.circuit_breaker.record_success().await;
+                        self.capture_refreshed_token(resp.headers()).await;
+                    }
+                    return Ok(resp);
+                }
+                return Ok(resp);
+            }
+
+            if resp.status().is_server_error() {
+                self.circuit_breaker.record_failure().await;
+            } else {
+                self.circuit_breaker.record_success().await;
+                self.capture_refreshed_token(resp.headers()).await;
+            }
+            return Ok(resp);
         }
 
         let send = |r: reqwest::RequestBuilder, token: &str| {
@@ -3468,5 +3637,269 @@ mod tests {
             (seen[4].method.as_str(), seen[4].target.as_str()),
             ("GET", "/api/library/3")
         );
+    }
+
+    struct CapturedRequest {
+        method: String,
+        target: String,
+        headers: std::collections::HashMap<String, String>,
+        body: String,
+    }
+
+    struct HeaderReply {
+        status: u16,
+        headers: Vec<(&'static str, &'static str)>,
+        body: &'static str,
+    }
+
+    /// Minimal local HTTP server capturing every request header (lowercase name -> value) so
+    /// tests can assert on arbitrary custom proxy auth headers such as `Remote-User`.
+    fn serve_capturing_headers(
+        replies: Vec<HeaderReply>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<CapturedRequest>>>) {
+        use std::collections::HashMap;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let target = parts.next().unwrap_or_default().to_string();
+
+                let mut headers = HashMap::new();
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let trimmed = line.trim_end();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = trimmed.split_once(':') {
+                        let key = name.trim().to_ascii_lowercase();
+                        let val = value.trim().to_string();
+                        if key == "content-length" {
+                            content_length = val.parse().unwrap_or(0);
+                        }
+                        headers.insert(key, val);
+                    }
+                }
+                let mut body_buf = vec![0u8; content_length];
+                reader.read_exact(&mut body_buf).unwrap();
+                let req_body = String::from_utf8(body_buf).unwrap_or_default();
+                recorded.lock().unwrap().push(CapturedRequest {
+                    method,
+                    target,
+                    headers,
+                    body: req_body,
+                });
+
+                let extra: String = reply
+                    .headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}\r\n"))
+                    .collect();
+                let response = format!(
+                    "HTTP/1.1 {} OK\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    reply.status,
+                    reply.body.len(),
+                    reply.body
+                );
+                reader.get_mut().write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn proxy_header_subsonic_get_and_post_inject_header_without_password_params() {
+        let ok = r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#;
+        let (url, seen) = serve_capturing_headers(vec![
+            HeaderReply {
+                status: 200,
+                headers: vec![],
+                body: ok,
+            },
+            HeaderReply {
+                status: 200,
+                headers: vec![],
+                body: ok,
+            },
+        ]);
+
+        let navi = NavidromeClient::with_proxy_user(&url, "Remote-User", "alice").unwrap();
+        assert!(navi.is_proxy_auth());
+        assert_eq!(navi.proxy_auth_header(), Some(("Remote-User", "alice")));
+        assert_eq!(navi.subsonic_credentials(), (String::new(), String::new()));
+
+        navi.ping().await.unwrap();
+        navi.start_scan().await.unwrap();
+
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+
+        // GET /rest/ping carries Remote-User: alice and omits Subsonic t=/s= password params.
+        assert_eq!(requests[0].method, "GET");
+        assert!(requests[0].target.starts_with("/rest/ping?"));
+        assert!(requests[0].target.contains("u=alice"));
+        assert!(!requests[0].target.contains("&t="));
+        assert!(!requests[0].target.contains("&s="));
+        assert_eq!(
+            requests[0].headers.get("remote-user").map(String::as_str),
+            Some("alice")
+        );
+
+        // POST /rest/startScan carries Remote-User: alice and omits t=/s= in form body.
+        assert_eq!(requests[1].method, "POST");
+        assert_eq!(requests[1].target, "/rest/startScan");
+        assert_eq!(
+            requests[1].headers.get("remote-user").map(String::as_str),
+            Some("alice")
+        );
+        assert!(requests[1].body.split('&').any(|p| p == "u=alice"));
+        assert!(!requests[1].body.split('&').any(|p| p.starts_with("t=")));
+        assert!(!requests[1].body.split('&').any(|p| p.starts_with("s=")));
+    }
+
+    #[tokio::test]
+    async fn proxy_header_native_api_sends_header_captures_jwt_and_recovers_from_401() {
+        let (url, seen) = serve_capturing_headers(vec![
+            // First native request: authenticated solely via X-Authentik-Username, returns JWT.
+            HeaderReply {
+                status: 200,
+                headers: vec![("X-ND-Authorization", "Bearer jwt-first")],
+                body: "[]",
+            },
+            // Second native request: stale JWT rejected with 401.
+            HeaderReply {
+                status: 401,
+                headers: vec![],
+                body: r#"{"error":"expired"}"#,
+            },
+            // Automatic retry without stale JWT: succeeds via proxy header and refreshes JWT.
+            HeaderReply {
+                status: 200,
+                headers: vec![("X-ND-Authorization", "Bearer jwt-refreshed")],
+                body: "[]",
+            },
+            // Third native request: carries the refreshed JWT alongside the proxy header.
+            HeaderReply {
+                status: 200,
+                headers: vec![],
+                body: "[]",
+            },
+        ]);
+
+        let navi = NavidromeClientBuilder::new()
+            .base_url(&url)
+            .username("carol")
+            .proxy_header("X-Authentik-Username")
+            .build()
+            .unwrap();
+
+        let first = navi.get_native_playlists().await.unwrap();
+        assert!(first.is_empty());
+        let second = navi.get_native_playlists().await.unwrap();
+        assert!(second.is_empty());
+        let third = navi.get_native_playlists().await.unwrap();
+        assert!(third.is_empty());
+
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        // Never calls /auth/login in proxy-header mode.
+        assert!(requests.iter().all(|r| r.target == "/api/playlist"));
+
+        // Request 0: proxy header only, no JWT yet.
+        assert_eq!(
+            requests[0]
+                .headers
+                .get("x-authentik-username")
+                .map(String::as_str),
+            Some("carol")
+        );
+        assert!(!requests[0].headers.contains_key("x-nd-authorization"));
+
+        // Request 1: sends captured jwt-first -> 401.
+        assert_eq!(
+            requests[1]
+                .headers
+                .get("x-authentik-username")
+                .map(String::as_str),
+            Some("carol")
+        );
+        assert_eq!(
+            requests[1]
+                .headers
+                .get("x-nd-authorization")
+                .map(String::as_str),
+            Some("Bearer jwt-first")
+        );
+
+        // Request 2: retry drops stale JWT and sends proxy header only.
+        assert_eq!(
+            requests[2]
+                .headers
+                .get("x-authentik-username")
+                .map(String::as_str),
+            Some("carol")
+        );
+        assert!(!requests[2].headers.contains_key("x-nd-authorization"));
+
+        // Request 3: carries refreshed JWT.
+        assert_eq!(
+            requests[3]
+                .headers
+                .get("x-nd-authorization")
+                .map(String::as_str),
+            Some("Bearer jwt-refreshed")
+        );
+    }
+
+    #[test]
+    fn proxy_header_builder_validation_rejects_invalid_configs() {
+        // Dual password + proxy_header is rejected.
+        assert!(NavidromeClientBuilder::new()
+            .base_url("http://127.0.0.1:4533")
+            .username("alice")
+            .password("pw")
+            .proxy_header("Remote-User")
+            .build()
+            .is_err());
+
+        // Empty or invalid header names are rejected.
+        assert!(NavidromeClient::with_proxy_user("http://127.0.0.1:4533", "", "alice").is_err());
+        assert!(
+            NavidromeClient::with_proxy_user("http://127.0.0.1:4533", "Bad Header", "alice")
+                .is_err()
+        );
+
+        // Header-injection username with CRLF or empty username is rejected.
+        assert!(
+            NavidromeClient::with_proxy_user("http://127.0.0.1:4533", "Remote-User", "").is_err()
+        );
+        assert!(NavidromeClient::with_proxy_user(
+            "http://127.0.0.1:4533",
+            "Remote-User",
+            "alice\r\nX-Injected: yes"
+        )
+        .is_err());
+
+        // Password auth remains unchanged and reports is_proxy_auth() == false.
+        let pw_client = client("http://127.0.0.1:4533");
+        assert!(!pw_client.is_proxy_auth());
+        assert_eq!(pw_client.proxy_auth_header(), None);
+        let (salt, token) = pw_client.subsonic_credentials();
+        assert!(!salt.is_empty());
+        assert!(!token.is_empty());
     }
 }

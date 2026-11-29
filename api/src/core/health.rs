@@ -15,10 +15,11 @@ use std::time::Duration;
 
 /// The probes run at once, so the answer comes after the slowest.
 pub async fn system_health(ctx: &UserCtx) -> SystemHealth {
-    let (downloaders, importer, navidrome_failure) = tokio::join!(
+    let (downloaders, importer, navidrome_failure, storage) = tokio::join!(
         downloaders_health(),
         crate::importer_health::snapshot(),
         navidrome_health(ctx),
+        crate::services::storage_health(),
     );
     let default = downloaders
         .iter()
@@ -31,6 +32,7 @@ pub async fn system_health(ctx: &UserCtx) -> SystemHealth {
         importer,
         navidrome_online: navidrome_failure.is_none(),
         navidrome_failure,
+        storage,
     }
 }
 

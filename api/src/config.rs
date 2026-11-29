@@ -308,6 +308,213 @@ impl OidcConfig {
     }
 }
 
+/// One parsed IPv4 or IPv6 CIDR block (for example `127.0.0.1/32`, `172.16.0.0/12`, `::1/128`).
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpCidr {
+    network: std::net::IpAddr,
+    prefix_len: u8,
+}
+
+#[cfg(feature = "server")]
+const WILDCARD_CIDR_ERROR: &str = "TRUST_PROXY_AUTH_CIDRS cannot contain wildcard /0 networks (0.0.0.0/0 or ::/0); specify your reverse proxy IP or private subnet";
+
+#[cfg(feature = "server")]
+impl IpCidr {
+    /// Parses `<ip>/<prefix>` (IPv4 `/1..=32` or IPv6 `/1..=128`), normalizing host bits to 0
+    /// and rejecting wildcard `/0` networks.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        let (addr_str, prefix_str) = trimmed.split_once('/').ok_or_else(|| {
+            format!("invalid CIDR '{trimmed}': expected '<ip>/<prefix>' (for example 127.0.0.1/32)")
+        })?;
+        let addr: std::net::IpAddr = addr_str
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid IP address in CIDR '{trimmed}'"))?;
+        let prefix_len: u8 = prefix_str
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid prefix length in CIDR '{trimmed}'"))?;
+        if prefix_len == 0 {
+            return Err(WILDCARD_CIDR_ERROR.to_string());
+        }
+        match addr {
+            std::net::IpAddr::V4(v4) => {
+                if prefix_len > 32 {
+                    return Err(format!(
+                        "invalid IPv4 prefix length /{prefix_len} in CIDR '{trimmed}' (must be 1..=32)"
+                    ));
+                }
+                let mask = !0u32 << (32 - prefix_len);
+                let masked = std::net::Ipv4Addr::from(u32::from(v4) & mask);
+                Ok(Self {
+                    network: std::net::IpAddr::V4(masked),
+                    prefix_len,
+                })
+            }
+            std::net::IpAddr::V6(v6) => {
+                if prefix_len > 128 {
+                    return Err(format!(
+                        "invalid IPv6 prefix length /{prefix_len} in CIDR '{trimmed}' (must be 1..=128)"
+                    ));
+                }
+                let mask = !0u128 << (128 - prefix_len);
+                let masked = std::net::Ipv6Addr::from(u128::from(v6) & mask);
+                Ok(Self {
+                    network: std::net::IpAddr::V6(masked),
+                    prefix_len,
+                })
+            }
+        }
+    }
+
+    /// Returns `true` when `ip` falls inside this CIDR block.
+    /// IPv4-mapped IPv6 peer addresses (`::ffff:a.b.c.d`) from dual-stack sockets also match
+    /// IPv4 CIDRs.
+    pub fn contains(&self, ip: std::net::IpAddr) -> bool {
+        match (self.network, ip) {
+            (std::net::IpAddr::V4(net), std::net::IpAddr::V4(addr)) => {
+                let mask = !0u32 << (32 - self.prefix_len);
+                (u32::from(addr) & mask) == u32::from(net)
+            }
+            (std::net::IpAddr::V4(net), std::net::IpAddr::V6(v6)) => {
+                let Some(v4) = v6.to_ipv4_mapped() else {
+                    return false;
+                };
+                let mask = !0u32 << (32 - self.prefix_len);
+                (u32::from(v4) & mask) == u32::from(net)
+            }
+            (std::net::IpAddr::V6(net), std::net::IpAddr::V6(addr)) => {
+                let mask = !0u128 << (128 - self.prefix_len);
+                (u128::from(addr) & mask) == u128::from(net)
+            }
+            (std::net::IpAddr::V6(_), std::net::IpAddr::V4(_)) => false,
+        }
+    }
+}
+
+/// Validates an HTTP header name for proxy-user authentication (`TRUST_PROXY_AUTH_HEADER` or
+/// `NAVIDROME_PROXY_USER_HEADER`), rejecting malformed names and reserved/security-sensitive
+/// protocol headers.
+#[cfg(feature = "server")]
+pub(crate) fn validate_proxy_header_name(env_key: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{env_key} cannot be empty"));
+    }
+    let parsed = axum::http::HeaderName::from_bytes(trimmed.as_bytes())
+        .map_err(|_| format!("{env_key} value '{trimmed}' is not a valid HTTP header name"))?;
+    const FORBIDDEN: &[&str] = &[
+        "host",
+        "cookie",
+        "set-cookie",
+        "authorization",
+        "proxy-authorization",
+        "x-nd-authorization",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "connection",
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+    ];
+    if FORBIDDEN.contains(&parsed.as_str()) {
+        return Err(format!(
+            "{env_key} cannot use reserved HTTP header '{trimmed}'"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Parses a comma-separated list of IPv4/IPv6 CIDRs (`TRUST_PROXY_AUTH_CIDRS`).
+#[cfg(feature = "server")]
+pub(crate) fn parse_cidr_list(raw: &str) -> Result<Vec<IpCidr>, String> {
+    let mut out = Vec::new();
+    for entry in raw.split(',') {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return Err(
+                "TRUST_PROXY_AUTH_CIDRS contains an empty entry (check for leading/trailing or repeated commas)".to_string(),
+            );
+        }
+        out.push(IpCidr::parse(trimmed)?);
+    }
+    if out.is_empty() {
+        return Err("TRUST_PROXY_AUTH_CIDRS must contain at least one CIDR".to_string());
+    }
+    Ok(out)
+}
+
+/// Parses `NAVIDROME_PROXY_USER_HEADER` (disabled by default; fails closed on invalid names).
+#[cfg(feature = "server")]
+pub(crate) fn parse_navidrome_proxy_user_header(
+    value: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    validate_proxy_header_name("NAVIDROME_PROXY_USER_HEADER", raw).map(Some)
+}
+
+/// Inbound trusted reverse-proxy header authentication (`TRUST_PROXY_AUTH_HEADER` +
+/// `TRUST_PROXY_AUTH_CIDRS`). Disabled by default and strictly fail-closed: the header is
+/// NEVER honored unless an explicit, valid CIDR allowlist is also configured.
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyAuthConfig {
+    /// Inbound HTTP header name carrying the authenticated username (for example `Remote-User`).
+    pub header: String,
+    /// Non-empty CIDR allowlist of peer socket IPs permitted to supply `header`.
+    pub trusted_cidrs: Vec<IpCidr>,
+}
+
+#[cfg(feature = "server")]
+impl ProxyAuthConfig {
+    /// Reads `TRUST_PROXY_AUTH_HEADER` and `TRUST_PROXY_AUTH_CIDRS` through `get`.
+    /// Returns `Ok(None)` when neither is set, `Ok(Some(_))` only when both are explicitly set
+    /// and valid, and `Err(_)` (fail-closed) if only one is set or either is invalid.
+    pub(crate) fn from_lookup(
+        get: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, String> {
+        let get = |key: &str| {
+            get(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let raw_header = get("TRUST_PROXY_AUTH_HEADER");
+        let raw_cidrs = get("TRUST_PROXY_AUTH_CIDRS");
+        match (raw_header, raw_cidrs) {
+            (None, None) => Ok(None),
+            (Some(_), None) => Err(
+                "TRUST_PROXY_AUTH_HEADER is set without TRUST_PROXY_AUTH_CIDRS; inbound proxy header authentication stays disabled until an explicit CIDR allowlist is configured".to_string(),
+            ),
+            (None, Some(cidrs)) => {
+                // Validate the CIDR syntax anyway so typos surface immediately.
+                let _ = parse_cidr_list(&cidrs)?;
+                Err(
+                    "TRUST_PROXY_AUTH_CIDRS is set without TRUST_PROXY_AUTH_HEADER; inbound proxy header authentication stays disabled".to_string(),
+                )
+            }
+            (Some(header), Some(cidrs)) => {
+                let header = validate_proxy_header_name("TRUST_PROXY_AUTH_HEADER", &header)?;
+                let trusted_cidrs = parse_cidr_list(&cidrs)?;
+                Ok(Some(Self {
+                    header,
+                    trusted_cidrs,
+                }))
+            }
+        }
+    }
+
+    /// Returns `true` when `peer_ip` matches at least one CIDR in `trusted_cidrs`.
+    pub fn is_trusted_peer(&self, peer_ip: std::net::IpAddr) -> bool {
+        self.trusted_cidrs.iter().any(|cidr| cidr.contains(peer_ip))
+    }
+}
+
 /// Application configuration loaded from environment variables.
 #[cfg(feature = "server")]
 #[derive(Debug, Clone)]
@@ -336,6 +543,15 @@ pub struct AppConfig {
     navidrome_public_url: Option<String>,
     /// `NAVIDROME_MUSIC_PATH`; `None` when unset or empty
     navidrome_music_path: Option<PathBuf>,
+    /// Optional outbound header (`NAVIDROME_PROXY_USER_HEADER`, e.g., `Remote-User`) sent by
+    /// `NavidromeClient` when Navidrome runs with `ReverseProxyWhitelist` + `ReverseProxyUserHeader`.
+    navidrome_proxy_user_header: Option<String>,
+    /// Why `NAVIDROME_PROXY_USER_HEADER` is off when it was set to an invalid header name.
+    navidrome_proxy_user_header_problem: Option<String>,
+    /// Optional inbound trusted proxy-header auth (`TRUST_PROXY_AUTH_HEADER` + `TRUST_PROXY_AUTH_CIDRS`).
+    proxy_auth: Option<ProxyAuthConfig>,
+    /// Why inbound proxy-header auth is off although related env vars were set.
+    proxy_auth_problem: Option<String>,
     /// Who can create accounts (`REGISTRATION`)
     registration: RegistrationMode,
     /// Maximum `/api/auth/register` attempts per 5-minute window (`REGISTRATION_RATE_LIMIT`)
@@ -401,6 +617,26 @@ impl AppConfig {
                 }
             };
 
+        let (proxy_auth, proxy_auth_problem) =
+            match ProxyAuthConfig::from_lookup(|key| std::env::var(key).ok()) {
+                Ok(cfg) => (cfg, None),
+                Err(e) => {
+                    tracing::error!("Inbound proxy header authentication is off: {e}");
+                    (None, Some(e))
+                }
+            };
+
+        let (navidrome_proxy_user_header, navidrome_proxy_user_header_problem) =
+            match parse_navidrome_proxy_user_header(
+                std::env::var("NAVIDROME_PROXY_USER_HEADER").ok().as_deref(),
+            ) {
+                Ok(h) => (h, None),
+                Err(e) => {
+                    tracing::error!("Outbound Navidrome proxy user header is off: {e}");
+                    (None, Some(e))
+                }
+            };
+
         Self {
             database_url: std::env::var("DATABASE_URL")
                 .unwrap_or_else(|_| "sqlite:soulbeet.db".to_string()),
@@ -424,6 +660,10 @@ impl AppConfig {
             navidrome_music_path: std::env::var_os("NAVIDROME_MUSIC_PATH")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            navidrome_proxy_user_header,
+            navidrome_proxy_user_header_problem,
+            proxy_auth,
+            proxy_auth_problem,
             registration,
             registration_rate_limit: parse_registration_rate_limit(
                 std::env::var("REGISTRATION_RATE_LIMIT").ok().as_deref(),
@@ -520,6 +760,28 @@ impl AppConfig {
     /// Why NAVIDROME_MUSIC_PATH cannot be used, when it is set and no folder here.
     pub fn navidrome_music_path_problem(&self) -> Option<String> {
         navidrome_music_path_problem(self.navidrome_music_path())
+    }
+
+    /// Outbound header name (`NAVIDROME_PROXY_USER_HEADER`) sent to Navidrome when externalized
+    /// reverse-proxy auth is enabled on Navidrome; `None` by default.
+    pub fn navidrome_proxy_user_header(&self) -> Option<&str> {
+        self.navidrome_proxy_user_header.as_deref()
+    }
+
+    /// Why `NAVIDROME_PROXY_USER_HEADER` is disabled when set to an invalid value.
+    pub fn navidrome_proxy_user_header_problem(&self) -> Option<&str> {
+        self.navidrome_proxy_user_header_problem.as_deref()
+    }
+
+    /// Inbound trusted reverse-proxy header authentication config (`TRUST_PROXY_AUTH_HEADER` +
+    /// `TRUST_PROXY_AUTH_CIDRS`); `None` by default.
+    pub fn proxy_auth(&self) -> Option<&ProxyAuthConfig> {
+        self.proxy_auth.as_ref()
+    }
+
+    /// Why inbound proxy-header authentication is disabled despite partial or invalid env vars.
+    pub fn proxy_auth_problem(&self) -> Option<&str> {
+        self.proxy_auth_problem.as_deref()
     }
 
     /// Who can create accounts.
@@ -945,6 +1207,185 @@ mod oidc_tests {
             let config = parse_with(&vars, mode).unwrap().unwrap();
             assert_eq!(config.auto_register, auto_register, "{mode:?}");
             assert!(config.link_by_username, "{mode:?}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod proxy_auth_config_tests {
+    use super::{
+        parse_cidr_list, parse_navidrome_proxy_user_header, validate_proxy_header_name, IpCidr,
+        ProxyAuthConfig,
+    };
+    use std::collections::HashMap;
+    use std::net::IpAddr;
+
+    fn parse_proxy(vars: &[(&str, &str)]) -> Result<Option<ProxyAuthConfig>, String> {
+        let map: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ProxyAuthConfig::from_lookup(|k| map.get(k).cloned())
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn disabled_by_default_when_unset_or_empty() {
+        assert_eq!(parse_proxy(&[]).unwrap(), None);
+        assert_eq!(
+            parse_proxy(&[
+                ("TRUST_PROXY_AUTH_HEADER", "   "),
+                ("TRUST_PROXY_AUTH_CIDRS", "")
+            ])
+            .unwrap(),
+            None
+        );
+        assert_eq!(parse_navidrome_proxy_user_header(None).unwrap(), None);
+        assert_eq!(parse_navidrome_proxy_user_header(Some("  ")).unwrap(), None);
+    }
+
+    #[test]
+    fn header_without_cidrs_fails_closed() {
+        let err = parse_proxy(&[("TRUST_PROXY_AUTH_HEADER", "Remote-User")]).unwrap_err();
+        assert!(err.contains("TRUST_PROXY_AUTH_CIDRS"), "{err}");
+    }
+
+    #[test]
+    fn cidrs_without_header_fails_closed() {
+        let err = parse_proxy(&[("TRUST_PROXY_AUTH_CIDRS", "127.0.0.1/32")]).unwrap_err();
+        assert!(err.contains("TRUST_PROXY_AUTH_HEADER"), "{err}");
+    }
+
+    #[test]
+    fn ipv4_and_ipv6_cidr_matching_and_ipv4_mapped_ipv6() {
+        let cfg = parse_proxy(&[
+            ("TRUST_PROXY_AUTH_HEADER", "Remote-User"),
+            (
+                "TRUST_PROXY_AUTH_CIDRS",
+                "127.0.0.1/32, 172.18.0.0/16, ::1/128, fd00::/8",
+            ),
+        ])
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(cfg.header, "Remote-User");
+        assert!(cfg.is_trusted_peer(ip("127.0.0.1")));
+        assert!(!cfg.is_trusted_peer(ip("127.0.0.2")));
+        assert!(cfg.is_trusted_peer(ip("172.18.5.42")));
+        assert!(!cfg.is_trusted_peer(ip("172.19.0.1")));
+        assert!(!cfg.is_trusted_peer(ip("203.0.113.10")));
+
+        // Dual-stack IPv4-mapped IPv6 addresses match IPv4 CIDRs.
+        assert!(cfg.is_trusted_peer(ip("::ffff:127.0.0.1")));
+        assert!(cfg.is_trusted_peer(ip("::ffff:172.18.0.5")));
+        assert!(!cfg.is_trusted_peer(ip("::ffff:10.0.0.1")));
+
+        // IPv6 CIDRs match IPv6 peers and never match IPv4 peers.
+        assert!(cfg.is_trusted_peer(ip("::1")));
+        assert!(!cfg.is_trusted_peer(ip("::2")));
+        assert!(cfg.is_trusted_peer(ip("fd12:3456::1")));
+        assert!(!cfg.is_trusted_peer(ip("fe80::1")));
+
+        // Host bits in input CIDR are normalized.
+        let normalized = IpCidr::parse("192.168.1.99/24").unwrap();
+        assert!(normalized.contains(ip("192.168.1.1")));
+        assert!(!normalized.contains(ip("192.168.2.1")));
+
+        // /1 prefixes work without bit-shift overflow.
+        let high_v4 = IpCidr::parse("128.0.0.0/1").unwrap();
+        assert!(high_v4.contains(ip("198.51.100.7")));
+        assert!(!high_v4.contains(ip("10.0.0.1")));
+        assert!(!high_v4.contains(ip("2001:db8::1")));
+        let high_v6 = IpCidr::parse("8000::/1").unwrap();
+        assert!(high_v6.contains(ip("fd00::1")));
+        assert!(!high_v6.contains(ip("2001:db8::1")));
+        assert!(!high_v6.contains(ip("198.51.100.7")));
+    }
+
+    #[test]
+    fn wildcard_zero_prefix_cidrs_fail_closed() {
+        for wildcard in ["0.0.0.0/0", "10.0.0.1/0", "::/0", "fe80::/0"] {
+            let err = IpCidr::parse(wildcard).unwrap_err();
+            assert_eq!(err, super::WILDCARD_CIDR_ERROR, "cidr={wildcard}");
+        }
+
+        for list in [
+            "0.0.0.0/0",
+            "::/0",
+            "127.0.0.1/32, 0.0.0.0/0",
+            "127.0.0.1/32, ::/0",
+        ] {
+            let list_err = parse_cidr_list(list).unwrap_err();
+            assert_eq!(list_err, super::WILDCARD_CIDR_ERROR, "list={list}");
+            let cfg_err = parse_proxy(&[
+                ("TRUST_PROXY_AUTH_HEADER", "Remote-User"),
+                ("TRUST_PROXY_AUTH_CIDRS", list),
+            ])
+            .unwrap_err();
+            assert_eq!(cfg_err, super::WILDCARD_CIDR_ERROR, "list={list}");
+        }
+    }
+
+    #[test]
+    fn invalid_cidrs_are_rejected_with_clear_errors() {
+        for bad in [
+            "127.0.0.1",
+            "0.0.0.0/0",
+            "::/0",
+            "127.0.0.1/33",
+            "127.0.0.1/-1",
+            "::1/129",
+            "not-an-ip/24",
+            "10.0.0.0/abc",
+            "127.0.0.1/32,",
+            ",127.0.0.1/32",
+            "127.0.0.1/32, ,10.0.0.0/8",
+        ] {
+            assert!(parse_cidr_list(bad).is_err(), "expected error for '{bad}'");
+            assert!(
+                parse_proxy(&[
+                    ("TRUST_PROXY_AUTH_HEADER", "Remote-User"),
+                    ("TRUST_PROXY_AUTH_CIDRS", bad),
+                ])
+                .is_err(),
+                "expected config rejection for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn header_validation_accepts_custom_headers_and_rejects_malformed_or_reserved_headers() {
+        for ok in ["Remote-User", "X-Authentik-Username", "X-Forwarded-User"] {
+            assert_eq!(
+                validate_proxy_header_name("TRUST_PROXY_AUTH_HEADER", ok).unwrap(),
+                ok
+            );
+            assert_eq!(
+                parse_navidrome_proxy_user_header(Some(ok)).unwrap().as_deref(),
+                Some(ok)
+            );
+        }
+
+        for bad in [
+            "Bad Header",
+            "Remote-User\r\nEvil: 1",
+            "Authorization",
+            "Host",
+            "Cookie",
+            "X-ND-Authorization",
+            "X-Forwarded-For",
+        ] {
+            assert!(
+                validate_proxy_header_name("TRUST_PROXY_AUTH_HEADER", bad).is_err(),
+                "expected rejection for '{bad}'"
+            );
+            assert!(
+                parse_navidrome_proxy_user_header(Some(bad)).is_err(),
+                "expected rejection for '{bad}'"
+            );
         }
     }
 }

@@ -73,10 +73,15 @@ struct SearchContext {
     tracks: Vec<WantedTrack>,
     /// The text slskd was sent first.
     query_text: String,
+    /// Optional one-shot edition-stripped fallback `(clean_query, clean_album_title)` tried when
+    /// an album search with an edition suffix (e.g. "(2009 Remastered Edition)") yields 0 usable results.
+    edition_fallback: Option<(String, String)>,
     /// The texts sent in turn while no peer answers (`wildcard::retry_texts`).
     retry_texts: Vec<String>,
     /// How many of `retry_texts` were sent.
     retried: usize,
+    /// Every retry text actually sent (edition fallback and/or wildcard retries), in order.
+    retried_texts_sent: Vec<String>,
     /// The slskd search running now: the search's own id until a retry text is sent.
     slskd_id: String,
     keep_below_floor: bool,
@@ -768,9 +773,35 @@ impl SoulseekClient {
             priority,
         } = spec;
         let parts = search_parts(album.as_ref(), &tracks)?;
-        let (query, retry_texts) = match text.as_deref().map(str::trim) {
-            Some(text) if !text.is_empty() => (text.to_string(), wildcard::retry_texts(&[text])),
-            _ => (parts.join(" "), wildcard::retry_texts(&parts)),
+        let (query, retry_texts, edition_fallback) = match text.as_deref().map(str::trim) {
+            Some(text) if !text.is_empty() => {
+                (text.to_string(), wildcard::retry_texts(&[text]), None)
+            }
+            _ => {
+                let fallback = if tracks.len() != 1 {
+                    album.as_ref().and_then(|alb| {
+                        let stripped = strip_album_edition_suffix(&alb.title)?;
+                        let artist = alb.artist.trim();
+                        let clean_query = if artist.is_empty() {
+                            stripped.clone()
+                        } else {
+                            format!("{artist} {stripped}")
+                        };
+                        (clean_query != parts.join(" ")).then_some((clean_query, stripped))
+                    })
+                } else {
+                    None
+                };
+                let retry_parts = match fallback.as_ref() {
+                    Some((_, stripped)) => vec![parts[0], stripped.as_str()],
+                    None => vec![parts[0], parts[1]],
+                };
+                (
+                    parts.join(" "),
+                    wildcard::retry_texts(&retry_parts),
+                    fallback,
+                )
+            }
         };
 
         let wanted: Vec<WantedTrack> = tracks
@@ -799,8 +830,10 @@ impl SoulseekClient {
                     .unwrap_or_else(|| tracks[0].artist.clone()),
                 tracks: wanted,
                 query_text: query,
+                edition_fallback,
                 retry_texts,
                 retried: 0,
+                retried_texts_sent: Vec::new(),
                 slskd_id: search_id.clone(),
                 keep_below_floor,
                 start_time: Utc::now(),
@@ -945,11 +978,11 @@ impl SoulseekClient {
             ) {
                 PollStep::Read => {
                     let mut poll = self.read_responses(&context, status.response_count).await?;
-                    if poll.stats.response_count > 0 {
+                    if !poll.albums.is_empty() {
                         return Ok(poll);
                     }
                     // No peer answered because the search failed, not because none was asked.
-                    if status.ended_as("Errored") {
+                    if poll.stats.response_count == 0 && status.ended_as("Errored") {
                         return Err(SoulseekError::SearchErrored {
                             search_id: search_id.to_string(),
                         });
@@ -957,12 +990,22 @@ impl SoulseekClient {
                     if status.ended_as("Cancelled") || self.stopped(search_id).await {
                         return Ok(poll);
                     }
-                    // A retry runs under the same id: this poll goes on reading it.
+                    // When an edition-suffixed album search returns 0 usable results (whether
+                    // unanswered or only unrelated files), retry once with the clean base title.
+                    if self.retry_edition_fallback(search_id, &mut context).await {
+                        continue;
+                    }
+                    if poll.stats.response_count > 0 {
+                        return Ok(poll);
+                    }
+                    // A wildcard retry runs under the same id: this poll goes on reading it.
                     if self.retry_unanswered(search_id, &mut context).await {
                         continue;
                     }
                     if !self.stopped(search_id).await {
-                        poll.stats.unanswered_note = Some(unanswered_note(context.retried > 0));
+                        poll.stats.unanswered_note = Some(unanswered_note(
+                            context.retried > 0 || !context.retried_texts_sent.is_empty(),
+                        ));
                     }
                     return Ok(poll);
                 }
@@ -1051,7 +1094,7 @@ impl SoulseekClient {
                 locked_file_count: responses.iter().map(|r| r.locked_file_count).sum(),
                 not_audio,
                 below_floor,
-                retried_texts: context.retry_texts[..context.retried].to_vec(),
+                retried_texts: context.retried_texts_sent.clone(),
                 unanswered_note: None,
                 rejection_counts,
                 top_rejected,
@@ -1066,6 +1109,21 @@ impl SoulseekClient {
             .is_some_and(|context| context.stop_requested || context.cancelled)
     }
 
+    /// Sends the one-shot edition-stripped fallback query when an album search carrying an
+    /// edition suffix returned 0 usable results.
+    async fn retry_edition_fallback(&self, search_id: &str, context: &mut SearchContext) -> bool {
+        let Some((clean_query, clean_album)) = context.edition_fallback.take() else {
+            return false;
+        };
+        if let Some(entry) = self.active_searches.lock().await.get_mut(search_id) {
+            entry.edition_fallback = None;
+        }
+        let sent = self
+            .send_retry_search(search_id, context, &clean_query, false, Some(clean_album))
+            .await;
+        sent
+    }
+
     /// Sends the next retry text of search `search_id`, whose slskd search `context` names drew
     /// no response: whether it was sent. None is sent once the texts ran out, once the search
     /// was stopped, or when less than the inactivity timeout is left before the deadline, too
@@ -1076,6 +1134,18 @@ impl SoulseekClient {
         let Some(text) = context.retry_texts.get(context.retried).cloned() else {
             return false;
         };
+        self.send_retry_search(search_id, context, &text, true, None)
+            .await
+    }
+
+    async fn send_retry_search(
+        &self,
+        search_id: &str,
+        context: &mut SearchContext,
+        text: &str,
+        is_wildcard: bool,
+        updated_album: Option<String>,
+    ) -> bool {
         let time_left = || {
             context.timeout - (Utc::now() - context.start_time)
                 >= Duration::milliseconds(SEARCH_INACTIVITY_MS.into())
@@ -1088,9 +1158,9 @@ impl SoulseekClient {
         if !time_left() || self.stopped(search_id).await {
             return false;
         }
-        info!("Search {search_id} drew no response, sending it again as '{text}'");
+        info!("Search {search_id} drew no usable results, sending it again as '{text}'");
         let next = match self
-            .post_search_with_initial_permit(Some(permit), context.priority, &text)
+            .post_search_with_initial_permit(Some(permit), context.priority, text)
             .await
         {
             Ok(next) => next,
@@ -1100,13 +1170,23 @@ impl SoulseekClient {
             }
         };
         let ended = std::mem::replace(&mut context.slskd_id, next.clone());
-        context.retried += 1;
+        if is_wildcard {
+            context.retried += 1;
+        }
+        context.retried_texts_sent.push(text.to_string());
+        if let Some(ref clean_album) = updated_album {
+            context.album = Some(clean_album.clone());
+        }
         // Recorded before the old search is deleted: a poll dropped meanwhile leaves the entry
         // naming the search that runs, and its next poll reads that one.
         let stop_requested = match self.active_searches.lock().await.get_mut(search_id) {
             Some(entry) => {
                 entry.slskd_id = next.clone();
                 entry.retried = context.retried;
+                entry.retried_texts_sent = context.retried_texts_sent.clone();
+                if let Some(clean_album) = updated_album {
+                    entry.album = Some(clean_album);
+                }
                 entry.stop_requested
             }
             None => false,
@@ -2108,6 +2188,117 @@ impl crate::DownloadBackend for SoulseekClient {
 /// (`src/Options/SearchOptions.cs:36,53`). The search ends this long after
 /// the last response.
 const SEARCH_INACTIVITY_MS: u32 = 15_000;
+
+/// Returns true when a parenthetical, bracketed, or trailing dash qualifier is an album
+/// edition/remaster suffix (e.g. `2009 Remastered Edition`, `Deluxe Edition`, `50th Anniversary`,
+/// `Expanded`, `Legacy Edition`) rather than part of the core album title.
+fn is_album_edition_qualifier(raw: &str) -> bool {
+    let folded = shared::search_norm::fold_search_text(raw);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    if words.is_empty() {
+        return false;
+    }
+    let has = |w: &str| words.contains(&w);
+    // Never strip distinct live/remix/acoustic/karaoke markers.
+    if has("live")
+        || has("unplugged")
+        || has("remix")
+        || has("acoustic")
+        || has("karaoke")
+        || has("instrumental")
+    {
+        return false;
+    }
+    if words.len() == 1
+        && words[0].len() == 4
+        && words[0].bytes().all(|b| b.is_ascii_digit())
+        && words[0]
+            .parse::<u16>()
+            .is_ok_and(|y| (1900..=2099).contains(&y))
+    {
+        return true;
+    }
+    has("remaster")
+        || has("remastered")
+        || has("deluxe")
+        || has("anniversary")
+        || has("expanded")
+        || has("reissue")
+        || has("bonus")
+        || has("legacy")
+        || has("collectors")
+        || has("collector")
+        || has("special")
+        || has("edition")
+        || has("mono")
+        || has("stereo")
+        || has("explicit")
+        || has("clean")
+        || has("complete")
+        || has("extended")
+        || has("limited")
+        || has("platinum")
+        || folded.ends_with(" version")
+}
+
+/// Strips trailing parenthetical `(...)`, bracketed `[...]`, or dash-separated ` - ...`
+/// edition suffixes from an album title while preserving original casing and punctuation of the
+/// base album title. Returns `None` when the title has no edition suffix or stripping leaves
+/// nothing.
+fn strip_album_edition_suffix(title: &str) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut s = String::with_capacity(trimmed.len());
+    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+    let mut i = 0;
+
+    while i < chars.len() {
+        let (byte_idx, ch) = chars[i];
+        let close = match ch {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            _ => None,
+        };
+        if let Some(close_ch) = close {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].1 != close_ch {
+                j += 1;
+            }
+            if j < chars.len() {
+                if byte_idx > 0 {
+                    let inner = &trimmed[byte_idx + ch.len_utf8()..chars[j].0];
+                    if is_album_edition_qualifier(inner) {
+                        i = j + 1;
+                        continue;
+                    }
+                }
+                s.push_str(&trimmed[byte_idx..chars[j].0 + close_ch.len_utf8()]);
+                i = j + 1;
+                continue;
+            }
+        }
+        s.push(ch);
+        i += 1;
+    }
+
+    let mut res = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sep in [" - ", " \u{2010} ", " \u{2013} ", " \u{2014} "] {
+        if let Some((head, tail)) = res.rsplit_once(sep) {
+            if is_album_edition_qualifier(tail) && !head.trim().is_empty() {
+                res = head.trim().to_string();
+                break;
+            }
+        }
+    }
+    let cleaned = res.trim().to_string();
+    if cleaned.is_empty() || cleaned == trimmed {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
 
 /// The artist and the title a search names: one track names itself, an album
 /// names the album, and a search without an album needs exactly one track.
@@ -4392,5 +4583,151 @@ mod tests {
             matches!(err_404, SoulseekError::Api { status: 404, .. }),
             "expected Api(404), got {err_404:?}"
         );
+    }
+
+    #[test]
+    fn strip_album_edition_suffix_cleans_editions_while_preserving_core_titles() {
+        assert_eq!(
+            strip_album_edition_suffix("Abbey Road (2009 Remastered Edition)").as_deref(),
+            Some("Abbey Road")
+        );
+        assert_eq!(
+            strip_album_edition_suffix("OK Computer [Deluxe Edition]").as_deref(),
+            Some("OK Computer")
+        );
+        assert_eq!(
+            strip_album_edition_suffix("Kind of Blue - Legacy Edition").as_deref(),
+            Some("Kind of Blue")
+        );
+        assert_eq!(
+            strip_album_edition_suffix("Nevermind (30th Anniversary Super Deluxe)").as_deref(),
+            Some("Nevermind")
+        );
+        assert_eq!(
+            strip_album_edition_suffix("Abbey Road"),
+            None,
+            "clean title needs no fallback"
+        );
+        assert_eq!(
+            strip_album_edition_suffix("(What's the Story) Morning Glory?"),
+            None,
+            "leading parenthetical is part of the title"
+        );
+        assert_eq!(
+            strip_album_edition_suffix("Unplugged (Live in New York)"),
+            None,
+            "live qualifiers are not edition suffixes"
+        );
+    }
+
+    #[tokio::test]
+    async fn edition_suffixed_album_retries_once_with_stripped_title_when_zero_usable_results() {
+        let matched_responses = serde_json::json!([{
+            "username": "audiophile_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 1_500_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"music\The Beatles\Abbey Road\01 Come Together.flac", "size": 30_000_000, "bitRate": 900, "length": 259},
+                {"filename": r"music\The Beatles\Abbey Road\02 Something.flac", "size": 25_000_000, "bitRate": 900, "length": 182}
+            ]
+        }])
+        .to_string();
+
+        // Case 1: initial edition query gets 0 responses -> retries once with stripped query -> succeeds.
+        let (url, seen) = serve(vec![
+            started("s-edition"),
+            ok(r#"{"isComplete":true,"responseCount":0,"state":"Completed, TimedOut"}"#),
+            ok("[]"),
+            started("s-clean"),
+            no_content(), // DELETE s-edition
+            ok(r#"{"isComplete":true,"responseCount":1,"state":"Completed, TimedOut"}"#),
+            ok(&matched_responses),
+            no_content(), // DELETE s-clean
+        ]);
+        let client = client_at(&url);
+        let spec = SearchSpec::of(
+            Some(album("The Beatles", "Abbey Road (2009 Remastered Edition)")),
+            vec![
+                track("The Beatles", "Come Together"),
+                track("The Beatles", "Something"),
+            ],
+        );
+
+        let search_id = client
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+        let poll = client.poll_search(search_id).await.unwrap();
+        assert_eq!(poll.albums.len(), 1, "stripped fallback returned usable album");
+        assert_eq!(poll.stats.retried_texts, vec!["The Beatles Abbey Road"]);
+
+        let posts: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST" && r.target == "/api/v0/searches")
+            .map(|r| {
+                serde_json::from_str::<serde_json::Value>(&r.body).unwrap()["searchText"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            posts,
+            vec![
+                "The Beatles Abbey Road (2009 Remastered Edition)",
+                "The Beatles Abbey Road",
+            ]
+        );
+
+        // Case 2: initial edition query gets a peer response with 0 usable files (unrelated) ->
+        // STILL retries once with stripped query and returns the usable album.
+        let unrelated_responses = serde_json::json!([{
+            "username": "noisy_peer",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 100_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"other\Unrelated Artist\Unrelated Album\01 Random.mp3", "size": 5_000_000, "bitRate": 128, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        let (url2, seen2) = serve(vec![
+            started("s-edition-2"),
+            ok(r#"{"isComplete":true,"responseCount":1,"state":"Completed, TimedOut"}"#),
+            ok(&unrelated_responses),
+            started("s-clean-2"),
+            no_content(), // DELETE s-edition-2
+            ok(r#"{"isComplete":true,"responseCount":1,"state":"Completed, TimedOut"}"#),
+            ok(&matched_responses),
+            no_content(), // DELETE s-clean-2
+        ]);
+        let client2 = client_at(&url2);
+        let spec2 = SearchSpec::of(
+            Some(album("The Beatles", "Abbey Road [Deluxe Edition]")),
+            vec![
+                track("The Beatles", "Come Together"),
+                track("The Beatles", "Something"),
+            ],
+        );
+        let sid2 = client2
+            .start_search(spec2, Duration::seconds(120))
+            .await
+            .unwrap();
+        let poll2 = client2.poll_search(sid2).await.unwrap();
+        assert_eq!(poll2.albums.len(), 1);
+        assert_eq!(poll2.stats.retried_texts, vec!["The Beatles Abbey Road"]);
+        let post_count = seen2
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST" && r.target == "/api/v0/searches")
+            .count();
+        assert_eq!(post_count, 2);
     }
 }
