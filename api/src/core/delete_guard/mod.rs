@@ -303,6 +303,23 @@ impl Guard<'_> {
         library: &Path,
         exempt_jobs: &[String],
     ) -> Result<Checked, Failure> {
+        self.check_file_with_upgrade(actor, item, library, exempt_jobs, false)
+            .await
+    }
+
+    /// Like `check_file`, with `incoming_is_lossless` indicating whether the incoming replacement
+    /// file is verified lossless audio. Only a verified lossy-to-lossless replacement
+    /// (`incoming_is_lossless && is_lossy_format(&song.suffix)`) may bypass unreadable listener
+    /// sessions while still honoring every explicit readable listener star, rating, or playlist
+    /// veto.
+    pub async fn check_file_with_upgrade(
+        &self,
+        actor: &UserId,
+        item: &ImportedItem,
+        library: &Path,
+        exempt_jobs: &[String],
+        incoming_is_lossless: bool,
+    ) -> Result<Checked, Failure> {
         let reported = library.join(&item.path);
         let no_file = |e: std::io::Error| {
             path_unresolved("No file at the path beets reported").with_cause(
@@ -342,8 +359,17 @@ impl Guard<'_> {
             if file != path {
                 return Err(changed_since_check());
             }
+            let is_lossless_upgrade =
+                incoming_is_lossless && shared::download::is_lossy_format(&song.suffix);
             return self
-                .check_resolved(actor, song.clone(), path, id, exempt_jobs)
+                .check_resolved_with_options(
+                    actor,
+                    song.clone(),
+                    path,
+                    id,
+                    exempt_jobs,
+                    is_lossless_upgrade,
+                )
                 .await;
         }
         // The first song taken for the item that has no file here says why.
@@ -383,6 +409,19 @@ impl Guard<'_> {
         id: unlink::FileId,
         exempt_jobs: &[String],
     ) -> Result<Checked, Failure> {
+        self.check_resolved_with_options(actor, song, path, id, exempt_jobs, false)
+            .await
+    }
+
+    async fn check_resolved_with_options(
+        &self,
+        actor: &UserId,
+        song: NativeSong,
+        path: PathBuf,
+        id: unlink::FileId,
+        exempt_jobs: &[String],
+        is_lossless_upgrade: bool,
+    ) -> Result<Checked, Failure> {
         let rows = PolicyRows::load_in(self.db)
             .await
             .map_err(|e| database_failure(Stage::Delete, e))?;
@@ -402,7 +441,13 @@ impl Guard<'_> {
             .map_err(|e| database_failure(Stage::Delete, e))?
             .ok_or_else(song_not_found)?;
         let others = self
-            .others_permit(actor, &user.username, &song, &path)
+            .others_permit_with_options(
+                actor,
+                &user.username,
+                &song,
+                &path,
+                is_lossless_upgrade,
+            )
             .await?;
         let playlists = self.own_playlists(actor, &user.username, &song.id).await?;
         let song = self.no_unknown_rater(actor, &song, &others).await?;
@@ -753,11 +798,69 @@ async fn prune(path: &Path, folder: &Path) {
     }
 }
 
+/// Removes orphaned track sidecars (`.lrc`, `.txt` matching `path`'s stem when no other audio
+/// file in `parent` shares that stem) and album artwork (`cover.jpg`, `folder.png`, etc.) when
+/// `parent` is a subdirectory of `folder` that no longer holds any audio files or subdirectories.
+fn cleanup_orphaned_sidecars(path: &Path, folder: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if !parent.is_dir() {
+        return;
+    }
+    let deleted_stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase());
+    let mut has_same_stem_audio = false;
+    let mut has_subdirs = false;
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                has_subdirs = true;
+            } else if p.is_file() && soulbeet::audio::is_audio_path(&p) {
+                if let (Some(want), Some(stem)) = (&deleted_stem, p.file_stem()) {
+                    if stem.to_string_lossy().to_ascii_lowercase() == *want {
+                        has_same_stem_audio = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let sidecars = crate::core::tracks::find_sidecars(path);
+    if !has_same_stem_audio {
+        for track_sidecar in &sidecars.track_files {
+            if let Err(e) = std::fs::remove_file(track_sidecar) {
+                warn!(
+                    "Could not remove orphaned track sidecar {}: {e}",
+                    track_sidecar.display()
+                );
+            }
+        }
+    }
+
+    if parent != folder && !has_subdirs && !crate::core::tracks::dir_has_audio(parent) {
+        for art in &sidecars.album_art {
+            if let Err(e) = std::fs::remove_file(art) {
+                warn!(
+                    "Could not remove orphaned album art {}: {e}",
+                    art.display()
+                );
+            }
+        }
+    }
+}
+
 /// prune, with why a directory could not be removed.
 async fn pruned(path: &Path, folder: &Path) -> Result<(), String> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
+    let path_owned = path.to_path_buf();
+    let folder_owned = folder.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || cleanup_orphaned_sidecars(&path_owned, &folder_owned))
+        .await;
     crate::server_fns::cleanup_empty_ancestors(parent, folder)
         .await
         .map_err(|e| {
@@ -3302,5 +3405,139 @@ mod tests {
             .unwrap_err();
         assert_eq!(f.message, "No folder at this song's library root");
         assert!(x.exists());
+    }
+
+    #[tokio::test]
+    async fn pruned_removes_orphaned_sidecars_and_cover_art_when_album_folder_becomes_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        // Case 1: Last track deleted -> orphaned .lrc, cover.jpg, and empty album/artist dirs are removed.
+        let album_dir = root.join("Artist/Album");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        let deleted_audio = album_dir.join("01 Song.flac");
+        std::fs::write(album_dir.join("01 Song.lrc"), b"[00:01] line").unwrap();
+        std::fs::write(album_dir.join("cover.jpg"), b"jpeg").unwrap();
+
+        pruned(&deleted_audio, root).await.unwrap();
+        assert!(!album_dir.join("01 Song.lrc").exists());
+        assert!(!album_dir.join("cover.jpg").exists());
+        assert!(!album_dir.exists(), "empty album folder should be pruned");
+        assert!(!root.join("Artist").exists(), "empty artist folder should be pruned");
+        assert!(root.is_dir(), "library root must stay");
+
+        // Case 2: Sibling audio track still exists -> delete only deleted track's .lrc, keep cover.jpg & sibling .lrc.
+        let album_dir2 = root.join("Band/LP");
+        std::fs::create_dir_all(&album_dir2).unwrap();
+        std::fs::write(album_dir2.join("01 First.lrc"), b"first lyrics").unwrap();
+        std::fs::write(album_dir2.join("02 Second.flac"), b"audio").unwrap();
+        std::fs::write(album_dir2.join("02 Second.lrc"), b"second lyrics").unwrap();
+        std::fs::write(album_dir2.join("cover.jpg"), b"jpeg").unwrap();
+
+        pruned(&album_dir2.join("01 First.flac"), root).await.unwrap();
+        assert!(!album_dir2.join("01 First.lrc").exists());
+        assert!(album_dir2.join("02 Second.flac").exists());
+        assert!(album_dir2.join("02 Second.lrc").exists());
+        assert!(album_dir2.join("cover.jpg").exists());
+
+        // Case 3: Replacement left a same-stem FLAC alongside deleted MP3 -> keep shared .lrc and cover.jpg!
+        let album_dir3 = root.join("Upgrade/LP");
+        std::fs::create_dir_all(&album_dir3).unwrap();
+        std::fs::write(album_dir3.join("01 Track.flac"), b"lossless").unwrap();
+        std::fs::write(album_dir3.join("01 Track.lrc"), b"lyrics").unwrap();
+        std::fs::write(album_dir3.join("cover.jpg"), b"jpeg").unwrap();
+
+        pruned(&album_dir3.join("01 Track.mp3"), root).await.unwrap();
+        assert!(album_dir3.join("01 Track.flac").exists());
+        assert!(
+            album_dir3.join("01 Track.lrc").exists(),
+            "shared-stem lyrics must survive lossy->lossless replacement"
+        );
+        assert!(album_dir3.join("cover.jpg").exists());
+    }
+
+    #[tokio::test]
+    async fn check_file_with_upgrade_only_bypasses_unreadable_listener_for_verified_lossless_upgrade(
+    ) {
+        let lib = Library::new().await;
+        lib.song("s-mp3", "alice/A/track.mp3", b"lossy-mp3");
+        lib.fake.file(
+            NativeSong {
+                suffix: "mp3".into(),
+                ..lib.record("s-mp3")
+            },
+            "al1",
+        );
+        lib.fake.admin("alice");
+        lib.fake.users_are(&["alice", "bob"]);
+
+        let library = lib.root.join("music/alice");
+        let item = ImportedItem {
+            path: "A/track.mp3".into(),
+            recording_mbid: None,
+            artist: "Marrow Choir".into(),
+            title: "O Holy Night".into(),
+            album: "Winter Songs".into(),
+            beets_id: None,
+            release_mbid: None,
+            match_per_mille: None,
+        };
+
+        // Bob has a stale/unreadable Navidrome session.
+        lib.fake.unreadable("bob", || {
+            crate::services::NavidromeLookupError::Client(soulbeet::NavidromeError::Subsonic {
+                code: 40,
+                message: "Wrong username or password".into(),
+            })
+        });
+
+        // 1. MP3-to-MP3 duplicate (incoming_is_lossless = false, and check_file default):
+        //    MUST NOT bypass Bob's unreadable session!
+        let err_default = lib
+            .guard()
+            .check_file(&lib.alice(), &item, &library, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(err_default.code, FailureCode::DeleteVetoUnknown);
+
+        let err_mp3_dup = lib
+            .guard()
+            .check_file_with_upgrade(&lib.alice(), &item, &library, &[], false)
+            .await
+            .unwrap_err();
+        assert_eq!(err_mp3_dup.code, FailureCode::DeleteVetoUnknown);
+
+        // 2. MP3-to-FLAC verified lossless upgrade (incoming_is_lossless = true):
+        //    DOES bypass Bob's unreadable session!
+        let checked = lib
+            .guard()
+            .check_file_with_upgrade(&lib.alice(), &item, &library, &[], true)
+            .await
+            .expect("verified lossy-to-lossless upgrade must bypass unreadable listener");
+        assert_eq!(checked.song.id, "s-mp3");
+
+        // 3. Even with incoming_is_lossless = true, a FLAC-to-FLAC replacement does NOT bypass
+        //    an unreadable listener.
+        let flac_item = ImportedItem {
+            path: "A/x.flac".into(),
+            ..item.clone()
+        };
+        let err_flac = lib
+            .guard()
+            .check_file_with_upgrade(&lib.alice(), &flac_item, &library, &[], true)
+            .await
+            .unwrap_err();
+        assert_eq!(err_flac.code, FailureCode::DeleteVetoUnknown);
+
+        // 4. When Bob IS readable and explicitly vetoes (starred / rated / playlisted), even a
+        //    verified MP3-to-FLAC upgrade MUST honor Bob's veto!
+        lib.fake.readable("bob");
+        lib.fake.stars("bob", "s-mp3");
+        let err_starred = lib
+            .guard()
+            .check_file_with_upgrade(&lib.alice(), &item, &library, &[], true)
+            .await
+            .unwrap_err();
+        assert_eq!(err_starred.code, FailureCode::DeleteBlockedByOtherUser);
     }
 }

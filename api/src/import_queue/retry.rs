@@ -2,27 +2,28 @@
 //! retried without the client naming any path. Kept in memory per user;
 //! after a restart the ledger's kept imports are restored.
 
-use super::choice::{files_gone, nothing_to_retry, resolve, validate_tag_overrides};
-use super::{Duplicates, ImportHandle, ImportJob, ImportQueue, IMPORT_QUEUE};
+use super::choice::{files_gone, nothing_to_retry, resolve, validate_tag_overrides_for_mode};
+use super::{Duplicates, ImportHandle, ImportJob, ImportQueue, JobOwner, IMPORT_QUEUE};
 use crate::auth::UserId;
 use crate::core::discovery::Replace;
 use crate::ledger::{self, JobEvent};
 use shared::download::{
-    AsIsTagOverrides, DownloadProgress, ImportChoice, ImportRefusal, JobSlot, KeptImport,
-    MatchChoices, MatchKind,
+    AsIsTagOverrides, DownloadEvent, DownloadProgress, DownloadState, ImportChoice, ImportRefusal,
+    JobSlot, KeptImport, MatchChoices, MatchKind,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
-use soulbeet::tags::{write_tags, WantedTags};
+use soulbeet::tags::{read_tags, write_tags, WantedTags};
 use soulbeet::{DriverChoice, ImportMode, ImportOutcome, SkipReason};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{info, warn};
 
-/// Rows a client loses on reload are never forgotten by it, so each user
-/// keeps at most this many, the oldest dropped first.
-const MAX_PER_USER: usize = 200;
+/// Maximum number of distinct kept import jobs retained per user. When exceeded,
+/// the oldest complete job is evicted as a whole (never slicing an album in half)
+/// and its staged files are deleted from disk.
+const MAX_JOBS_PER_USER: usize = 50;
 
 /// Whether a job of `duplicates` that ended with `outcome` is kept for a retry.
 /// Not when it imported, when nothing was left to import, or when it skipped
@@ -81,10 +82,23 @@ fn not_deleted(e: &std::io::Error) -> Failure {
 }
 
 struct Kept {
-    /// Order of recording, for dropping the oldest.
+    /// Order of recording, for dropping the oldest complete job.
     seq: u64,
+    /// True when the job is actively waiting for user resolution (e.g., skipped
+    /// import, partial import skip, missing tags) and must not be silently
+    /// forgotten by "Clear completed".
+    needs_attention: bool,
     /// Shared by all rows of the job.
     job: Arc<ImportJob>,
+}
+
+/// Outcome of recording a job into [`RetryStore`].
+#[derive(Default)]
+pub(super) struct Recorded {
+    /// Ledger slots of replaced or evicted entries that must be dismissed.
+    pub(super) dropped: Vec<JobSlot>,
+    /// Whole jobs evicted due to `MAX_JOBS_PER_USER` whose staged files should be deleted.
+    pub(super) evicted: Vec<Arc<ImportJob>>,
 }
 
 impl Kept {
@@ -122,14 +136,26 @@ impl RetryStore {
     }
 
     /// Keeps the job for each of its rows when `keep`, and drops what its
-    /// rows kept before otherwise. Returns the slots of the rows this dropped:
-    /// other jobs' rows its rows replaced or removed, and rows dropped to stay
-    /// within MAX_PER_USER.
-    pub(super) fn record(&self, job: &Arc<ImportJob>, keep: bool) -> Vec<JobSlot> {
+    /// rows kept before otherwise. Enforces `MAX_JOBS_PER_USER` by evicting the
+    /// oldest complete job (all of its rows together) so albums are never
+    /// sliced in half. Returns dismissed slots and evicted whole jobs so their
+    /// staged files can be deleted outside the lock.
+    #[cfg(test)]
+    pub(super) fn record(&self, job: &Arc<ImportJob>, keep: bool) -> Recorded {
+        self.record_with_attention(job, keep, false)
+    }
+
+    pub(super) fn record_with_attention(
+        &self,
+        job: &Arc<ImportJob>,
+        keep: bool,
+        needs_attention: bool,
+    ) -> Recorded {
         let Some(owner) = &job.owner else {
-            return vec![];
+            return Recorded::default();
         };
         let mut dropped = vec![];
+        let mut evicted = vec![];
         let mut store = self.store();
         let seq = store.next_seq;
         store.next_seq += 1;
@@ -138,6 +164,7 @@ impl RetryStore {
             let before = if keep {
                 let kept = Kept {
                     seq,
+                    needs_attention,
                     job: job.clone(),
                 };
                 user.insert(row.item.clone(), kept)
@@ -150,20 +177,54 @@ impl RetryStore {
                     .filter(|slot| !job.has_slot(slot)),
             );
         }
-        while user.len() > MAX_PER_USER {
-            let oldest = user
-                .iter()
-                .min_by_key(|(_, kept)| kept.seq)
-                .map(|(item, _)| item.clone());
-            let Some(item) = oldest else {
+        loop {
+            let mut distinct_jobs: HashMap<usize, (u64, Arc<ImportJob>)> = HashMap::new();
+            for kept in user.values() {
+                let ptr = Arc::as_ptr(&kept.job) as usize;
+                distinct_jobs
+                    .entry(ptr)
+                    .and_modify(|(min_seq, _)| {
+                        if kept.seq < *min_seq {
+                            *min_seq = kept.seq;
+                        }
+                    })
+                    .or_insert_with(|| (kept.seq, kept.job.clone()));
+            }
+            if distinct_jobs.len() <= MAX_JOBS_PER_USER {
+                break;
+            }
+            let Some((_, (_, oldest_job))) =
+                distinct_jobs.into_iter().min_by_key(|(_, (seq, _))| *seq)
+            else {
                 break;
             };
-            dropped.extend(user.remove(&item).and_then(|kept| kept.slot(&item)));
+            user.retain(|item, kept| {
+                if !Arc::ptr_eq(&kept.job, &oldest_job) {
+                    return true;
+                }
+                dropped.extend(kept.slot(item).filter(|slot| !job.has_slot(slot)));
+                false
+            });
+            evicted.push(oldest_job);
         }
         if user.is_empty() {
             store.users.remove(&owner.user_id);
         }
-        dropped
+        Recorded { dropped, evicted }
+    }
+
+    /// Every staged file and source path currently referenced by any kept job
+    /// across all users.
+    pub(super) fn all_kept_paths(&self) -> HashSet<PathBuf> {
+        let store = self.store();
+        let mut paths = HashSet::new();
+        for user in store.users.values() {
+            for kept in user.values() {
+                paths.extend(kept.job.files.iter().cloned());
+                paths.extend(kept.job.sources.iter().cloned());
+            }
+        }
+        paths
     }
 
     /// Removes and returns the job of `item` once `accept` takes it, along
@@ -215,6 +276,31 @@ impl RetryStore {
         }
         dropped
     }
+
+    /// Drops only non-attention entries from `items` so "Clear completed" never
+    /// hides active skipped or needs-attention imports.
+    fn forget_terminal(&self, owner: &UserId, items: &[String]) -> Vec<JobSlot> {
+        let mut store = self.store();
+        let Some(user) = store.users.get_mut(owner) else {
+            return vec![];
+        };
+        let mut dropped = Vec::new();
+        for item in items {
+            if user
+                .get(item)
+                .is_some_and(|kept| kept.needs_attention)
+            {
+                continue;
+            }
+            if let Some(slot) = user.remove(item).and_then(|kept| kept.slot(item)) {
+                dropped.push(slot);
+            }
+        }
+        if user.is_empty() {
+            store.users.remove(owner);
+        }
+        dropped
+    }
 }
 
 impl ImportQueue {
@@ -249,25 +335,135 @@ impl ImportQueue {
         choice: ImportChoice,
         rule: impl FnOnce(Duplicates) -> Duplicates,
     ) -> Result<(), ImportRefusal> {
-        let tag_overrides = match &choice {
-            ImportChoice::AsIsWithTags(overrides) => Some(validate_tag_overrides(overrides)?),
+        if matches!(choice, ImportChoice::AsSingletons) {
+            return self.resubmit_as_singletons(user, item, rule).await;
+        }
+        let raw_overrides = match &choice {
+            ImportChoice::AsIsWithTags(overrides) => Some(overrides.clone()),
             _ => None,
         };
-        self.resubmit_with_tags(
-            user,
-            item,
-            tag_overrides,
-            |kept| {
-                Ok(ImportJob {
-                    choice: resolve(&choice, kept)?,
-                    duplicates: rule(kept.duplicates.clone()),
-                    // A person's retry gets every automatic run again.
-                    lock_retries: 0,
-                    ..kept.clone()
-                })
-            },
-        )
-        .await
+        let (kept_original, job, validated_overrides) = {
+            // A finish recording what it kept cannot be split by the take.
+            let _emit = self.shared.emit_lock.lock().await;
+            let (original, (job, validated), dropped) =
+                self.shared.retries.take(user, item, |kept| {
+                    let driver_choice = resolve(&choice, kept)?;
+                    let validated = match &raw_overrides {
+                        Some(ov) => Some(validate_tag_overrides_for_mode(ov, kept.mode)?),
+                        None => None,
+                    };
+                    Ok((
+                        ImportJob {
+                            choice: driver_choice,
+                            duplicates: rule(kept.duplicates.clone()),
+                            // A person's retry gets every automatic run again.
+                            lock_retries: 0,
+                            ..kept.clone()
+                        },
+                        validated,
+                    ))
+                })?;
+            self.shared.dismiss(dropped);
+            (original, job, validated)
+        };
+        self.submit_taken(user, kept_original, job, validated_overrides)
+            .await
+    }
+
+    /// Splits a skipped album import into per-file singleton imports (when its
+    /// tracked files align 1-to-1 with its rows) or re-runs it in
+    /// `ImportMode::Singleton`, clearing stale album match candidates.
+    async fn resubmit_as_singletons(
+        &self,
+        user: &UserId,
+        item: &str,
+        rule: impl FnOnce(Duplicates) -> Duplicates,
+    ) -> Result<(), ImportRefusal> {
+        let (kept_original, duplicates) = {
+            let _emit = self.shared.emit_lock.lock().await;
+            let (original, duplicates, dropped) =
+                self.shared.retries.take(user, item, |kept| {
+                    let _ = resolve(&ImportChoice::AsSingletons, kept)?;
+                    Ok(rule(kept.duplicates.clone()))
+                })?;
+            self.shared.dismiss(dropped);
+            (original, duplicates)
+        };
+        if !kept_original.holds_audio().await {
+            let refusal = files_gone();
+            if let Some(owner) = &kept_original.owner {
+                let rows = owner
+                    .rows
+                    .iter()
+                    .map(|row| row.clone().failed_with(refusal.failure.clone()))
+                    .collect();
+                self.shared.deps.record(JobEvent::Slots {
+                    state: ledger::JobState::Failed,
+                    rows,
+                });
+            }
+            return Err(refusal);
+        }
+
+        let per_file_jobs = kept_original
+            .owner
+            .as_ref()
+            .filter(|owner| {
+                !kept_original.files.is_empty()
+                    && kept_original.files.len() == owner.rows.len()
+                    && kept_original.files.iter().all(|p| !p.is_dir())
+            })
+            .map(|owner| {
+                kept_original
+                    .files
+                    .iter()
+                    .zip(owner.rows.iter())
+                    .map(|(file, row)| ImportJob {
+                        sources: vec![file.clone()],
+                        files: vec![file.clone()],
+                        target: kept_original.target.clone(),
+                        mode: ImportMode::Singleton,
+                        owner: Some(JobOwner {
+                            user_id: owner.user_id.clone(),
+                            rows: vec![row.clone()],
+                        }),
+                        snapshot_target: kept_original.snapshot_target,
+                        cleanup_root: kept_original.cleanup_root.clone(),
+                        choice: DriverChoice::Auto,
+                        choices: None,
+                        duplicates: duplicates.clone(),
+                        last_run: None,
+                        lock_retries: 0,
+                        placement: kept_original.placement,
+                    })
+                    .collect::<Vec<_>>()
+            });
+
+        if let Some(jobs) = per_file_jobs {
+            for single_job in jobs {
+                let _ = self.submit(single_job).await;
+            }
+        } else {
+            let sources = if !kept_original.files.is_empty()
+                && kept_original.files.iter().all(|p| !p.is_dir())
+            {
+                kept_original.files.clone()
+            } else {
+                kept_original.sources.clone()
+            };
+            let single_job = ImportJob {
+                sources,
+                mode: ImportMode::Singleton,
+                choice: DriverChoice::Auto,
+                choices: None,
+                duplicates,
+                last_run: None,
+                lock_retries: 0,
+                ..(*kept_original).clone()
+            };
+            let _ = self.submit(single_job).await;
+        }
+        Ok(())
     }
 
     /// Starts `retry_locked` of `job` after `wait`. Not async, as `enqueue` is not: the run's
@@ -314,16 +510,6 @@ impl ImportQueue {
         item: &str,
         next: impl FnOnce(&ImportJob) -> Result<ImportJob, ImportRefusal>,
     ) -> Result<(), ImportRefusal> {
-        self.resubmit_with_tags(user, item, None, next).await
-    }
-
-    async fn resubmit_with_tags(
-        &self,
-        user: &UserId,
-        item: &str,
-        tag_overrides: Option<AsIsTagOverrides>,
-        next: impl FnOnce(&ImportJob) -> Result<ImportJob, ImportRefusal>,
-    ) -> Result<(), ImportRefusal> {
         let (kept_original, job) = {
             // A finish recording what it kept cannot be split by the take.
             let _emit = self.shared.emit_lock.lock().await;
@@ -331,6 +517,16 @@ impl ImportQueue {
             self.shared.dismiss(dropped);
             (original, job)
         };
+        self.submit_taken(user, kept_original, job, None).await
+    }
+
+    async fn submit_taken(
+        &self,
+        user: &UserId,
+        kept_original: Arc<ImportJob>,
+        job: ImportJob,
+        tag_overrides: Option<AsIsTagOverrides>,
+    ) -> Result<(), ImportRefusal> {
         if !job.holds_audio().await {
             let refusal = files_gone();
             // The job is no longer kept, so its slots end as a restart would end them.
@@ -352,11 +548,17 @@ impl ImportQueue {
         if let Some(ref overrides) = tag_overrides {
             let fallback_root = crate::config::CONFIG.download_path();
             if let Err(err_msg) =
-                stamp_tags_on_singleton(&job, overrides, Some(fallback_root.as_path())).await
+                stamp_tags_on_job(&job, overrides, Some(fallback_root.as_path())).await
             {
                 // Re-keep the job so the user can fix or try another option.
-                let _emit = self.shared.emit_lock.lock().await;
-                let _ = self.shared.retries.record(&kept_original, true);
+                let evicted = {
+                    let _emit = self.shared.emit_lock.lock().await;
+                    self.shared
+                        .retries
+                        .record_with_attention(&kept_original, true, true)
+                        .evicted
+                };
+                self.shared.cleanup_evicted(evicted).await;
                 return Err(ImportRefusal {
                     failure: Failure::new(
                         FailureCode::ImportChoiceInvalid,
@@ -388,15 +590,33 @@ impl ImportQueue {
         if !job.holds_audio().await {
             return Err(files_gone());
         }
+        let needs_attention = shown.iter().any(|row| {
+            matches!(row.state, DownloadState::ImportSkipped)
+                || row.failure.as_ref().is_some_and(|f| {
+                    matches!(
+                        f.code,
+                        FailureCode::ImportNoMatch
+                            | FailureCode::ImportAsIsMissingTags
+                            | FailureCode::ImportChoiceInvalid
+                    )
+                })
+        }) || job.choices.is_some();
         let job = Arc::new(job);
-        let _emit = self.shared.emit_lock.lock().await;
-        let dropped = self.shared.retries.record(&job, true);
-        self.shared.dismiss(dropped);
-        let wait = self.shared.lock_waits.get(job.lock_retries).copied();
-        if let Some(wait) = wait.filter(|_| promises_lock_retry(shown)) {
-            // The Arc the store keeps, which `retry_locked` looks for.
-            self.clone().retry_later(job, wait);
-        }
+        let evicted = {
+            let _emit = self.shared.emit_lock.lock().await;
+            let recorded = self
+                .shared
+                .retries
+                .record_with_attention(&job, true, needs_attention);
+            self.shared.dismiss(recorded.dropped);
+            let wait = self.shared.lock_waits.get(job.lock_retries).copied();
+            if let Some(wait) = wait.filter(|_| promises_lock_retry(shown)) {
+                // The Arc the store keeps, which `retry_locked` looks for.
+                self.clone().retry_later(job, wait);
+            }
+            recorded.evicted
+        };
+        self.shared.cleanup_evicted(evicted).await;
         Ok(())
     }
 
@@ -434,6 +654,21 @@ impl ImportQueue {
             let mut slots: Vec<JobSlot> = own.filter_map(|row| row.job.clone()).collect();
             slots.extend(dropped);
             self.shared.dismiss(slots);
+            if let Some(owner) = &job.owner {
+                let cancelled: Vec<DownloadProgress> = owner
+                    .rows
+                    .iter()
+                    .map(|row| DownloadProgress {
+                        retryable: false,
+                        local_path: None,
+                        ..row.clone().without_failure().with_state(DownloadState::Cancelled)
+                    })
+                    .collect();
+                self.shared
+                    .deps
+                    .emit(&owner.user_id, DownloadEvent::Progress(cancelled))
+                    .await;
+            }
             Arc::unwrap_or_clone(job)
         };
         let mut files_left = Vec::new();
@@ -460,32 +695,290 @@ impl ImportQueue {
         let dropped = self.shared.retries.forget(user, items);
         self.shared.dismiss(dropped);
     }
+
+    /// Drops only non-attention entries from `items` (for "Clear completed"):
+    /// active skipped and needs-attention jobs stay kept and their staged files
+    /// are never touched.
+    pub fn forget_terminal_retries(&self, user: &UserId, items: &[String]) {
+        let dropped = self.shared.retries.forget_terminal(user, items);
+        self.shared.dismiss(dropped);
+    }
 }
 
-/// Stamps `overrides` onto the single downloaded file of a singleton `ImportJob`
-/// (with `musicbrainz: None` and `album_artist = artist` so beets' path template stays clean).
-/// Never walks `job.sources`: operates strictly on `job.files[0]` after rejecting albums,
-/// multi-file jobs, symlinks, and any path escaping `job.cleanup_root` (or `fallback_root`).
-async fn stamp_tags_on_singleton(
+/// Infers a track number and human-readable title from an audio filename stem
+/// when an album file lacks embedded tags.
+pub(crate) fn infer_track_from_filename(path: &Path, fallback_index: u32) -> (u32, String) {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim();
+    let normalized = if !stem.contains(' ') && stem.contains('_') {
+        stem.replace('_', " ")
+    } else {
+        stem.to_string()
+    };
+    let s = normalized.trim();
+
+    let (track_no, raw_title) = parse_leading_track_number(s).unwrap_or((fallback_index, s));
+
+    let cleaned = raw_title
+        .trim()
+        .trim_start_matches(['-', '.', '_', ')', ':'])
+        .trim();
+    let title = if cleaned.is_empty() {
+        format!("Track {:02}", track_no)
+    } else {
+        cleaned.to_string()
+    };
+    (track_no, title)
+}
+
+/// Parses a leading track number (including optional disc prefix such as `1-02`
+/// or `2.03`) from a filename stem.
+fn parse_leading_track_number(s: &str) -> Option<(u32, &str)> {
+    let bytes = s.as_bytes();
+    let first_digits_end = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+    if first_digits_end == 0 || first_digits_end > 3 {
+        return None;
+    }
+    let after_first = &s[first_digits_end..];
+    // Disc-Track format: e.g. `1-02 Title`, `1-02 - Title`, `2.03 Title`
+    if first_digits_end <= 2 && after_first.starts_with(['-', '.']) {
+        let rest_after_sep = &after_first[1..];
+        let second_digits_end = rest_after_sep
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if (1..=3).contains(&second_digits_end) {
+            let after_second = &rest_after_sep[second_digits_end..];
+            if after_second.is_empty()
+                || after_second.starts_with([' ', '-', '.', '_', ')'])
+            {
+                let track = rest_after_sep[..second_digits_end].parse::<u32>().ok()?;
+                if track > 0 {
+                    return Some((track, after_second));
+                }
+            }
+        }
+    }
+    // Simple Track format: e.g. `01 - Title`, `01. Title`, `01 Title`, `01`
+    if after_first.is_empty() || after_first.starts_with([' ', '-', '.', '_', ')']) {
+        let track = s[..first_digits_end].parse::<u32>().ok()?;
+        if track > 0 {
+            return Some((track, after_first));
+        }
+    }
+    None
+}
+
+/// Infers a disc number from a parent folder name such as `CD1`, `CD 2`, `CD02`,
+/// `Disc 1`, `Disc2`, `Disk 2`, or `CD2 - Bonus`.
+pub(crate) fn infer_disc_from_path(path: &Path) -> Option<u32> {
+    let dir_name = path.parent()?.file_name()?.to_str()?.trim();
+    let lower = dir_name.to_ascii_lowercase();
+    for prefix in ["disc", "disk", "cd"] {
+        let Some(rest) = lower.strip_prefix(prefix) else {
+            continue;
+        };
+        let rest = rest.trim_start_matches([' ', '-', '_', '.']);
+        let digits_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=2).contains(&digits_end) {
+            let after = &rest[digits_end..];
+            if after.is_empty()
+                || after.starts_with([' ', '-', '_', '.', '(', '[', ':'])
+            {
+                let disc = rest[..digits_end].parse::<u32>().ok()?;
+                if disc > 0 {
+                    return Some(disc);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Stamps `overrides` onto `files` (blocking; call inside `spawn_blocking`).
+///
+/// For singletons, writes `artist`, `title`, optional `album`, `album_artist`,
+/// and optional `year` onto `files[0]`.
+/// For albums, preserves existing per-track titles, track numbers, disc numbers,
+/// disc totals, and dates (or infers missing track numbers from filenames and
+/// missing disc numbers from `CD1`/`Disc 2` parent folders), computing per-disc
+/// `track_total` when multiple discs exist.
+/// When `break_hardlinks` is true, detaches any shared hardlinks via CoW before
+/// writing tags.
+pub(crate) fn stamp_tags_on_files(
+    files: &[PathBuf],
+    mode: ImportMode,
+    overrides: &AsIsTagOverrides,
+    break_hardlinks: bool,
+) -> Result<(), String> {
+    if files.is_empty() {
+        return Err("Refused to write tags: no audio files provided".into());
+    }
+    let album_artist = overrides
+        .album_artist
+        .clone()
+        .unwrap_or_else(|| overrides.artist.clone());
+    match mode {
+        ImportMode::Singleton => {
+            if files.len() != 1 {
+                return Err(
+                    "Refused to write tags: single-track import must reference exactly one file"
+                        .into(),
+                );
+            }
+            if break_hardlinks {
+                crate::core::tracks::cow::break_hardlink_if_shared(&files[0]).map_err(|e| {
+                    format!("Could not isolate shared hardlink before tagging: {e}")
+                })?;
+            }
+            let wanted = WantedTags {
+                title: overrides.title.clone(),
+                artist: overrides.artist.clone(),
+                album: overrides.album.clone().unwrap_or_default(),
+                album_artist,
+                track_no: None,
+                track_total: None,
+                disc_no: None,
+                disc_total: None,
+                date: overrides.year.clone(),
+                musicbrainz: None,
+                comment: None,
+            };
+            write_tags(&files[0], &wanted).map_err(|e| e.to_string())
+        }
+        ImportMode::Album => {
+            let mut sorted: Vec<PathBuf> = files.to_vec();
+            sorted.sort();
+
+            struct FilePlan {
+                path: PathBuf,
+                existing: soulbeet::tags::ExistingTags,
+                disc_no: Option<u32>,
+            }
+
+            let mut plans = Vec::with_capacity(sorted.len());
+            let mut distinct_discs: HashSet<u32> = HashSet::new();
+            let mut per_disc_counts: HashMap<Option<u32>, u32> = HashMap::new();
+            let mut max_existing_disc_total: Option<u32> = None;
+
+            for file in sorted {
+                let existing = read_tags(&file).unwrap_or_default();
+                let disc_no = existing.disc_no.or_else(|| infer_disc_from_path(&file));
+                if let Some(d) = disc_no {
+                    distinct_discs.insert(d);
+                }
+                if let Some(dt) = existing.disc_total {
+                    max_existing_disc_total =
+                        Some(max_existing_disc_total.map_or(dt, |cur| cur.max(dt)));
+                }
+                *per_disc_counts.entry(disc_no).or_insert(0) += 1;
+                plans.push(FilePlan {
+                    path: file,
+                    existing,
+                    disc_no,
+                });
+            }
+
+            let max_disc = distinct_discs.iter().copied().max();
+            let is_multi_disc = distinct_discs.len() > 1
+                || max_disc.is_some_and(|d| d > 1)
+                || max_existing_disc_total.is_some_and(|t| t > 1);
+            let inferred_disc_total = if is_multi_disc {
+                match (max_existing_disc_total, max_disc) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                }
+            } else {
+                max_existing_disc_total
+            };
+
+            let total_all = u32::try_from(plans.len()).ok();
+            let album_title = overrides.album.clone().unwrap_or_default();
+            let is_various = overrides.artist.eq_ignore_ascii_case("various artists")
+                || album_artist.eq_ignore_ascii_case("various artists");
+            let mut per_disc_idx: HashMap<Option<u32>, u32> = HashMap::new();
+
+            for plan in &plans {
+                let fallback_idx = {
+                    let counter = per_disc_idx.entry(plan.disc_no).or_insert(0);
+                    *counter += 1;
+                    *counter
+                };
+                let (inferred_no, inferred_title) =
+                    infer_track_from_filename(&plan.path, fallback_idx);
+                let title = plan.existing.title.clone().unwrap_or(inferred_title);
+                let track_no = plan.existing.track_no.or(Some(inferred_no));
+                let track_total = if is_multi_disc {
+                    per_disc_counts.get(&plan.disc_no).copied()
+                } else {
+                    total_all
+                };
+                let disc_total = if is_multi_disc {
+                    inferred_disc_total
+                } else {
+                    plan.existing.disc_total
+                };
+                let artist = if is_various {
+                    plan.existing
+                        .artist
+                        .clone()
+                        .unwrap_or_else(|| overrides.artist.clone())
+                } else {
+                    overrides.artist.clone()
+                };
+                let date = overrides.year.clone().or_else(|| plan.existing.date.clone());
+                let wanted = WantedTags {
+                    title,
+                    artist,
+                    album: album_title.clone(),
+                    album_artist: album_artist.clone(),
+                    track_no,
+                    track_total,
+                    disc_no: plan.disc_no,
+                    disc_total,
+                    date,
+                    musicbrainz: None,
+                    comment: None,
+                };
+                if break_hardlinks {
+                    crate::core::tracks::cow::break_hardlink_if_shared(&plan.path).map_err(
+                        |e| format!("Could not isolate shared hardlink before tagging: {e}"),
+                    )?;
+                }
+                write_tags(&plan.path, &wanted).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Stamps `overrides` onto the staged downloaded file(s) of `job` (with
+/// `musicbrainz: None` so beets trusts the user's tags).
+///
+/// For singletons, operates strictly on `job.files[0]` and writes the user's
+/// `artist`, `title`, optional `album`, and optional `year`.
+/// For albums, validates every file in `job.files` first (rejecting symlinks,
+/// non-regular files, and any path escaping `job.cleanup_root` or
+/// `fallback_root`), then stamps shared `album`, `album_artist`, `artist`, and
+/// optional `year` while preserving existing per-track titles/track numbers/disc
+/// tags or inferring missing ones from filenames and disc folders.
+async fn stamp_tags_on_job(
     job: &ImportJob,
     overrides: &AsIsTagOverrides,
     fallback_root: Option<&Path>,
 ) -> Result<(), String> {
-    if job.mode != ImportMode::Singleton || job.files.len() != 1 {
+    if job.files.is_empty() {
+        return Err("Refused to write tags: import job tracks no staged files".into());
+    }
+    if job.mode == ImportMode::Singleton && job.files.len() != 1 {
         return Err(
-            "Tagging and importing as-is is only supported for single-track imports".into(),
+            "Refused to write tags: single-track import must reference exactly one file".into(),
         );
     }
-    let path = &job.files[0];
-    let meta = tokio::fs::symlink_metadata(path)
-        .await
-        .map_err(|e| format!("Could not inspect file before tagging: {e}"))?;
-    if !meta.file_type().is_file() {
-        return Err("Refused to write tags: target is not a regular file".into());
-    }
-    let canonical_file = tokio::fs::canonicalize(path)
-        .await
-        .map_err(|e| format!("Could not resolve file path before tagging: {e}"))?;
     let Some(root) = job.cleanup_root.as_deref().or(fallback_root) else {
         return Err(
             "Refused to write tags: no download root configured for path containment check".into(),
@@ -494,22 +987,29 @@ async fn stamp_tags_on_singleton(
     let canonical_root = tokio::fs::canonicalize(root)
         .await
         .map_err(|e| format!("Could not resolve download root before tagging: {e}"))?;
-    if !canonical_file.starts_with(&canonical_root) {
-        return Err("Refused to write tags: file is outside the download directory".into());
+
+    // Validate EVERY file before mutating any file on disk.
+    let mut canonical_files = Vec::with_capacity(job.files.len());
+    for path in &job.files {
+        let meta = tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|e| format!("Could not inspect file before tagging: {e}"))?;
+        if !meta.file_type().is_file() {
+            return Err("Refused to write tags: target is not a regular file".into());
+        }
+        let canonical_file = tokio::fs::canonicalize(path)
+            .await
+            .map_err(|e| format!("Could not resolve file path before tagging: {e}"))?;
+        if !canonical_file.starts_with(&canonical_root) {
+            return Err("Refused to write tags: file is outside the download directory".into());
+        }
+        canonical_files.push(canonical_file);
     }
-    let wanted = WantedTags {
-        title: overrides.title.clone(),
-        artist: overrides.artist.clone(),
-        album: overrides.album.clone().unwrap_or_default(),
-        album_artist: overrides.artist.clone(),
-        track_no: None,
-        track_total: None,
-        date: None,
-        musicbrainz: None,
-        comment: None,
-    };
+
+    let mode = job.mode;
+    let overrides = overrides.clone();
     tokio::task::spawn_blocking(move || {
-        write_tags(&canonical_file, &wanted).map_err(|e| e.to_string())
+        stamp_tags_on_files(&canonical_files, mode, &overrides, false)
     })
     .await
     .map_err(|e| format!("tag writer panicked: {e}"))?
@@ -559,9 +1059,11 @@ async fn mark_as_is_on_success(
         .map(|item| (item.artist, item.title))
         .collect();
     if let Some(ov) = overrides {
-        if !pairs.iter().any(|(a, t)| {
-            a.eq_ignore_ascii_case(&ov.artist) && t.eq_ignore_ascii_case(&ov.title)
-        }) {
+        if !ov.title.trim().is_empty()
+            && !pairs.iter().any(|(a, t)| {
+                a.eq_ignore_ascii_case(&ov.artist) && t.eq_ignore_ascii_case(&ov.title)
+            })
+        {
             pairs.push((ov.artist, ov.title));
         }
     }
@@ -583,8 +1085,16 @@ pub fn import_choices_for(user: &UserId, item: &str) -> Result<MatchChoices, Imp
     IMPORT_QUEUE.import_choices(user, item)
 }
 
+pub async fn discard_import_for(user: &UserId, item: &str) -> Result<Discarded, ImportRefusal> {
+    IMPORT_QUEUE.discard(user, item).await
+}
+
 pub fn forget_retries(user: &UserId, items: &[String]) {
     IMPORT_QUEUE.forget_retries(user, items);
+}
+
+pub fn forget_terminal_retries(user: &UserId, items: &[String]) {
+    IMPORT_QUEUE.forget_terminal_retries(user, items);
 }
 
 #[cfg(test)]
@@ -1212,12 +1722,12 @@ mod tests {
     fn a_row_another_job_kept_hands_back_that_jobs_slot() {
         let store = super::RetryStore::default();
         let a = |id: &str| single(&alice(), "a", first(id));
-        assert!(store.record(&a("j1"), true).is_empty());
+        assert!(store.record(&a("j1"), true).dropped.is_empty());
         // The same job kept again replaces only itself.
-        assert!(store.record(&a("j1"), true).is_empty());
-        assert_eq!(store.record(&a("j2"), true), vec![first("j1")]);
-        assert_eq!(store.record(&a("j3"), false), vec![first("j2")]);
-        assert!(store.record(&a("j3"), false).is_empty());
+        assert!(store.record(&a("j1"), true).dropped.is_empty());
+        assert_eq!(store.record(&a("j2"), true).dropped, vec![first("j1")]);
+        assert_eq!(store.record(&a("j3"), false).dropped, vec![first("j2")]);
+        assert!(store.record(&a("j3"), false).dropped.is_empty());
     }
 
     #[tokio::test]
@@ -1277,30 +1787,74 @@ mod tests {
     }
 
     #[test]
-    fn each_user_keeps_only_the_newest_retries() {
-        use super::{RetryStore, MAX_PER_USER};
+    fn each_user_keeps_only_the_newest_whole_jobs() {
+        use super::{RetryStore, MAX_JOBS_PER_USER};
+        use crate::import_queue::test_support::row;
+        use crate::import_queue::JobOwner;
 
         let store = RetryStore::default();
         let slot = |item: &str| JobSlot {
             job: format!("j-{item}"),
             slot: 0,
         };
+        // First job is a 3-track album; when evicted, ALL 3 rows must be evicted together.
+        let album_job = Arc::new(ImportJob {
+            sources: vec![std::path::PathBuf::from("/dl/album0")],
+            files: vec![
+                std::path::PathBuf::from("/dl/album0/01.flac"),
+                std::path::PathBuf::from("/dl/album0/02.flac"),
+                std::path::PathBuf::from("/dl/album0/03.flac"),
+            ],
+            target: std::path::PathBuf::from("/music"),
+            mode: ImportMode::Album,
+            owner: Some(JobOwner {
+                user_id: alice(),
+                rows: vec![
+                    row("alb-0").with_job(JobSlot {
+                        job: "j-alb".into(),
+                        slot: 0,
+                    }),
+                    row("alb-1").with_job(JobSlot {
+                        job: "j-alb".into(),
+                        slot: 1,
+                    }),
+                    row("alb-2").with_job(JobSlot {
+                        job: "j-alb".into(),
+                        slot: 2,
+                    }),
+                ],
+            }),
+            snapshot_target: false,
+            cleanup_root: Some(std::path::PathBuf::from("/dl")),
+            choice: DriverChoice::Auto,
+            choices: None,
+            duplicates: crate::import_queue::Duplicates::AsConfigured,
+            last_run: None,
+            lock_retries: 0,
+            placement: soulbeet::ImportPlacement::CopyOnly,
+        });
+        assert!(store.record(&album_job, true).dropped.is_empty());
+
         let record =
             |user: &UserId, item: &str| store.record(&single(user, item, slot(item)), true);
-        for i in 0..MAX_PER_USER {
-            assert!(record(&alice(), &format!("{i}")).is_empty());
+        for i in 1..MAX_JOBS_PER_USER {
+            let rec = record(&alice(), &format!("{i}"));
+            assert!(rec.dropped.is_empty());
+            assert!(rec.evicted.is_empty());
         }
-        // The oldest row is dropped, and its slot returned for dismissing.
-        assert_eq!(
-            record(&alice(), &format!("{MAX_PER_USER}")),
-            vec![slot("0")]
-        );
-        assert!(record(&bob(), "0").is_empty());
+        // Adding one more job evicts the entire 3-track album as one whole job.
+        let rec = record(&alice(), &format!("{MAX_JOBS_PER_USER}"));
+        assert_eq!(rec.dropped.len(), 3);
+        assert_eq!(rec.evicted.len(), 1);
+        assert!(Arc::ptr_eq(&rec.evicted[0], &album_job));
+        assert!(record(&bob(), "0").dropped.is_empty());
 
         let take = |user: &UserId, item: &str| store.take(user, item, |_| Ok(()));
-        assert_eq!(take(&alice(), "0").unwrap_err(), nothing_to_retry());
-        for i in 1..=MAX_PER_USER {
-            assert!(take(&alice(), &format!("{i}")).is_ok(), "row {i}");
+        for k in ["alb-0", "alb-1", "alb-2"] {
+            assert_eq!(take(&alice(), k).unwrap_err(), nothing_to_retry());
+        }
+        for i in 1..=MAX_JOBS_PER_USER {
+            assert!(take(&alice(), &format!("{i}")).is_ok(), "job {i}");
         }
         assert!(take(&bob(), "0").is_ok());
     }
@@ -1434,6 +1988,8 @@ mod tests {
                     artist: "   ".into(),
                     title: "Dub Edit".into(),
                     album: None,
+                    album_artist: None,
+                    year: None,
                 }),
             )
             .await
@@ -1450,6 +2006,8 @@ mod tests {
                     artist: "Burial".into(),
                     title: "Unreleased Edit".into(),
                     album: Some("White Label".into()),
+                    album_artist: None,
+                    year: Some("2007".into()),
                 }),
             )
             .await
@@ -1462,17 +2020,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn as_is_with_tags_rejects_album_and_multi_file_without_modifying_files() {
+    async fn as_is_with_tags_supports_albums_and_infers_missing_track_titles_and_numbers() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("dl/album");
         std::fs::create_dir_all(&dir).unwrap();
-        let f1 = dir.join("01.flac");
-        let f2 = dir.join("02.flac");
+        let f1 = dir.join("01 - Archangel.flac");
+        let f2 = dir.join("02_Near_Dark.flac");
         let bytes = minimal_flac();
         std::fs::write(&f1, &bytes).unwrap();
         std::fs::write(&f2, &bytes).unwrap();
 
-        let (queue, stub, _) = queue(StubImporter::new());
+        let (queue, stub, deps) = queue(StubImporter::new());
         stub.script(ImportResult::failed(
             FailKind::AsIsMissingTags,
             "Import as-is needs tags".into(),
@@ -1483,14 +2041,17 @@ mod tests {
         album.cleanup_root = Some(tmp.path().join("dl"));
         finish(queue.submit(album).await).await;
 
+        // Missing album title is refused without mutating staged files.
         let refused = queue
             .retry(
                 &alice(),
                 "a",
                 ImportChoice::AsIsWithTags(AsIsTagOverrides {
-                    artist: "Artist".into(),
-                    title: "Single Title".into(),
+                    artist: "Burial".into(),
+                    title: String::new(),
                     album: None,
+                    album_artist: None,
+                    year: None,
                 }),
             )
             .await
@@ -1500,6 +2061,138 @@ mod tests {
         assert_eq!(std::fs::read(&f1).unwrap(), bytes);
         assert_eq!(std::fs::read(&f2).unwrap(), bytes);
         assert_eq!(stub.calls(), 1);
+
+        // Valid album overrides stamp shared artist/album/year and infer track titles/numbers.
+        queue
+            .retry(
+                &alice(),
+                "a",
+                ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                    artist: "Burial".into(),
+                    title: String::new(),
+                    album: Some("Untrue".into()),
+                    album_artist: Some("Burial".into()),
+                    year: Some("2007".into()),
+                }),
+            )
+            .await
+            .unwrap();
+        until_imported(&deps, "a").await;
+        assert_eq!(
+            stub.choices(),
+            vec![DriverChoice::Auto, DriverChoice::AsIs]
+        );
+
+        let t1 = soulbeet::tags::read_tags(&f1).unwrap();
+        assert_eq!(t1.artist.as_deref(), Some("Burial"));
+        assert_eq!(t1.album.as_deref(), Some("Untrue"));
+        assert_eq!(t1.title.as_deref(), Some("Archangel"));
+        assert_eq!(t1.track_no, Some(1));
+        assert_eq!(t1.date.as_deref(), Some("2007"));
+
+        let t2 = soulbeet::tags::read_tags(&f2).unwrap();
+        assert_eq!(t2.artist.as_deref(), Some("Burial"));
+        assert_eq!(t2.album.as_deref(), Some("Untrue"));
+        assert_eq!(t2.title.as_deref(), Some("Near Dark"));
+        assert_eq!(t2.track_no, Some(2));
+    }
+
+    #[tokio::test]
+    async fn as_singletons_splits_skipped_album_into_per_file_singleton_imports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dl/bootleg [1a2b3c4d]");
+        let f1 = file(&dir, "01.flac");
+        let f2 = file(&dir, "02.flac");
+        let lib = tmp.path().join("lib");
+        let (queue, stub, deps) = queue(StubImporter::new());
+        stub.script(no_match(2));
+
+        let mut album = owned(job(dir.clone(), &lib), &alice(), &["t1", "t2"]);
+        album.mode = ImportMode::Album;
+        album.files = vec![f1.clone(), f2.clone()];
+        album.cleanup_root = Some(tmp.path().join("dl"));
+        finish(queue.submit(album).await).await;
+
+        queue
+            .retry(&alice(), "t1", ImportChoice::AsSingletons)
+            .await
+            .unwrap();
+        until_imported(&deps, "t1").await;
+        until_imported(&deps, "t2").await;
+
+        let seen = stub.seen();
+        let modes = stub.modes();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(
+            modes,
+            vec![
+                ImportMode::Album,
+                ImportMode::Singleton,
+                ImportMode::Singleton
+            ]
+        );
+        assert_eq!(seen[1].0, vec![f1]);
+        assert_eq!(seen[2].0, vec![f2]);
+    }
+
+    #[tokio::test]
+    async fn forget_terminal_retries_never_hides_active_skipped_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let (queue, stub, _) = queue(StubImporter::new());
+
+        stub.script(no_match(2));
+        let skipped_job = owned(
+            job(file(tmp.path(), "dl/skipped.flac"), &lib),
+            &alice(),
+            &["skipped"],
+        );
+        finish(queue.submit(skipped_job).await).await;
+
+        stub.script(ImportResult::failed(
+            FailKind::Beets,
+            "beets exited with code 1".into(),
+        ));
+        let failed_job = owned(
+            job(file(tmp.path(), "dl/failed.flac"), &lib),
+            &alice(),
+            &["failed"],
+        );
+        finish(queue.submit(failed_job).await).await;
+
+        queue.forget_terminal_retries(&alice(), &["skipped".into(), "failed".into()]);
+
+        // Active skipped import stays kept; non-attention failed entry was dropped.
+        assert!(queue.import_choices(&alice(), "skipped").is_ok());
+        assert_eq!(
+            queue.import_choices(&alice(), "failed"),
+            Err(nothing_to_retry())
+        );
+    }
+
+    #[test]
+    fn filename_track_inference_handles_common_patterns() {
+        use std::path::Path;
+        assert_eq!(
+            super::infer_track_from_filename(Path::new("/dl/01 - Archangel.flac"), 9),
+            (1, "Archangel".into())
+        );
+        assert_eq!(
+            super::infer_track_from_filename(Path::new("/dl/1-03_Ghost_Hardware.flac"), 9),
+            (3, "Ghost Hardware".into())
+        );
+        assert_eq!(
+            super::infer_track_from_filename(Path::new("/dl/04. Etched Headplate.mp3"), 9),
+            (4, "Etched Headplate".into())
+        );
+        assert_eq!(
+            super::infer_track_from_filename(Path::new("/dl/02.flac"), 9),
+            (2, "Track 02".into())
+        );
+        assert_eq!(
+            super::infer_track_from_filename(Path::new("/dl/Untitled Dub.flac"), 5),
+            (5, "Untitled Dub".into())
+        );
     }
 
     #[cfg(unix)]
@@ -1534,6 +2227,8 @@ mod tests {
                     artist: "Artist".into(),
                     title: "Title".into(),
                     album: None,
+                    album_artist: None,
+                    year: None,
                 }),
             )
             .await
@@ -1549,12 +2244,14 @@ mod tests {
             &["o"],
         );
         outside_job.cleanup_root = Some(dl_root);
-        let err = super::stamp_tags_on_singleton(
+        let err = super::stamp_tags_on_job(
             &outside_job,
             &AsIsTagOverrides {
                 artist: "Artist".into(),
                 title: "Title".into(),
                 album: None,
+                album_artist: None,
+                year: None,
             },
             None,
         )
@@ -1610,5 +2307,132 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(flag, 1);
+    }
+
+    #[tokio::test]
+    async fn album_as_is_with_tags_preserves_and_infers_disc_tags_and_per_disc_totals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dl_root = tmp.path().join("dl");
+        let album_dir = dl_root.join("Double Album [8888bbbb]");
+        let cd1_dir = album_dir.join("CD1");
+        let cd2_dir = album_dir.join("CD2");
+        std::fs::create_dir_all(&cd1_dir).unwrap();
+        std::fs::create_dir_all(&cd2_dir).unwrap();
+
+        let cd1_t1 = cd1_dir.join("01 - Opening.flac");
+        let cd1_t2 = cd1_dir.join("02 - Middle.flac");
+        let cd2_t1 = cd2_dir.join("01 - Finale.flac");
+        let bytes = minimal_flac();
+        std::fs::write(&cd1_t1, &bytes).unwrap();
+        std::fs::write(&cd1_t2, &bytes).unwrap();
+        std::fs::write(&cd2_t1, &bytes).unwrap();
+
+        let mut album_job = owned(
+            job(album_dir.clone(), &tmp.path().join("lib")),
+            &alice(),
+            &["t1", "t2", "t3"],
+        );
+        album_job.mode = ImportMode::Album;
+        album_job.files = vec![cd1_t1.clone(), cd1_t2.clone(), cd2_t1.clone()];
+        album_job.cleanup_root = Some(dl_root.clone());
+
+        super::stamp_tags_on_job(
+            &album_job,
+            &AsIsTagOverrides {
+                artist: "Boards of Canada".into(),
+                title: String::new(),
+                album: Some("Geogaddi".into()),
+                album_artist: Some("Boards of Canada".into()),
+                year: Some("2002".into()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let check = |path: &std::path::Path,
+                     want_title: &str,
+                     want_track: u32,
+                     want_track_total: u32,
+                     want_disc: u32,
+                     want_disc_total: u32| {
+            let tag = soulbeet::tags::read_tags(path).unwrap();
+            assert_eq!(tag.title.as_deref(), Some(want_title));
+            assert_eq!(tag.track_no, Some(want_track));
+            assert_eq!(tag.track_total, Some(want_track_total));
+            assert_eq!(tag.disc_no, Some(want_disc));
+            assert_eq!(tag.disc_total, Some(want_disc_total));
+            assert_eq!(tag.album.as_deref(), Some("Geogaddi"));
+            assert_eq!(tag.date.as_deref(), Some("2002"));
+        };
+        check(&cd1_t1, "Opening", 1, 2, 1, 2);
+        check(&cd1_t2, "Middle", 2, 2, 1, 2);
+        check(&cd2_t1, "Finale", 1, 1, 2, 2);
+
+        // Re-running with pre-existing embedded disc tags in a flat folder preserves them too.
+        let flat = dl_root.join("Flat Multi [9999cccc]");
+        std::fs::create_dir_all(&flat).unwrap();
+        let f1 = flat.join("a.flac");
+        let f2 = flat.join("b.flac");
+        std::fs::write(&f1, &bytes).unwrap();
+        std::fs::write(&f2, &bytes).unwrap();
+        soulbeet::tags::write_tags(
+            &f1,
+            &soulbeet::tags::WantedTags {
+                title: "First".into(),
+                artist: "Old".into(),
+                album: "Old".into(),
+                album_artist: "Old".into(),
+                track_no: Some(1),
+                track_total: Some(1),
+                disc_no: Some(1),
+                disc_total: Some(2),
+                date: None,
+                musicbrainz: None,
+                comment: None,
+            },
+        )
+        .unwrap();
+        soulbeet::tags::write_tags(
+            &f2,
+            &soulbeet::tags::WantedTags {
+                title: "Second".into(),
+                artist: "Old".into(),
+                album: "Old".into(),
+                album_artist: "Old".into(),
+                track_no: Some(1),
+                track_total: Some(1),
+                disc_no: Some(2),
+                disc_total: Some(2),
+                date: None,
+                musicbrainz: None,
+                comment: None,
+            },
+        )
+        .unwrap();
+
+        let mut flat_job = owned(
+            job(flat.clone(), &tmp.path().join("lib")),
+            &alice(),
+            &["f1", "f2"],
+        );
+        flat_job.mode = ImportMode::Album;
+        flat_job.files = vec![f1.clone(), f2.clone()];
+        flat_job.cleanup_root = Some(dl_root);
+        super::stamp_tags_on_job(
+            &flat_job,
+            &AsIsTagOverrides {
+                artist: "Boards of Canada".into(),
+                title: String::new(),
+                album: Some("Geogaddi".into()),
+                album_artist: None,
+                year: Some("2002".into()),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        check(&f1, "First", 1, 1, 1, 2);
+        check(&f2, "Second", 1, 1, 2, 2);
     }
 }

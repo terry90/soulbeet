@@ -92,6 +92,8 @@ fn main() {
             api::importer_health::start_startup_probe();
             // Drops the beets items whose file is gone, in the background.
             api::import_queue::start_library_prune();
+            // Periodically reaps old unreferenced staging folders under DOWNLOAD_PATH.
+            api::import_queue::start_orphan_reaper();
 
             api::security::check_seeded_admin().await;
             api::core::folders::ensure_all_user_folders_on_startup().await;

@@ -259,6 +259,8 @@ fn read_resolve(args: &Args) -> Result<ResolveCall, ToolError> {
                     artist,
                     title,
                     album,
+                    album_artist: None,
+                    year: None,
                 })
             }
             None => Decision::AsIs,

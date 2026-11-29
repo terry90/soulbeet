@@ -49,6 +49,8 @@ pub fn imported() -> ImportResult {
         user_action: None,
         removals: vec![],
         files: vec![],
+        imported_source_paths: vec![],
+        skipped_source_paths: vec![],
     }
 }
 
@@ -67,6 +69,8 @@ pub fn no_match(candidates: u32) -> ImportResult {
         user_action: None,
         removals: vec![],
         files: vec![],
+        imported_source_paths: vec![],
+        skipped_source_paths: vec![],
     }
 }
 
@@ -137,6 +141,7 @@ pub struct StubImporter {
     active: AtomicUsize,
     max_active: AtomicUsize,
     seen: Mutex<Vec<(Vec<PathBuf>, PathBuf)>>,
+    modes: Mutex<Vec<ImportMode>>,
     choices: Mutex<Vec<DriverChoice>>,
     duplicate_runs: Mutex<Vec<DuplicateRun>>,
     placements: Mutex<Vec<ImportPlacement>>,
@@ -170,6 +175,7 @@ impl StubImporter {
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
             seen: Mutex::new(vec![]),
+            modes: Mutex::new(vec![]),
             choices: Mutex::new(vec![]),
             duplicate_runs: Mutex::new(vec![]),
             placements: Mutex::new(vec![]),
@@ -306,6 +312,10 @@ impl StubImporter {
         self.seen.lock().unwrap().clone()
     }
 
+    pub fn modes(&self) -> Vec<ImportMode> {
+        self.modes.lock().unwrap().clone()
+    }
+
     /// Library and file of every forget, in call order.
     pub fn forgets(&self) -> Vec<(PathBuf, PathBuf)> {
         self.forgets.lock().unwrap().clone()
@@ -394,12 +404,13 @@ impl MusicImporter for StubImporter {
         &self,
         sources: &[&Path],
         target: &Path,
-        _: ImportMode,
+        mode: ImportMode,
         choice: &DriverChoice,
         duplicates: DuplicateRun,
         placement: ImportPlacement,
     ) -> ImportResult {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.modes.lock().unwrap().push(mode);
         self.choices.lock().unwrap().push(choice.clone());
         self.duplicate_runs.lock().unwrap().push(duplicates);
         self.placements.lock().unwrap().push(placement);
@@ -515,6 +526,8 @@ impl MusicImporter for StubImporter {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         }
     }
 
@@ -633,6 +646,8 @@ impl MusicImporter for StubImporter {
     }
 }
 
+type EmitHook = Box<dyn Fn(&UserId, &DownloadEvent) + Send + Sync>;
+
 /// Hands out one importer and, when given one, a delete guard; records every event per user id
 /// and every ledger event, and hands the ledger events to a ledger when given one.
 pub struct RecordingDeps {
@@ -640,6 +655,8 @@ pub struct RecordingDeps {
     guard: Option<(SqlitePool, Arc<FakeNavidrome>)>,
     events: Mutex<Vec<(UserId, DownloadEvent)>>,
     ledger: Mutex<Vec<JobEvent>>,
+    scans: Mutex<Vec<UserId>>,
+    on_emit: Mutex<Option<EmitHook>>,
     into: Option<Ledger>,
 }
 
@@ -682,8 +699,20 @@ impl RecordingDeps {
             guard,
             events: Mutex::new(vec![]),
             ledger: Mutex::new(vec![]),
+            scans: Mutex::new(vec![]),
+            on_emit: Mutex::new(None),
             into: None,
         }
+    }
+
+    /// Installs a hook invoked synchronously inside `emit` right when an event is sent.
+    pub fn set_on_emit(&self, hook: impl Fn(&UserId, &DownloadEvent) + Send + Sync + 'static) {
+        *self.on_emit.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    /// Users for whom a best-effort Navidrome scan was triggered.
+    pub fn scans(&self) -> Vec<UserId> {
+        self.scans.lock().unwrap().clone()
     }
 
     /// What the queue recorded in the ledger, in order.
@@ -720,6 +749,9 @@ impl QueueDeps for RecordingDeps {
     }
 
     async fn emit(&self, user: &UserId, event: DownloadEvent) {
+        if let Some(hook) = self.on_emit.lock().unwrap().as_ref() {
+            hook(user, &event);
+        }
         self.events.lock().unwrap().push((user.clone(), event));
     }
 
@@ -728,6 +760,16 @@ impl QueueDeps for RecordingDeps {
             ledger.record(event.clone());
         }
         self.ledger.lock().unwrap().push(event);
+    }
+
+    async fn ledger_applied(&self) {
+        if let Some(ledger) = &self.into {
+            let _ = ledger.applied().await;
+        }
+    }
+
+    fn trigger_scan(&self, user: &UserId) {
+        self.scans.lock().unwrap().push(user.clone());
     }
 
     fn guard(&self) -> Guard<'_> {

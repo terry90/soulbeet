@@ -6,7 +6,8 @@ use std::rc::Rc;
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use shared::download::{
-    DownloadProgress, DownloadState, ImportChoice, ImportRefusal, KeptImport, MatchChoices,
+    DownloadProgress, DownloadState, ImportChoice, ImportRefusal, IndexState, KeptImport,
+    MatchChoices,
 };
 
 mod diagnostics;
@@ -14,10 +15,37 @@ mod item;
 mod picker;
 use api::CancelDownloadRequest;
 pub use diagnostics::JobDiagnosticsPanel;
-use item::DownloadItem;
+use item::{DiscardHandler, DownloadItem};
 pub use picker::{ChoicesLoader, MatchPicker};
 
+use crate::auth::Auth;
 use crate::{friendly_error, IconDownload, IconX};
+
+async fn call_with_auth<T>(
+    auth: Option<Auth>,
+    fut: impl Future<Output = Result<T, ServerFnError>>,
+) -> Result<T, ServerFnError> {
+    match auth {
+        Some(auth) => auth.call(fut).await,
+        None => fut.await,
+    }
+}
+
+/// Whether clicking "Clear completed" may remove `file` from the drawer.
+/// Active in-flight transfers and retryable skipped/failed items needing user
+/// attention are never cleared by "Clear completed".
+fn is_clearable(file: &DownloadProgress) -> bool {
+    match file.state {
+        DownloadState::Queued
+        | DownloadState::InProgress
+        | DownloadState::Completed
+        | DownloadState::ImportQueued(_)
+        | DownloadState::Importing => false,
+        DownloadState::Imported => file.index != Some(IndexState::Waiting),
+        DownloadState::ImportSkipped | DownloadState::Failed(_) => !file.retryable,
+        DownloadState::Cancelled => true,
+    }
+}
 
 #[derive(Props, Clone, PartialEq)]
 pub struct DownloadsProps {
@@ -31,6 +59,7 @@ pub struct DownloadsProps {
 
 #[component]
 pub fn Downloads(mut props: DownloadsProps) -> Element {
+    let auth = try_use_context::<Auth>();
     let active_downloads = sorted_rows(&props.downloads.read());
 
     // Count specific states for the header summary
@@ -48,6 +77,16 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
         })
         .count();
 
+    let needs_attention_count = active_downloads
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.state,
+                DownloadState::ImportSkipped | DownloadState::Failed(_)
+            ) && f.retryable
+        })
+        .count();
+
     let errored_count = active_downloads
         .iter()
         .filter(|f| matches!(f.state, DownloadState::Failed(_) | DownloadState::Cancelled))
@@ -58,28 +97,20 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
         .filter(|f| matches!(f.state, DownloadState::Imported))
         .count();
 
-    let finished_count = active_downloads.len().saturating_sub(processing_count);
+    let clearable_count = active_downloads.iter().filter(|f| is_clearable(f)).count();
 
     let clear_finished = move |_| {
         let mut cleared = Vec::new();
         props.downloads.write().retain(|item, file| {
-            let keep = matches!(
-                file.state,
-                DownloadState::Queued
-                    | DownloadState::InProgress
-                    | DownloadState::ImportQueued(_)
-                    | DownloadState::Importing
-                    | DownloadState::Completed // Downloads that are completed but not yet imported
-            );
-            if !keep {
+            let clear = is_clearable(file);
+            if clear {
                 cleared.push(item.clone());
             }
-            keep
+            !clear
         });
-        // The server keeps a retry for each row that did not import; drop those too.
         if !cleared.is_empty() {
             spawn(async move {
-                if let Err(e) = api::forget_import_retries(cleared).await {
+                if let Err(e) = call_with_auth(auth, api::forget_import_retries(cleared)).await {
                     warn!("Could not drop import retries for cleared rows: {e}");
                 }
             });
@@ -95,7 +126,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                 backend: file.backend.clone(),
             };
             Box::pin(async move {
-                api::cancel_download(req)
+                call_with_auth(auth, api::cancel_download(req))
                     .await
                     .map_err(|e| friendly_error(&e))?;
                 if let Some(entry) = downloads_signal.write().get_mut(&file.item) {
@@ -118,7 +149,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
         move |(item, choice): (String, ImportChoice)| -> Pin<Box<dyn Future<Output = Result<(), Failure>>>> {
             Box::pin(async move {
                 let from_picker = sent_by_picker(&choice);
-                api::retry_import(item.clone(), choice)
+                call_with_auth(auth, api::retry_import(item.clone(), choice))
                     .await
                     .map_err(|e| fail(&item, &e, from_picker))
             })
@@ -127,9 +158,26 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
     let load_choices = use_callback(
         move |item: String| -> Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>> {
             Box::pin(async move {
-                api::import_choices(item.clone())
+                call_with_auth(auth, api::import_choices(item.clone()))
                     .await
                     .map_err(|e| fail(&item, &e, true))
+            })
+        },
+    );
+    let discard_import: DiscardHandler = use_callback(
+        move |(item, from_picker): (String, bool)| -> Pin<Box<dyn Future<Output = Result<(), Failure>>>> {
+            Box::pin(async move {
+                match call_with_auth(auth, api::discard_import_retry(item.clone())).await {
+                    Ok(removed_items) => {
+                        let mut map = downloads_signal.write();
+                        for key in removed_items {
+                            map.remove(&key);
+                        }
+                        map.remove(&item);
+                        Ok(())
+                    }
+                    Err(e) => Err(fail(&item, &e, from_picker)),
+                }
             })
         },
     );
@@ -195,6 +243,11 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                   }
                   "{processing_count} ACTIVE"
                 }
+                if needs_attention_count > 0 {
+                  span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-gold-surface text-beet-gold border border-beet-gold/30",
+                    "{needs_attention_count} NEEDS ATTENTION"
+                  }
+                }
                 if errored_count > 0 {
                   span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-medium bg-beet-crimson-surface text-beet-crimson-text border border-beet-crimson-text/25",
                     "{errored_count} FAILED"
@@ -237,6 +290,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
                 on_cancel: cancel_download,
                 on_import: import_again,
                 on_load_choices: load_choices,
+                on_discard: Some(discard_import),
               }
             }
           }
@@ -245,7 +299,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
           div { class: "px-4 py-3 border-t border-beet-border-subtle shrink-0",
             button {
               r#type: "button",
-              disabled: finished_count == 0,
+              disabled: clearable_count == 0,
               class: "w-full h-9 px-3 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[12px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
               onclick: clear_finished,
               "Clear completed"
@@ -276,13 +330,15 @@ fn focus(element: Option<Rc<MountedData>>) {
     }
 }
 
-/// Picks, tagged as-is, and match loads come from the picker; Retry and bare as-is from the row.
+/// Picks, tagged as-is, singletons fallback, and match loads come from the picker;
+/// Retry and bare as-is from the row.
 fn sent_by_picker(choice: &ImportChoice) -> bool {
     matches!(
         choice,
         ImportChoice::Candidate { .. }
             | ImportChoice::MusicBrainz(_)
             | ImportChoice::AsIsWithTags(_)
+            | ImportChoice::AsSingletons
     )
 }
 
@@ -455,10 +511,11 @@ mod tests {
         serde_json::from_value(sent).unwrap()
     }
 
-    fn every_choice() -> [ImportChoice; 4] {
+    fn every_choice() -> [ImportChoice; 5] {
         [
             ImportChoice::Auto,
             ImportChoice::AsIs,
+            ImportChoice::AsSingletons,
             ImportChoice::Candidate {
                 data_source: "MusicBrainz".into(),
                 id: "r1".into(),
@@ -550,5 +607,31 @@ mod tests {
             Failure::InPicker(text.into())
         );
         assert_eq!(row, kept_skip());
+    }
+
+    #[test]
+    fn clear_completed_never_clears_retryable_skipped_or_failed_items() {
+        let skipped_retryable = kept_skip();
+        assert!(!is_clearable(&skipped_retryable));
+
+        let failed_retryable = DownloadProgress {
+            retryable: true,
+            ..row("f", DownloadState::Failed("beets exited".into())).1
+        };
+        assert!(!is_clearable(&failed_retryable));
+
+        let waiting_index = DownloadProgress {
+            index: Some(IndexState::Waiting),
+            ..row("i", DownloadState::Imported).1
+        };
+        assert!(!is_clearable(&waiting_index));
+
+        // Terminal completed/cancelled/non-retryable items ARE clearable.
+        assert!(is_clearable(&row("done", DownloadState::Imported).1));
+        assert!(is_clearable(&row("c", DownloadState::Cancelled).1));
+        assert!(is_clearable(
+            &row("f2", DownloadState::Failed("peer offline".into())).1
+        ));
+        assert!(is_clearable(&row("dup", DownloadState::ImportSkipped).1));
     }
 }

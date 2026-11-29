@@ -6,8 +6,9 @@ use std::collections::HashSet;
 
 #[cfg(feature = "server")]
 use shared::recommendation::{
-    builtin_contextual_mixes, CalendarWindow, CandidateSet, ContextualMixDefinition,
-    ContextualMixKind, CultureSteering, HourWindow, MixSelectionRules, UserCultureProfile,
+    builtin_contextual_mixes, canonical_track_key, canonical_track_parts, CalendarWindow,
+    ContextualMixDefinition, ContextualMixKind, CultureSteering, HourWindow, MixSelectionRules,
+    UserCultureProfile,
 };
 #[cfg(feature = "server")]
 use sqlx::SqlitePool;
@@ -620,8 +621,7 @@ impl DiscoveryRejectionRow {
         reason: &str,
     ) -> Result<(), String> {
         let id = Uuid::new_v4().to_string();
-        let artist_key = shared::recommendation::discovery_name(artist);
-        let track_key = shared::recommendation::discovery_name(track);
+        let (artist_key, track_key) = canonical_track_parts(artist, track);
         sqlx::query(
             "INSERT INTO discovery_rejections \
                 (id, user_id, artist_key, track_key, artist, track, recording_mbid, reason) \
@@ -658,7 +658,89 @@ impl DiscoveryRejectionRow {
 
         Ok(rows
             .into_iter()
-            .map(|(a, t)| CandidateSet::key(&a, &t))
+            .map(|(a, t)| canonical_track_key(&a, &t))
             .collect())
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::db::test_db;
+    use crate::models::discovery_history::seen_key;
+    use crate::security::SEEDED_ADMIN_ID;
+    use shared::recommendation::CandidateSet;
+
+    #[tokio::test]
+    async fn rejections_match_seen_key_across_punctuation_apostrophes_and_remasters() {
+        let db = test_db::migrated().await;
+
+        DiscoveryRejectionRow::record_in(
+            &db,
+            SEEDED_ADMIN_ID,
+            "Guns N' Roses",
+            "Sweet Child o' Mine",
+            None,
+            "removed",
+        )
+        .await
+        .unwrap();
+
+        // Recording a remaster variant updates the same canonical rejection row instead of duplicating.
+        DiscoveryRejectionRow::record_in(
+            &db,
+            SEEDED_ADMIN_ID,
+            "Guns N Roses",
+            "Sweet Child O Mine (2011 Remaster)",
+            None,
+            "disliked",
+        )
+        .await
+        .unwrap();
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM discovery_rejections WHERE user_id = ?",
+        )
+        .bind(SEEDED_ADMIN_ID)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+
+        let keys = DiscoveryRejectionRow::keys_for_user_in(&db, SEEDED_ADMIN_ID)
+            .await
+            .unwrap();
+        assert!(keys.contains(&seen_key("Guns N' Roses", "Sweet Child o' Mine")));
+        assert!(keys.contains(&seen_key("Guns N Roses", "Sweet Child O Mine")));
+        assert!(keys.contains(&CandidateSet::key(
+            "Guns N' Roses",
+            "Sweet Child o' Mine (Deluxe Edition)"
+        )));
+        // Live recording stays distinct from studio rejection.
+        assert!(!keys.contains(&seen_key(
+            "Guns N' Roses",
+            "Sweet Child o' Mine (Live)"
+        )));
+    }
+
+    #[tokio::test]
+    async fn legacy_rejection_rows_canonicalize_cleanly_on_read() {
+        let db = test_db::migrated().await;
+        // Simulate an older DB row stored with pre-canonical keys including edition suffix words.
+        sqlx::query(
+            "INSERT INTO discovery_rejections \
+                (id, user_id, artist_key, track_key, artist, track, reason) \
+             VALUES ('legacy-1', ?, 'guns n roses', 'sweet child o mine 2011 remaster', \
+                     'Guns N'' Roses', 'Sweet Child o'' Mine (2011 Remaster)', 'removed')",
+        )
+        .bind(SEEDED_ADMIN_ID)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let keys = DiscoveryRejectionRow::keys_for_user_in(&db, SEEDED_ADMIN_ID)
+            .await
+            .unwrap();
+        assert!(keys.contains(&seen_key("Guns N Roses", "Sweet Child O Mine")));
     }
 }

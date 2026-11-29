@@ -794,6 +794,11 @@ enum CandidateSearch {
     Failed(Failure),
 }
 
+/// Minimum group score required for discovery to accept a Soulseek search match.
+/// Matches Soulbeet's automatic acquisition floor (`AUTO_SELECT_SCORE_THRESHOLD`).
+#[cfg(feature = "server")]
+const DISCOVERY_MIN_MATCH_SCORE: f64 = crate::core::acquire::AUTO_SELECT_SCORE_THRESHOLD;
+
 /// Searches `searched` for `track` by `artist`, from `album`, for a discovery run of `user_id`,
 /// counting in `db` the runs in a row whose search for it found nothing
 /// (`discovery_search_miss`). Err is the database's text.
@@ -825,20 +830,159 @@ async fn search_candidate(
         shared::slskd::SearchPriority::Background,
     )
     .await;
-    if !found.groups.is_empty() {
+    if found.groups.is_empty() {
+        let failure = found.failure();
+        return match failure.code {
+            FailureCode::SearchNoResults | FailureCode::SearchAllFiltered => {
+                record_in(db, user_id, artist, track).await?;
+                Ok(CandidateSearch::Missed(failure))
+            }
+            _ => Ok(CandidateSearch::Failed(failure)),
+        };
+    }
+
+    let best_score = found
+        .groups
+        .iter()
+        .map(|g| g.score)
+        .filter(|s| s.is_finite())
+        .fold(0.0_f64, f64::max);
+    let qualified: Vec<shared::download::DownloadableItem> = found
+        .groups
+        .into_iter()
+        .filter(|g| g.score >= DISCOVERY_MIN_MATCH_SCORE)
+        .flat_map(|g| g.items)
+        .collect();
+    if !qualified.is_empty() {
         clear_in(db, user_id, artist, track).await?;
-        return Ok(CandidateSearch::Found(
-            found.groups.into_iter().flat_map(|g| g.items).collect(),
-        ));
+        return Ok(CandidateSearch::Found(qualified));
     }
-    let failure = found.failure();
-    match failure.code {
-        FailureCode::SearchNoResults | FailureCode::SearchAllFiltered => {
-            record_in(db, user_id, artist, track).await?;
-            Ok(CandidateSearch::Missed(failure))
+
+    record_in(db, user_id, artist, track).await?;
+    Ok(CandidateSearch::Missed(Failure::new(
+        FailureCode::SearchAllFiltered,
+        Stage::SourceSearch,
+        RetryAdvice::OtherSource,
+        format!(
+            "Best match scored {:.2}, below discovery floor {:.2}",
+            best_score, DISCOVERY_MIN_MATCH_SCORE
+        ),
+    )))
+}
+
+/// Loads the canonical track keys currently present in `user`'s live Navidrome library so
+/// cached discovery candidates acquired after pool generation are always skipped.
+/// Logs a warning and returns an empty set if Navidrome is not configured or unreachable.
+#[cfg(feature = "server")]
+async fn load_live_library_keys_in(
+    navidrome: &dyn crate::core::index::NavidromeOf,
+    user: &UserId,
+) -> std::collections::HashSet<String> {
+    use crate::models::discovery_history::seen_key;
+
+    let navi = match navidrome.navidrome_of(user).await {
+        Ok(c) => c,
+        Err(e) => {
+            warn!(
+                "Discovery live-library dedup skipped for user {} (Navidrome unavailable): {}",
+                user, e
+            );
+            return std::collections::HashSet::new();
         }
-        _ => Ok(CandidateSearch::Failed(failure)),
+    };
+    match navi.all_songs().await {
+        Ok(page) => {
+            let mut keys = std::collections::HashSet::with_capacity(page.songs.len());
+            for song in page.songs {
+                if song.missing {
+                    continue;
+                }
+                keys.insert(seen_key(&song.artist, &song.title));
+                if let Some(main) = song.participants.artist.first() {
+                    if !main.name.is_empty() && main.name != song.artist {
+                        keys.insert(seen_key(&main.name, &song.title));
+                    }
+                }
+            }
+            keys
+        }
+        Err(e) => {
+            warn!(
+                "Discovery live-library dedup skipped for user {} (failed to read Navidrome songs): {}",
+                user, e
+            );
+            std::collections::HashSet::new()
+        }
     }
+}
+
+/// Builds the canonical exclusion set for a discovery download run from history,
+/// disliked deletions, explicit rejections, repeated search misses (including legacy
+/// pre-canonical rows), and the user's live Navidrome library.
+#[cfg(feature = "server")]
+async fn build_discovery_seen_set_in(
+    db: &sqlx::SqlitePool,
+    navidrome: &dyn crate::core::index::NavidromeOf,
+    user_id: &str,
+) -> Result<std::collections::HashSet<String>, Failure> {
+    use crate::models::contextual::DiscoveryRejectionRow;
+    use crate::models::deletion_review::DeletionReviewRow;
+    use crate::models::discovery_history::DiscoveryHistoryRow;
+    use crate::models::discovery_search_miss;
+    use shared::recommendation::canonicalize_stored_track_key;
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // Past discovery suggestions
+    let history_keys = DiscoveryHistoryRow::get_suggested_keys_in(db, user_id)
+        .await
+        .map_err(|e| run_database_failure(Stage::Input, e))?;
+    info!(
+        "Loaded {} tracks from discovery history",
+        history_keys.len()
+    );
+    seen.extend(history_keys);
+
+    // Past deletions (user doesn't want these back)
+    let disliked = DeletionReviewRow::disliked_keys_in(db, user_id)
+        .await
+        .map_err(|e| run_database_failure(Stage::Input, e))?;
+    info!("Added {} deleted tracks to exclusion set", disliked.len());
+    seen.extend(disliked);
+
+    // Explicit discovery rejections (removed staged tracks)
+    let rejected = DiscoveryRejectionRow::keys_for_user_in(db, user_id)
+        .await
+        .map_err(|e| run_database_failure(Stage::Input, e))?;
+    info!(
+        "Added {} rejected discovery tracks to exclusion set",
+        rejected.len()
+    );
+    seen.extend(rejected);
+
+    // Tracks whose search kept finding nothing, which the engine would suggest every run
+    let kept_out = discovery_search_miss::kept_out_keys_in(db, user_id)
+        .await
+        .map_err(|e| run_database_failure(Stage::Input, e))?;
+    info!(
+        "Added {} tracks never found on the network to exclusion set",
+        kept_out.len()
+    );
+    for key in kept_out {
+        for canonical in canonicalize_stored_track_key(&key) {
+            seen.insert(canonical);
+        }
+    }
+
+    // Live Navidrome library tracks (skips songs acquired since the cached pool was generated)
+    let live_library = load_live_library_keys_in(navidrome, &UserId::new(user_id)).await;
+    info!(
+        "Added {} live Navidrome library tracks to exclusion set",
+        live_library.len()
+    );
+    seen.extend(live_library);
+
+    Ok(seen)
 }
 
 #[cfg(feature = "server")]
@@ -846,10 +990,8 @@ pub async fn generate_discovery_playlist_internal(
     user_id: &str,
 ) -> Result<shared::navidrome::GenerationResult, Failure> {
     use crate::core::sources::Searched;
-    use crate::models::deletion_review::DeletionReviewRow;
     use crate::models::discovery_candidate::DiscoveryCandidateRow;
     use crate::models::discovery_history::{seen_key, DiscoveryHistoryRow};
-    use crate::models::discovery_search_miss;
     use crate::services::{download_backend, DEFAULT_DOWNLOAD_BACKEND};
     use shared::navidrome::{GenerationResult, ProfileGenerationStats};
 
@@ -901,45 +1043,13 @@ pub async fn generate_discovery_playlist_internal(
         })?;
     }
 
-    // Build the "already seen" set for deduplication
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    // Past discovery suggestions
-    let history_keys = DiscoveryHistoryRow::get_suggested_keys(user_id)
-        .await
-        .map_err(|e| run_database_failure(Stage::Input, e))?;
-    info!(
-        "Loaded {} tracks from discovery history",
-        history_keys.len()
-    );
-    seen.extend(history_keys);
-
-    // Past deletions (user doesn't want these back)
-    let disliked = DeletionReviewRow::disliked_keys(user_id)
-        .await
-        .map_err(|e| run_database_failure(Stage::Input, e))?;
-    info!("Added {} deleted tracks to exclusion set", disliked.len());
-    seen.extend(disliked);
-
-    // Explicit discovery rejections (removed staged tracks)
-    let rejected = crate::models::contextual::DiscoveryRejectionRow::keys_for_user_in(
+    // Build the canonical "already seen" exclusion set (including live Navidrome library tracks)
+    let mut seen = build_discovery_seen_set_in(
         &crate::db::DB,
+        &crate::core::index::ServerNavidrome,
         user_id,
     )
-    .await
-    .map_err(|e| run_database_failure(Stage::Input, e))?;
-    info!("Added {} rejected discovery tracks to exclusion set", rejected.len());
-    seen.extend(rejected);
-
-    // Tracks whose search kept finding nothing, which the engine would suggest every run
-    let kept_out = discovery_search_miss::kept_out_keys(user_id)
-        .await
-        .map_err(|e| run_database_failure(Stage::Input, e))?;
-    info!(
-        "Added {} tracks never found on the network to exclusion set",
-        kept_out.len()
-    );
-    seen.extend(kept_out);
+    .await?;
 
     // Pre-register any calendar-active seasonal packs that need tracks in DISCOVERY_PROGRESS so
     // the progress bar reflects remaining seasonal work even if rolling profiles are skipped.
@@ -1944,19 +2054,20 @@ async fn generate_seasonal_packs_with_work(
         }
     };
 
-    // Exclusions: explicit rejections, deleted tracks, and search-miss kept-out tracks.
+    // Exclusions: explicit rejections, deleted tracks, search-miss kept-out tracks, and owned library.
     let mut rejected_keys = DiscoveryRejectionRow::keys_for_user_in(&crate::db::DB, user_id)
         .await
         .map_err(|e| run_database_failure(Stage::Input, e))?;
-    let mut tried_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut tried_keys: std::collections::HashSet<String> =
+        profile.known.track_keys.iter().cloned().collect();
     if let Ok(disliked) = DeletionReviewRow::disliked_keys(user_id).await {
-        for k in disliked {
-            tried_keys.insert(k);
-        }
+        tried_keys.extend(disliked);
     }
     if let Ok(kept_out) = discovery_search_miss::kept_out_keys(user_id).await {
         for k in kept_out {
-            tried_keys.insert(k);
+            for canonical in shared::recommendation::canonicalize_stored_track_key(&k) {
+                tried_keys.insert(canonical);
+            }
         }
     }
 
@@ -2073,9 +2184,8 @@ async fn generate_seasonal_packs_with_work(
                 let candidate = &candidates[cand_cursor];
                 cand_cursor += 1;
 
-                let s_key = seen_key(&candidate.artist, &candidate.track);
-                let c_key = CandidateSet::key(&candidate.artist, &candidate.track);
-                if tried_keys.contains(&s_key) || rejected_keys.contains(&c_key) {
+                let key = seen_key(&candidate.artist, &candidate.track);
+                if tried_keys.contains(&key) || rejected_keys.contains(&key) {
                     continue;
                 }
 
@@ -2103,12 +2213,12 @@ async fn generate_seasonal_packs_with_work(
                 let mut ranked_items = match searched_for {
                     CandidateSearch::Found(items) => items,
                     CandidateSearch::Missed(_) | CandidateSearch::Failed(_) => {
-                        tried_keys.insert(s_key);
+                        tried_keys.insert(key);
                         continue;
                     }
                 };
                 if ranked_items.is_empty() {
-                    tried_keys.insert(s_key);
+                    tried_keys.insert(key);
                     continue;
                 }
 
@@ -2151,7 +2261,7 @@ async fn generate_seasonal_packs_with_work(
                         .iter()
                         .find(|dl| dl.status == shared::download::EnqueueStatus::Enqueued)
                     {
-                        tried_keys.insert(s_key.clone());
+                        tried_keys.insert(key.clone());
                         let attempt_idx = ranked_items
                             .iter()
                             .position(|i| i.source == item.source && i.id == item.id)
@@ -2176,7 +2286,7 @@ async fn generate_seasonal_packs_with_work(
                     }
                 }
                 if !enqueued {
-                    tried_keys.insert(s_key);
+                    tried_keys.insert(key);
                 }
             }
 
@@ -4153,5 +4263,133 @@ mod tests {
         assert_eq!(snapshot.profiles[0].phase, ProfilePhase::Downloading);
         assert_eq!(snapshot.profiles[0].current, 4);
         assert_eq!(snapshot.profiles[0].total, 10);
+    }
+
+    #[tokio::test]
+    async fn search_candidate_rejects_poor_matches_below_score_floor() {
+        use super::DISCOVERY_MIN_MATCH_SCORE;
+
+        let db = crate::db::test_db::migrated().await;
+        let stub = StubBackend::new(vec![]);
+        let low = item(stub.id(), "Wrong Song", "low-1");
+        let low_score = DISCOVERY_MIN_MATCH_SCORE - 0.15;
+        stub.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![group(stub.id(), vec![low.clone()], low_score)],
+        ))]);
+
+        let missed = search_candidate(&db, &searched(&stub), SEEDED_ADMIN_ID, "MGMT", "Kids", None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&missed, CandidateSearch::Missed(f) if f.code == FailureCode::SearchAllFiltered),
+            "{missed:?}"
+        );
+
+        // When both a qualifying group and a low-confidence group come back, only the qualifying
+        // group is kept so failover never falls back to poor matches.
+        let good = item(stub.id(), "Kids", "good-1");
+        stub.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![
+                group(stub.id(), vec![good.clone()], DISCOVERY_MIN_MATCH_SCORE + 0.15),
+                group(stub.id(), vec![low.clone()], low_score),
+            ],
+        ))]);
+        let found = search_candidate(&db, &searched(&stub), SEEDED_ADMIN_ID, "MGMT", "Kids", None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(&found, CandidateSearch::Found(items) if *items == [good.clone()]),
+            "{found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn build_discovery_seen_set_skips_live_library_tracks_and_canonical_rejections() {
+        use super::build_discovery_seen_set_in;
+        use crate::models::contextual::DiscoveryRejectionRow;
+        use crate::services::NavidromeLookupError;
+        use crate::test_navidrome::{native_song, NavidromeFor, NavidromeStub, BAD_GATEWAY};
+
+        let db = crate::db::test_db::migrated().await;
+        let user_id = SEEDED_ADMIN_ID;
+
+        // 1. Rejection recorded with apostrophes must block cached candidate without punctuation.
+        DiscoveryRejectionRow::record_in(
+            &db,
+            user_id,
+            "Guns N' Roses",
+            "Sweet Child o' Mine",
+            None,
+            "removed",
+        )
+        .await
+        .unwrap();
+
+        // 2. Legacy search-miss row stored with pre-canonical punctuation & remaster text.
+        sqlx::query(
+            "INSERT INTO discovery_search_misses (user_id, track_key, misses) VALUES (?, ?, ?)",
+        )
+        .bind(user_id)
+        .bind("pink floyd:time (2011 remaster)")
+        .bind(SEARCH_MISSES_KEPT_OUT)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 3. Live Navidrome library contains a song acquired after the cached pool was generated.
+        let navi = NavidromeStub::start();
+        let owned = native_song(
+            "owned-1",
+            "Daft Punk",
+            "Aerodynamic (2011 Remaster)",
+            212.0,
+            None,
+        );
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&format!("[{owned}]")]);
+
+        let seen = build_discovery_seen_set_in(&db, &NavidromeFor(Ok(navi.client())), user_id)
+            .await
+            .unwrap();
+
+        assert!(
+            seen.contains(&seen_key("Daft Punk", "Aerodynamic")),
+            "newly owned live Navidrome track must be skipped from cached pool"
+        );
+        assert!(
+            seen.contains(&seen_key("Guns N Roses", "Sweet Child O Mine")),
+            "punctuation/apostrophe rejection must match normalized candidate"
+        );
+        assert!(
+            seen.contains(&seen_key("Pink Floyd", "Time")),
+            "legacy search-miss key must canonicalize to match candidate"
+        );
+        assert!(
+            !seen.contains(&seen_key("Daft Punk", "Digital Love")),
+            "unowned unrejected candidate must remain eligible"
+        );
+
+        // 4. Unconfigured or failing Navidrome degrades gracefully without failing the run.
+        let unconfigured = build_discovery_seen_set_in(
+            &db,
+            &NavidromeFor(Err(|| NavidromeLookupError::NoServer)),
+            user_id,
+        )
+        .await
+        .unwrap();
+        assert!(unconfigured.contains(&seen_key("Guns N Roses", "Sweet Child O Mine")));
+        assert!(!unconfigured.contains(&seen_key("Daft Punk", "Aerodynamic")));
+
+        let broken_navi = NavidromeStub::start();
+        broken_navi.answer_with_status("/api/song", &[(502, BAD_GATEWAY)]);
+        let degraded =
+            build_discovery_seen_set_in(&db, &NavidromeFor(Ok(broken_navi.client())), user_id)
+                .await
+                .unwrap();
+        assert!(degraded.contains(&seen_key("Guns N Roses", "Sweet Child O Mine")));
     }
 }

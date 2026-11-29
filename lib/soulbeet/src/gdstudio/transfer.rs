@@ -257,6 +257,8 @@ fn wanted_tags(track: &GdTrack) -> WantedTags {
         album_artist: tags.album_artist.clone(),
         track_no: tags.track,
         track_total: tags.track_total,
+        disc_no: None,
+        disc_total: None,
         date: tags.date.clone(),
         musicbrainz: tags.musicbrainz.as_ref().map(|m| MusicBrainzIds {
             recording: m.recording.clone(),

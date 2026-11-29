@@ -135,6 +135,11 @@ pub type CancelHandler =
 pub type ImportHandler =
     Callback<(String, ImportChoice), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
 
+/// Discards a kept skipped/failed import and deletes its staged files.
+/// Second element is `true` when triggered from inside MatchPicker.
+pub type DiscardHandler =
+    Callback<(String, bool), Pin<Box<dyn Future<Output = Result<(), Failure>>>>>;
+
 fn waiting_text(ahead: u32) -> String {
     format!("Waiting for library ({ahead} ahead)")
 }
@@ -154,6 +159,7 @@ pub fn DownloadItem(
     on_cancel: CancelHandler,
     on_import: ImportHandler,
     on_load_choices: ChoicesLoader,
+    #[props(default)] on_discard: Option<DiscardHandler>,
 ) -> Element {
     // Set while an import request is in flight, and kept after an accepted one
     // until the row changes state, so a second click cannot race the first.
@@ -162,10 +168,13 @@ pub fn DownloadItem(
     let mut picker_notice = use_signal(|| None::<String>);
     // Why the last cancel was refused, on the note line.
     let mut cancel_refusal = use_signal(|| None::<String>);
+    // Inline confirmation for the row-level Discard button.
+    let mut confirm_row_discard = use_signal(|| false);
     use_effect(use_reactive(&file.state, move |_| {
         busy.set(false);
         picker_notice.set(None);
         cancel_refusal.set(None);
+        confirm_row_discard.set(false);
     }));
     let item = file.item.clone();
     let import = use_callback(move |choice: ImportChoice| {
@@ -184,6 +193,24 @@ pub fn DownloadItem(
             }
         });
     });
+    let discard_from_picker = on_discard.map(|handler| {
+        Callback::new(move |item: String| {
+            if busy() {
+                return;
+            }
+            busy.set(true);
+            picker_notice.set(None);
+            spawn(async move {
+                if let Err(failure) = handler.call((item, true)).await {
+                    busy.set(false);
+                    if let Failure::InPicker(message) = failure {
+                        picker_notice.set(Some(message));
+                    }
+                }
+            });
+        })
+    });
+    let row_item_for_discard = file.item.clone();
 
     let state = &file.state;
     let refusal = cancel_refusal();
@@ -321,9 +348,50 @@ pub fn DownloadItem(
           }
         }
         if shows_retry(&file) {
-          div { class: "mt-2.5 flex flex-wrap gap-2",
+          div { class: "mt-2.5 flex flex-wrap items-center gap-2",
             RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
             RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
+            if let Some(handler) = on_discard {
+              if confirm_row_discard() {
+                button {
+                  r#type: "button",
+                  disabled: busy(),
+                  class: "text-xs font-semibold px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/40 text-beet-crimson-text hover:bg-beet-crimson-text/20 transition-colors cursor-pointer disabled:opacity-50",
+                  onclick: move |_| {
+                      if busy() {
+                          return;
+                      }
+                      busy.set(true);
+                      confirm_row_discard.set(false);
+                      let item = row_item_for_discard.clone();
+                      spawn(async move {
+                          if let Err(failure) = handler.call((item, false)).await {
+                              busy.set(false);
+                              if let Failure::InPicker(message) = failure {
+                                  picker_notice.set(Some(message));
+                              }
+                          }
+                      });
+                  },
+                  "Confirm delete"
+                }
+                button {
+                  r#type: "button",
+                  disabled: busy(),
+                  class: "text-xs font-medium px-2 py-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50",
+                  onclick: move |_| confirm_row_discard.set(false),
+                  "Cancel"
+                }
+              } else {
+                button {
+                  r#type: "button",
+                  disabled: busy(),
+                  class: "text-xs font-medium px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-text/15 transition-colors cursor-pointer disabled:opacity-50",
+                  onclick: move |_| confirm_row_discard.set(true),
+                  "Discard"
+                }
+              }
+            }
           }
         }
         if shows_retry(&file) {
@@ -333,6 +401,8 @@ pub fn DownloadItem(
             on_load: on_load_choices,
             on_choose: import,
             notice: picker_notice,
+            batch_label: file.batch_label.clone(),
+            on_discard: discard_from_picker,
           }
         }
         if matches!(state, DownloadState::Importing) {

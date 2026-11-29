@@ -11,7 +11,7 @@ use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::navidrome::{NavidromeClient, StarTarget};
 use soulbeet::NavidromeError;
 use sqlx::SqlitePool;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::auth::{UserCtx, UserId};
 use crate::core::delete_guard::paths::NO_LIBRARY_ROOT;
@@ -731,6 +731,32 @@ pub(crate) async fn sync_in(
         expirable,
     };
     let c = report.counts();
+    if c.deleted_tracks > 0 || c.removed_tracks > 0 {
+        match crate::core::scan::start_scan_for(
+            deps.db,
+            deps.navidrome,
+            &crate::core::scan::SCAN_ROLES,
+            &user,
+            &client,
+        )
+        .await
+        {
+            Ok(crate::core::scan::ScanStart::Started) => {
+                info!(
+                    "Triggered Navidrome scan after rating sync removed {} track(s)",
+                    c.deleted_tracks + c.removed_tracks
+                );
+            }
+            Ok(crate::core::scan::ScanStart::NoAccount) => {
+                debug!(
+                    "No linked Navidrome admin account available to scan after rating sync deletions"
+                );
+            }
+            Err(e) => {
+                warn!("Could not trigger Navidrome scan after rating sync deletions: {e}");
+            }
+        }
+    }
     info!(
         "Ratings sync complete: {} songs scanned, {} deleted, {} promoted, {} removed, {} kept",
         c.total_songs_scanned, c.deleted_tracks, c.promoted_tracks, c.removed_tracks, c.kept_tracks
@@ -2516,5 +2542,66 @@ mod tests {
         assert_eq!(lib.track_status("t2").await, "Pending");
         assert_eq!(lib.track_status("t3").await, "Pending");
         assert!(p_promote.exists() && p_drop_by_id.exists() && p_unlinked.exists());
+    }
+
+    #[tokio::test]
+    async fn auto_delete_triggers_navidrome_scan_and_cleans_up_orphaned_sidecars_and_album_folder()
+    {
+        use crate::test_navidrome::user_body;
+
+        let lib = Library::new().await;
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                auto_delete_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        // Place orphaned sidecars (.lrc + cover.jpg) alongside alice/A/x.flac (rated 1 by default).
+        let album_dir = lib.root.join("music/alice/A");
+        std::fs::write(album_dir.join("x.lrc"), b"[00:01] goodbye").unwrap();
+        std::fs::write(album_dir.join("cover.jpg"), b"album-art").unwrap();
+
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        navi.answer(
+            "/rest/search3",
+            &[&search3_body(&[("s1", "O Holy Night", 1)])],
+        );
+
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(navi.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            effects(),
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+            .await
+            .unwrap();
+
+        assert_eq!(report.counts().deleted_tracks, 1);
+        assert!(!album_dir.join("x.flac").exists());
+        assert!(
+            navi.asked().iter().any(|p| p == "/rest/startScan"),
+            "1-star auto-delete must trigger a Navidrome scan, asked: {:?}",
+            navi.asked()
+        );
+
+        // Wait for the spawned forget_queued + prune task to clean up sidecars and empty album dir.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while album_dir.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("empty album directory with orphaned sidecars should be pruned");
+
+        assert!(!album_dir.join("x.lrc").exists());
+        assert!(!album_dir.join("cover.jpg").exists());
+        assert!(!album_dir.exists());
     }
 }

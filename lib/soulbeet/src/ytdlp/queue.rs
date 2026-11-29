@@ -769,6 +769,8 @@ impl Queue {
             album_artist: wanted.album_artist.clone(),
             track_no: wanted.track_no,
             track_total: wanted.track_total,
+            disc_no: None,
+            disc_total: None,
             date: wanted.date.clone(),
             musicbrainz,
             comment: Some(format!(

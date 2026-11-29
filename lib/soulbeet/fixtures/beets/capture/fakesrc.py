@@ -47,6 +47,19 @@ def _weak_album_track(i, total, length):
     )
 
 
+def _strong_track_id(item, fallback_index=None):
+    if getattr(item, "mb_trackid", None):
+        return item.mb_trackid
+    title = getattr(item, "title", "") or ""
+    if title.startswith("Song Number "):
+        suffix = title[len("Song Number ") :]
+        if suffix.isdigit():
+            return f"fake-t-{suffix}"
+    if fallback_index is not None:
+        return f"fake-t-{fallback_index}"
+    return f"fake-t-s-{title}"
+
+
 def _tracks(items, garble):
     total = len(items)
     if garble:
@@ -55,7 +68,7 @@ def _tracks(items, garble):
             for i, it in enumerate(items, 1)
         ]
     return [
-        _album_track(i, total, it.title, it.artist, it.length, f"fake-t-{i}")
+        _album_track(i, total, it.title, it.artist, it.length, _strong_track_id(it, i))
         for i, it in enumerate(items, 1)
     ]
 
@@ -144,7 +157,7 @@ class FakeSrcPlugin(MetadataSourcePlugin):
                 TrackInfo(
                     title=item.title,
                     artist=item.artist,
-                    track_id=f"fake-t-s-{item.title}",
+                    track_id=_strong_track_id(item),
                     length=item.length,
                     data_source="FakeSrc",
                 )

@@ -16,6 +16,8 @@ pub struct WantedTags {
     pub album_artist: String,
     pub track_no: Option<u32>,
     pub track_total: Option<u32>,
+    pub disc_no: Option<u32>,
+    pub disc_total: Option<u32>,
     pub date: Option<String>,
     /// The MusicBrainz ids of the wanted track, with how well the file matched it.
     pub musicbrainz: Option<MusicBrainzIds>,
@@ -68,6 +70,82 @@ pub enum TagError {
     },
 }
 
+/// Existing embedded tags read from an audio file before stamping album overrides.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExistingTags {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track_no: Option<u32>,
+    pub track_total: Option<u32>,
+    pub disc_no: Option<u32>,
+    pub disc_total: Option<u32>,
+    pub date: Option<String>,
+}
+
+/// Reads minimal existing tags from `path` so album as-is stamping can preserve
+/// per-track titles, artists, track numbers, disc numbers, and dates when present.
+pub fn read_tags(path: &Path) -> Result<ExistingTags, TagError> {
+    let shown = || path.display().to_string();
+    let file = lofty::read_from_path(path).map_err(|source| TagError::Read {
+        path: shown(),
+        source,
+    })?;
+    let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
+        return Ok(ExistingTags::default());
+    };
+    let clean = |key: ItemKey| {
+        tag.get_string(key)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let raw_track = clean(ItemKey::TrackNumber);
+    let track_no = raw_track.as_deref().and_then(|raw| {
+        raw.split('/')
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0)
+    });
+    let track_total_from_pair = raw_track.as_deref().and_then(|raw| {
+        raw.split_once('/')
+            .and_then(|(_, total)| total.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0)
+    });
+    let track_total = clean(ItemKey::TrackTotal)
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .or(track_total_from_pair);
+    let raw_disc = clean(ItemKey::DiscNumber);
+    let disc_no = raw_disc.as_deref().and_then(|raw| {
+        raw.split('/')
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0)
+    });
+    let disc_total_from_pair = raw_disc.as_deref().and_then(|raw| {
+        raw.split_once('/')
+            .and_then(|(_, total)| total.trim().parse::<u32>().ok())
+            .filter(|&n| n > 0)
+    });
+    let disc_total = clean(ItemKey::DiscTotal)
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .or(disc_total_from_pair);
+    Ok(ExistingTags {
+        title: clean(ItemKey::TrackTitle),
+        artist: clean(ItemKey::TrackArtist),
+        album: clean(ItemKey::AlbumTitle),
+        album_artist: clean(ItemKey::AlbumArtist),
+        track_no,
+        track_total,
+        disc_no,
+        disc_total,
+        date: clean(ItemKey::RecordingDate).or_else(|| clean(ItemKey::Year)),
+    })
+}
+
 /// Replaces every tag of the file at `path` with `tags`: Vorbis comments for FLAC and Ogg Opus,
 /// ID3v2.4 for MP3. The MusicBrainz ids go in only on a close match. A file with more than one
 /// link is refused, so a part that already landed is never rewritten.
@@ -106,6 +184,8 @@ pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
         (ItemKey::AlbumArtist, Some(tags.album_artist.clone())),
         (ItemKey::TrackNumber, tags.track_no.map(|n| n.to_string())),
         (ItemKey::TrackTotal, tags.track_total.map(|n| n.to_string())),
+        (ItemKey::DiscNumber, tags.disc_no.map(|n| n.to_string())),
+        (ItemKey::DiscTotal, tags.disc_total.map(|n| n.to_string())),
         (ItemKey::RecordingDate, tags.date.clone()),
         (
             ItemKey::MusicBrainzRecordingId,
@@ -263,6 +343,8 @@ mod tests {
             album_artist: "Kowloon".into(),
             track_no: Some(7),
             track_total: Some(11),
+            disc_no: None,
+            disc_total: None,
             date: Some("2026-03-13".into()),
             musicbrainz: Some(MusicBrainzIds {
                 recording: "5c0e0f5c-8c35-4b1d-9d0a-1f6f2a8b9c01".into(),
@@ -412,5 +494,25 @@ mod tests {
         std::fs::write(&path, b"<html>not found</html>").unwrap();
         let e = write_tags(&path, &wanted()).unwrap_err();
         assert!(matches!(e, TagError::Read { .. }), "{e}");
+    }
+
+    #[test]
+    fn disc_number_and_total_round_trip_on_flac_and_mp3() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("d2.flac", flac_of_silence(1)),
+            ("d2.mp3", mp3_of_silence(40)),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let mut tags = wanted();
+            tags.disc_no = Some(2);
+            tags.disc_total = Some(3);
+            write_tags(&path, &tags).unwrap();
+
+            let read = read_tags(&path).unwrap();
+            assert_eq!(read.disc_no, Some(2), "{name}");
+            assert_eq!(read.disc_total, Some(3), "{name}");
+        }
     }
 }

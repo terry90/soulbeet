@@ -36,6 +36,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import unicodedata
 
 import beets
 
@@ -78,6 +79,7 @@ from beets import config, util
 from beets.autotag.hooks import AlbumMatch
 from beets.autotag.match import Recommendation
 from beets.dbcore import types
+from beets.dbcore.query import NoneQuery
 from beets.importer import Action
 from beets.importer.tasks import ImportTask, ImportTaskFactory, SingletonImportTask
 from beets.plugins import BeetsPlugin
@@ -85,10 +87,12 @@ from beets.ui.commands import import_ as import_cmd
 from mediafile import MP4TupleStorageStyle
 
 DUPLICATES = ("as-configured", "report-removals", "skip", "replace", "keep-no-remove")
+PLACEMENTS = ("default", "copy", "move", "in-place")
 
 USAGE = (
     f"usage: import.py REPORT ({' | '.join(DUPLICATES)})"
-    " (auto | asis | register | pick SOURCE ID) -- BEET_ARGS"
+    " (auto | asis | register | pick SOURCE ID)"
+    f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] -- BEET_ARGS"
 )
 
 report = {
@@ -97,6 +101,8 @@ report = {
     "refused": None,
     "duplicates": [],
     "items": [],
+    "imported_source_paths": [],
+    "skipped_source_paths": [],
 }
 
 # The run log statuses of a duplicate decision the report names, as it names
@@ -131,6 +137,50 @@ def item_record(item, match=None):
     }
 
 
+def _norm_meta(value):
+    return " ".join(unicodedata.normalize("NFC", value or "").casefold().split())
+
+
+def _matching_album_items(task, lib):
+    """Finds existing album items (`album_id IS NOT NULL`) that match a
+    SingletonImportTask's chosen metadata (by recording MBID, or normalized
+    artist + title with matching/empty album). beets' Item.duplicates_query
+    restricts to `album_id IS NULL`, missing album tracks entirely."""
+    info = task.chosen_info()
+    task_path = task.item.path
+    wanted_mbid = (info.get("mb_trackid") or info.get("track_id") or "").strip()
+    artist_k = _norm_meta(info.get("artist") or task.item.artist)
+    title_k = _norm_meta(info.get("title") or task.item.title)
+    album_k = _norm_meta(info.get("album") or task.item.album)
+
+    matches = []
+    for existing in lib.items():
+        if existing.album_id is None or existing.path == task_path:
+            continue
+        existing_mbid = (existing.mb_trackid or "").strip()
+        if wanted_mbid and existing_mbid and existing_mbid == wanted_mbid:
+            matches.append(existing)
+            continue
+        if not artist_k or not title_k:
+            continue
+        if (
+            _norm_meta(existing.artist) != artist_k
+            or _norm_meta(existing.title) != title_k
+        ):
+            continue
+        existing_album = _norm_meta(existing.album)
+        if (
+            wanted_mbid
+            and existing_mbid
+            and existing_mbid != wanted_mbid
+            and not (album_k and existing_album and album_k == existing_album)
+        ):
+            continue
+        if not album_k or not existing_album or album_k == existing_album:
+            matches.append(existing)
+    return matches
+
+
 def remember_duplicates(cls, items_of):
     """Keeps, on each task, the library items its duplicate check found and
     their files. beets checks before it decides (importer/stages.py
@@ -140,7 +190,13 @@ def remember_duplicates(cls, items_of):
     find = cls.find_duplicates
 
     def find_duplicates(self, lib):
-        found = find(self, lib)
+        found = list(find(self, lib))
+        if cls is SingletonImportTask:
+            seen_ids = {i.id for i in found}
+            for item in _matching_album_items(self, lib):
+                if item.id not in seen_ids:
+                    found.append(item)
+                    seen_ids.add(item.id)
         self.soulbeet_found = list(items_of(found))
         self.soulbeet_existing = [path_text(i.path) for i in self.soulbeet_found]
         return found
@@ -168,6 +224,76 @@ def refuse_removal(task, lib):
     )
 
 
+def _matching_singletons(lib, imported_items, already_paths):
+    """Finds existing singleton items (`album_id IS NULL`) inside `lib.directory`
+    that correspond to any track in `imported_items`, returning
+    `(existing_singleton, matching_imported_item)` pairs."""
+    imported_ids = {i.id for i in imported_items}
+    imported_paths = {i.path for i in imported_items}
+    by_mbid = {}
+    by_artist_title = {}
+    for imp in imported_items:
+        imp_mbid = (imp.mb_trackid or "").strip()
+        if imp_mbid:
+            by_mbid.setdefault(imp_mbid, imp)
+        artist_k = _norm_meta(imp.artist)
+        title_k = _norm_meta(imp.title)
+        if artist_k and title_k:
+            by_artist_title.setdefault((artist_k, title_k), []).append(imp)
+
+    matches = []
+    for existing in lib.items(NoneQuery("album_id")):
+        if existing.id in imported_ids or existing.path in imported_paths:
+            continue
+        if existing.path in already_paths:
+            continue
+        if lib.directory not in util.ancestry(existing.path):
+            continue
+
+        existing_mbid = (existing.mb_trackid or "").strip()
+        matched = None
+        if existing_mbid and existing_mbid in by_mbid:
+            matched = by_mbid[existing_mbid]
+        else:
+            artist_k = _norm_meta(existing.artist)
+            title_k = _norm_meta(existing.title)
+            candidates = by_artist_title.get((artist_k, title_k), ())
+            existing_album = _norm_meta(existing.album)
+            for imp in candidates:
+                imp_mbid = (imp.mb_trackid or "").strip()
+                imp_album = _norm_meta(imp.album)
+                if (
+                    existing_mbid
+                    and imp_mbid
+                    and existing_mbid != imp_mbid
+                    and not (
+                        existing_album and imp_album and existing_album == imp_album
+                    )
+                ):
+                    continue
+                if not existing_album or not imp_album or existing_album == imp_album:
+                    matched = imp
+                    break
+        if matched is not None:
+            matches.append((existing, matched))
+    return matches
+
+
+def _task_source_paths(task):
+    cached = getattr(task, "soulbeet_source_paths", None)
+    if cached:
+        return list(cached)
+    old_paths = getattr(task, "old_paths", None)
+    if old_paths:
+        return [path_text(p) for p in old_paths]
+    items = getattr(task, "items", None)
+    if items:
+        paths = [path_text(i.path) for i in items if getattr(i, "path", None)]
+        if paths:
+            return paths
+    return []
+
+
 class Recorder(BeetsPlugin):
     """Records each item beets imported once its file is in place:
     import_task_files is sent after the move and the store
@@ -177,17 +303,72 @@ class Recorder(BeetsPlugin):
 
     def __init__(self):
         super().__init__("soulbeet")
+        self._tasks = []
+        self.register_listener("import_task_start", self.task_started)
         self.register_listener("import_task_files", self.imported)
 
-    def imported(self, task):
+    def task_started(self, session, task):
+        items = getattr(task, "items", None)
+        if not items:
+            return
+        paths = [path_text(i.path) for i in items if getattr(i, "path", None)]
+        if paths:
+            task.soulbeet_source_paths = paths
+            self._tasks.append(task)
+
+    def imported(self, session, task):
         items = task.imported_items()
         report["items"].extend(item_record(i, task.match) for i in items)
+        src_paths = _task_source_paths(task)
+        if src_paths:
+            report["imported_source_paths"].extend(src_paths)
+        task.soulbeet_imported = True
         removal = getattr(task, "soulbeet_removal", None)
         if removal is not None:
             removal["imported"] = [{"id": i.id, "path": path_text(i.path)} for i in items]
 
+        # beets' ImportTask.find_duplicates only queries lib.albums(), missing
+        # existing singleton tracks (album_id IS NULL) for the same recordings.
+        if task.is_album and items and isinstance(session, Reporting):
+            already_paths = {i.path for i in getattr(task, "soulbeet_found", ())}
+            matches = _matching_singletons(session.lib, items, already_paths)
+            if matches:
+                if session.kept_for_removal:
+                    for existing_item, imported_item in matches:
+                        report["duplicates"].append(
+                            {
+                                "action": "removal_wanted",
+                                "existing": [item_record(existing_item)],
+                                "imported": [
+                                    {
+                                        "id": imported_item.id,
+                                        "path": path_text(imported_item.path),
+                                    }
+                                ],
+                            }
+                        )
+                elif (
+                    session.duplicates == "as-configured"
+                    and config["import"]["duplicate_action"].as_str() == "remove"
+                ):
+                    removed_paths = []
+                    for existing_item, _ in matches:
+                        existing_item.remove()
+                        if session.lib.directory in util.ancestry(existing_item.path):
+                            util.remove(existing_item.path)
+                            util.prune_dirs(
+                                os.path.dirname(existing_item.path),
+                                session.lib.directory,
+                                clutter=config["clutter"].as_str_seq(),
+                            )
+                        removed_paths.append(path_text(existing_item.path))
+                    if removed_paths:
+                        report["duplicates"].append(
+                            {"action": "replaced", "existing": removed_paths}
+                        )
 
-Recorder()
+
+RECORDER = Recorder()
 
 
 _STORE_PAIR = MP4TupleStorageStyle.store
@@ -433,6 +614,34 @@ def describe(match):
 Session = import_cmd.TerminalImportSession
 
 
+def _apply_placement(placement):
+    """Applies a placement override onto config['import'] before beets copies
+    it into session.config. beets' `import` subcommand has no `-M`/`--nomove`
+    option and gives move/link/hardlink/reflink precedence over copy, so
+    explicitly setting all five flags (plus `delete`) here is the only way to
+    guarantee the requested file placement regardless of beets_config.yaml."""
+    if placement == "copy":
+        config["import"]["copy"] = True
+        config["import"]["move"] = False
+        config["import"]["link"] = False
+        config["import"]["hardlink"] = False
+        config["import"]["reflink"] = False
+        config["import"]["delete"] = False
+    elif placement == "move":
+        config["import"]["move"] = True
+        config["import"]["copy"] = False
+        config["import"]["link"] = False
+        config["import"]["hardlink"] = False
+        config["import"]["reflink"] = False
+    elif placement == "in-place":
+        config["import"]["move"] = False
+        config["import"]["copy"] = False
+        config["import"]["link"] = False
+        config["import"]["hardlink"] = False
+        config["import"]["reflink"] = False
+        config["import"]["delete"] = False
+
+
 class Reporting(Session):
     """Reports each duplicate decision as beets logs it, with the library
     files its duplicate check found. When it reports removals and beets is
@@ -444,12 +653,59 @@ class Reporting(Session):
     deciding = None
     # The DUPLICATES argument.
     duplicates = "as-configured"
+    placement = "default"
+    dry_run = False
     # Whether this run turned the configured action into keep, so each keep
     # is a wanted removal.
     kept_for_removal = False
 
+    def _apply_driver_config(self):
+        if self.dry_run:
+            _apply_placement("in-place")
+            config["import"]["write"] = False
+        elif self.placement != "default":
+            _apply_placement(self.placement)
+
+    def _record_task(self, task, choice=None):
+        source_paths = [
+            path_text(i.path) for i in task.items if getattr(i, "path", None)
+        ]
+        if source_paths and not getattr(task, "soulbeet_source_paths", None):
+            task.soulbeet_source_paths = source_paths
+        if choice is Action.SKIP and source_paths:
+            report["skipped_source_paths"].extend(source_paths)
+        report["tasks"].append(
+            {
+                "paths": [path_text(p) for p in task.paths],
+                "source_paths": source_paths,
+                "album": task.is_album,
+                "skipped": choice is Action.SKIP,
+                # A candidate without an id or a source cannot be picked.
+                "candidates": [
+                    describe(m)
+                    for m in task.candidates
+                    if m.info.id is not None and m.info.data_source
+                ],
+                # As read from the files: a match is applied in a later stage.
+                # Both task classes hold their items (importer/tasks.py:131
+                # and :684 in 2.11, :129 and :663 in 2.8).
+                "files": [
+                    {
+                        "path": path_text(i.path),
+                        "artist": i.artist,
+                        "title": i.title,
+                        "album": i.album,
+                        "track": i.track or None,
+                        "length_secs": round(i.length) if i.length else None,
+                    }
+                    for i in task.items
+                ],
+            }
+        )
+
     def run(self):
         ignore_partial_files()
+        self._apply_driver_config()
         if self.duplicates in KEEPS_LIBRARY:
             # A plugin can set remove again once the run has begun (the
             # import_begin event comes after this), so beets stops before it
@@ -493,6 +749,19 @@ class Reporting(Session):
     def log_choice(self, task, duplicate=False):
         if not duplicate:
             return super().log_choice(task, duplicate)
+        if (
+            isinstance(task, SingletonImportTask)
+            and self.duplicates not in ("replace", "keep-no-remove")
+            and (task.should_remove_duplicates or self.kept_for_removal)
+            and any(
+                getattr(i, "album_id", None) is not None
+                for i in getattr(task, "soulbeet_found", ())
+            )
+        ):
+            # Protect existing album tracks from being deleted or demoted into
+            # detached singletons by a routine singleton import.
+            task.should_remove_duplicates = False
+            task.set_choice(Action.SKIP)
         self.deciding = task
         try:
             super().log_choice(task, duplicate)
@@ -513,6 +782,7 @@ class Reporting(Session):
                     "existing": [item_record(i) for i in self.deciding.soulbeet_found],
                 }
             )
+            report["skipped_source_paths"].extend(_task_source_paths(self.deciding))
         elif self.deciding is not None and status in DUPLICATE_ACTIONS:
             report["duplicates"].append(
                 {
@@ -524,43 +794,17 @@ class Reporting(Session):
 
 
 class AutoSession(Reporting):
-    def _record(self, task):
-        report["tasks"].append(
-            {
-                "paths": [path_text(p) for p in task.paths],
-                "album": task.is_album,
-                # A candidate without an id or a source cannot be picked.
-                "candidates": [
-                    describe(m)
-                    for m in task.candidates
-                    if m.info.id is not None and m.info.data_source
-                ],
-                # As read from the files: a match is applied in a later stage.
-                # Both task classes hold their items (importer/tasks.py:131
-                # and :684 in 2.11, :129 and :663 in 2.8).
-                "files": [
-                    {
-                        "path": path_text(i.path),
-                        "artist": i.artist,
-                        "title": i.title,
-                        "album": i.album,
-                        "track": i.track or None,
-                        "length_secs": round(i.length) if i.length else None,
-                    }
-                    for i in task.items
-                ],
-            }
-        )
-
     def choose_match(self, task):
         choice = super().choose_match(task)
-        self._record(task)
-        return choice
+        effective = Action.SKIP if self.dry_run else choice
+        self._record_task(task, effective)
+        return effective
 
     def choose_item(self, task):
         choice = super().choose_item(task)
-        self._record(task)
-        return choice
+        effective = Action.SKIP if self.dry_run else choice
+        self._record_task(task, effective)
+        return effective
 
 
 class PickSession(Reporting):
@@ -580,16 +824,27 @@ class PickSession(Reporting):
                 f" ({len(found)} found)",
                 file=sys.stderr,
             )
+            report["skipped_source_paths"].extend(_task_source_paths(task))
             return False
         task.candidates = found
         task.rec = Recommendation.strong
         return True
 
     def choose_match(self, task):
-        return super().choose_match(task) if self._pin(task) else Action.SKIP
+        if not self._pin(task):
+            return Action.SKIP
+        if self.dry_run:
+            self._record_task(task, Action.SKIP)
+            return Action.SKIP
+        return super().choose_match(task)
 
     def choose_item(self, task):
-        return super().choose_item(task) if self._pin(task) else Action.SKIP
+        if not self._pin(task):
+            return Action.SKIP
+        if self.dry_run:
+            self._record_task(task, Action.SKIP)
+            return Action.SKIP
+        return super().choose_item(task)
 
 
 # What a download client writes while a file downloads, next to where it lands:
@@ -664,6 +919,7 @@ def untagged_refusal(session):
 class AsIsSession(Reporting):
     def run(self):
         ignore_partial_files()
+        self._apply_driver_config()
         # The task factory reads the session config, which run() sets only
         # after it opens the run log.
         self.set_config(config["import"])
@@ -671,6 +927,8 @@ class AsIsSession(Reporting):
         if refused is not None:
             report["refused"] = refused
             print(f"soulbeet: {refused}", file=sys.stderr)
+            return
+        if self.dry_run:
             return
         super().run()
 
@@ -683,6 +941,7 @@ class RegisterSession(Reporting):
     def run(self):
         config["plugins"] = []
         config["import"]["write"] = False
+        _apply_placement("in-place")
         super().run()
 
 
@@ -692,10 +951,25 @@ def parse(argv):
         sys.exit(USAGE)
     sep = argv.index("--", 2)
     report_path, duplicates = argv[0], argv[1]
-    choice, beet_args = argv[2:sep], argv[sep + 1 :]
+    raw_choice, beet_args = argv[2:sep], argv[sep + 1 :]
     if duplicates not in DUPLICATES:
         sys.exit(USAGE)
+    placement = "default"
+    dry_run = False
+    choice = []
+    for token in raw_choice:
+        if token.startswith("--placement="):
+            value = token.split("=", 1)[1]
+            if value not in PLACEMENTS:
+                sys.exit(USAGE)
+            placement = value
+        elif token == "--dry-run":
+            dry_run = True
+        else:
+            choice.append(token)
     Reporting.duplicates = duplicates
+    Reporting.placement = placement
+    Reporting.dry_run = dry_run
     if choice == ["auto"]:
         return report_path, AutoSession, beet_args
     if choice == ["asis"]:
@@ -707,7 +981,7 @@ def parse(argv):
         # configured plugins so replaygain/scrub/embedart/zero/lastgenre/lyrics
         # never load or touch hardlinked files during registration.
         idx = beet_args.index("import") + 1 if "import" in beet_args else len(beet_args)
-        reg_args = [*beet_args[:idx], "-A", "-C", "-M", "-W", *beet_args[idx:]]
+        reg_args = [*beet_args[:idx], "-A", "-C", "-W", *beet_args[idx:]]
         return report_path, RegisterSession, ["-p", "", *reg_args]
     if len(choice) == 3 and choice[0] == "pick":
         PickSession.source, PickSession.wanted = choice[1], choice[2]
@@ -720,6 +994,18 @@ import_cmd.TerminalImportSession = session
 try:
     beets.ui.main(beet_args)
 finally:
+    for task in RECORDER._tasks:
+        if getattr(task, "skip", False) and not getattr(task, "soulbeet_imported", False):
+            report["skipped_source_paths"].extend(_task_source_paths(task))
+    imported_seen = list(dict.fromkeys(report["imported_source_paths"]))
+    imported_set = set(imported_seen)
+    skipped_seen = [
+        p
+        for p in dict.fromkeys(report["skipped_source_paths"])
+        if p not in imported_set
+    ]
+    report["imported_source_paths"] = imported_seen
+    report["skipped_source_paths"] = skipped_seen
     # A lone surrogate in a plugin's text would make the report invalid UTF-8,
     # so it is written as "?".
     with open(report_path, "w", encoding="utf-8", errors="replace") as f:

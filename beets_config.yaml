@@ -17,7 +17,7 @@ paths:
   comp: Compilations/$album%aunique{}/$track $title
   disctotal:2..: $albumartist/$album%aunique{}/Disc $disc/$track $title
   default: $albumartist/$album%aunique{}/$track $title
-  singleton: $albumartist/$album%aunique{}/$title
+  singleton: "%if{$albumartist,$albumartist,%if{$artist,$artist,Unknown Artist}}/%if{$album,$album%aunique{},Non-Album}/%if{$title,$title,Unknown Track}"
 match:
   strong_rec_thresh: 0.10
   max_rec:

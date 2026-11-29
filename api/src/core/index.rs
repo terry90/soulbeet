@@ -25,6 +25,11 @@ use tracing::{debug, warn};
 
 const INDEX_POLL: Duration = Duration::from_secs(5);
 const INDEX_GIVE_UP_SECS: i64 = 10 * 60;
+/// Number of automatic retry scans after a transient Navidrome scan failure (e.g. busy/locked/timeout).
+const MAX_TRANSIENT_SCAN_RETRIES: u8 = 2;
+/// Number of automatic retry scans when the first scan completes without listing the new file
+/// (for example due to a concurrent watcher scan race).
+const MAX_MISS_SCAN_RETRIES: u8 = 1;
 pub(crate) const LOOKUP_PAGE: u32 = 100;
 /// How many pages of the songs Navidrome added last a file no text finds is looked for in.
 const NEWEST_PAGES: u32 = 3;
@@ -360,9 +365,19 @@ impl NavidromeOf for ServerNavidrome {
     }
 }
 
+/// How many automatic retry scans `IndexRunner` allows for `failure` before failing the wait.
+fn scan_retry_limit(failure: &Failure) -> u8 {
+    match failure.code {
+        FailureCode::ScanFailed => MAX_TRANSIENT_SCAN_RETRIES,
+        FailureCode::IndexNotFoundAfterScan => MAX_MISS_SCAN_RETRIES,
+        _ => 0,
+    }
+}
+
 /// What a runner holds between rounds, by slot: the wait as it last persisted it, or that it
 /// ended, so a round never acts on an older copy its own write has not replaced in the database
-/// yet; when the runner first held it; and whether a failed scan request for it was logged. A
+/// yet; when the runner first held it; whether a failed scan request for it was logged; and how
+/// many retry scans have been triggered after a transient scan failure or initial scan miss. A
 /// round drops the slots indexing_slots no longer returns.
 #[derive(Default)]
 pub(crate) struct IndexRunner {
@@ -370,6 +385,7 @@ pub(crate) struct IndexRunner {
     /// On Soulful's clock. A wait a restart interrupted gets its give-up time from here.
     held_since: HashMap<JobSlot, i64>,
     scan_warned: HashSet<JobSlot>,
+    scan_retries: HashMap<JobSlot, u8>,
 }
 
 /// A slot's wait as the runner holds it.
@@ -448,6 +464,7 @@ pub(crate) async fn index_round(
     runner.waits.retain(|held, _| present(held));
     runner.held_since.retain(|held, _| present(held));
     runner.scan_warned.retain(present);
+    runner.scan_retries.retain(|held, _| present(held));
     for slot in &slots {
         runner.held_since.entry(slot.slot.clone()).or_insert(now);
     }
@@ -616,7 +633,46 @@ async fn advance(
             let listed = songs.iter().flatten().map(SongFacts::from).collect();
             end(ledger, runner, user, import, Ending::Listed(listed)).await;
         }
-        Step::Fail(f) => end(ledger, runner, user, import, Ending::Failed(f)).await,
+        Step::Fail(f) => {
+            let limit = scan_retry_limit(&f);
+            let used = import
+                .slots()
+                .iter()
+                .filter_map(|s| runner.scan_retries.get(s).copied())
+                .max()
+                .unwrap_or(0);
+            if limit > 0 && used < limit && !given_up(import.since, now) {
+                if let Some(started) = status.last_start() {
+                    let next_attempt = used + 1;
+                    for slot in import.slots() {
+                        runner.scan_retries.insert(slot, next_attempt);
+                    }
+                    warn!(
+                        "Navidrome index scan retry {next_attempt}/{limit} for {user} after: {}",
+                        f.message
+                    );
+                    let retry_started = IndexWait {
+                        baseline: Some(ScanBaseline {
+                            last_scan: status.last_scan,
+                            started,
+                        }),
+                        checked: Some(status.last_scan),
+                        ..wait.clone()
+                    };
+                    let retry_unasked = IndexWait {
+                        baseline: None,
+                        checked: Some(status.last_scan),
+                        ..wait
+                    };
+                    return Some(ScanAsk {
+                        import,
+                        started: retry_started,
+                        unasked: retry_unasked,
+                    });
+                }
+            }
+            end(ledger, runner, user, import, Ending::Failed(f)).await;
+        }
         Step::StartScan(started) => {
             return Some(ScanAsk {
                 import,
@@ -2031,14 +2087,36 @@ mod tests {
         };
         let (ledger, db, mut rx, _) = indexing(wait).await;
         let navi = NavidromeStub::start();
-        navi.answer("/rest/getScanStatus", &[IDLE]);
-        navi.answer("/api/song", &[&song_json("Other/001.mp3", 4)]);
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        navi.answer(
+            "/rest/getScanStatus",
+            &[IDLE, &IDLE.replace("10:02:00Z", "10:03:00Z")],
+        );
+        navi.answer(
+            "/api/song",
+            &[&song_json("Other/001.mp3", 4), &song_json("Other/001.mp3", 4)],
+        );
+        let mut runner = IndexRunner::default();
+        // Round 1: first scan missed the file -> automatically retries scan once.
         index_round(
             &db,
             &ledger,
             &NavidromeFor(Ok(navi.client())),
-            &mut IndexRunner::default(),
+            &mut runner,
             1_005,
+        )
+        .await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
+        assert_eq!(scans_asked(&navi), 1);
+
+        // Round 2: retry scan completed at 10:03 and still does not list the file -> Fails.
+        index_round(
+            &db,
+            &ledger,
+            &NavidromeFor(Ok(navi.client())),
+            &mut runner,
+            1_010,
         )
         .await;
         ledger.settled().await;
@@ -2052,7 +2130,183 @@ mod tests {
         );
         assert_eq!(
             song_lookups(&navi),
-            vec!["/api/song?_start=0&_end=100&_sort=created_at&_order=DESC&missing=false"]
+            vec![
+                "/api/song?_start=0&_end=100&_sort=created_at&_order=DESC&missing=false",
+                "/api/song?_start=0&_end=100&_sort=created_at&_order=DESC&missing=false",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn first_scan_miss_retries_once_and_recovers_on_second_scan() {
+        let library = tempfile::tempdir().unwrap();
+        let wait = IndexWait {
+            baseline: Some(ScanBaseline {
+                last_scan: at("2026-11-15T10:00:00Z"),
+                started: at("2026-11-15T09:59:50Z"),
+            }),
+            ..imported_in(library.path())
+        };
+        let (ledger, db, mut rx, _) = indexing(wait).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        navi.answer(
+            "/rest/getScanStatus",
+            &[IDLE, &IDLE.replace("10:02:00Z", "10:03:00Z")],
+        );
+        // Round 1 misses (empty on MBID + text lookups); Round 2 finds the file!
+        navi.answer(
+            "/api/song",
+            &[
+                "[]",
+                "[]",
+                &song_json("alice/Zzqx Artist/Qzz Album/01 Song Number 1.mp3", 4),
+            ],
+        );
+        let mut runner = IndexRunner::default();
+        index_round(
+            &db,
+            &ledger,
+            &NavidromeFor(Ok(navi.client())),
+            &mut runner,
+            1_005,
+        )
+        .await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
+        assert_eq!(scans_asked(&navi), 1);
+
+        index_round(
+            &db,
+            &ledger,
+            &NavidromeFor(Ok(navi.client())),
+            &mut runner,
+            1_010,
+        )
+        .await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Done));
+        assert_eq!(
+            indexes(&mut rx),
+            vec![Some(IndexState::Waiting), Some(IndexState::Listed)]
+        );
+    }
+
+    #[tokio::test]
+    async fn transient_scan_failure_retries_scan_and_recovers_when_next_scan_lists_file() {
+        let library = tempfile::tempdir().unwrap();
+        let wait = IndexWait {
+            baseline: Some(ScanBaseline {
+                last_scan: at("2026-11-15T10:02:00Z"),
+                started: at("2026-11-15T10:01:56Z"),
+            }),
+            checked: Some(at("2026-11-15T10:02:00Z")),
+            ..imported_in(library.path())
+        };
+        let (ledger, db, mut rx, _) = indexing(wait).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        // Scan 1 failed with transient SQLite lock (elapsedTime negative -> started at 10:02:30).
+        // Scan 2 completed cleanly at 10:03:00.
+        let locked_status = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.59.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":1342,"folderCount":120,"lastScan":"2026-11-15T10:02:00Z","scanType":"quick","error":"database is locked","elapsedTime":-30000000000}}}"#;
+        navi.answer(
+            "/rest/getScanStatus",
+            &[locked_status, &IDLE.replace("10:02:00Z", "10:03:00Z")],
+        );
+        navi.answer(
+            "/api/song",
+            &[&song_json(
+                "alice/Zzqx Artist/Qzz Album/01 Song Number 1.mp3",
+                4,
+            )],
+        );
+        let mut runner = IndexRunner::default();
+        // Round 1 sees transient `database is locked` -> retries scan instead of failing!
+        index_round(
+            &db,
+            &ledger,
+            &NavidromeFor(Ok(navi.client())),
+            &mut runner,
+            1_005,
+        )
+        .await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
+        assert_eq!(scans_asked(&navi), 1);
+
+        // Round 2 sees completed retry scan and finds the file -> Done!
+        index_round(
+            &db,
+            &ledger,
+            &NavidromeFor(Ok(navi.client())),
+            &mut runner,
+            1_010,
+        )
+        .await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Done));
+        assert_eq!(
+            indexes(&mut rx),
+            vec![Some(IndexState::Waiting), Some(IndexState::Listed)]
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_transient_scan_failures_eventually_fail_after_retry_budget() {
+        let library = tempfile::tempdir().unwrap();
+        let wait = IndexWait {
+            baseline: Some(ScanBaseline {
+                last_scan: at("2026-11-15T10:02:00Z"),
+                started: at("2026-11-15T10:01:56Z"),
+            }),
+            checked: Some(at("2026-11-15T10:02:00Z")),
+            ..imported_in(library.path())
+        };
+        let (ledger, db, mut rx, _) = indexing(wait).await;
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        let fail_at = |neg_secs: i64| {
+            format!(
+                r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.59.0","openSubsonic":true,"scanStatus":{{"scanning":false,"count":1342,"folderCount":120,"lastScan":"2026-11-15T10:02:00Z","scanType":"quick","error":"database is locked","elapsedTime":{}}}}}}}"#,
+                neg_secs * 1_000_000_000
+            )
+        };
+        let s1 = fail_at(-30);
+        let s2 = fail_at(-60);
+        let s3 = fail_at(-90);
+        navi.answer("/rest/getScanStatus", &[&s1, &s2, &s3]);
+        let mut runner = IndexRunner::default();
+
+        // Retries 1 and 2 stay Indexing.
+        for now in [1_005, 1_010] {
+            index_round(
+                &db,
+                &ledger,
+                &NavidromeFor(Ok(navi.client())),
+                &mut runner,
+                now,
+            )
+            .await;
+            ledger.settled().await;
+            assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Indexing));
+        }
+        assert_eq!(scans_asked(&navi), 2);
+
+        // 3rd consecutive scan failure exhausts MAX_TRANSIENT_SCAN_RETRIES -> Failed.
+        index_round(
+            &db,
+            &ledger,
+            &NavidromeFor(Ok(navi.client())),
+            &mut runner,
+            1_015,
+        )
+        .await;
+        ledger.settled().await;
+        assert_eq!(store::job_state(&db, "j1").await, Some(JobState::Failed));
+        let last = indexes(&mut rx).into_iter().last().flatten();
+        assert!(
+            matches!(last, Some(IndexState::Failed(ref f)) if f.code == FailureCode::ScanFailed),
+            "{last:?}"
         );
     }
 

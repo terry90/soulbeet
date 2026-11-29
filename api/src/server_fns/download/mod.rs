@@ -345,10 +345,27 @@ pub async fn import_choices(item: String) -> Result<MatchChoices, ServerFnError>
     crate::import_queue::import_choices_for(&auth.0.id(), &item).map_err(import_refusal_error)
 }
 
-/// Drops the stored imports of rows the user cleared.
+/// Discards a kept skipped or failed import, dismissing its ledger slots and
+/// deleting its staged files on disk. Returns the item keys of every row
+/// belonging to the discarded job so the client can remove sibling rows too.
+#[post("/api/downloads/discard", auth: AuthSession)]
+pub async fn discard_import_retry(item: String) -> Result<Vec<String>, ServerFnError> {
+    let discarded = crate::import_queue::discard_import_for(&auth.0.id(), &item)
+        .await
+        .map_err(import_refusal_error)?;
+    let removed_items = discarded
+        .job
+        .owner
+        .map(|owner| owner.rows.into_iter().map(|row| row.item).collect())
+        .unwrap_or_else(|| vec![item]);
+    Ok(removed_items)
+}
+
+/// Drops the stored imports of terminal rows the user cleared. Active skipped
+/// or needs-attention imports are never forgotten by "Clear completed".
 #[post("/api/downloads/forget-retries", auth: AuthSession)]
 pub async fn forget_import_retries(items: Vec<String>) -> Result<(), ServerFnError> {
-    crate::import_queue::forget_retries(&auth.0.id(), &items);
+    crate::import_queue::forget_terminal_retries(&auth.0.id(), &items);
     Ok(())
 }
 

@@ -160,6 +160,9 @@ pub enum DuplicateRule {
     /// The web UI's: beets as configured, removals through the delete guard.
     #[default]
     Guarded,
+    /// Archival upgrades and explicit guarded replacements: beets reports every duplicate
+    /// (`replace`), and removals still go through the full delete guard as `Origin::Ui`.
+    GuardedReplace,
     /// MCP jobs': beets skips what the library has.
     Skip,
     /// A replacing MCP job's (D9): beets reports every duplicate, and only the previewed copies
