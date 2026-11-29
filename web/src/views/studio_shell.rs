@@ -528,9 +528,18 @@ fn StudioShellContent() -> Element {
 
             // Track / Album Hardlink Share Modal
             if let Some(share_target) = current_share_modal {
-                ShareModal {
-                    target: share_target,
-                    on_close: move |_| studio.share_modal.set(None),
+                {
+                    let share_key = match &share_target {
+                        ui::ShareModalTarget::Track { song_id, .. } => format!("track-{song_id}"),
+                        ui::ShareModalTarget::Album { album_id, .. } => format!("album-{album_id}"),
+                    };
+                    rsx! {
+                        ShareModal {
+                            key: "{share_key}",
+                            target: share_target,
+                            on_close: move |_| studio.share_modal.set(None),
+                        }
+                    }
                 }
             }
 

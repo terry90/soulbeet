@@ -685,13 +685,17 @@ impl SoulbeetCore {
 
     // --- Track & Album Sharing ---
 
-    pub async fn list_share_recipients(&self) -> CoreResult<Vec<ShareRecipient>> {
+    pub async fn list_share_recipients(
+        &self,
+        song_id: Option<&str>,
+        album_id: Option<&str>,
+    ) -> CoreResult<Vec<ShareRecipient>> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "share recipients disabled in offline_only mode".into(),
             ));
         }
-        self.share.list_share_recipients().await
+        self.share.list_share_recipients(song_id, album_id).await
     }
 
     pub async fn share_tracks(

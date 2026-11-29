@@ -20,7 +20,7 @@ use crate::core::tracks::migrate_legacy::{
 };
 #[cfg(feature = "server")]
 use crate::core::tracks::share::{
-    list_recipients, share_tracks, ShareTracksRequest,
+    list_recipients_with_status, share_tracks, ShareTracksRequest,
 };
 #[cfg(feature = "server")]
 use crate::core::tracks::TrackSelection;
@@ -38,6 +38,33 @@ use crate::{AdminSession, AuthSession};
 pub struct ShareRecipientDto {
     pub user_id: String,
     pub username: String,
+    /// When queried with `song_id` or `album_id`, how many shareable tracks of
+    /// that target are already present in this recipient's personal library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_track_count: Option<usize>,
+    /// Total shareable tracks checked for the queried target (1 for a track, N for an album).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_track_count: Option<usize>,
+}
+
+impl ShareRecipientDto {
+    /// True when the server confirmed this recipient already owns every shareable
+    /// track of the queried target.
+    pub fn already_has_all(&self) -> bool {
+        matches!(
+            (self.owned_track_count, self.total_track_count),
+            (Some(owned), Some(total)) if total > 0 && owned >= total
+        )
+    }
+
+    /// True when the server confirmed this recipient owns some, but not all,
+    /// tracks of a multi-track target (e.g. an album).
+    pub fn has_partial(&self) -> bool {
+        matches!(
+            (self.owned_track_count, self.total_track_count),
+            (Some(owned), Some(total)) if owned > 0 && owned < total
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,14 +193,31 @@ impl From<LegacyMigrationState> for LegacyMigrationStatusDto {
     }
 }
 
-#[get("/api/shares/recipients", auth: AuthSession)]
-pub async fn get_share_recipients() -> Result<Vec<ShareRecipientDto>, ServerFnError> {
-    let list = list_recipients(&auth.0).await.map_err(failure_error)?;
+#[get("/api/shares/recipients?song_id&album_id", auth: AuthSession)]
+pub async fn get_share_recipients(
+    song_id: Option<String>,
+    album_id: Option<String>,
+) -> Result<Vec<ShareRecipientDto>, ServerFnError> {
+    let trim_non_empty = |opt: Option<String>| {
+        opt.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+    };
+    let selection = trim_non_empty(album_id)
+        .map(TrackSelection::Album)
+        .or_else(|| trim_non_empty(song_id).map(|sid| TrackSelection::Songs(vec![sid])));
+
+    let list = list_recipients_with_status(&auth.0, selection)
+        .await
+        .map_err(failure_error)?;
     Ok(list
         .into_iter()
         .map(|r| ShareRecipientDto {
             user_id: r.user_id,
             username: r.username,
+            owned_track_count: r.owned_track_count,
+            total_track_count: r.total_track_count,
         })
         .collect())
 }
@@ -390,6 +434,70 @@ mod tests {
             .unwrap();
         crate::db::MIGRATOR.run(&pool).await.unwrap();
         pool
+    }
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct ShareRecipientsQuery {
+        song_id: Option<String>,
+        album_id: Option<String>,
+    }
+
+    #[tokio::test]
+    async fn share_recipients_query_params_parse_via_dioxus_query_extractor() {
+        let app = Router::new().route(
+            "/api/shares/recipients",
+            get(|Query(params): Query<ShareRecipientsQuery>| async move { Json(params) }),
+        );
+
+        let cases = [
+            (
+                "/api/shares/recipients",
+                ShareRecipientsQuery {
+                    song_id: None,
+                    album_id: None,
+                },
+            ),
+            (
+                "/api/shares/recipients?song_id=s-1",
+                ShareRecipientsQuery {
+                    song_id: Some("s-1".into()),
+                    album_id: None,
+                },
+            ),
+            (
+                "/api/shares/recipients?album_id=alb-1",
+                ShareRecipientsQuery {
+                    song_id: None,
+                    album_id: Some("alb-1".into()),
+                },
+            ),
+            (
+                "/api/shares/recipients?song_id=&album_id=",
+                ShareRecipientsQuery {
+                    song_id: None,
+                    album_id: None,
+                },
+            ),
+            (
+                "/api/shares/recipients?song_id=s-1&album_id=",
+                ShareRecipientsQuery {
+                    song_id: Some("s-1".into()),
+                    album_id: None,
+                },
+            ),
+        ];
+
+        for (uri, expected) in cases {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "failed for {uri}");
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let parsed: ShareRecipientsQuery = serde_json::from_slice(&body).unwrap();
+            assert_eq!(parsed, expected, "mismatch for {uri}");
+        }
     }
 
     #[tokio::test]

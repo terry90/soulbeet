@@ -1550,6 +1550,8 @@ impl From<ConnectServerEventDto> for FfiConnectEvent {
 pub struct FfiShareRecipient {
     pub user_id: String,
     pub username: String,
+    pub owned_track_count: Option<u32>,
+    pub total_track_count: Option<u32>,
 }
 
 impl From<ShareRecipient> for FfiShareRecipient {
@@ -1557,6 +1559,8 @@ impl From<ShareRecipient> for FfiShareRecipient {
         Self {
             user_id: v.user_id,
             username: v.username,
+            owned_track_count: v.owned_track_count,
+            total_track_count: v.total_track_count,
         }
     }
 }
@@ -3076,11 +3080,15 @@ impl SoulbeetCoreHandle {
 
     // --- Track & Album Sharing ---
 
-    pub async fn list_share_recipients(&self) -> Result<Vec<FfiShareRecipient>, FfiError> {
+    pub async fn list_share_recipients(
+        &self,
+        song_id: Option<String>,
+        album_id: Option<String>,
+    ) -> Result<Vec<FfiShareRecipient>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {
             let recipients = core
-                .list_share_recipients()
+                .list_share_recipients(song_id.as_deref(), album_id.as_deref())
                 .await
                 .map_err(FfiError::from)?;
             Ok(recipients.into_iter().map(Into::into).collect())

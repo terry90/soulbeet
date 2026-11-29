@@ -18,6 +18,33 @@ const SHARE_TOTAL_TIMEOUT_SECS: u64 = 180;
 pub struct ShareRecipient {
     pub user_id: String,
     pub username: String,
+    /// When queried with `song_id` or `album_id`, how many shareable tracks of
+    /// that target are already present in this recipient's personal library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_track_count: Option<u32>,
+    /// Total shareable tracks checked for the queried target (1 for a track, N for an album).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_track_count: Option<u32>,
+}
+
+impl ShareRecipient {
+    /// True when the server confirmed this recipient already owns every shareable
+    /// track of the queried target.
+    pub fn already_has_all(&self) -> bool {
+        matches!(
+            (self.owned_track_count, self.total_track_count),
+            (Some(owned), Some(total)) if total > 0 && owned >= total
+        )
+    }
+
+    /// True when the server confirmed this recipient owns some, but not all,
+    /// tracks of a multi-track target (e.g. an album).
+    pub fn has_partial(&self) -> bool {
+        matches!(
+            (self.owned_track_count, self.total_track_count),
+            (Some(owned), Some(total)) if owned > 0 && owned < total
+        )
+    }
 }
 
 /// Request payload for `POST /api/shares`.
@@ -176,10 +203,31 @@ impl ShareClient {
         }
     }
 
-    /// Calls `GET /api/shares/recipients` to list users who accept shares and have a library folder.
-    pub async fn list_share_recipients(&self) -> CoreResult<Vec<ShareRecipient>> {
+    /// Calls `GET /api/shares/recipients[?song_id=...][?album_id=...]` to list users
+    /// who accept shares and have a library folder, optionally annotated with whether
+    /// they already own the queried track or album.
+    pub async fn list_share_recipients(
+        &self,
+        song_id: Option<&str>,
+        album_id: Option<&str>,
+    ) -> CoreResult<Vec<ShareRecipient>> {
         let url = format!("{}/api/shares/recipients", self.base_url()?);
-        let req = self.attach_auth(self.http.get(&url)).await;
+        let mut params: Vec<(&'static str, &str)> = Vec::new();
+        if let Some(aid) = album_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("album_id", aid));
+        } else if let Some(sid) = song_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("song_id", sid));
+        }
+        let client = if params.is_empty() {
+            &self.http
+        } else {
+            &self.share_http
+        };
+        let mut builder = client.get(&url);
+        if !params.is_empty() {
+            builder = builder.query(&params);
+        }
+        let req = self.attach_auth(builder).await;
         let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
