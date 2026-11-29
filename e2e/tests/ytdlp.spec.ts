@@ -13,7 +13,7 @@ import {
   openServiceStatus,
   openSettings,
   performSearch,
-  transferRow,
+  revealTransferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
 import { expectFileAppears, importedAlbumTrackPath, libraryItems } from '../helpers/files.js';
@@ -81,8 +81,7 @@ test('an album only YouTube Music has is offered as lossy, and the pick imports'
 
   await openDownloadsPanel(page);
   for (const track of morseBloomAlbum.tracks) {
-    const row = transferRow(page, landedName(morseBloomAlbum, track));
-    await expect(row).toBeVisible({ timeout: 60_000 });
+    const row = await revealTransferRow(page, landedName(morseBloomAlbum, track), 60_000);
     await expect(row.getByText('LOSSY · YOUTUBE MUSIC', { exact: true })).toBeVisible();
   }
   for (const track of morseBloom.tracks) {

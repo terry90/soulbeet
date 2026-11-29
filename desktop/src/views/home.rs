@@ -75,7 +75,7 @@ pub fn HomeView() -> Element {
                 div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                     IconCompass { size: 32, class: "mx-auto text-beet-accent-text".to_string() }
                     h3 { class: "text-[17px] font-semibold text-beet-text-primary",
-                        "Your local SQLite library is empty"
+                        "Your local library is empty"
                     }
                     p { class: "text-[13px] text-beet-text-secondary max-w-md mx-auto",
                         "Run a sync to mirror your Navidrome artists, albums, playlists, and Soulbeet Discovery triage queue for 0ms offline browsing."

@@ -18,8 +18,8 @@ use shared::library_import::{
 use shared::playlist_import::ImportJobSummary;
 use ui::{
     dashboard::DeletionHistoryTab, friendly_error, use_player, AcquireStageBadge, ChoicesLoader,
-    IconActivity, IconDisc3, IconDownload, IconLibrary, IconListMusic, IconLoader, IconMusic,
-    IconPause, IconPlay, IconRefreshCw, IconShare2, IconSparkles, IconTrash2, IconX,
+    IconDisc3, IconDownload, IconLibrary, IconListMusic, IconLoader, IconMusic, IconPause,
+    IconPlay, IconRefreshCw, IconShare2, IconSparkles, IconTrash2, IconX, InlineTransfers,
     JobDiagnosticsPanel, LibraryImportModal, MatchPicker, MatchPickerFailure, RowAction, TrackRow,
     TrackRowState,
 };
@@ -188,8 +188,13 @@ fn LibraryImportItemRow(
                         }
                     }
                 }
-                p { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary break-all",
-                    "{item.source_path}"
+                details { class: "text-[11px] text-beet-text-tertiary",
+                    summary { class: "cursor-pointer select-none hover:text-beet-text-secondary",
+                        "Technical details"
+                    }
+                    p { class: "mt-1 tabular-nums-mono break-all",
+                        "{item.source_path}"
+                    }
                 }
                 if let Some(ref msg) = reason {
                     p {
@@ -303,20 +308,40 @@ fn is_active_import_state(state: &str) -> bool {
     !matches!(state, "done" | "failed" | "cancelled" | "dismissed")
 }
 
-fn link_mode_badge(mode: LinkMode) -> (&'static str, &'static str) {
+fn link_mode_badge(mode: LinkMode) -> (&'static str, &'static str, &'static str) {
     match mode {
         LinkMode::Hardlink => (
             "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-            "hardlink",
+            "Linked",
+            "Shared without duplicating disk space (hardlink)",
         ),
         LinkMode::Reflink => (
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-            "reflink",
+            "Instant copy",
+            "Copy-on-write clone (reflink)",
         ),
         LinkMode::Copy => (
             "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-            "copy",
+            "Copy",
+            "Full file copy",
         ),
+    }
+}
+
+fn friendly_folder_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn friendly_trigger_label(reason: &str) -> &str {
+    match reason {
+        "kept" => "Kept",
+        "starred" => "Starred",
+        "manual" => "Manual retry",
+        other => other,
     }
 }
 
@@ -598,14 +623,8 @@ pub fn ActivityPage() -> Element {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    let acquire_needs_attention = studio.acquire_needs_attention_count();
     let import_job_list = import_jobs.read().clone();
-    let downloads_count = studio.downloads.read().len();
-    let in_flight_dl = studio
-        .downloads
-        .read()
-        .values()
-        .filter(|d| d.in_flight())
-        .count();
     let upgrades = studio.archival_upgrades.read().clone();
 
     let refresh_upgrades = move |_| {
@@ -620,7 +639,21 @@ pub fn ActivityPage() -> Element {
 
     rsx! {
         div { class: "space-y-8",
-            // 0. Existing Library Imports
+            // 0. Live Transfers (inline grouped album cards, Needs Attention, and Match Picker)
+            section { class: "space-y-3",
+                div { class: "flex items-center gap-2",
+                    IconDownload { size: 16, class: "text-beet-leaf-text".to_string() }
+                    h2 { class: "text-[18px] font-semibold text-beet-text-primary",
+                        "Transfers"
+                    }
+                }
+                InlineTransfers {
+                    downloads: studio.downloads,
+                    extra_needs_attention: acquire_needs_attention,
+                }
+            }
+
+            // 1. Existing Library Imports
             section { class: "space-y-3",
                 div { class: "flex flex-wrap items-center justify-between gap-2",
                     div { class: "flex items-center gap-2",
@@ -664,7 +697,7 @@ pub fn ActivityPage() -> Element {
                     }
                 } else if library_batch_list.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
-                        "No library imports yet. Click Import Existing Library to scan your music folder and index albums into beets."
+                        "No library imports yet. Click Import Existing Library to scan your music folder and organize albums into your library."
                     }
                 } else {
                     div { class: "space-y-3",
@@ -704,10 +737,23 @@ pub fn ActivityPage() -> Element {
                                                         "{created_label}"
                                                     }
                                                 }
-                                                p { class: "text-[12px] tabular-nums-mono text-beet-text-primary break-all",
-                                                    "{batch.source_path}"
+                                                p {
+                                                    class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                                    title: "{batch.source_path}",
+                                                    "{friendly_folder_name(&batch.source_path)}"
                                                     if is_external {
-                                                        span { class: "text-beet-text-tertiary", " -> {batch.target_path}" }
+                                                        span { class: "text-beet-text-tertiary font-normal", " -> {friendly_folder_name(&batch.target_path)}" }
+                                                    }
+                                                }
+                                                details { class: "text-[11px] text-beet-text-tertiary",
+                                                    summary { class: "cursor-pointer select-none hover:text-beet-text-secondary",
+                                                        "Technical details"
+                                                    }
+                                                    p { class: "mt-1 tabular-nums-mono break-all",
+                                                        "{batch.source_path}"
+                                                        if is_external {
+                                                            span { " -> {batch.target_path}" }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1191,30 +1237,6 @@ pub fn ActivityPage() -> Element {
                 }
             }
 
-            // 2. Downloads & Beets Import Queue Summary Card
-            section { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex flex-wrap items-center justify-between gap-4",
-                div { class: "flex items-center gap-3",
-                    div { class: "w-10 h-10 rounded-[10px] bg-beet-leaf-surface text-beet-leaf-text flex items-center justify-center",
-                        IconDownload { size: 19 }
-                    }
-                    div {
-                        h2 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "Transfers & Beets Imports"
-                        }
-                        p { class: "tabular-nums-mono text-[12px] text-beet-text-secondary mt-0.5",
-                            "{in_flight_dl} IN FLIGHT · {downloads_count} TOTAL IN SESSION"
-                        }
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center gap-2 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium cursor-pointer",
-                    onclick: move |_| studio.downloads_drawer_open.set(true),
-                    IconActivity { size: 15 }
-                    span { "Open Transfers & Conflict Resolver" }
-                }
-            }
-
             // 3. On-Keep Background Archival FLAC Upgrades
             section { class: "space-y-3",
                 div { class: "flex items-center justify-between gap-2",
@@ -1247,23 +1269,23 @@ pub fn ActivityPage() -> Element {
                                 let (badge_cls, status_text) = match job.status {
                                     ArchivalUpgradeStatus::Completed => (
                                         "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-                                        "UPGRADED TO FLAC",
+                                        "Upgraded to FLAC",
                                     ),
                                     ArchivalUpgradeStatus::SkippedAlreadyLossless => (
                                         "bg-beet-leaf-surface border-beet-leaf-solid/25 text-beet-leaf-text",
-                                        "ALREADY LOSSLESS",
+                                        "Already Lossless",
                                     ),
                                     ArchivalUpgradeStatus::Searching | ArchivalUpgradeStatus::Downloading => (
                                         "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-                                        "UPGRADING…",
+                                        "Upgrading",
                                     ),
                                     ArchivalUpgradeStatus::Queued => (
                                         "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-                                        "QUEUED",
+                                        "Queued",
                                     ),
                                     ArchivalUpgradeStatus::Failed => (
                                         "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-                                        "FAILED",
+                                        "Failed",
                                     ),
                                 };
                                 let upgrade_failed = job.status == ArchivalUpgradeStatus::Failed;
@@ -1292,7 +1314,7 @@ pub fn ActivityPage() -> Element {
                                                     "{job.title}"
                                                 }
                                                 p { class: "text-[12px] text-beet-text-secondary truncate",
-                                                    "{job.artist} · {job.original_codec.to_ascii_uppercase()} → FLAC · trigger: {job.trigger_reason}"
+                                                    "{job.artist} · {job.original_codec.to_ascii_uppercase()} → FLAC · {friendly_trigger_label(&job.trigger_reason)}"
                                                 }
                                                 if let Some(ref err) = job.last_error {
                                                     p { class: "text-[11px] text-beet-crimson-text mt-1", "{err}" }
@@ -1412,7 +1434,7 @@ pub fn ActivityPage() -> Element {
                 } else if share_entries.read().is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
                         match share_direction() {
-                            ShareDirection::All => "No shared tracks yet. Click the Share button on any library track or album to hardlink it into another household user's library.",
+                            ShareDirection::All => "No shared tracks yet. Click the Share button on any library track or album to share it with another household user's library.",
                             ShareDirection::Incoming => "No tracks have been shared with you yet.",
                             ShareDirection::Outgoing => "You have not shared any tracks yet.",
                         }
@@ -1448,7 +1470,7 @@ pub fn ActivityPage() -> Element {
                                                 None,
                                             )
                                         };
-                                        let (mode_cls, mode_label) = link_mode_badge(entry.link_mode);
+                                        let (mode_cls, mode_label, mode_tip) = link_mode_badge(entry.link_mode);
                                         let timestamp = format_share_timestamp(&entry.created_at);
                                         let subtitle = match (entry.artist.trim(), entry.album.trim()) {
                                             ("", "") => None,
@@ -1482,7 +1504,9 @@ pub fn ActivityPage() -> Element {
                                                     span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium {dir_cls}",
                                                         "{direction_label}"
                                                     }
-                                                    span { class: "px-2 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {mode_cls}",
+                                                    span {
+                                                        class: "px-2 py-0.5 rounded-full border text-[10px] font-semibold {mode_cls}",
+                                                        title: "{mode_tip}",
                                                         "{mode_label}"
                                                     }
                                                     if !is_migration && entry.origin != ShareOrigin::Ui {

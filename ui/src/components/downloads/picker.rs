@@ -250,12 +250,12 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                         rsx! {
                             div { class: "mt-2 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-2.5",
                                 if list.is_empty() {
-                                    p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary", "No automatic matches found." }
+                                    p { class: "text-[12px] text-beet-text-tertiary", "No automatic matches found." }
                                 } else {
                                     ChoiceList {
                                         class: "max-h-80 overflow-y-auto studio-scrollbar",
                                         name: "matches-{props.item}",
-                                        label: "Matches found",
+                                        label: "Suggested matches",
                                         choices: list,
                                         selected,
                                         on_select: move |i: usize| {
@@ -380,9 +380,9 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                             "Stamp shared album tags onto staged files and import directly without MusicBrainz. Missing track titles and numbers will be inferred from filenames."
                                                         }
                                                     } else if choices.missing_tags {
-                                                        "This file has no artist or title tags. Enter them below to tag and import as-is."
+                                                        "This file has no artist or title tags. Enter them below to tag and import directly."
                                                     } else {
-                                                        "Stamp tags onto the file and import directly without MusicBrainz."
+                                                        "Add artist and title tags and import directly to your library without MusicBrainz."
                                                     }
                                                 }
                                                 if is_album {

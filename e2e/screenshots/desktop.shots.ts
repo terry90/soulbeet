@@ -40,7 +40,7 @@ test('search, album, downloads, dashboard and settings', async ({ page }) => {
     await album.locator('ul li div.flex-grow > span:first-child').allTextContents(),
   );
   await openDownloadsPanel(page);
-  await expect(page.getByText('LIB', { exact: true }).first()).toBeVisible();
+  await expect(page.getByTestId('downloads-drawer-panel').getByText(/In Library/).first()).toBeVisible();
   await save(page, 'downloads');
   await page.getByRole('button', { name: 'Close downloads' }).click();
 

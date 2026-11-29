@@ -8,11 +8,11 @@ use dioxus::prelude::*;
 use shared::client::{ConnectDevice, DevicePlatform};
 
 use crate::{
-    format_discovery_badge, format_duration, use_player, IconCar, IconCheck, IconHeart, IconInfo,
-    IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic, IconPause,
-    IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
-    IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar, IconThumbsDown,
-    IconTrash2, IconVolume1, IconVolume2, IconVolumeX, PlayerTrack, RepeatMode,
+    format_discovery_badge, format_duration, use_player, IconCar, IconCheck, IconChevronDown,
+    IconHeart, IconInfo, IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic,
+    IconPause, IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2,
+    IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar,
+    IconThumbsDown, IconTrash2, IconVolume1, IconVolume2, IconVolumeX, PlayerTrack, RepeatMode,
     AUTOPLAY_BLOCKED_RESUME_LABEL, AUTOPLAY_BLOCKED_RESUME_TOOLTIP, DISCOVERY_PREVIEW_BADGE_LABEL,
     DISCOVERY_PREVIEW_BADGE_TOOLTIP,
 };
@@ -445,7 +445,35 @@ fn PlayerVolumeSlider(volume: f32, muted: bool, on_change: EventHandler<f32>) ->
     }
 }
 
+/// Isolated 2px top progress line for the mobile mini-player bar so high-frequency playback
+/// position ticks never re-render the rest of the player bar.
+#[component]
+fn MobileProgressLine(has_track: bool) -> Element {
+    let player = use_player();
+    let pos = *player.position_signal().read();
+    let dur = *player.duration_signal().read();
+    let pct = if has_track {
+        compute_progress_pct(pos, dur)
+    } else {
+        0.0
+    };
+
+    rsx! {
+        div {
+            aria_hidden: "true",
+            class: "sm:hidden absolute inset-x-0 top-0 h-[2px] bg-beet-surface-highest overflow-hidden pointer-events-none",
+            div {
+                class: "h-full bg-beet-leaf-solid transition-[width] duration-150",
+                style: "width: {pct:.2}%;",
+            }
+        }
+    }
+}
+
 /// Persistent 84px studio bottom player bar shared across Web and Desktop.
+/// On mobile phones (`< sm`), renders a Spotify-style mini-player bar with a thin top progress
+/// line, full-width readable title/artist, 44x44px quick controls, and an expandable full-screen
+/// Now Playing sheet.
 #[component]
 pub fn StudioPlayerBar(
     active_drawer_tab: Option<DrawerTab>,
@@ -466,11 +494,12 @@ pub fn StudioPlayerBar(
     #[props(default)] on_inspect_current: Option<EventHandler<()>>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
     #[props(default)] on_album_click: Option<EventHandler<String>>,
+    #[props(default)] initial_mobile_sheet_open: bool,
 ) -> Element {
-    let _ = on_rate;
     let player = use_player();
     let state = player.snapshot();
     let mut connect_open = use_signal(|| false);
+    let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let mut failed_art = use_signal(|| None::<String>);
 
     let current = state.current_track.clone();
@@ -494,16 +523,160 @@ pub fn StudioPlayerBar(
         .filter(|d| d.device_id != local_device_id)
         .count();
 
+    let open_inspector = move || {
+        if let Some(cb) = &on_inspect_current {
+            cb.call(());
+        } else {
+            on_toggle_drawer.call(DrawerTab::Inspector);
+        }
+    };
+
     rsx! {
         footer {
             aria_label: "Audio player",
-            class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle px-3 sm:px-5 pt-2 pb-2.5 md:py-0 md:h-[84px] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3 z-30",
+            class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle px-3 sm:px-5 py-1.5 sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3 z-30",
 
             // Signature Soulbeet 2px seam-light sweep when buffering / loading / acquiring
             if is_busy {
                 div {
-                    class: "beet-seam-light absolute inset-x-0 top-0 pointer-events-none",
+                    class: "beet-seam-light absolute inset-x-0 top-0 pointer-events-none z-10",
                     aria_hidden: "true",
+                }
+            } else {
+                // Thin mobile top progress line (< sm)
+                MobileProgressLine { has_track }
+            }
+
+            // ================================================================
+            // MOBILE MINI-PLAYER BAR (< sm / < 640px)
+            // Full-width readable artwork + title/artist, 44x44px Play/Pause &
+            // quick favorite/curation controls; tapping track info opens sheet.
+            // ================================================================
+            div { class: "flex items-center gap-1.5 w-full min-h-[54px] sm:hidden",
+                button {
+                    r#type: "button",
+                    aria_label: "Expand Now Playing",
+                    aria_expanded: if now_playing_open() { "true" } else { "false" },
+                    class: "flex-1 min-w-0 min-h-[44px] flex items-center gap-2.5 text-left rounded-[10px] py-0.5 pr-1 hover:bg-beet-surface/60 active:bg-beet-surface transition-colors cursor-pointer",
+                    onclick: move |_| now_playing_open.set(true),
+
+                    div { class: "w-11 h-11 rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                        if let Some(ref url) = show_art {
+                            {
+                                let failed_url = url.clone();
+                                rsx! {
+                                    img {
+                                        src: "{url}",
+                                        alt: "",
+                                        class: "w-full h-full object-cover",
+                                        onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                                    }
+                                }
+                            }
+                        } else {
+                            IconMusic { size: 20, class: "text-beet-text-disabled".to_string() }
+                        }
+                    }
+
+                    if let Some(ref track) = current {
+                        div { class: "min-w-0 flex-1",
+                            div { class: "flex items-center gap-1.5 min-w-0",
+                                p { class: "text-[14px] font-semibold text-beet-text-primary truncate leading-tight",
+                                    "{track.title}"
+                                }
+                                if track.is_discovery {
+                                    span {
+                                        class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[9px] font-semibold shrink-0",
+                                        title: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                        aria_label: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                        IconSparkles { size: 9 }
+                                        "{DISCOVERY_PREVIEW_BADGE_LABEL}"
+                                    }
+                                }
+                            }
+                            p { class: "text-[12px] text-beet-text-secondary truncate leading-tight mt-0.5",
+                                "{track.artist}"
+                            }
+                            if let Some(ref err) = error_msg {
+                                p { class: "text-[11px] text-beet-crimson-text truncate mt-0.5",
+                                    "{err}"
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "min-w-0 flex-1",
+                            p { class: "text-[14px] font-medium text-beet-text-secondary truncate leading-tight",
+                                "Ready to listen"
+                            }
+                            p { class: "text-[12px] text-beet-text-tertiary truncate leading-tight mt-0.5",
+                                "Tap Search or pick a track"
+                            }
+                        }
+                    }
+                }
+
+                // Quick mobile curation + 44x44px Play/Pause
+                div { class: "flex items-center gap-1 shrink-0",
+                    if let Some(track) = current.clone() {
+                        {
+                            let t_keep = track.clone();
+                            let t_drop = track.clone();
+                            let t_star = track.clone();
+                            let is_starred = track.starred;
+                            if track.is_discovery {
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        title: "Keep in library",
+                                        aria_label: "Keep discovery track in library",
+                                        class: "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text active:scale-95 transition-transform cursor-pointer",
+                                        onclick: move |_| on_keep.call(t_keep.clone()),
+                                        IconCheck { size: 17 }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        title: "Drop from discovery",
+                                        aria_label: "Drop discovery track",
+                                        class: "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text active:scale-95 transition-transform cursor-pointer",
+                                        onclick: move |_| on_drop.call(t_drop.clone()),
+                                        IconThumbsDown { size: 16 }
+                                    }
+                                }
+                            } else {
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        aria_pressed: if is_starred { "true" } else { "false" },
+                                        title: if is_starred { "Remove from favorites" } else { "Favorite track" },
+                                        aria_label: if is_starred { "Remove from favorites" } else { "Favorite track" },
+                                        class: if is_starred {
+                                            "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface active:scale-95 transition-[color,background-color,transform] cursor-pointer"
+                                        } else {
+                                            "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-accent-text hover:bg-beet-surface-high active:scale-95 transition-[color,background-color,transform] cursor-pointer"
+                                        },
+                                        onclick: move |_| on_star.call((t_star.clone(), !is_starred)),
+                                        IconHeart { size: 18, filled: is_starred }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    button {
+                        r#type: "button",
+                        aria_label: if is_playing { "Pause" } else { "Play" },
+                        title: "Play / Pause",
+                        disabled: !has_track && state.queue.is_empty(),
+                        class: "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
+                        onclick: move |_| player.toggle_play_pause(),
+                        if state.status.is_busy() {
+                            IconLoader { size: 18 }
+                        } else if is_playing {
+                            IconPause { size: 18, filled: true }
+                        } else {
+                            IconPlay { size: 18, filled: true, class: "ml-0.5".to_string() }
+                        }
+                    }
                 }
             }
 
@@ -520,7 +693,7 @@ pub fn StudioPlayerBar(
                 }
             }
 
-            // Mobile (< md): compact centered one-click pill when browser blocked reload autoplay
+            // Mobile & Tablet (< md): compact centered one-click pill when browser blocked reload autoplay
             if show_autoplay_resume {
                 div { class: "w-full flex justify-center md:hidden pb-0.5",
                     button {
@@ -535,20 +708,22 @@ pub fn StudioPlayerBar(
                 }
             }
 
-            // Mobile (< md): Dedicated full-width seek bar flanked by compact Shuffle & Repeat
-            div { class: "w-full flex items-center gap-1.5 md:hidden",
+            // ================================================================
+            // TABLET (sm..md): Dedicated full-width seek bar flanked by Shuffle & Repeat
+            // ================================================================
+            div { class: "hidden sm:flex w-full items-center gap-2 md:hidden",
                 button {
                     r#type: "button",
                     aria_pressed: if state.shuffle { "true" } else { "false" },
                     aria_label: "Toggle shuffle",
                     title: "Shuffle",
                     class: if state.shuffle {
-                        "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
+                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
                     } else {
-                        "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
+                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
                     },
                     onclick: move |_| player.toggle_shuffle(),
-                    IconShuffle { size: 13 }
+                    IconShuffle { size: 15 }
                 }
                 div { class: "flex-1 min-w-0",
                     PlayerScrubber {
@@ -563,43 +738,44 @@ pub fn StudioPlayerBar(
                     aria_label: "{state.repeat.aria_label()}",
                     title: "{state.repeat.aria_label()}",
                     class: if state.repeat != RepeatMode::Off {
-                        "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
+                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
                     } else {
-                        "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
+                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
                     },
                     onclick: move |_| player.cycle_repeat(),
                     if state.repeat == RepeatMode::One {
-                        IconRepeatOne { size: 13 }
+                        IconRepeatOne { size: 15 }
                     } else {
-                        IconRepeat { size: 13 }
+                        IconRepeat { size: 15 }
                     }
                 }
             }
 
-            // Controls row (flex row on mobile; dissolved via `md:contents` into the 3-column desktop bar)
-            div { class: "flex items-center justify-between gap-2 w-full md:contents",
+            // ================================================================
+            // TABLET & DESKTOP CONTROLS ROW (hidden on < sm; dissolved via md:contents on md+)
+            // ================================================================
+            div { class: "hidden sm:flex items-center justify-between gap-2 w-full md:contents",
             // LEFT (30-32%): Artwork, Title/Artist, compact Discovery pill, Context-Aware Curation
             div { class: "flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 md:w-[30%] lg:w-[32%] md:flex-none",
-                // Cover Art (40px on mobile, 52px on desktop)
+                // Cover Art (44px on tablet, 52px on desktop)
                 button {
                     r#type: "button",
                     aria_label: "Open Track Inspector",
                     title: "Inspect current track",
                     disabled: !has_track,
-                    class: "group/art relative w-10 h-10 md:w-[52px] md:h-[52px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle hover:border-beet-border-strong disabled:hover:border-beet-border-subtle disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 flex items-center justify-center cursor-pointer transition-colors",
-                    onclick: move |_| {
-                        if let Some(cb) = &on_inspect_current {
-                            cb.call(());
-                        } else {
-                            on_toggle_drawer.call(DrawerTab::Inspector);
-                        }
-                    },
-                    if let Some(url) = show_art {
-                        img {
-                            src: "{url}",
-                            alt: "",
-                            class: "w-full h-full object-cover group-hover/art:scale-105 transition-transform duration-200",
-                            onerror: move |_| failed_art.set(Some(url.clone())),
+                    class: "group/art relative w-11 h-11 md:w-[52px] md:h-[52px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle hover:border-beet-border-strong disabled:hover:border-beet-border-subtle disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 flex items-center justify-center cursor-pointer transition-colors",
+                    onclick: move |_| open_inspector(),
+                    if let Some(ref url) = show_art {
+                        {
+                            let failed_url = url.clone();
+                            rsx! {
+                                img {
+                                    src: "{url}",
+                                    alt: "",
+                                    class: "w-full h-full object-cover group-hover/art:scale-105 transition-transform duration-200",
+                                    onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                                }
+                            }
                         }
                     } else {
                         IconMusic { size: 20, class: "text-beet-text-disabled".to_string() }
@@ -796,7 +972,7 @@ pub fn StudioPlayerBar(
                         aria_label: "Previous track",
                         title: "Previous (Shift+←)",
                         disabled: !has_track,
-                        class: "w-7 h-7 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "w-9 h-9 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.previous(),
                         IconSkipBack { size: 16 }
                     }
@@ -806,7 +982,7 @@ pub fn StudioPlayerBar(
                         aria_label: if is_playing { "Pause" } else { "Play" },
                         title: "Play / Pause (Space)",
                         disabled: !has_track && state.queue.is_empty(),
-                        class: "w-9 h-9 sm:w-10 sm:h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
+                        class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                         onclick: move |_| player.toggle_play_pause(),
                         if state.status.is_busy() {
                             IconLoader { size: 17 }
@@ -822,7 +998,7 @@ pub fn StudioPlayerBar(
                         aria_label: "Next track",
                         title: "Next (Shift+→)",
                         disabled: !has_track,
-                        class: "w-7 h-7 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "w-9 h-9 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
                     }
@@ -1049,6 +1225,420 @@ pub fn StudioPlayerBar(
             }
             }
         }
+
+        // ================================================================
+        // EXPANDABLE FULL-SCREEN MOBILE NOW PLAYING SHEET (< sm)
+        // Rendered as a sibling after <footer> so `fixed inset-0 z-50`
+        // participates in the root stacking context above StudioMobileNav.
+        // ================================================================
+        if now_playing_open() {
+                div {
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Now Playing",
+                    tabindex: "-1",
+                    class: "fixed inset-0 z-50 bg-beet-canvas flex flex-col overflow-y-auto studio-scrollbar sm:hidden",
+                    onmounted: move |evt| {
+                        spawn(async move {
+                            let _ = evt.set_focus(true).await;
+                        });
+                    },
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if evt.key() == Key::Escape {
+                            evt.prevent_default();
+                            now_playing_open.set(false);
+                        }
+                    },
+
+                    // Sheet Top Bar
+                    div { class: "flex items-center justify-between px-4 pt-3 pb-2 shrink-0",
+                        button {
+                            r#type: "button",
+                            aria_label: "Close Now Playing",
+                            title: "Collapse Now Playing",
+                            class: "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface transition-colors cursor-pointer",
+                            onclick: move |_| now_playing_open.set(false),
+                            IconChevronDown { size: 22 }
+                        }
+
+                        div { class: "flex flex-col items-center min-w-0 px-2",
+                            span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-beet-text-tertiary",
+                                "NOW PLAYING"
+                            }
+                            if let Some(ref track) = current {
+                                if track.is_discovery {
+                                    span {
+                                        title: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                        aria_label: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+                                        class: "mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold tracking-wider",
+                                        IconSparkles { size: 10 }
+                                        "{DISCOVERY_PREVIEW_BADGE_LABEL}"
+                                        if track.days_remaining.is_some() {
+                                            " · {format_discovery_badge(track.days_remaining)}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        button {
+                            r#type: "button",
+                            aria_label: "Inspect current track",
+                            title: "Track Inspector",
+                            disabled: !has_track,
+                            class: "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer",
+                            onclick: move |_| {
+                                now_playing_open.set(false);
+                                open_inspector();
+                            },
+                            IconInfo { size: 19 }
+                        }
+                    }
+
+                    // Sheet Body
+                    div { class: "flex-1 flex flex-col justify-between px-6 pb-6 pt-2 gap-4 max-w-md mx-auto w-full",
+                        // Large Artwork
+                        div { class: "w-full max-w-[272px] aspect-square mx-auto rounded-[16px] overflow-hidden bg-beet-surface border border-beet-border-default shadow-2xl flex items-center justify-center shrink-0",
+                            if let Some(ref url) = show_art {
+                                {
+                                    let failed_url = url.clone();
+                                    rsx! {
+                                        img {
+                                            src: "{url}",
+                                            alt: "",
+                                            class: "w-full h-full object-cover",
+                                            onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                                        }
+                                    }
+                                }
+                            } else {
+                                IconMusic { size: 52, class: "text-beet-text-disabled".to_string() }
+                            }
+                        }
+
+                        // Track Meta & Quality Badge
+                        if let Some(track) = current.clone() {
+                            {
+                                let artist_for_sheet = track.artist.clone();
+                                let album_for_sheet = track.album.clone();
+                                rsx! {
+                                    div { class: "space-y-1 min-w-0",
+                                        div { class: "flex items-start justify-between gap-2",
+                                            h2 { class: "text-[20px] font-bold tracking-[-0.02em] text-beet-text-primary leading-snug line-clamp-2 min-w-0",
+                                                "{track.title}"
+                                            }
+                                            if let Some(badge) = track.codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
+                                                span { class: "mt-1 inline-flex items-center px-2 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold tracking-wider shrink-0",
+                                                    "{badge}"
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex items-center gap-1.5 text-[14px] text-beet-text-secondary min-w-0",
+                                            if let Some(artist_cb) = on_artist_click {
+                                                button {
+                                                    r#type: "button",
+                                                    class: "truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                    onclick: move |_| {
+                                                        now_playing_open.set(false);
+                                                        artist_cb.call(artist_for_sheet.clone());
+                                                    },
+                                                    "{track.artist}"
+                                                }
+                                            } else {
+                                                span { class: "truncate", "{track.artist}" }
+                                            }
+                                            if let Some(alb) = album_for_sheet.as_deref().filter(|a| !a.trim().is_empty()) {
+                                                span { class: "text-beet-text-disabled shrink-0", "·" }
+                                                if let Some(album_cb) = on_album_click {
+                                                    {
+                                                        let alb_click = alb.to_string();
+                                                        rsx! {
+                                                            button {
+                                                                r#type: "button",
+                                                                class: "truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
+                                                                onclick: move |_| {
+                                                                    now_playing_open.set(false);
+                                                                    album_cb.call(alb_click.clone());
+                                                                },
+                                                                "{alb}"
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    span { class: "truncate text-beet-text-tertiary", "{alb}" }
+                                                }
+                                            }
+                                        }
+                                        if let Some(ref err) = error_msg {
+                                            p { class: "text-[12px] text-beet-crimson-text pt-0.5", "{err}" }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            div { class: "text-center space-y-1",
+                                p { class: "text-[18px] font-semibold text-beet-text-secondary", "Nothing playing" }
+                                p { class: "text-[13px] text-beet-text-tertiary", "Pick a track from Home, Library, or Search" }
+                            }
+                        }
+
+                        // Full Scrubber
+                        div { class: "w-full",
+                            PlayerScrubber {
+                                track_id: current.as_ref().map(|t| t.id.clone()),
+                                has_track,
+                                codec_badge: None,
+                                full_width: true,
+                            }
+                        }
+
+                        // Primary 44px+ Transport Controls
+                        div { class: "flex items-center justify-between gap-2 w-full",
+                            button {
+                                r#type: "button",
+                                aria_pressed: if state.shuffle { "true" } else { "false" },
+                                aria_label: "Toggle shuffle",
+                                class: if state.shuffle {
+                                    "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface cursor-pointer transition-colors"
+                                } else {
+                                    "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface cursor-pointer transition-colors"
+                                },
+                                onclick: move |_| player.toggle_shuffle(),
+                                IconShuffle { size: 18 }
+                            }
+
+                            button {
+                                r#type: "button",
+                                aria_label: "Previous track",
+                                disabled: !has_track,
+                                class: "min-w-[48px] min-h-[48px] w-12 h-12 rounded-full inline-flex items-center justify-center text-beet-text-primary hover:bg-beet-surface disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors",
+                                onclick: move |_| player.previous(),
+                                IconSkipBack { size: 22 }
+                            }
+
+                            button {
+                                r#type: "button",
+                                aria_label: if is_playing { "Pause" } else { "Play" },
+                                disabled: !has_track && state.queue.is_empty(),
+                                class: "min-w-[60px] min-h-[60px] w-[60px] h-[60px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink shadow-xl hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
+                                onclick: move |_| player.toggle_play_pause(),
+                                if state.status.is_busy() {
+                                    IconLoader { size: 24 }
+                                } else if is_playing {
+                                    IconPause { size: 24, filled: true }
+                                } else {
+                                    IconPlay { size: 24, filled: true, class: "ml-0.5".to_string() }
+                                }
+                            }
+
+                            button {
+                                r#type: "button",
+                                aria_label: "Next track",
+                                disabled: !has_track,
+                                class: "min-w-[48px] min-h-[48px] w-12 h-12 rounded-full inline-flex items-center justify-center text-beet-text-primary hover:bg-beet-surface disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-colors",
+                                onclick: move |_| player.next(),
+                                IconSkipForward { size: 22 }
+                            }
+
+                            button {
+                                r#type: "button",
+                                aria_label: "{state.repeat.aria_label()}",
+                                class: if state.repeat != RepeatMode::Off {
+                                    "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface cursor-pointer transition-colors"
+                                } else {
+                                    "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface cursor-pointer transition-colors"
+                                },
+                                onclick: move |_| player.cycle_repeat(),
+                                if state.repeat == RepeatMode::One {
+                                    IconRepeatOne { size: 18 }
+                                } else {
+                                    IconRepeat { size: 18 }
+                                }
+                            }
+                        }
+
+                        // Curation Controls (Keep/Drop for Discovery, Heart + Star Rating + Remove for Library)
+                        if let Some(track) = current.clone() {
+                            {
+                                let t_keep = track.clone();
+                                let t_drop = track.clone();
+                                let t_star = track.clone();
+                                let is_starred = track.starred;
+                                let current_rating = track.rating;
+                                rsx! {
+                                    div { class: "space-y-2.5",
+                                        if track.is_discovery {
+                                            div { class: "flex items-center gap-2.5",
+                                                button {
+                                                    r#type: "button",
+                                                    aria_label: "Keep in library",
+                                                    class: "min-h-[44px] flex-1 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold inline-flex items-center justify-center gap-2 hover:brightness-105 active:scale-[0.98] transition-[filter,transform] cursor-pointer",
+                                                    onclick: move |_| on_keep.call(t_keep.clone()),
+                                                    IconCheck { size: 16 }
+                                                    span { "Keep in Library" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    aria_label: "Drop track",
+                                                    class: "min-h-[44px] flex-1 px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text text-[14px] font-semibold inline-flex items-center justify-center gap-2 hover:bg-beet-crimson-solid hover:text-white active:scale-[0.98] transition-colors cursor-pointer",
+                                                    onclick: move |_| on_drop.call(t_drop.clone()),
+                                                    IconThumbsDown { size: 16 }
+                                                    span { "Drop" }
+                                                }
+                                            }
+                                        }
+
+                                        div { class: "flex items-center justify-between gap-2 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle px-2.5 py-1",
+                                            // Favorite / Heart button
+                                            button {
+                                                r#type: "button",
+                                                aria_pressed: if is_starred { "true" } else { "false" },
+                                                aria_label: if is_starred { "Remove from favorites" } else { "Favorite track" },
+                                                class: if is_starred {
+                                                    "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-accent-text bg-beet-accent-surface cursor-pointer transition-colors"
+                                                } else {
+                                                    "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
+                                                },
+                                                onclick: move |_| on_star.call((t_star.clone(), !is_starred)),
+                                                IconHeart { size: 19, filled: is_starred }
+                                            }
+
+                                            // 1-5 Star Rating Strip
+                                            div {
+                                                role: "group",
+                                                aria_label: "Rate track",
+                                                class: "flex items-center gap-0.5",
+                                                for star_val in 1u8..=5u8 {
+                                                    {
+                                                        let t_rate = track.clone();
+                                                        let filled = star_val <= current_rating;
+                                                        let next_rating = if current_rating == star_val { 0 } else { star_val };
+                                                        rsx! {
+                                                            button {
+                                                                key: "sheet-star-{star_val}",
+                                                                r#type: "button",
+                                                                aria_label: format!("Rate {star_val} out of 5 stars"),
+                                                                aria_pressed: if filled { "true" } else { "false" },
+                                                                class: if filled {
+                                                                    "min-w-[36px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-beet-gold cursor-pointer transition-colors"
+                                                                } else {
+                                                                    "min-w-[36px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-beet-text-tertiary hover:text-beet-gold/80 cursor-pointer transition-colors"
+                                                                },
+                                                                onclick: move |_| on_rate.call((t_rate.clone(), next_rating)),
+                                                                IconStar { size: 18, filled }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Remove from library (non-discovery tracks)
+                                            if !track.is_discovery {
+                                                {
+                                                    let t_rm = track.clone();
+                                                    rsx! {
+                                                        button {
+                                                            r#type: "button",
+                                                            aria_label: "Remove track from library",
+                                                            title: "Remove from library",
+                                                            class: "min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
+                                                            onclick: move |_| on_drop.call(t_rm.clone()),
+                                                            IconTrash2 { size: 17 }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                div { class: "w-11 shrink-0" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Sheet Utility Row (Lyrics, Queue, Radio, Share/Inspector)
+                        div { class: "grid grid-cols-4 gap-2 pt-2 border-t border-beet-border-subtle",
+                            button {
+                                r#type: "button",
+                                aria_label: "Open Lyrics",
+                                class: "min-h-[44px] rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                onclick: move |_| {
+                                    now_playing_open.set(false);
+                                    on_toggle_drawer.call(DrawerTab::Lyrics);
+                                },
+                                IconMic2 { size: 16 }
+                                span { class: "text-[10px] font-medium", "Lyrics" }
+                            }
+
+                            button {
+                                r#type: "button",
+                                aria_label: "Open Queue",
+                                class: "min-h-[44px] rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                onclick: move |_| {
+                                    now_playing_open.set(false);
+                                    on_toggle_drawer.call(DrawerTab::Queue);
+                                },
+                                IconListMusic { size: 16 }
+                                span { class: "text-[10px] font-medium", "Queue" }
+                            }
+
+                            if let Some(track) = current.clone() {
+                                {
+                                    let t_radio = track.clone();
+                                    rsx! {
+                                        button {
+                                            r#type: "button",
+                                            aria_label: "Start Track Radio",
+                                            class: "min-h-[44px] rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-accent-text cursor-pointer transition-colors",
+                                            onclick: move |_| {
+                                                now_playing_open.set(false);
+                                                on_start_radio.call(t_radio.clone());
+                                            },
+                                            IconRadio { size: 16 }
+                                            span { class: "text-[10px] font-medium", "Radio" }
+                                        }
+                                    }
+                                }
+                            } else {
+                                button {
+                                    r#type: "button",
+                                    disabled: true,
+                                    class: "min-h-[44px] rounded-[10px] bg-beet-surface border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-disabled opacity-50",
+                                    IconRadio { size: 16 }
+                                    span { class: "text-[10px] font-medium", "Radio" }
+                                }
+                            }
+
+                            if let (Some(track), Some(share_cb)) = (current.clone().filter(|t| !t.is_discovery && !t.id.is_empty()), on_share) {
+                                button {
+                                    r#type: "button",
+                                    aria_label: "Share track",
+                                    class: "min-h-[44px] rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-leaf-text cursor-pointer transition-colors",
+                                    onclick: move |_| {
+                                        now_playing_open.set(false);
+                                        share_cb.call(track.clone());
+                                    },
+                                    IconShare2 { size: 16 }
+                                    span { class: "text-[10px] font-medium", "Share" }
+                                }
+                            } else {
+                                button {
+                                    r#type: "button",
+                                    aria_label: "Open Track Inspector",
+                                    disabled: !has_track,
+                                    class: "min-h-[44px] rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 cursor-pointer transition-colors",
+                                    onclick: move |_| {
+                                        now_playing_open.set(false);
+                                        open_inspector();
+                                    },
+                                    IconInfo { size: 16 }
+                                    span { class: "text-[10px] font-medium", "Inspect" }
+                                }
+                            }
+                        }
+                    }
+                }
+        }
     }
 }
 
@@ -1117,5 +1707,98 @@ mod tests {
         assert_eq!(compute_volume_pct(1.5, false), 100);
         assert_eq!(compute_volume_pct(-0.2, false), 0);
         assert_eq!(compute_volume_pct(f32::NAN, false), 0);
+    }
+
+    fn render_player_bar(track: PlayerTrack, sheet_open: bool) -> String {
+        #[derive(Props, PartialEq, Clone)]
+        struct Harness {
+            track: PlayerTrack,
+            sheet_open: bool,
+        }
+        let mut dom = VirtualDom::new_with_props(
+            |h: Harness| {
+                let state = use_signal(move || {
+                    let mut s = crate::PlayerState::default();
+                    s.current_track = Some(h.track.clone());
+                    s.status = crate::PlaybackStatus::Playing;
+                    s
+                });
+                let pos = use_signal(|| 64.0f64);
+                let dur = use_signal(|| 210.0f64);
+                let dispatcher = Callback::new(|_| {});
+                use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+
+                rsx! {
+                    StudioPlayerBar {
+                        active_drawer_tab: None,
+                        on_toggle_drawer: |_| {},
+                        on_keep: |_| {},
+                        on_drop: |_| {},
+                        on_star: |_| {},
+                        on_rate: |_| {},
+                        on_start_radio: |_| {},
+                        initial_mobile_sheet_open: h.sheet_open,
+                    }
+                }
+            },
+            Harness { track, sheet_open },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn mobile_mini_player_renders_44px_controls_and_expand_trigger() {
+        let track = PlayerTrack {
+            id: "t1".into(),
+            title: "Midnight Telemetry".into(),
+            artist: "Static Harbor".into(),
+            album: Some("Glass Atlas".into()),
+            is_discovery: true,
+            days_remaining: Some(9),
+            rating: 4,
+            ..Default::default()
+        };
+        let html = render_player_bar(track, false);
+        assert!(html.contains("aria-label=\"Expand Now Playing\""), "{html}");
+        assert!(html.contains("min-w-[44px] min-h-[44px]"), "{html}");
+        assert!(html.contains("Midnight Telemetry"), "{html}");
+        assert!(html.contains("Keep discovery track in library"), "{html}");
+        assert!(html.contains("Drop discovery track"), "{html}");
+        assert!(!html.contains("role=\"dialog\""), "{html}");
+    }
+
+    #[test]
+    fn expanded_mobile_now_playing_sheet_renders_curation_and_drawer_actions() {
+        let track = PlayerTrack {
+            id: "t2".into(),
+            title: "Northern Line".into(),
+            artist: "Static Harbor".into(),
+            album: Some("Glass Atlas".into()),
+            codec_badge: Some("FLAC 24-bit".into()),
+            is_discovery: true,
+            days_remaining: Some(5),
+            rating: 4,
+            ..Default::default()
+        };
+        let html = render_player_bar(track, true);
+        assert!(html.contains("role=\"dialog\""), "{html}");
+        assert!(html.contains("NOW PLAYING"), "{html}");
+        assert!(html.contains("Keep in Library"), "{html}");
+        assert!(html.contains("Rate 5 out of 5 stars"), "{html}");
+        assert!(html.contains("Open Lyrics"), "{html}");
+        assert!(html.contains("Open Queue"), "{html}");
+        assert!(html.contains("FLAC 24-bit"), "{html}");
+        assert!(html.contains("tabindex=\"-1\""), "{html}");
+        let footer_end = html
+            .find("</footer>")
+            .expect("footer element should close before the modal sheet");
+        let dialog_start = html
+            .find("role=\"dialog\"")
+            .expect("Now Playing dialog should render");
+        assert!(
+            dialog_start > footer_end,
+            "Now Playing dialog must be rendered outside <footer> stacking context: {html}"
+        );
     }
 }

@@ -88,6 +88,7 @@ import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.app.ui.screens.SettingsSheet
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.app.ui.screens.ShareHistorySheet
+import org.soulbeet.app.ui.screens.TransfersSheet
 import kotlin.math.abs
 
 @Composable
@@ -154,7 +155,9 @@ private fun MainStudioShell(
             SoulbeetTopAppBar(
                 title = state.selectedTab.label,
                 offlineOnly = state.config.offlineOnly,
-                activeAcquisitions = state.activeAcquisitionsCount,
+                activeTransfers = state.activeTransfersCount,
+                needsAttentionTransfers = state.needsAttentionTransfersCount,
+                onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
                 onToggleOffline = viewModel::toggleOfflineOnly,
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
             )
@@ -453,6 +456,20 @@ private fun MainStudioShell(
         )
     }
 
+    if (state.showTransfersSheet) {
+        TransfersSheet(
+            state = state,
+            onDismiss = { viewModel.setShowTransfersSheet(false) },
+            onCancelTransfer = viewModel::cancelTransfer,
+            onDiscardTransfers = viewModel::discardTransfers,
+            onOpenMatchPicker = viewModel::loadMatchChoices,
+            onCloseMatchPicker = viewModel::closeMatchPicker,
+            onResolveImportChoice = viewModel::resolveImportChoice,
+            notice = state.notice,
+            onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
     if (state.showSettingsSheet) {
         SettingsSheet(
             state = state,
@@ -463,6 +480,9 @@ private fun MainStudioShell(
             onToggleAcceptShares = viewModel::setAcceptShares,
             onRetryAcceptShares = viewModel::loadAcceptShares,
             onOpenShareHistory = viewModel::openShareHistory,
+            onOpenChangePassword = viewModel::openChangePasswordDialog,
+            onDismissChangePassword = viewModel::dismissChangePasswordDialog,
+            onSubmitChangePassword = viewModel::submitChangePassword,
             onTriggerSync = { viewModel.triggerManualSync() },
             onDrainOutbox = viewModel::drainOutboxNow,
             onSignOut = viewModel::disconnectSession,
@@ -611,7 +631,9 @@ private fun MainStudioShell(
 private fun SoulbeetTopAppBar(
     title: String,
     offlineOnly: Boolean,
-    activeAcquisitions: Int,
+    activeTransfers: Int,
+    needsAttentionTransfers: Int,
+    onOpenTransfers: () -> Unit,
     onToggleOffline: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -649,18 +671,25 @@ private fun SoulbeetTopAppBar(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (activeAcquisitions > 0) {
+                val hasAttention = needsAttentionTransfers > 0
+                val hasActive = activeTransfers > 0
+                if (hasAttention || hasActive) {
+                    val badgeCount = if (hasAttention) needsAttentionTransfers else activeTransfers
+                    val badgeBg = if (hasAttention) colors.goldSurface else colors.accentSurface
+                    val badgeFg = if (hasAttention) colors.gold else colors.accentText
+                    val badgeBorder = badgeFg.copy(alpha = 0.5f)
                     Box(
                         modifier = Modifier.heightIn(min = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
-                            modifier = Modifier.height(32.dp),
-                            color = colors.accentSurface,
+                            onClick = onOpenTransfers,
+                            modifier = Modifier.height(34.dp),
+                            color = badgeBg,
                             shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                            border = BorderStroke(1.dp, badgeBorder),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp),
@@ -669,19 +698,40 @@ private fun SoulbeetTopAppBar(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.CloudDownload,
-                                    contentDescription = "Active acquisitions",
-                                    tint = colors.accentText,
-                                    modifier = Modifier.size(14.dp),
+                                    contentDescription = if (hasAttention) {
+                                        "Transfers needing attention"
+                                    } else {
+                                        "Active transfers"
+                                    },
+                                    tint = badgeFg,
+                                    modifier = Modifier.size(15.dp),
                                 )
                                 Text(
-                                    text = "$activeAcquisitions",
+                                    text = if (hasAttention && hasActive) {
+                                        "$activeTransfers · $needsAttentionTransfers!"
+                                    } else if (hasAttention) {
+                                        "$badgeCount!"
+                                    } else {
+                                        "$badgeCount"
+                                    },
                                     style = type.monoXs,
-                                    color = colors.accentText,
+                                    color = badgeFg,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                             }
                         }
+                    }
+                } else {
+                    IconButton(
+                        onClick = onOpenTransfers,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudDownload,
+                            contentDescription = "Server transfers",
+                            tint = colors.textSecondary,
+                        )
                     }
                 }
 

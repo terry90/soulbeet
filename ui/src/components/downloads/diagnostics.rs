@@ -9,14 +9,14 @@ use crate::{friendly_error, Auth, Disclosure, IconLoader};
 
 fn reason_label(reason: &str) -> &str {
     match reason {
-        "version_veto" => "Version veto",
+        "version_veto" => "Different version (live/remix)",
         "duration_delta" => "Duration mismatch",
         "artist_gate" => "Artist mismatch",
         "title_mismatch" => "Title mismatch",
         "below_threshold" => "Low match score",
-        "format_filtered" => "Format filtered",
-        "bitrate_filtered" => "Low bitrate",
-        "queue_length" => "Queue too long",
+        "format_filtered" => "Format excluded",
+        "bitrate_filtered" => "Bitrate too low",
+        "queue_length" => "Wait queue too long",
         "locked_only" => "Locked files only",
         "excluded_source" => "Excluded source",
         other => other,
@@ -25,20 +25,35 @@ fn reason_label(reason: &str) -> &str {
 
 fn stage_label(stage: Stage) -> &'static str {
     match stage {
-        Stage::Input => "Input",
-        Stage::LibraryCheck => "Library",
+        Stage::Input => "Request",
+        Stage::LibraryCheck => "Library check",
         Stage::Metadata => "Metadata",
-        Stage::SourceSearch => "Search",
-        Stage::Enqueue => "Enqueue",
-        Stage::Transfer => "Transfer",
-        Stage::FileLookup => "File lookup",
-        Stage::Verify => "Verify",
-        Stage::Import => "Import",
-        Stage::Index => "Navidrome",
+        Stage::SourceSearch => "Source search",
+        Stage::Enqueue => "Queueing",
+        Stage::Transfer => "Download",
+        Stage::FileLookup => "Locating files",
+        Stage::Verify => "Verifying audio",
+        Stage::Import => "Organizing",
+        Stage::Index => "Library scan",
         Stage::Delete => "Delete",
         Stage::Playlist => "Playlist",
         Stage::Share => "Share",
-        Stage::Retag => "Retag",
+        Stage::Retag => "Updating tags",
+    }
+}
+
+fn outcome_label(outcome: &str) -> &str {
+    match outcome {
+        "imported" => "In Library",
+        "downloaded" => "Downloaded",
+        "completed" => "Completed",
+        "failed" | "dead_lettered" => "Failed",
+        "skipped" => "Needs Match",
+        "downloading" => "Downloading",
+        "importing" => "Organizing",
+        "in_progress" => "In Progress",
+        "cancelled" => "Cancelled",
+        other => other,
     }
 }
 
@@ -69,7 +84,9 @@ fn outcome_badge_class(outcome: &str) -> &'static str {
         "imported" | "downloaded" | "completed" => {
             "bg-beet-leaf-surface text-beet-leaf-text border-beet-leaf-solid/30"
         }
-        "failed" => "bg-beet-crimson-surface text-beet-crimson-text border-beet-crimson-text/30",
+        "failed" | "dead_lettered" => {
+            "bg-beet-crimson-surface text-beet-crimson-text border-beet-crimson-text/30"
+        }
         "skipped" => "bg-beet-gold-surface text-beet-gold border-beet-gold/30",
         "downloading" | "importing" | "in_progress" => {
             "bg-beet-accent-surface text-beet-accent-text border-beet-accent-solid/30"
@@ -309,8 +326,8 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
                                             "{src}"
                                         }
                                         if let Some(ref backend) = att.backend {
-                                            span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high text-[10px] text-beet-text-tertiary uppercase tabular-nums-mono",
-                                                "{backend}"
+                                            span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high text-[10px] text-beet-text-tertiary",
+                                                "{shared::backends::name(backend)}"
                                             }
                                         }
                                     }
@@ -320,8 +337,8 @@ fn AttemptsSection(attempts: Vec<DiagnosticAttempt>) -> Element {
                                                 "{dur}"
                                             }
                                         }
-                                        span { class: "px-1.5 py-0.5 rounded-full border text-[10px] uppercase tabular-nums-mono font-semibold {badge_cls}",
-                                            "{att.outcome}"
+                                        span { class: "px-1.5 py-0.5 rounded-full border text-[10px] font-semibold {badge_cls}",
+                                            "{outcome_label(&att.outcome)}"
                                         }
                                     }
                                 }

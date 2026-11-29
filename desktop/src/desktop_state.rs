@@ -3,9 +3,9 @@
 //! handler, and bridge between Dioxus `PlayerContext`, native `libmpv`, `souvlaki` MPRIS2/SMTC,
 //! Connect WS, and the floating Mini-Player.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ use client_core::models::{
 };
 use client_core::{
     ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest, ShareTracksResponse,
-    SoulbeetCore,
+    SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
 use dioxus::prelude::*;
@@ -32,7 +32,8 @@ use shared::client::{
     PlaybackSnapshot, TrackLyrics,
 };
 use shared::download::{
-    AcquireAndPlayInitialStatus, AcquireAndPlayRequest, AcquireAndPlayResponse,
+    AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
+    AcquireAndPlayResponse, AcquireAndPlayStage, ImportChoice, MatchChoices,
 };
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest};
@@ -1582,7 +1583,10 @@ pub struct DesktopStudio {
     pub discovery_refresh_error: Signal<Option<String>>,
     pub discovery_poll_gen: Signal<Arc<AtomicU64>>,
     pub acquiring_tracks: Signal<HashMap<String, AcquireStageBadge>>,
+    pub active_acquire_requests: Signal<HashMap<String, (String, RemoteCatalogTrack)>>,
+    pub pending_acquire_events: Signal<PendingAcquireEventBuffer>,
     pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
+    pub transfers_snapshot: Signal<TransferSnapshot>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub lyrics: Signal<Vec<TrackLyrics>>,
     pub lyrics_loading: Signal<bool>,
@@ -1596,11 +1600,97 @@ pub struct DesktopStudio {
     pub mpv_error: Signal<Option<String>>,
     pub load_gen: Signal<Arc<AtomicU64>>,
     pub connect_gen: Signal<Arc<AtomicU64>>,
+    pub transfers_gen: Signal<Arc<AtomicU64>>,
+    pub transfers_supervisor_running: Signal<Arc<AtomicBool>>,
     pub volume_debounce_gen: Signal<Arc<AtomicU64>>,
     pub mini_snapshot_tx: Signal<Arc<watch::Sender<MiniPlayerSnapshot>>>,
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
     pub scrobbler: Signal<Arc<Mutex<ScrobbleTracker>>>,
+}
+
+/// Bounded FIFO buffer for `AcquireAndPlayEvent` frames that arrive over `/api/downloads/updates`
+/// before the initiating `POST /api/acquire-and-play` HTTP response registers `request_id` in
+/// `active_acquire_requests`.
+const MAX_PENDING_ACQUIRE_REQUESTS: usize = 32;
+const MAX_PENDING_EVENTS_PER_REQUEST: usize = 16;
+
+#[derive(Debug, Default, Clone)]
+pub struct PendingAcquireEventBuffer {
+    order: VecDeque<String>,
+    events: HashMap<String, Vec<AcquireAndPlayEvent>>,
+}
+
+impl PendingAcquireEventBuffer {
+    pub fn push(&mut self, event: AcquireAndPlayEvent) {
+        if let Some(bucket) = self.events.get_mut(&event.request_id) {
+            if bucket.len() >= MAX_PENDING_EVENTS_PER_REQUEST {
+                bucket.remove(0);
+            }
+            bucket.push(event);
+            return;
+        }
+
+        while self.events.len() >= MAX_PENDING_ACQUIRE_REQUESTS {
+            if let Some(evicted) = self.order.pop_front() {
+                self.events.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+
+        let req_id = event.request_id.clone();
+        self.order.push_back(req_id.clone());
+        self.events.insert(req_id, vec![event]);
+    }
+
+    pub fn take(&mut self, request_id: &str) -> Vec<AcquireAndPlayEvent> {
+        let drained = self.events.remove(request_id).unwrap_or_default();
+        if !drained.is_empty() {
+            self.order.retain(|id| id != request_id);
+        }
+        drained
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.events.clear();
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+}
+
+/// Clears the Desktop Transfers WS supervisor running flag when the active generation exits.
+struct TransfersSupervisorGuard {
+    gen_arc: Arc<AtomicU64>,
+    my_gen: u64,
+    running_arc: Arc<AtomicBool>,
+}
+
+impl Drop for TransfersSupervisorGuard {
+    fn drop(&mut self) {
+        if self.gen_arc.load(Ordering::SeqCst) == self.my_gen {
+            self.running_arc.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+fn format_imported_tracks_toast(titles: &[String]) -> String {
+    match titles {
+        [] => "Added to your library".to_string(),
+        [single] => {
+            let trimmed = single.trim();
+            if trimmed.is_empty() {
+                "Added to your library".to_string()
+            } else {
+                format!("Added \"{trimmed}\" to your library")
+            }
+        }
+        many => format!("Added {} tracks to your library", many.len()),
+    }
 }
 
 /// Builds all non-empty deduplicated triage guard keys (`discovery_track_id` and `song_id`).
@@ -2589,22 +2679,31 @@ impl DesktopStudio {
         self.bump_library();
 
         if enabled {
-            // Immediately sever Connect WS and cancel any reconnect supervisor loop.
+            // Immediately sever Connect & Transfers WS and cancel reconnect supervisor loops.
             self.connect_gen.peek().fetch_add(1, Ordering::SeqCst);
+            self.transfers_gen.peek().fetch_add(1, Ordering::SeqCst);
+            self.transfers_supervisor_running
+                .peek()
+                .store(false, Ordering::SeqCst);
             self.sync_status.write().connect_online = false;
             self.connect_devices.set(Vec::new());
+            self.transfers_snapshot.set(TransferSnapshot::default());
             self.acquiring_tracks.write().clear();
+            self.active_acquire_requests.write().clear();
+            self.pending_acquire_events.write().clear();
             self.downloading_albums.write().clear();
             if let Some(core) = core_opt {
                 spawn(async move {
                     core.connect_client().disconnect().await;
+                    core.disconnect_transfers_ws().await;
                 });
             }
         } else {
             self.drain_outbox_bg();
             if let Some(core) = core_opt {
                 if self.config.peek().soulbeet_base_url.is_some() {
-                    self.start_supervised_connect(core, player);
+                    self.start_supervised_connect(core.clone(), player);
+                    self.start_supervised_transfers(core, player);
                 }
             }
         }
@@ -2714,6 +2813,247 @@ impl DesktopStudio {
                 }
             }
         });
+    }
+
+    /// Connects once to `client-core`'s `/api/downloads/updates` supervisor, keeps
+    /// `transfers_snapshot` updated live, coalesces `Imported`-triggered library refreshes via a
+    /// trailing debounce, and drives Acquire & Play stage progression without blind polling.
+    pub fn start_supervised_transfers(&mut self, core: Arc<SoulbeetCore>, player: PlayerContext) {
+        let my_gen = self.transfers_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_arc = self.transfers_gen.peek().clone();
+        let running_arc = self.transfers_supervisor_running.peek().clone();
+        running_arc.store(true, Ordering::SeqCst);
+        let mut studio = *self;
+
+        spawn(async move {
+            let _running_guard = TransfersSupervisorGuard {
+                gen_arc: gen_arc.clone(),
+                my_gen,
+                running_arc,
+            };
+
+            if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
+                return;
+            }
+
+            let mut snap_rx = core.transfers_client().subscribe_snapshot();
+            let mut ev_rx = core.transfers_client().subscribe_events();
+
+            // Call `connect_transfers_ws()` once: `TransfersClient::connect()` already spawns its
+            // own internal exponential-backoff reconnect supervisor on transient dial failures.
+            // Stop cleanly on HTTP 401/403 or unconfigured/offline errors instead of retrying forever.
+            match core.connect_transfers_ws().await {
+                Ok(()) => {}
+                Err(CoreError::ServerHttp {
+                    status: 401 | 403, ..
+                }) => {
+                    tracing::warn!(
+                        "Transfers WS rejected with HTTP 401/403; stopping Desktop supervisor"
+                    );
+                    return;
+                }
+                Err(CoreError::Offline(_) | CoreError::NotConfigured(_) | CoreError::Url(_)) => {
+                    tracing::debug!(
+                        "Transfers WS unavailable for current configuration; stopping Desktop supervisor"
+                    );
+                    return;
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        "Initial Transfers WS dial failed ({err}); waiting on client-core supervisor"
+                    );
+                }
+            }
+
+            if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
+                return;
+            }
+
+            let initial = snap_rx.borrow_and_update().clone();
+            studio.transfers_snapshot.set(initial);
+
+            let import_sync_gen = Arc::new(AtomicU64::new(0));
+            let pending_import_titles: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+            loop {
+                if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
+                    if core.is_offline_only() {
+                        core.disconnect_transfers_ws().await;
+                    }
+                    break;
+                }
+
+                tokio::select! {
+                    changed = snap_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
+                            break;
+                        }
+                        let snap = snap_rx.borrow_and_update().clone();
+                        if *studio.transfers_snapshot.peek() != snap {
+                            studio.transfers_snapshot.set(snap);
+                        }
+                    }
+                    ev_res = ev_rx.recv() => {
+                        match ev_res {
+                            Ok(TransferEvent::Imported { title, .. }) => {
+                                if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
+                                    break;
+                                }
+                                {
+                                    let mut guard = pending_import_titles
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    guard.push(title);
+                                }
+                                let sync_gen = import_sync_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                                let core_sync = core.clone();
+                                let gen_arc_sync = gen_arc.clone();
+                                let import_sync_gen_bg = import_sync_gen.clone();
+                                let pending_titles_bg = pending_import_titles.clone();
+                                let mut studio_sync = studio;
+                                spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                                    if import_sync_gen_bg.load(Ordering::SeqCst) != sync_gen
+                                        || gen_arc_sync.load(Ordering::SeqCst) != my_gen
+                                        || core_sync.is_offline_only()
+                                    {
+                                        return;
+                                    }
+                                    let titles: Vec<String> = {
+                                        let mut guard = pending_titles_bg
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                        std::mem::take(&mut *guard)
+                                    };
+                                    if titles.is_empty() {
+                                        return;
+                                    }
+                                    let _ = core_sync.sync_now(false).await;
+                                    if gen_arc_sync.load(Ordering::SeqCst) != my_gen
+                                        || core_sync.is_offline_only()
+                                    {
+                                        return;
+                                    }
+                                    studio_sync.bump_library();
+                                    studio_sync
+                                        .status_toast
+                                        .set(Some(format_imported_tracks_toast(&titles)));
+                                });
+                            }
+                            Ok(TransferEvent::AcquireAndPlay(acq_ev)) => {
+                                handle_desktop_acquire_event(
+                                    &mut studio,
+                                    player,
+                                    &core,
+                                    acq_ev,
+                                )
+                                .await;
+                            }
+                            Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
+                            Err(broadcast::error::RecvError::Lagged(n)) => {
+                                tracing::debug!("Transfers WS lagged {n} events; continuing");
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+            }
+
+            if gen_arc.load(Ordering::SeqCst) == my_gen {
+                let mut snap = studio.transfers_snapshot.peek().clone();
+                if snap.connected {
+                    snap.connected = false;
+                    studio.transfers_snapshot.set(snap);
+                }
+            }
+        });
+    }
+
+    pub fn cancel_server_transfer(
+        &mut self,
+        id: String,
+        source: String,
+        backend: Option<String>,
+    ) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        let mut studio = *self;
+        spawn(async move {
+            match core.cancel_download(&id, &source, backend.as_deref()).await {
+                Ok(()) => studio.status_toast.set(Some("Transfer cancelled.".into())),
+                Err(err) => studio
+                    .status_toast
+                    .set(Some(format!("Could not cancel transfer: {err}"))),
+            }
+        });
+    }
+
+    pub async fn fetch_transfer_match_choices(&self, item: String) -> Result<MatchChoices, String> {
+        let Some(core) = self.core.peek().clone() else {
+            return Err("Connect a Soulbeet server first.".into());
+        };
+        core.fetch_import_choices(&item)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn resolve_transfer_match(&mut self, item: String, choice: ImportChoice) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        let mut studio = *self;
+        spawn(async move {
+            match core.resolve_import_choice(&item, choice).await {
+                Ok(()) => studio
+                    .status_toast
+                    .set(Some("Re-running import with your selection...".into())),
+                Err(err) => studio
+                    .status_toast
+                    .set(Some(format!("Could not apply match choice: {err}"))),
+            }
+        });
+    }
+
+    pub fn discard_server_transfers(&mut self, items: Vec<String>) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        let mut studio = *self;
+        spawn(async move {
+            match core.discard_transfers(&items).await {
+                Ok(()) => studio.status_toast.set(Some("Transfer removed.".into())),
+                Err(err) => studio
+                    .status_toast
+                    .set(Some(format!("Could not discard transfer: {err}"))),
+            }
+        });
+    }
+
+    pub async fn change_account_password(
+        &mut self,
+        current_password: String,
+        new_password: String,
+    ) -> Result<(), String> {
+        let Some(core) = self.core.peek().clone() else {
+            return Err("Connect a Soulbeet server first.".into());
+        };
+        let renewed = core
+            .change_password(&current_password, &new_password)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(new_token) = renewed {
+            let mut cfg = self.config.peek().clone();
+            cfg.auth_kind = DesktopAuthKind::SessionCookie;
+            cfg.auth_token = Some(new_token);
+            let _ = cfg.save_to_disk();
+            self.config.set(cfg);
+        }
+        Ok(())
     }
 
     pub fn set_replaygain(&mut self, mode: ReplayGainMode) {
@@ -3486,6 +3826,7 @@ impl DesktopStudio {
                                 ..
                             } => {
                                 studio.acquiring_tracks.write().remove(&row_key);
+                                studio.pending_acquire_events.write().take(&acq.request_id);
                                 let track = if let Some(ref core) = core_opt {
                                     if let Ok(Some(local)) = core.get_track(&navidrome_song_id).await {
                                         let cached = load_cached_track_ids(core).await;
@@ -3532,52 +3873,50 @@ impl DesktopStudio {
                                     row_key.clone(),
                                     AcquireStageBadge::Acquiring { label },
                                 );
+                                studio.active_acquire_requests.write().insert(
+                                    acq.request_id.clone(),
+                                    (row_key.clone(), remote.clone()),
+                                );
                                 studio.status_toast.set(Some(format!(
-                                    "Acquiring \"{}\": will sync when imported",
+                                    "Acquiring \"{}\": tracking live in Activity",
                                     remote.title
                                 )));
-                                // Background delta sync check to pick up the acquired track cleanly.
-                                if let Some(core) = core_opt {
-                                    let q_artist = remote.artist.clone();
-                                    let q_title = remote.title.clone();
-                                    for _ in 0..8 {
-                                        tokio::time::sleep(Duration::from_secs(5)).await;
-                                        let same_session = studio
-                                            .core
-                                            .peek()
-                                            .as_ref()
-                                            .is_some_and(|active| Arc::ptr_eq(active, &core));
-                                        if !same_session || core.is_offline_only() {
-                                            return;
-                                        }
-                                        let _ = core.sync_now(false).await;
-                                        if let Ok(found) = core
-                                            .search_local(&format!("{q_artist} {q_title}"), 10)
-                                            .await
-                                        {
-                                            if let Some(local) = found.local_tracks.into_iter().find(
-                                                |t| {
-                                                    acquired_track_matches(
-                                                        &t.artist_name,
-                                                        &t.title,
-                                                        &q_artist,
-                                                        &q_title,
-                                                    )
-                                                },
-                                            ) {
-                                                let cached = load_cached_track_ids(&core).await;
-                                                let disc = load_pending_discovery_map(&core).await;
-                                                let pt = local_track_to_player_track(
-                                                    &local, &cached, &disc,
-                                                );
-                                                studio.acquiring_tracks.write().remove(&row_key);
-                                                studio.bump_library();
-                                                player.play_track(pt);
-                                                return;
-                                            }
-                                        }
+                                // Start live `/api/downloads/updates` tracking only when no
+                                // Desktop supervisor is already running so we never tear down
+                                // `TransfersClient`'s active reconnect loop.
+                                if let Some(ref core) = core_opt {
+                                    if !studio
+                                        .transfers_supervisor_running
+                                        .peek()
+                                        .load(Ordering::SeqCst)
+                                        && !core.is_offline_only()
+                                    {
+                                        studio.start_supervised_transfers(core.clone(), player);
                                     }
-                                    studio.acquiring_tracks.write().remove(&row_key);
+                                }
+                                // Replay any fast WS events that arrived before this HTTP
+                                // response registered `acq.request_id`.
+                                let buffered_events = studio
+                                    .pending_acquire_events
+                                    .write()
+                                    .take(&acq.request_id);
+                                if let Some(ref core) = core_opt {
+                                    for ev in buffered_events {
+                                        if !studio
+                                            .active_acquire_requests
+                                            .peek()
+                                            .contains_key(&acq.request_id)
+                                        {
+                                            break;
+                                        }
+                                        handle_desktop_acquire_event(
+                                            &mut studio,
+                                            player,
+                                            core,
+                                            ev,
+                                        )
+                                        .await;
+                                    }
                                 }
                             }
                         },
@@ -4385,9 +4724,10 @@ impl DesktopStudio {
                         }
                     }
 
-                    // Start supervised Connect WS reconnect loop when online
+                    // Start supervised Connect & Transfers WS loops when online
                     if !core.is_offline_only() && next_config.soulbeet_base_url.is_some() {
                         studio.start_supervised_connect(core.clone(), player);
+                        studio.start_supervised_transfers(core.clone(), player);
                     }
 
                     // Initial background sync when online
@@ -4424,7 +4764,10 @@ impl DesktopStudio {
         self.in_flight_triage.write().clear();
         self.optimistic_kept.write().clear();
         self.acquiring_tracks.write().clear();
+        self.active_acquire_requests.write().clear();
+        self.pending_acquire_events.write().clear();
         self.downloading_albums.write().clear();
+        self.transfers_snapshot.set(TransferSnapshot::default());
         self.discovery_poll_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.discovery_generating.set(false);
         self.discovery_progress_label.set(None);
@@ -4432,9 +4775,14 @@ impl DesktopStudio {
         self.discovery_refresh_error.set(None);
 
         self.connect_gen.peek().fetch_add(1, Ordering::SeqCst);
+        self.transfers_gen.peek().fetch_add(1, Ordering::SeqCst);
+        self.transfers_supervisor_running
+            .peek()
+            .store(false, Ordering::SeqCst);
         if let Some(core) = self.core.peek().clone() {
             spawn(async move {
                 core.connect_client().disconnect().await;
+                core.disconnect_transfers_ws().await;
             });
         }
         self.handle_player_command(player, PlayerCommand::ClearQueue);
@@ -4914,6 +5262,115 @@ impl DesktopStudio {
     }
 }
 
+async fn handle_desktop_acquire_event(
+    studio: &mut DesktopStudio,
+    player: PlayerContext,
+    core: &SoulbeetCore,
+    event: AcquireAndPlayEvent,
+) {
+    let tracked = studio
+        .active_acquire_requests
+        .peek()
+        .get(&event.request_id)
+        .cloned();
+    let Some((row_key, remote)) = tracked else {
+        // Fast WS events can arrive before `POST /api/acquire-and-play` returns and registers
+        // `request_id` in `active_acquire_requests`. Buffer them in a bounded FIFO queue for
+        // immediate replay once registration completes.
+        studio.pending_acquire_events.write().push(event);
+        return;
+    };
+
+    match event.stage {
+        AcquireAndPlayStage::Ready {
+            navidrome_song_id,
+            codec,
+            ..
+        } => {
+            studio
+                .active_acquire_requests
+                .write()
+                .remove(&event.request_id);
+            studio.acquiring_tracks.write().remove(&row_key);
+            let _ = core.sync_now(false).await;
+            let cached = load_cached_track_ids(core).await;
+            let disc = load_pending_discovery_map(core).await;
+
+            let resolved_track = if let Some(song_id) = navidrome_song_id.as_deref() {
+                match core.get_track(song_id).await.ok().flatten() {
+                    Some(local) => Some(local_track_to_player_track(&local, &cached, &disc)),
+                    None => Some(PlayerTrack {
+                        id: song_id.to_string(),
+                        title: remote.title.clone(),
+                        artist: remote.artist.clone(),
+                        album: (!remote.album.trim().is_empty()).then(|| remote.album.clone()),
+                        cover_art_url: remote.cover_url.clone(),
+                        duration_secs: (remote.duration_secs > 0).then_some(remote.duration_secs),
+                        codec_badge: codec,
+                        ..Default::default()
+                    }),
+                }
+            } else {
+                core.search_local(&format!("{} {}", remote.artist, remote.title), 10)
+                    .await
+                    .ok()
+                    .and_then(|found| {
+                        found.local_tracks.into_iter().find(|t| {
+                            acquired_track_matches(
+                                &t.artist_name,
+                                &t.title,
+                                &remote.artist,
+                                &remote.title,
+                            )
+                        })
+                    })
+                    .map(|local| local_track_to_player_track(&local, &cached, &disc))
+            };
+
+            studio.bump_library();
+            if let Some(pt) = resolved_track {
+                player.play_track(pt);
+                studio
+                    .status_toast
+                    .set(Some(format!("Playing \"{}\"", remote.title)));
+            }
+        }
+        AcquireAndPlayStage::NeedsManualChoice { .. } => {
+            studio
+                .active_acquire_requests
+                .write()
+                .remove(&event.request_id);
+            studio.acquiring_tracks.write().insert(
+                row_key,
+                AcquireStageBadge::NeedsManualChoice {
+                    message: Some("Needs review in Activity".into()),
+                },
+            );
+            studio.status_toast.set(Some(format!(
+                "\"{}\" needs attention in Activity",
+                remote.title
+            )));
+        }
+        AcquireAndPlayStage::Failed { ref failure } => {
+            studio
+                .active_acquire_requests
+                .write()
+                .remove(&event.request_id);
+            studio.acquiring_tracks.write().insert(
+                row_key,
+                AcquireStageBadge::Failed {
+                    message: Some(failure.message.clone()),
+                },
+            );
+        }
+        ref in_progress => {
+            if let Some(badge) = AcquireStageBadge::from_stage(in_progress) {
+                studio.acquiring_tracks.write().insert(row_key, badge);
+            }
+        }
+    }
+}
+
 async fn apply_connect_command(
     mut studio: DesktopStudio,
     mut player: PlayerContext,
@@ -5133,7 +5590,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let discovery_refresh_error = use_signal(|| None::<String>);
     let discovery_poll_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let acquiring_tracks = use_signal(HashMap::<String, AcquireStageBadge>::new);
+    let active_acquire_requests = use_signal(HashMap::<String, (String, RemoteCatalogTrack)>::new);
+    let pending_acquire_events = use_signal(PendingAcquireEventBuffer::default);
     let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
+    let transfers_snapshot = use_signal(TransferSnapshot::default);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let lyrics = use_signal(Vec::<TrackLyrics>::new);
     let lyrics_loading = use_signal(|| false);
@@ -5147,6 +5607,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let mpv_error = use_signal(|| None::<String>);
     let load_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let connect_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let transfers_supervisor_running = use_signal(|| Arc::new(AtomicBool::new(false)));
     let volume_debounce_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
 
     let (mini_snap_tx_raw, _) = use_hook(|| watch::channel(MiniPlayerSnapshot::default()));
@@ -5251,7 +5713,10 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         discovery_refresh_error,
         discovery_poll_gen,
         acquiring_tracks,
+        active_acquire_requests,
+        pending_acquire_events,
         downloading_albums,
+        transfers_snapshot,
         connect_devices,
         lyrics,
         lyrics_loading,
@@ -5265,6 +5730,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         mpv_error,
         load_gen,
         connect_gen,
+        transfers_gen,
+        transfers_supervisor_running,
         volume_debounce_gen,
         mini_snapshot_tx,
         mini_action_tx,
@@ -6130,5 +6597,140 @@ mod tests {
         let body_part = msg.strip_prefix("HTTP 500: ").expect("HTTP prefix");
         assert!(body_part.ends_with("..."));
         assert!(body_part.chars().count() <= 200);
+    }
+
+    #[test]
+    fn pending_acquire_event_buffer_buffers_and_replays_early_events_in_order() {
+        let mut buf = PendingAcquireEventBuffer::default();
+        let make_ev = |req_id: &str, stage: AcquireAndPlayStage| AcquireAndPlayEvent {
+            request_id: req_id.to_string(),
+            artist: "Boards of Canada".to_string(),
+            title: "Roygbiv".to_string(),
+            recording_mbid: None,
+            stage,
+        };
+
+        let ev_importing = make_ev("req-fast", AcquireAndPlayStage::Importing);
+        let ev_ready = make_ev(
+            "req-fast",
+            AcquireAndPlayStage::Ready {
+                navidrome_song_id: Some("song-42".into()),
+                codec: Some("FLAC".into()),
+                is_lossy: false,
+                already_owned: false,
+                backend_id: Some("slskd".into()),
+            },
+        );
+        let ev_manual = make_ev(
+            "req-manual",
+            AcquireAndPlayStage::NeedsManualChoice {
+                search_id: "s-1".into(),
+                results: vec![],
+                best_score: 0.4,
+                threshold: 0.7,
+            },
+        );
+        let ev_failed = make_ev(
+            "req-failed",
+            AcquireAndPlayStage::Failed {
+                failure: shared::failure::Failure::new(
+                    shared::failure::FailureCode::MetadataNotFound,
+                    shared::failure::Stage::SourceSearch,
+                    shared::failure::RetryAdvice::NotRetryable,
+                    "No matching sources found",
+                ),
+            },
+        );
+
+        buf.push(ev_importing.clone());
+        buf.push(ev_ready.clone());
+        buf.push(ev_manual.clone());
+        buf.push(ev_failed.clone());
+        assert_eq!(buf.len(), 3);
+
+        // Taking replays buffered events for that request in FIFO order and clears only that entry.
+        let replayed = buf.take("req-fast");
+        assert_eq!(replayed, vec![ev_importing, ev_ready]);
+        assert!(buf.take("req-fast").is_empty());
+        assert_eq!(buf.len(), 2);
+
+        assert_eq!(buf.take("req-manual"), vec![ev_manual]);
+        assert_eq!(buf.take("req-failed"), vec![ev_failed]);
+        assert_eq!(buf.len(), 0);
+    }
+
+    #[test]
+    fn pending_acquire_event_buffer_enforces_fifo_cap() {
+        let mut buf = PendingAcquireEventBuffer::default();
+        for idx in 0..(MAX_PENDING_ACQUIRE_REQUESTS + 5) {
+            buf.push(AcquireAndPlayEvent {
+                request_id: format!("req-{idx}"),
+                artist: "Artist".into(),
+                title: format!("Track {idx}"),
+                recording_mbid: None,
+                stage: AcquireAndPlayStage::Indexing,
+            });
+        }
+        assert_eq!(buf.len(), MAX_PENDING_ACQUIRE_REQUESTS);
+        // Oldest 5 entries were evicted.
+        for evicted in 0..5 {
+            assert!(buf.take(&format!("req-{evicted}")).is_empty());
+        }
+        // Newest entry is retained and replayable.
+        let latest = format!("req-{}", MAX_PENDING_ACQUIRE_REQUESTS + 4);
+        assert_eq!(buf.take(&latest).len(), 1);
+    }
+
+    #[test]
+    fn transfers_supervisor_guard_only_clears_matching_generation() {
+        let gen_arc = Arc::new(AtomicU64::new(1));
+        let running_arc = Arc::new(AtomicBool::new(true));
+
+        {
+            let _guard = TransfersSupervisorGuard {
+                gen_arc: gen_arc.clone(),
+                my_gen: 1,
+                running_arc: running_arc.clone(),
+            };
+            // A newer supervisor generation supersedes gen 1 before gen 1 drops.
+            gen_arc.store(2, Ordering::SeqCst);
+        }
+        assert!(
+            running_arc.load(Ordering::SeqCst),
+            "superseded generation must not clear the newer generation's running flag"
+        );
+
+        {
+            let _guard = TransfersSupervisorGuard {
+                gen_arc: gen_arc.clone(),
+                my_gen: 2,
+                running_arc: running_arc.clone(),
+            };
+        }
+        assert!(
+            !running_arc.load(Ordering::SeqCst),
+            "active generation exiting must clear the running flag"
+        );
+    }
+
+    #[test]
+    fn format_imported_tracks_toast_coalesces_single_and_album_batches() {
+        assert_eq!(format_imported_tracks_toast(&[]), "Added to your library");
+        assert_eq!(
+            format_imported_tracks_toast(&["   ".to_string()]),
+            "Added to your library"
+        );
+        assert_eq!(
+            format_imported_tracks_toast(&["Roygbiv".to_string()]),
+            "Added \"Roygbiv\" to your library"
+        );
+        assert_eq!(
+            format_imported_tracks_toast(&[
+                "Track 1".to_string(),
+                "Track 2".to_string(),
+                "Track 3".to_string(),
+            ]),
+            "Added 3 tracks to your library"
+        );
     }
 }

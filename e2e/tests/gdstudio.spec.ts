@@ -11,6 +11,7 @@ import {
   openDownloadsPanel,
   openServiceStatus,
   performSearch,
+  revealTransferRow,
   transferRow,
 } from '../helpers/app.js';
 import { asAdmin, disableBackend, enableBackend } from '../helpers/backends.js';
@@ -90,9 +91,7 @@ test('auto-download fetches an album only NetEase has and imports it', async ({
 
   await openDownloadsPanel(page);
   for (const [i, track] of semaphoreGardensTracks.entries()) {
-    await expect(transferRow(page, `${track.id}/${landingName(track, i + 1)}`)).toBeVisible({
-      timeout: 60_000,
-    });
+    await revealTransferRow(page, `${track.id}/${landingName(track, i + 1)}`, 60_000);
   }
   for (const track of semaphoreGardens.tracks) {
     const imported = importedAlbumTrackPath(
@@ -121,7 +120,7 @@ test('a file that does not match the MD5 it is named by fails and is not kept', 
 
     await openDownloadsPanel(page);
     const item = transferRow(page, `${track.id}/${track.name} [${track.id}].${track.format}`);
-    await expect(item.getByText('ERR', { exact: true })).toBeVisible({ timeout: 90_000 });
+    await expect(item.getByText('Failed', { exact: true })).toBeVisible({ timeout: 90_000 });
     await expect(
       item.getByText('The file NetEase sent does not match the MD5 it is named by'),
     ).toBeVisible();

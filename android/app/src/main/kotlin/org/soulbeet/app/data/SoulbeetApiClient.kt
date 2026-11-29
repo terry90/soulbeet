@@ -187,7 +187,7 @@ class SoulbeetApiClient(
                 val passwordChangeRequired = parsedObj?.optBoolean("password_change_required", false) ?: false
                 if (passwordChangeRequired) {
                     throw IOException(
-                        "Password change required — sign in on the Soulbeet web app to update your password first.",
+                        "Password change required: sign in on the Soulbeet web app or update your password from Settings.",
                     )
                 }
 

@@ -199,7 +199,7 @@ pub fn HomePage() -> Element {
                                             r#type: "button",
                                             aria_label: format!("Play {}", alb.name),
                                             title: format!("Play {}", alb.name),
-                                            class: "w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                                            class: "min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
                                             onclick: move |evt: MouseEvent| {
                                                 evt.stop_propagation();
                                                 play_album.call((aid_play.clone(), aname.clone()));
@@ -277,7 +277,7 @@ pub fn HomePage() -> Element {
                                             r#type: "button",
                                             aria_label: format!("Play {}", pl.name),
                                             title: format!("Play {}", pl.name),
-                                            class: "w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                                            class: "min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
                                             onclick: move |evt: MouseEvent| {
                                                 evt.stop_propagation();
                                                 play_playlist.call((pid_play.clone(), pname.clone()));

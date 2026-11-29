@@ -10,10 +10,14 @@ pub mod search;
 pub mod share;
 pub mod subsonic;
 pub mod sync;
+pub mod transfers;
 
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
+};
+pub use crate::transfers::{
+    TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
 
 uniffi::setup_scaffolding!();
@@ -59,6 +63,7 @@ pub struct SoulbeetCore {
     share: ShareClient,
     auto_browse: AutoBrowseEngine,
     connect: ConnectClient,
+    transfers: TransfersClient,
 }
 
 impl SoulbeetCore {
@@ -105,10 +110,15 @@ impl SoulbeetCore {
             soulbeet_auth.clone(),
         );
         let share = ShareClient::new(
-            http,
+            http.clone(),
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
+        let transfers = TransfersClient::new(
+            http,
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
         let auto_browse = AutoBrowseEngine::new(pool.clone());
         let connect = ConnectClient::new(
             config.device_id.clone(),
@@ -131,6 +141,7 @@ impl SoulbeetCore {
             share,
             auto_browse,
             connect,
+            transfers,
         })
     }
 
@@ -164,6 +175,10 @@ impl SoulbeetCore {
 
     pub fn connect_client(&self) -> &ConnectClient {
         &self.connect
+    }
+
+    pub fn transfers_client(&self) -> &TransfersClient {
+        &self.transfers
     }
 
     pub fn is_offline_only(&self) -> bool {
@@ -740,6 +755,88 @@ impl SoulbeetCore {
             ));
         }
         self.share.set_accept_shares(accept_shares).await
+    }
+
+    // --- Live Server Transfers, Match Picker & Account Password ---
+
+    pub async fn connect_transfers_ws(&self) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "transfers websocket disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.connect().await
+    }
+
+    pub async fn disconnect_transfers_ws(&self) {
+        self.transfers.disconnect().await;
+    }
+
+    pub async fn transfer_snapshot(&self) -> TransferSnapshot {
+        self.transfers.snapshot().await
+    }
+
+    pub async fn cancel_download(
+        &self,
+        id: &str,
+        source: &str,
+        backend: Option<&str>,
+    ) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "cancel download disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.cancel_download(id, source, backend).await
+    }
+
+    pub async fn fetch_import_choices(
+        &self,
+        item: &str,
+    ) -> CoreResult<shared::download::MatchChoices> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "match picker disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.fetch_import_choices(item).await
+    }
+
+    pub async fn resolve_import_choice(
+        &self,
+        item: &str,
+        choice: shared::download::ImportChoice,
+    ) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "match picker disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.resolve_import_choice(item, choice).await
+    }
+
+    pub async fn discard_transfers(&self, items: &[String]) -> CoreResult<()> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "discard transfers disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers.discard_transfers(items).await
+    }
+
+    pub async fn change_password(
+        &self,
+        current_password: &str,
+        new_password: &str,
+    ) -> CoreResult<Option<String>> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "password change disabled in offline_only mode".into(),
+            ));
+        }
+        self.transfers
+            .change_password(current_password, new_password)
+            .await
     }
 }
 

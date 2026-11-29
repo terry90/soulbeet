@@ -37,15 +37,67 @@ fn build_auth_cookie(token: String, secure: bool) -> Cookie<'static> {
     cookie
 }
 
+/// Whether `value` is a URL string with an `http://` scheme (case-insensitive).
+#[cfg(feature = "server")]
+fn is_http_url(value: &str) -> bool {
+    value
+        .trim()
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
+}
+
+/// Whether the browser explicitly indicated it is running on plain `http://` via
+/// `Origin` (preferred) or `Referer` (when `Origin` is absent). Non-browser clients
+/// that omit both headers return `false`.
+#[cfg(feature = "server")]
+fn browser_on_plain_http(headers: &HeaderMap) -> bool {
+    if let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        return is_http_url(origin);
+    }
+    headers
+        .get(axum::http::header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_http_url)
+}
+
+/// Whether a reverse proxy explicitly declared an inbound HTTPS connection via
+/// `Forwarded: proto=https` or `X-Forwarded-Proto: https`.
+#[cfg(feature = "server")]
+fn request_forwarded_https(headers: &HeaderMap) -> bool {
+    let forwarded_https = headers
+        .get_all("forwarded")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|forwarded| {
+            forwarded.split(';').any(|pair| {
+                pair.split_once('=').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("proto")
+                        && v.trim().trim_matches('"').eq_ignore_ascii_case("https")
+                })
+            })
+        });
+    if forwarded_https {
+        return true;
+    }
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+}
+
 /// Whether the session cookie gets the Secure flag: the request came in over
 /// https, unless the browser's `Origin` says it is on plain http and would drop
 /// a Secure cookie.
 #[cfg(feature = "server")]
 pub(crate) fn secure_for(base: &BaseUrl, origin: Option<&str>) -> bool {
-    let browser_on_http = origin.is_some_and(|o| {
-        o.split_once("://")
-            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
-    });
+    let browser_on_http = origin.is_some_and(is_http_url);
     base.is_https() && !browser_on_http
 }
 
@@ -70,6 +122,22 @@ impl SessionCookie {
         uri: &Uri,
     ) -> Result<SessionCookie, ServerFnError> {
         Self::for_request_with_proxy(
+            headers,
+            uri,
+            CONFIG.public_url(),
+            crate::config::trust_proxy_headers(),
+        )
+    }
+
+    /// Resolves the session cookie for a login submission and rejects plain-HTTP
+    /// browser requests when the server is configured to issue `Secure` cookies
+    /// (for example when `PUBLIC_URL` is pinned to `https://...`), so the user
+    /// sees an actionable HTTPS guidance message instead of a silent cookie drop.
+    pub(crate) fn for_login_request(
+        headers: &HeaderMap,
+        uri: &Uri,
+    ) -> Result<SessionCookie, ServerFnError> {
+        Self::for_login_request_with_proxy(
             headers,
             uri,
             CONFIG.public_url(),
@@ -105,6 +173,27 @@ impl SessionCookie {
         Ok(SessionCookie {
             secure: pinned_https || secure_for(&base, origin),
         })
+    }
+
+    pub(crate) fn for_login_request_with_proxy(
+        headers: &HeaderMap,
+        uri: &Uri,
+        public_url: Option<&Result<BaseUrl, BaseUrlError>>,
+        trust_proxy: bool,
+    ) -> Result<SessionCookie, ServerFnError> {
+        let explained = explain_request_with_proxy(headers, uri, public_url, trust_proxy);
+        let base = explained
+            .result
+            .as_ref()
+            .map_err(|e| refusal_error(format!("Cannot tell this request's address: {e}")))?;
+        let session = Self::for_request_with_proxy(headers, uri, public_url, trust_proxy)?;
+        let proxied_https = trust_proxy && request_forwarded_https(headers);
+        if session.secure && browser_on_plain_http(headers) && !proxied_https {
+            return Err(refusal_error(format!(
+                "This server requires HTTPS for sign-in cookies. Open {base} instead, or update PUBLIC_URL for local HTTP access."
+            )));
+        }
+        Ok(session)
     }
 }
 
@@ -564,7 +653,7 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
     use shared::system::NavidromeStatus;
     use std::time::Instant;
 
-    let session = SessionCookie::for_request(&headers, &uri)?;
+    let session = SessionCookie::for_login_request(&headers, &uri)?;
     let rename_allowed = CONFIG.navidrome_url().is_none();
 
     let credentials = authenticate_in(
@@ -2381,5 +2470,140 @@ mod tests {
 
         let untrusted = SessionCookie::for_request_with_proxy(&headers, &uri, None, false).unwrap();
         assert!(!untrusted.secure());
+    }
+
+    #[test]
+    fn login_over_http_origin_with_pinned_https_public_url_returns_actionable_error() {
+        let pin = BaseUrl::parse("https://music.example.com");
+        let h = headers(&[
+            ("host", "192.168.1.10:9765"),
+            ("origin", "http://192.168.1.10:9765"),
+        ]);
+        let err = SessionCookie::for_login_request_with_proxy(&h, &path_only(), Some(&pin), true)
+            .unwrap_err();
+        assert_eq!(code(&err), REFUSAL_CODE);
+        let msg = err.to_string();
+        assert!(msg.contains("https://music.example.com"), "{msg}");
+        assert!(msg.contains("PUBLIC_URL"), "{msg}");
+    }
+
+    #[test]
+    fn login_over_http_referer_with_pinned_https_public_url_returns_actionable_error() {
+        let pin = BaseUrl::parse("https://music.example.com");
+        let h = headers(&[
+            ("host", "192.168.1.10:9765"),
+            ("referer", "http://192.168.1.10:9765/login"),
+        ]);
+        let err = SessionCookie::for_login_request_with_proxy(&h, &path_only(), Some(&pin), false)
+            .unwrap_err();
+        assert_eq!(code(&err), REFUSAL_CODE);
+        assert!(err.to_string().contains("https://music.example.com"), "{err}");
+    }
+
+    #[test]
+    fn login_with_pinned_https_allows_https_origin_trusted_proxy_and_non_browser_clients() {
+        let pin = BaseUrl::parse("https://music.example.com");
+
+        // Normal HTTPS browser session.
+        let https_browser = headers(&[
+            ("host", "music.example.com"),
+            ("origin", "https://music.example.com"),
+        ]);
+        let cookie = SessionCookie::for_login_request_with_proxy(
+            &https_browser,
+            &path_only(),
+            Some(&pin),
+            false,
+        )
+        .unwrap();
+        assert!(cookie.secure());
+
+        // Reverse proxy terminating TLS with X-Forwarded-Proto: https.
+        let proxied = headers(&[
+            ("host", "192.168.1.10:9765"),
+            ("origin", "http://192.168.1.10:9765"),
+            ("x-forwarded-proto", "https"),
+        ]);
+        let trusted = SessionCookie::for_login_request_with_proxy(
+            &proxied,
+            &path_only(),
+            Some(&pin),
+            true,
+        )
+        .unwrap();
+        assert!(trusted.secure());
+        let untrusted = SessionCookie::for_login_request_with_proxy(
+            &proxied,
+            &path_only(),
+            Some(&pin),
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(code(&untrusted), REFUSAL_CODE);
+
+        // Forwarded header with proto=https when proxy headers are trusted.
+        let forwarded = headers(&[
+            ("host", "192.168.1.10:9765"),
+            ("origin", "http://192.168.1.10:9765"),
+            ("forwarded", "proto=https;host=music.example.com"),
+        ]);
+        let fwd_ok = SessionCookie::for_login_request_with_proxy(
+            &forwarded,
+            &path_only(),
+            Some(&pin),
+            true,
+        )
+        .unwrap();
+        assert!(fwd_ok.secure());
+
+        // Non-browser client (Desktop / Android / curl) sending no Origin or Referer.
+        let api_client = headers(&[("host", "192.168.1.10:9765")]);
+        let client_cookie = SessionCookie::for_login_request_with_proxy(
+            &api_client,
+            &path_only(),
+            Some(&pin),
+            false,
+        )
+        .unwrap();
+        assert!(client_cookie.secure());
+    }
+
+    #[test]
+    fn login_over_plain_http_without_public_url_allows_non_secure_cookie() {
+        let h = headers(&[
+            ("host", "192.168.1.10:9765"),
+            ("origin", "http://192.168.1.10:9765"),
+        ]);
+        let cookie =
+            SessionCookie::for_login_request_with_proxy(&h, &path_only(), None, false).unwrap();
+        assert!(!cookie.secure());
+    }
+
+    #[test]
+    fn multiple_forwarded_headers_detect_https_in_later_header() {
+        let pin = BaseUrl::parse("https://music.example.com");
+        let mut h = headers(&[
+            ("host", "192.168.1.10:9765"),
+            ("origin", "http://192.168.1.10:9765"),
+        ]);
+        h.append(
+            axum::http::header::HeaderName::from_static("forwarded"),
+            axum::http::HeaderValue::from_static("for=203.0.113.10"),
+        );
+        h.append(
+            axum::http::header::HeaderName::from_static("forwarded"),
+            axum::http::HeaderValue::from_static("proto=https;host=music.example.com"),
+        );
+        assert!(request_forwarded_https(&h));
+
+        let trusted =
+            SessionCookie::for_login_request_with_proxy(&h, &path_only(), Some(&pin), true)
+                .unwrap();
+        assert!(trusted.secure());
+
+        let untrusted =
+            SessionCookie::for_login_request_with_proxy(&h, &path_only(), Some(&pin), false)
+                .unwrap_err();
+        assert_eq!(code(&untrusted), REFUSAL_CODE);
     }
 }

@@ -377,7 +377,7 @@ pub fn SearchView() -> Element {
                     r#type: "text",
                     value: "{query}",
                     placeholder: if offline_only {
-                        "Search cached offline library (0ms SQLite FTS5)..."
+                        "Search your downloaded offline library..."
                     } else {
                         "Search library & global catalog (artists, albums, tracks)..."
                     },
@@ -719,13 +719,13 @@ pub fn SearchView() -> Element {
                             div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                                 IconSearch { size: 28, class: "mx-auto text-beet-text-disabled".to_string() }
                                 p { class: "text-[15px] font-medium text-beet-text-secondary",
-                                    "Instant local FTS5 + global catalog search"
+                                    "Instant library & catalog search"
                                 }
                                 p { class: "text-[13px] text-beet-text-tertiary max-w-md mx-auto",
                                     if offline_only {
                                         "Type any artist, track, album, or genre for instant offline results."
                                     } else {
-                                        "Local library results appear in 0ms while remote artists, albums, and tracks stream in right below."
+                                        "Your library matches appear right away, with catalog artists, albums, and tracks loading below."
                                     }
                                 }
                             }

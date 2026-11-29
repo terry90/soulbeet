@@ -21,22 +21,38 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.UiNotice
@@ -58,6 +74,9 @@ fun SettingsSheet(
     onToggleAcceptShares: (Boolean) -> Unit,
     onRetryAcceptShares: () -> Unit,
     onOpenShareHistory: () -> Unit,
+    onOpenChangePassword: () -> Unit,
+    onDismissChangePassword: () -> Unit,
+    onSubmitChangePassword: (currentPassword: String, newPassword: String) -> Unit,
     onTriggerSync: () -> Unit,
     onDrainOutbox: () -> Unit,
     onSignOut: () -> Unit,
@@ -109,10 +128,33 @@ fun SettingsSheet(
                         style = type.monoSm,
                         color = colors.textMuted,
                     )
+                    if (!state.config.offlineOnly) {
+                        Spacer(Modifier.size(6.dp))
+                        OutlinedButton(
+                            onClick = onOpenChangePassword,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderDefault),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 44.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = colors.accentText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Change Password",
+                                style = type.bodySm,
+                                color = colors.textPrimary,
+                            )
+                        }
+                    }
                 }
             }
 
-            // 2. Appearance — True-Black OLED Mode
+            // 2. Appearance: True-Black OLED Mode
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -363,11 +405,11 @@ fun SettingsSheet(
                     ) {
                         Icon(Icons.Filled.CloudSync, contentDescription = null, tint = colors.leafText)
                         Column {
-                            Text("Sync & Mutation Outbox", style = type.body, color = colors.textPrimary)
+                            Text("Library Sync & Offline Changes", style = type.body, color = colors.textPrimary)
                             val pending = outbox?.pendingCount ?: 0uL
                             val dead = outbox?.deadLetterCount ?: 0uL
                             Text(
-                                text = "$pending pending · $dead dead-letter",
+                                text = "$pending pending · $dead failed",
                                 style = type.monoSm,
                                 color = if (dead > 0uL) colors.crimsonText else colors.textSecondary,
                             )
@@ -398,7 +440,7 @@ fun SettingsSheet(
                                 .heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = "Drain Outbox",
+                                text = "Sync Changes",
                                 style = type.bodySm,
                                 color = colors.textPrimary,
                             )
@@ -434,6 +476,157 @@ fun SettingsSheet(
             )
         }
     }
+
+    if (state.showChangePasswordDialog) {
+        ChangePasswordDialog(
+            inFlight = state.passwordChangeInFlight,
+            serverError = state.passwordChangeError,
+            onDismiss = onDismissChangePassword,
+            onSubmit = onSubmitChangePassword,
+        )
+    }
+}
+
+@Composable
+private fun ChangePasswordDialog(
+    inFlight: Boolean,
+    serverError: String?,
+    onDismiss: () -> Unit,
+    onSubmit: (currentPassword: String, newPassword: String) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswords by remember { mutableStateOf(false) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val visualTransformation = if (showPasswords) {
+        VisualTransformation.None
+    } else {
+        PasswordVisualTransformation()
+    }
+    val displayedError = validationError ?: serverError
+
+    AlertDialog(
+        onDismissRequest = { if (!inFlight) onDismiss() },
+        containerColor = colors.surfaceHigh,
+        titleContentColor = colors.textPrimary,
+        textContentColor = colors.textSecondary,
+        title = {
+            Text(text = "Change Password", style = type.titleMd, color = colors.textPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Update your Soulbeet account password. Other signed-in sessions will be signed out.",
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = currentPassword,
+                    onValueChange = {
+                        currentPassword = it
+                        validationError = null
+                    },
+                    label = { Text("Current password", style = type.bodySm) },
+                    singleLine = true,
+                    enabled = !inFlight,
+                    visualTransformation = visualTransformation,
+                    trailingIcon = {
+                        IconButton(onClick = { showPasswords = !showPasswords }) {
+                            Icon(
+                                imageVector = if (showPasswords) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showPasswords) "Hide passwords" else "Show passwords",
+                                tint = colors.textMuted,
+                            )
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.leafSolid,
+                        unfocusedBorderColor = colors.borderDefault,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        validationError = null
+                    },
+                    label = { Text("New password", style = type.bodySm) },
+                    singleLine = true,
+                    enabled = !inFlight,
+                    visualTransformation = visualTransformation,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.leafSolid,
+                        unfocusedBorderColor = colors.borderDefault,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        validationError = null
+                    },
+                    label = { Text("Confirm new password", style = type.bodySm) },
+                    singleLine = true,
+                    enabled = !inFlight,
+                    visualTransformation = visualTransformation,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.leafSolid,
+                        unfocusedBorderColor = colors.borderDefault,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!displayedError.isNullOrBlank()) {
+                    Text(
+                        text = displayedError,
+                        style = type.bodySm,
+                        color = colors.crimsonText,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    when {
+                        currentPassword.isEmpty() -> validationError = "Enter your current password."
+                        newPassword.isEmpty() -> validationError = "Enter a new password."
+                        newPassword != confirmPassword -> validationError = "New passwords do not match."
+                        else -> {
+                            validationError = null
+                            onSubmit(currentPassword, newPassword)
+                        }
+                    }
+                },
+                enabled = !inFlight,
+                shape = SoulbeetShapes.full,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.leafSolid,
+                    contentColor = colors.leafInk,
+                ),
+            ) {
+                if (inFlight) {
+                    CircularProgressIndicator(
+                        color = colors.leafInk,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("Update Password", style = type.bodySm)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !inFlight) {
+                Text("Cancel", style = type.bodySm, color = colors.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable

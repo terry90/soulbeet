@@ -37,8 +37,8 @@ test('downloads and imports a single track', async ({ context, page }) => {
   );
   await expect(item).toBeVisible({ timeout: 60_000 });
 
-  // Badge walks the pipeline and ends at LIB (imported into the library).
-  await expect(item.getByText('LIB', { exact: true })).toBeVisible({ timeout: 120_000 });
+  // Badge walks the pipeline and ends at In Library (imported into the library).
+  await expect(item.getByText('In Library', { exact: true })).toBeVisible({ timeout: 120_000 });
 
   const imported = importedTrackPath(
     folder.name,

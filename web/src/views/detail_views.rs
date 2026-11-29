@@ -21,6 +21,34 @@ use crate::navidrome_web::{
 use crate::web_player::use_studio;
 use crate::Route;
 
+/// History-aware Back pill for detail views: navigates back through browser history when
+/// the user arrived from another in-app view, and falls back to `Route::LibraryPage` when
+/// opened via a direct deep link.
+#[component]
+fn DetailBackPill() -> Element {
+    let nav = use_navigator();
+    let back_history = try_use_context::<super::studio_shell::StudioBackHistory>();
+    let has_in_app_back = back_history.is_some_and(|h| h.0.read().len() > 1);
+    let label = if has_in_app_back { "Back" } else { "Library" };
+
+    rsx! {
+        button {
+            r#type: "button",
+            aria_label: if has_in_app_back { "Go back" } else { "Back to Library" },
+            class: "inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-0 h-10 sm:h-8 px-3.5 sm:px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[13px] sm:text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+            onclick: move |_| {
+                if has_in_app_back {
+                    nav.go_back();
+                } else {
+                    nav.push(Route::LibraryPage {});
+                }
+            },
+            IconChevronLeft { size: 15 }
+            span { "{label}" }
+        }
+    }
+}
+
 /// Full Playlist Detail view (`/playlist/:id`) with Play, Shuffle, Rename/Edit, Duplicate,
 /// Delete (for static user playlists), and per-track Move Up / Move Down / Remove / Add to playlist.
 #[component]
@@ -179,15 +207,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     rsx! {
         div { class: "space-y-6",
             div { class: "flex items-center justify-between gap-2",
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                    onclick: move |_| {
-                        nav.push(Route::LibraryPage {});
-                    },
-                    IconChevronLeft { size: 14 }
-                    span { "Library" }
-                }
+                DetailBackPill {}
             }
 
             if loading() && summary.read().is_none() {
@@ -682,15 +702,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
 
     rsx! {
         div { class: "space-y-6",
-            button {
-                r#type: "button",
-                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                onclick: move |_| {
-                    nav.push(Route::LibraryPage {});
-                },
-                IconChevronLeft { size: 14 }
-                span { "Library" }
-            }
+            DetailBackPill {}
 
             if loading() && album.read().is_none() {
                 div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
@@ -990,15 +1002,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
 
     rsx! {
         div { class: "space-y-6",
-            button {
-                r#type: "button",
-                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                onclick: move |_| {
-                    nav.push(Route::LibraryPage {});
-                },
-                IconChevronLeft { size: 14 }
-                span { "Library" }
-            }
+            DetailBackPill {}
 
             if loading() && artist.read().is_none() {
                 div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
@@ -1170,7 +1174,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                             r#type: "button",
                                                             aria_label: format!("Play {}", alb.name),
                                                             title: format!("Play {}", alb.name),
-                                                            class: "absolute bottom-2 right-2 w-9 h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                            class: "absolute bottom-2 right-2 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 play_album.call((aid_play.clone(), aname_play.clone()));

@@ -160,6 +160,7 @@ pub fn StudioSidebar(
     on_toggle_offline: EventHandler<bool>,
     #[props(default)] show_offline_toggle: bool,
     #[props(default)] active_transfers_count: usize,
+    #[props(default)] needs_attention_count: usize,
     #[props(default)] pinned_seasonal: Option<ContextualMixSummary>,
     #[props(default)] on_open_seasonal: Option<EventHandler<String>>,
     #[props(default)] playlists: Vec<SidebarPlaylistItem>,
@@ -258,9 +259,24 @@ pub fn StudioSidebar(
                                     }
                                     span { class: "truncate", "{section.label()}" }
                                 }
-                                if section == StudioNavSection::Activity && active_transfers_count > 0 {
-                                    span { class: "px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold",
-                                        "{active_transfers_count}"
+                                if section == StudioNavSection::Activity
+                                    && (needs_attention_count > 0 || active_transfers_count > 0)
+                                {
+                                    span { class: "flex items-center gap-1 shrink-0",
+                                        if needs_attention_count > 0 {
+                                            span {
+                                                title: format!("{needs_attention_count} transfers need attention"),
+                                                class: "px-1.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/45 text-beet-gold tabular-nums-mono text-[10px] font-semibold",
+                                                "{needs_attention_count}"
+                                            }
+                                        }
+                                        if active_transfers_count > 0 {
+                                            span {
+                                                title: format!("{active_transfers_count} active transfers"),
+                                                class: "px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold",
+                                                "{active_transfers_count}"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -472,7 +488,7 @@ pub fn StudioSidebar(
 }
 
 /// Sticky Center-Stage Top Bar with clickable `Ctrl+K` Command Palette trigger,
-/// global `OfflineTogglePill`, live Activity badge, and mobile Sign Out access.
+/// global `OfflineTogglePill`, live Activity & Attention badge, and mobile Settings / Sign Out access.
 #[component]
 pub fn StudioTopBar(
     active: StudioNavSection,
@@ -482,11 +498,15 @@ pub fn StudioTopBar(
     on_open_palette: EventHandler<()>,
     on_open_downloads: EventHandler<()>,
     #[props(default)] on_downloads_toggle_mounted: Option<EventHandler<std::rc::Rc<MountedData>>>,
+    #[props(default)] on_open_settings: Option<EventHandler<()>>,
     #[props(default)] on_logout: Option<EventHandler<()>>,
     #[props(default)] active_transfers_count: usize,
+    #[props(default)] needs_attention_count: usize,
     #[props(default)] culture_badge: Option<String>,
     #[props(default)] hide_search_bar: bool,
 ) -> Element {
+    let settings_active = active == StudioNavSection::Settings;
+
     rsx! {
         header { class: "h-14 px-3 sm:px-6 border-b border-beet-border-subtle bg-beet-canvas/90 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-20 overflow-hidden",
             // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
@@ -504,7 +524,7 @@ pub fn StudioTopBar(
                 button {
                     r#type: "button",
                     aria_label: "Open Command Palette",
-                    class: "flex-1 min-w-0 max-w-md h-9 px-2.5 sm:px-3 rounded-[9px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    class: "flex-1 min-w-0 max-w-md h-10 sm:h-9 px-2.5 sm:px-3 rounded-[9px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
                     onclick: move |_| on_open_palette.call(()),
                     span { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden text-[13px]",
                         span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
@@ -520,14 +540,14 @@ pub fn StudioTopBar(
                 div { class: "flex-1" }
             }
 
-            // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Mobile Sign Out
+            // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Mobile Settings & Sign Out
             div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
                 if hide_search_bar {
                     button {
                         r#type: "button",
                         aria_label: "Open Command Palette",
                         title: "Command Palette (Ctrl+K)",
-                        class: "inline-flex items-center justify-center gap-1 h-9 px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
+                        class: "inline-flex items-center justify-center gap-1 min-w-[44px] h-11 sm:min-w-0 sm:h-9 px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_open_palette.call(()),
                         IconCommand { size: 12 }
                         "K"
@@ -553,25 +573,58 @@ pub fn StudioTopBar(
                 button {
                     r#type: "button",
                     aria_label: "Active transfers drawer",
-                    title: "Active transfers & imports",
+                    title: if needs_attention_count > 0 {
+                        format!("{needs_attention_count} transfers need attention")
+                    } else {
+                        "Active transfers & imports".to_string()
+                    },
                     onmounted: move |evt| {
                         if let Some(cb) = &on_downloads_toggle_mounted {
                             cb.call(evt.data());
                         }
                     },
-                    class: if active_transfers_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                    class: if needs_attention_count > 0 {
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] h-11 sm:min-w-0 sm:h-9 px-2.5 sm:px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                    } else if active_transfers_count > 0 {
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] h-11 sm:min-w-0 sm:h-9 px-2.5 sm:px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
                     } else {
-                        "inline-flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto sm:px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] h-11 w-11 sm:min-w-0 sm:h-9 sm:w-auto sm:px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
                     },
                     onclick: move |_| on_open_downloads.call(()),
                     IconActivity { size: 15 }
-                    span { class: "hidden sm:inline",
-                        if active_transfers_count > 0 {
-                            "{active_transfers_count} Active"
-                        } else {
-                            "Transfers"
+                    if needs_attention_count > 0 {
+                        span { class: "sm:hidden leading-none", "{needs_attention_count}" }
+                        span { class: "hidden sm:inline",
+                            if active_transfers_count > 0 {
+                                "{needs_attention_count} Attention · {active_transfers_count} Active"
+                            } else {
+                                "{needs_attention_count} Attention"
+                            }
                         }
+                    } else if active_transfers_count > 0 {
+                        span { class: "sm:hidden leading-none", "{active_transfers_count}" }
+                        span { class: "hidden sm:inline", "{active_transfers_count} Active" }
+                    } else {
+                        span { class: "hidden sm:inline", "Transfers" }
+                    }
+                }
+
+                if let Some(settings_cb) = on_open_settings {
+                    a {
+                        href: "{StudioNavSection::Settings.href()}",
+                        aria_label: "Settings",
+                        aria_current: if settings_active { Some("page") } else { None },
+                        title: "Settings",
+                        class: if settings_active {
+                            "lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text transition-colors cursor-pointer shrink-0"
+                        } else {
+                            "lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                        },
+                        onclick: move |evt| {
+                            evt.prevent_default();
+                            settings_cb.call(());
+                        },
+                        IconSettings { size: 18 }
                     }
                 }
 
@@ -580,9 +633,9 @@ pub fn StudioTopBar(
                         r#type: "button",
                         aria_label: "Sign out",
                         title: "Sign out",
-                        class: "lg:hidden w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
+                        class: "lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                         onclick: move |_| logout_cb.call(()),
-                        IconLogOut { size: 16 }
+                        IconLogOut { size: 17 }
                     }
                 }
             }
@@ -590,25 +643,28 @@ pub fn StudioTopBar(
     }
 }
 
-/// Compact mobile bottom navigation bar (`< lg` viewports, including Activity & Settings).
+/// Clean 5-tab mobile bottom navigation bar (`< lg` viewports).
+/// Settings is hosted in the mobile top header gear button to keep all 5 bottom tabs
+/// comfortably sized (`>= 44px` touch targets) with persistent transfer/attention badges.
 #[component]
 pub fn StudioMobileNav(
     active: StudioNavSection,
     on_navigate: EventHandler<StudioNavSection>,
+    #[props(default)] active_transfers_count: usize,
+    #[props(default)] needs_attention_count: usize,
 ) -> Element {
     let tabs = [
         StudioNavSection::Home,
-        StudioNavSection::Discover,
         StudioNavSection::Search,
         StudioNavSection::Library,
+        StudioNavSection::Discover,
         StudioNavSection::Activity,
-        StudioNavSection::Settings,
     ];
 
     rsx! {
         nav {
             aria_label: "Mobile navigation",
-            class: "lg:hidden h-14 px-1 bg-beet-sunken border-t border-beet-border-subtle flex items-center justify-around shrink-0 z-30",
+            class: "lg:hidden h-[58px] px-1.5 bg-beet-sunken border-t border-beet-border-subtle flex items-center justify-around shrink-0 z-30",
             for section in tabs {
                 {
                     let is_active = active == section;
@@ -617,25 +673,49 @@ pub fn StudioMobileNav(
                     } else {
                         "text-beet-text-tertiary hover:text-beet-text-primary"
                     };
+                    let badge_text = if needs_attention_count > 99 {
+                        "99+".to_string()
+                    } else if needs_attention_count > 0 {
+                        needs_attention_count.to_string()
+                    } else if active_transfers_count > 99 {
+                        "99+".to_string()
+                    } else {
+                        active_transfers_count.to_string()
+                    };
                     rsx! {
                         a {
                             key: "mob-{section.label()}",
                             href: "{section.href()}",
                             aria_current: if is_active { Some("page") } else { None },
-                            class: "flex flex-col items-center justify-center gap-0.5 min-w-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
+                            class: "flex-1 flex flex-col items-center justify-center gap-0.5 min-w-[44px] min-h-[48px] h-12 rounded-[8px] transition-colors cursor-pointer {cls}",
                             onclick: move |evt| {
                                 evt.prevent_default();
                                 on_navigate.call(section);
                             },
-                            match section {
-                                StudioNavSection::Home => rsx! { IconHome { size: 17 } },
-                                StudioNavSection::Discover => rsx! { IconCompass { size: 17 } },
-                                StudioNavSection::Search => rsx! { IconSearch { size: 17 } },
-                                StudioNavSection::Library => rsx! { IconLibrary { size: 17 } },
-                                StudioNavSection::Activity => rsx! { IconActivity { size: 17 } },
-                                StudioNavSection::Settings => rsx! { IconSettings { size: 17 } },
+                            span { class: "relative inline-flex items-center justify-center",
+                                match section {
+                                    StudioNavSection::Home => rsx! { IconHome { size: 19 } },
+                                    StudioNavSection::Discover => rsx! { IconCompass { size: 19 } },
+                                    StudioNavSection::Search => rsx! { IconSearch { size: 19 } },
+                                    StudioNavSection::Library => rsx! { IconLibrary { size: 19 } },
+                                    StudioNavSection::Activity => rsx! { IconActivity { size: 19 } },
+                                    StudioNavSection::Settings => rsx! { IconSettings { size: 19 } },
+                                }
+                                if section == StudioNavSection::Activity && needs_attention_count > 0 {
+                                    span {
+                                        title: format!("{needs_attention_count} transfers need attention"),
+                                        class: "absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-beet-gold text-beet-sunken tabular-nums-mono text-[10px] font-bold flex items-center justify-center leading-none shadow-sm",
+                                        "{badge_text}"
+                                    }
+                                } else if section == StudioNavSection::Activity && active_transfers_count > 0 {
+                                    span {
+                                        title: format!("{active_transfers_count} active transfers"),
+                                        class: "absolute -top-1.5 -right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-beet-accent-solid text-beet-text-primary tabular-nums-mono text-[10px] font-bold flex items-center justify-center leading-none shadow-sm",
+                                        "{badge_text}"
+                                    }
+                                }
                             }
-                            span { class: "text-[10px] font-medium", "{section.label()}" }
+                            span { class: "text-[10px] font-medium leading-tight", "{section.label()}" }
                         }
                     }
                 }
@@ -783,5 +863,62 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(!html.contains("Connect Navidrome to browse playlists."), "{html}");
         assert!(html.contains("No personal playlists yet."), "{html}");
+    }
+
+    #[test]
+    fn mobile_nav_renders_five_tabs_and_attention_badge() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioMobileNav {
+                    active: StudioNavSection::Home,
+                    on_navigate: |_| {},
+                    active_transfers_count: 1,
+                    needs_attention_count: 3,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for label in ["Home", "Search", "Library", "Discover", "Activity"] {
+            assert!(html.contains(label), "missing tab {label}: {html}");
+        }
+        assert!(!html.contains("Settings"), "Settings should move to TopBar on mobile: {html}");
+        assert!(html.contains("bg-beet-gold"), "{html}");
+        assert!(html.contains(">3<"), "{html}");
+    }
+
+    #[test]
+    fn top_bar_and_sidebar_surface_amber_attention_badge_and_mobile_settings_gear() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                div {
+                    StudioSidebar {
+                        active: StudioNavSection::Home,
+                        on_navigate: |_| {},
+                        offline_only: false,
+                        on_toggle_offline: |_| {},
+                        active_transfers_count: 1,
+                        needs_attention_count: 2,
+                        on_logout: |_| {},
+                    }
+                    StudioTopBar {
+                        active: StudioNavSection::Home,
+                        offline_only: false,
+                        on_toggle_offline: |_| {},
+                        on_open_palette: |_| {},
+                        on_open_downloads: |_| {},
+                        on_open_settings: Some(EventHandler::new(|_| {})),
+                        active_transfers_count: 1,
+                        needs_attention_count: 2,
+                    }
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("bg-beet-gold-surface"), "{html}");
+        assert!(html.contains("2 Attention"), "{html}");
+        assert!(html.contains("aria-label=\"Settings\""), "{html}");
+        assert!(html.contains("min-w-[44px] min-h-[44px]"), "{html}");
     }
 }

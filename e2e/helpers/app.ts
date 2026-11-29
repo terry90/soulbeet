@@ -311,6 +311,78 @@ export function transferRow(page: Page, remotePath: string): Locator {
   return page.locator('div.group').filter({ has: page.getByTitle(remotePath, { exact: true }) });
 }
 
+/**
+ * Expands every currently collapsed multi-track album card (`Show N tracks`)
+ * inside the Active Transfers drawer so per-track rows become visible.
+ */
+export async function expandCollapsedAlbumCards(page: Page): Promise<void> {
+  const drawer = page.getByTestId('downloads-drawer-panel');
+  const collapsed = drawer.locator(
+    '[data-testid="download-album-card"] button[data-testid="album-tracks-toggle"][aria-expanded="false"]',
+  );
+  const initial = await collapsed.count();
+  for (let i = 0; i < initial; i++) {
+    const first = collapsed.first();
+    if (!(await first.isVisible())) {
+      break;
+    }
+    await first.click().catch(() => {});
+  }
+}
+
+/**
+ * Waits until the transfer row for `remotePath` is visible in the Active
+ * Transfers drawer, expanding any grouped album cards as they appear.
+ */
+export async function revealTransferRow(
+  page: Page,
+  remotePath: string,
+  timeout = 60_000,
+): Promise<Locator> {
+  const row = transferRow(page, remotePath);
+  await expect
+    .poll(
+      async () => {
+        if (await row.isVisible()) {
+          return true;
+        }
+        await expandCollapsedAlbumCards(page);
+        return await row.isVisible();
+      },
+      { timeout, intervals: [250, 500, 1000] },
+    )
+    .toBe(true);
+  return row;
+}
+
+/**
+ * Waits until the transfer row for `remotePath` shows the exact plain-language
+ * status badge `stateText` (e.g. `In Library`, `Failed`), expanding any
+ * grouped album cards as they appear.
+ */
+export async function expectTransferState(
+  page: Page,
+  remotePath: string,
+  stateText: string,
+  timeout = 120_000,
+): Promise<Locator> {
+  const row = transferRow(page, remotePath);
+  const badge = row.getByText(stateText, { exact: true });
+  await expect
+    .poll(
+      async () => {
+        if (await badge.isVisible()) {
+          return true;
+        }
+        await expandCollapsedAlbumCards(page);
+        return await badge.isVisible();
+      },
+      { timeout, intervals: [250, 500, 1000] },
+    )
+    .toBe(true);
+  return row;
+}
+
 /** Updates the logged-in user's `lossy_fallback` preference via `POST /api/settings`. */
 export async function setLossyFallback(
   context: BrowserContext,

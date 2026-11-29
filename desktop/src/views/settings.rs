@@ -1,18 +1,81 @@
-//! Desktop Studio Activity (Outbox, Sync Log, Shared Music History) and Settings (libmpv
-//! ReplayGain, OLED, Track Sharing, Cache, Server Connection) views.
+//! Desktop Studio Activity (Server Transfers, Match Picker, Offline Sync Queue, Shared Music)
+//! and Settings (Audio Engine, OLED, Track Sharing, Password, Cache, Server Connection) views.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use client_core::{ShareDirection, ShareHistoryEntry};
+use client_core::{
+    ShareDirection, ShareHistoryEntry, TransferGroup, TransferSnapshot, TransferState,
+};
 use dioxus::prelude::*;
+use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
 use ui::{
-    use_player, IconActivity, IconLoader, IconLogOut, IconPictureInPicture2, IconRefreshCw,
-    IconShare2,
+    use_player, IconActivity, IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconLoader,
+    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconTrash2,
+    IconX,
 };
 
 use crate::audio_mpv::ReplayGainMode;
 use crate::desktop_state::use_desktop_studio;
+
+pub(crate) fn transfer_state_pill(state: TransferState) -> &'static str {
+    match state {
+        TransferState::InLibrary => {
+            "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
+        }
+        TransferState::NeedsMatch => {
+            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold"
+        }
+        TransferState::Failed => {
+            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text"
+        }
+        TransferState::Downloading | TransferState::Organizing => {
+            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text"
+        }
+        TransferState::Queued | TransferState::Cancelled => {
+            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
+        }
+    }
+}
+
+pub(crate) fn format_transfer_speed(bps: f64) -> Option<String> {
+    if bps <= 0.0 {
+        return None;
+    }
+    if bps >= 1_048_576.0 {
+        Some(format!("{:.1} MB/s", bps / 1_048_576.0))
+    } else if bps >= 1024.0 {
+        Some(format!("{:.0} KB/s", bps / 1024.0))
+    } else {
+        Some(format!("{:.0} B/s", bps))
+    }
+}
+
+fn format_match_percent(per_mille: u16) -> String {
+    format!("{}.{}%", per_mille / 10, per_mille % 10)
+}
+
+fn candidate_summary_line(c: &MatchCandidate) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(ref album) = c.album {
+        if !album.trim().is_empty() {
+            parts.push(album.clone());
+        }
+    }
+    if let Some(year) = c.year {
+        parts.push(year.to_string());
+    }
+    if let Some(ref country) = c.country {
+        if !country.trim().is_empty() {
+            parts.push(country.clone());
+        }
+    }
+    if let Some(fit) = c.tracks {
+        parts.push(format!("{}/{} tracks", fit.matched, fit.total));
+    }
+    parts.join(" · ")
+}
 
 pub(crate) fn link_mode_badge(mode: &str) -> (&'static str, String) {
     match mode.trim().to_ascii_lowercase().as_str() {
@@ -146,18 +209,28 @@ pub fn ActivityView() -> Element {
     });
 
     let rows = pending_rows.read().clone().unwrap_or_default();
+    let transfers_snap: TransferSnapshot = studio.transfers_snapshot.read().clone();
     let current_user_id = studio.current_user_id();
     let current_username = studio.current_username();
+
+    // Collapsible album transfer cards & inline Match Picker state
+    let mut expanded_groups = use_signal(HashSet::<String>::new);
+    let mut picker_group_id = use_signal(|| None::<String>);
+    let mut picker_item_key = use_signal(|| None::<String>);
+    let mut picker_loading = use_signal(|| false);
+    let mut picker_error = use_signal(|| None::<String>);
+    let mut picker_choices = use_signal(|| None::<MatchChoices>);
+    let mut picker_mb_input = use_signal(String::new);
 
     rsx! {
         div { class: "p-6 space-y-6 max-w-4xl mx-auto",
             div { class: "flex items-center justify-between gap-3",
                 div {
                     h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
-                        "Activity & Outbox"
+                        "Activity & Transfers"
                     }
                     p { class: "text-[13px] text-beet-text-secondary mt-0.5",
-                        "Offline scrobbles, stars, ratings, keeps, and drops replay in strict chronological order."
+                        "Track live server downloads, resolve release matches, and sync offline listening changes."
                     }
                 }
                 button {
@@ -166,29 +239,57 @@ pub fn ActivityView() -> Element {
                     class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer",
                     onclick: move |_| studio.drain_outbox_bg(),
                     IconRefreshCw { size: 14 }
-                    span { "Flush Outbox" }
+                    span { "Sync Changes" }
                 }
             }
 
             // Status Summary Cards
-            div { class: "grid grid-cols-1 sm:grid-cols-3 gap-3",
+            div { class: "grid grid-cols-2 sm:grid-cols-4 gap-3",
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Pending Outbox" }
-                    p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{sync_st.pending_outbox_count}" }
+                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Active Transfers" }
+                    p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{transfers_snap.active_count}" }
                 }
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Dead-Lettered" }
-                    p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{sync_st.dead_letter_count}" }
-                }
-                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
-                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Connect Hub" }
+                div {
+                    class: if transfers_snap.needs_attention_count > 0 {
+                        "rounded-[12px] bg-beet-gold-surface border border-beet-gold/35 p-4"
+                    } else {
+                        "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4"
+                    },
                     p {
-                        class: if sync_st.connect_online {
+                        class: if transfers_snap.needs_attention_count > 0 {
+                            "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-gold"
+                        } else {
+                            "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary"
+                        },
+                        "Needs Attention"
+                    }
+                    p {
+                        class: if transfers_snap.needs_attention_count > 0 {
+                            "text-[24px] font-bold text-beet-gold mt-1 tabular-nums-mono"
+                        } else {
+                            "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono"
+                        },
+                        "{transfers_snap.needs_attention_count}"
+                    }
+                }
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
+                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Pending Sync" }
+                    p { class: "text-[24px] font-bold text-beet-text-primary mt-1 tabular-nums-mono", "{sync_st.pending_outbox_count}" }
+                    if sync_st.dead_letter_count > 0 {
+                        p { class: "text-[11px] text-beet-crimson-text mt-0.5 tabular-nums-mono",
+                            "{sync_st.dead_letter_count} failed"
+                        }
+                    }
+                }
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4",
+                    p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary", "Server Connection" }
+                    p {
+                        class: if sync_st.connect_online || transfers_snap.connected {
                             "text-[18px] font-bold text-beet-leaf-text mt-1.5"
                         } else {
                             "text-[18px] font-bold text-beet-text-tertiary mt-1.5"
                         },
-                        if sync_st.connect_online { "Connected" } else { "Offline / Local" }
+                        if sync_st.connect_online || transfers_snap.connected { "Connected" } else { "Offline / Local" }
                     }
                 }
             }
@@ -199,15 +300,426 @@ pub fn ActivityView() -> Element {
                 }
             }
 
-            // Pending Outbox Queue List
+            // Server Transfers Section (Live `/api/downloads/updates` + Match Picker)
+            section { class: "space-y-3",
+                div { class: "flex flex-wrap items-center justify-between gap-2",
+                    div { class: "flex items-center gap-2",
+                        IconDownload { size: 16, class: "text-beet-leaf-text".to_string() }
+                        h3 { class: "text-[18px] font-semibold text-beet-text-primary",
+                            "Server Transfers"
+                        }
+                        if transfers_snap.connected {
+                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase",
+                                "Live"
+                            }
+                        }
+                        if transfers_snap.needs_attention_count > 0 {
+                            span { class: "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[10px] font-semibold uppercase",
+                                IconShieldAlert { size: 12 }
+                                span { "{transfers_snap.needs_attention_count} Needs Attention" }
+                            }
+                        }
+                    }
+                    if !transfers_snap.items.is_empty() {
+                        {
+                            let finished_items: Vec<String> = transfers_snap
+                                .items
+                                .iter()
+                                .filter(|i| i.can_discard)
+                                .map(|i| i.item.clone())
+                                .collect();
+                            if !finished_items.is_empty() {
+                                rsx! {
+                                    button {
+                                        r#type: "button",
+                                        disabled: offline_only,
+                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
+                                        onclick: move |_| studio.discard_server_transfers(finished_items.clone()),
+                                        IconTrash2 { size: 13 }
+                                        span { "Clear Finished" }
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        }
+                    }
+                }
+
+                if !has_server {
+                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
+                        "Connect a Soulbeet server in Settings to track downloads and pick release matches."
+                    }
+                } else if offline_only {
+                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
+                        "Offline Only mode is active. Switch back online to watch server downloads."
+                    }
+                } else if transfers_snap.groups.is_empty() {
+                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center text-[13px] text-beet-text-tertiary",
+                        "No active server transfers. Downloads started from Search or Discover will appear here live."
+                    }
+                } else {
+                    div { class: "space-y-3",
+                        for group in transfers_snap.groups.iter() {
+                            {
+                                let group: &TransferGroup = group;
+                                let gid = group.group_id.clone();
+                                let gid_toggle = gid.clone();
+                                let is_expanded = expanded_groups.read().contains(&gid)
+                                    || group.items.len() <= 2
+                                    || group.needs_attention_count > 0;
+                                let is_picker_open = picker_group_id().as_deref() == Some(gid.as_str());
+                                let pct_int = group.progress.round().clamp(0.0, 100.0) as u32;
+                                let pill_cls = if group.needs_attention_count > 0 {
+                                    "bg-beet-gold-surface border-beet-gold/35 text-beet-gold"
+                                } else if group.active_count > 0 {
+                                    "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text"
+                                } else if group.completed_count == group.total_count && group.total_count > 0 {
+                                    "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text"
+                                } else {
+                                    "bg-beet-surface-high border-beet-border-default text-beet-text-secondary"
+                                };
+                                let match_item_for_btn = group.match_item_key.clone();
+                                let gid_for_picker = gid.clone();
+                                let group_discard_items: Vec<String> = group
+                                    .items
+                                    .iter()
+                                    .filter(|i| i.can_discard)
+                                    .map(|i| i.item.clone())
+                                    .collect();
+                                rsx! {
+                                    div {
+                                        key: "tr-grp-{gid}",
+                                        class: if group.needs_attention_count > 0 {
+                                            "rounded-[12px] bg-beet-surface border border-beet-gold/35 overflow-hidden"
+                                        } else {
+                                            "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden"
+                                        },
+                                        // Group Card Header
+                                        div { class: "p-4 space-y-2.5",
+                                            div { class: "flex flex-wrap items-start justify-between gap-3",
+                                                div { class: "min-w-0 flex-1 space-y-1",
+                                                    div { class: "flex flex-wrap items-center gap-2",
+                                                        p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
+                                                            "{group.label}"
+                                                        }
+                                                        span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-medium shrink-0 {pill_cls}",
+                                                            "{group.status_label}"
+                                                        }
+                                                    }
+                                                    p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                        "{group.completed_count} of {group.total_count} tracks in library · {pct_int}%"
+                                                    }
+                                                }
+                                                div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
+                                                    if let Some(match_key) = match_item_for_btn {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 h-8 px-3 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold hover:bg-beet-gold/15 text-[12px] font-semibold cursor-pointer",
+                                                            onclick: move |_| {
+                                                                if picker_group_id.peek().as_deref() == Some(gid_for_picker.as_str()) {
+                                                                    picker_group_id.set(None);
+                                                                    picker_item_key.set(None);
+                                                                    picker_choices.set(None);
+                                                                    picker_error.set(None);
+                                                                    picker_loading.set(false);
+                                                                    return;
+                                                                }
+                                                                let key = match_key.clone();
+                                                                let expected_key = key.clone();
+                                                                picker_group_id.set(Some(gid_for_picker.clone()));
+                                                                picker_item_key.set(Some(key.clone()));
+                                                                picker_choices.set(None);
+                                                                picker_error.set(None);
+                                                                picker_mb_input.set(String::new());
+                                                                picker_loading.set(true);
+                                                                spawn(async move {
+                                                                    let result = studio.fetch_transfer_match_choices(key).await;
+                                                                    if picker_item_key.peek().as_deref()
+                                                                        != Some(expected_key.as_str())
+                                                                    {
+                                                                        return;
+                                                                    }
+                                                                    match result {
+                                                                        Ok(choices) => {
+                                                                            picker_choices.set(Some(choices));
+                                                                            picker_error.set(None);
+                                                                        }
+                                                                        Err(err) => {
+                                                                            picker_error.set(Some(err));
+                                                                        }
+                                                                    }
+                                                                    picker_loading.set(false);
+                                                                });
+                                                            },
+                                                            IconShieldAlert { size: 13 }
+                                                            span {
+                                                                if is_picker_open { "Hide Match Picker" } else { "Choose Match" }
+                                                            }
+                                                        }
+                                                    }
+                                                    if !group_discard_items.is_empty() && group.active_count == 0 {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[11px] font-medium cursor-pointer",
+                                                            onclick: move |_| studio.discard_server_transfers(group_discard_items.clone()),
+                                                            IconTrash2 { size: 12 }
+                                                            span { "Discard" }
+                                                        }
+                                                    }
+                                                    if group.items.len() > 2 && group.needs_attention_count == 0 {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                                                            onclick: move |_| {
+                                                                let mut set = expanded_groups.write();
+                                                                if !set.remove(&gid_toggle) {
+                                                                    set.insert(gid_toggle.clone());
+                                                                }
+                                                            },
+                                                            if is_expanded {
+                                                                IconChevronUp { size: 14 }
+                                                            } else {
+                                                                IconChevronDown { size: 14 }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Progress bar
+                                            div { class: "h-1.5 rounded-full bg-beet-surface-high overflow-hidden",
+                                                div {
+                                                    class: if group.needs_attention_count > 0 {
+                                                        "h-full bg-beet-gold transition-all"
+                                                    } else if group.completed_count == group.total_count && group.total_count > 0 {
+                                                        "h-full bg-beet-leaf-solid transition-all"
+                                                    } else {
+                                                        "h-full bg-beet-accent transition-all"
+                                                    },
+                                                    style: "width: {pct_int}%",
+                                                }
+                                            }
+                                        }
+
+                                        // Inline Match Picker Panel
+                                        if is_picker_open {
+                                            if let Some(active_item) = picker_item_key() {
+                                                {
+                                                    let item_for_asis = active_item.clone();
+                                                    let item_for_mb = active_item.clone();
+                                                    rsx! {
+                                                        div { class: "px-4 py-3.5 bg-beet-surface-low border-t border-beet-gold/30 space-y-3",
+                                                            div { class: "flex items-center justify-between gap-2",
+                                                                div {
+                                                                    p { class: "text-[13px] font-semibold text-beet-text-primary",
+                                                                        "Match Picker"
+                                                                    }
+                                                                    p { class: "text-[11px] text-beet-text-secondary",
+                                                                        "Pick the right release to tag and organize cleanly, or keep the files' own tags."
+                                                                    }
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "h-7 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[11px] font-medium cursor-pointer",
+                                                                    onclick: move |_| {
+                                                                        studio.resolve_transfer_match(item_for_asis.clone(), ImportChoice::AsIs);
+                                                                        picker_group_id.set(None);
+                                                                        picker_item_key.set(None);
+                                                                    },
+                                                                    "Import As-Is"
+                                                                }
+                                                            }
+
+                                                            if picker_loading() {
+                                                                div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary py-2",
+                                                                    IconLoader { size: 14 }
+                                                                    span { "Loading release matches..." }
+                                                                }
+                                                            } else if let Some(ref err) = picker_error() {
+                                                                p { class: "text-[12px] text-beet-crimson-text",
+                                                                    "Could not load matches: {err}"
+                                                                }
+                                                            } else if let Some(ref choices) = picker_choices() {
+                                                                if choices.candidates.is_empty() {
+                                                                    p { class: "text-[12px] text-beet-text-secondary",
+                                                                        "No automatic release candidates found. Paste a MusicBrainz link/ID below or choose Import As-Is."
+                                                                    }
+                                                                } else {
+                                                                    div { class: "space-y-2",
+                                                                        for cand in choices.candidates.iter().take(6) {
+                                                                            {
+                                                                                let ds = cand.data_source.clone();
+                                                                                let cid = cand.id.clone();
+                                                                                let item_for_cand = active_item.clone();
+                                                                                let summary = candidate_summary_line(cand);
+                                                                                let pct = format_match_percent(cand.per_mille);
+                                                                                rsx! {
+                                                                                    div {
+                                                                                        key: "cand-{ds}-{cid}",
+                                                                                        class: "p-2.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle flex items-center justify-between gap-3",
+                                                                                        div { class: "min-w-0 flex-1",
+                                                                                            p { class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                                                                                "{cand.artist} - {cand.title}"
+                                                                                            }
+                                                                                            if !summary.is_empty() {
+                                                                                                p { class: "text-[11px] text-beet-text-secondary truncate",
+                                                                                                    "{summary}"
+                                                                                                }
+                                                                                            }
+                                                                                            if !cand.differs.is_empty() {
+                                                                                                p { class: "text-[11px] text-beet-text-tertiary truncate",
+                                                                                                    "Differs: {cand.differs.join(\", \")}"
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                        div { class: "flex items-center gap-2 shrink-0",
+                                                                                            span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text",
+                                                                                                "{pct}"
+                                                                                            }
+                                                                                            button {
+                                                                                                r#type: "button",
+                                                                                                class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer",
+                                                                                                onclick: move |_| {
+                                                                                                    studio.resolve_transfer_match(
+                                                                                                        item_for_cand.clone(),
+                                                                                                        ImportChoice::Candidate {
+                                                                                                            data_source: ds.clone(),
+                                                                                                            id: cid.clone(),
+                                                                                                        },
+                                                                                                    );
+                                                                                                    picker_group_id.set(None);
+                                                                                                    picker_item_key.set(None);
+                                                                                                },
+                                                                                                IconCheck { size: 12 }
+                                                                                                span { "Use Match" }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            // MusicBrainz direct ID / URL input
+                                                            div { class: "flex items-center gap-2 pt-1",
+                                                                input {
+                                                                    r#type: "text",
+                                                                    value: "{picker_mb_input}",
+                                                                    placeholder: "Paste a MusicBrainz release/recording link or ID...",
+                                                                    class: "flex-1 h-8 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
+                                                                    oninput: move |evt| picker_mb_input.set(evt.value()),
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    disabled: picker_mb_input().trim().is_empty(),
+                                                                    class: "h-8 px-3 rounded-[8px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[12px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                                                                    onclick: move |_| {
+                                                                        let query = picker_mb_input.peek().trim().to_string();
+                                                                        if !query.is_empty() {
+                                                                            studio.resolve_transfer_match(
+                                                                                item_for_mb.clone(),
+                                                                                ImportChoice::MusicBrainz(query),
+                                                                            );
+                                                                            picker_mb_input.set(String::new());
+                                                                            picker_group_id.set(None);
+                                                                            picker_item_key.set(None);
+                                                                        }
+                                                                    },
+                                                                    "Apply Link"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Track rows inside group
+                                        if is_expanded {
+                                            div { class: "divide-y divide-beet-border-subtle border-t border-beet-border-subtle",
+                                                for item in group.items.iter() {
+                                                    {
+                                                        let item_pill = transfer_state_pill(item.state);
+                                                        let item_id = item.id.clone();
+                                                        let item_src = item.source.clone();
+                                                        let item_backend = item.backend.clone();
+                                                        let item_key_discard = item.item.clone();
+                                                        let speed_str = format_transfer_speed(item.speed_bps);
+                                                        let pct_item = item.progress.round().clamp(0.0, 100.0) as u32;
+                                                        rsx! {
+                                                            div {
+                                                                key: "tr-item-{item.item}",
+                                                                class: "px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]",
+                                                                div { class: "min-w-0 flex-1",
+                                                                    p { class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                                                        "{item.title}"
+                                                                    }
+                                                                    div { class: "flex flex-wrap items-center gap-2 text-[11px] text-beet-text-tertiary mt-0.5",
+                                                                        if !item.artist.is_empty() {
+                                                                            span { "{item.artist}" }
+                                                                        }
+                                                                        if item.is_active {
+                                                                            span { class: "tabular-nums-mono", "{pct_item}%" }
+                                                                        }
+                                                                        if let Some(spd) = speed_str {
+                                                                            span { class: "tabular-nums-mono", "{spd}" }
+                                                                        }
+                                                                    }
+                                                                    if let Some(ref err) = item.error {
+                                                                        p { class: "text-[11px] text-beet-crimson-text mt-0.5",
+                                                                            "{err}"
+                                                                        }
+                                                                    }
+                                                                }
+                                                                div { class: "flex items-center gap-2 shrink-0",
+                                                                    span { class: "px-2 py-0.5 rounded-full border text-[10px] font-semibold {item_pill}",
+                                                                        "{item.status_label}"
+                                                                    }
+                                                                    if item.can_cancel {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            title: "Cancel transfer",
+                                                                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-crimson-text text-[11px] cursor-pointer",
+                                                                            onclick: move |_| studio.cancel_server_transfer(item_id.clone(), item_src.clone(), item_backend.clone()),
+                                                                            IconX { size: 12 }
+                                                                            span { "Cancel" }
+                                                                        }
+                                                                    } else if item.can_discard && group.items.len() == 1 {
+                                                                        button {
+                                                                            r#type: "button",
+                                                                            title: "Discard transfer",
+                                                                            class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                                                                            onclick: move |_| studio.discard_server_transfers(vec![item_key_discard.clone()]),
+                                                                            IconTrash2 { size: 12 }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Pending Offline Sync Queue List
             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
                 div { class: "px-4 py-3 border-b border-beet-border-subtle flex items-center gap-2",
                     IconActivity { size: 15, class: "text-beet-leaf-text".to_string() }
-                    span { class: "text-[13px] font-semibold text-beet-text-primary", "Queued Offline Mutations" }
+                    span { class: "text-[13px] font-semibold text-beet-text-primary", "Pending Offline Changes" }
                 }
                 if rows.is_empty() {
                     div { class: "p-6 text-center text-[13px] text-beet-text-tertiary",
-                        "Outbox is clean. All scrobbles and curation edits are synced."
+                        "All offline changes are synced. Scrobbles, favorites, and ratings are up to date."
                     }
                 } else {
                     div { class: "divide-y divide-beet-border-subtle",
@@ -225,7 +737,7 @@ pub fn ActivityView() -> Element {
                                     }
                                 }
                                 span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                                    "attempts: {row.attempts}"
+                                    "retries: {row.attempts}"
                                 }
                             }
                         }
@@ -317,7 +829,7 @@ pub fn ActivityView() -> Element {
                 } else if share_entries.read().is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 text-[13px] text-beet-text-secondary",
                         match share_direction() {
-                            ShareDirection::All => "No shared tracks yet. Click the Share button on any library track or album to hardlink it into another household user's library.",
+                            ShareDirection::All => "No shared tracks yet. Click the Share button on any library track or album to share it directly into another household member's library.",
                             ShareDirection::Incoming => "No tracks have been shared with you yet.",
                             ShareDirection::Outgoing => "You have not shared any tracks yet.",
                         }
@@ -490,26 +1002,36 @@ pub fn SettingsView() -> Element {
         !has_server || offline_only || accept_loading() || accept_saving() || accept_shares().is_none();
     let accept_on = accept_shares().unwrap_or(false);
 
+    // Account password change form state
+    let mut pw_current = use_signal(String::new);
+    let mut pw_next = use_signal(String::new);
+    let mut pw_confirm = use_signal(String::new);
+    let mut pw_saving = use_signal(|| false);
+    let mut pw_error = use_signal(|| None::<String>);
+
     rsx! {
         div { class: "p-6 space-y-6 max-w-4xl mx-auto",
             h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
                 "Desktop Studio Settings"
             }
 
-            // Native libmpv Audio Engine Card
+            // Audio Playback Engine Card
             section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
                 div { class: "flex items-center justify-between gap-3",
                     div {
                         h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                            "Native Audio Engine (libmpv)"
+                            "Audio Playback Engine"
                         }
                         p { class: "text-[12px] text-beet-text-secondary mt-0.5",
-                            "Gapless playlist prefetching, direct lossless decoding, and hardware ReplayGain."
+                            "Gapless playback, direct lossless decoding, and ReplayGain volume leveling."
+                        }
+                        p { class: "tabular-nums-mono text-[10px] text-beet-text-tertiary mt-1",
+                            "Backend: libmpv"
                         }
                     }
                     div { class: "flex items-center gap-2",
                         span { class: "px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary tabular-nums-mono text-[10px] font-semibold",
-                            if mpris_active { "OS MEDIA KEYS ON" } else { "OS MEDIA KEYS OFF" }
+                            if mpris_active { "MEDIA KEYS ON" } else { "MEDIA KEYS OFF" }
                         }
                         span {
                             class: if mpv_err.is_some() {
@@ -535,8 +1057,8 @@ pub fn SettingsView() -> Element {
                 // ReplayGain Segmented Control
                 div { class: "flex flex-wrap items-center justify-between gap-3 pt-1",
                     div {
-                        p { class: "text-[14px] font-medium text-beet-text-primary", "ReplayGain Normalization" }
-                        p { class: "text-[12px] text-beet-text-tertiary", "Applies embedded ReplayGain tags cleanly inside libmpv." }
+                        p { class: "text-[14px] font-medium text-beet-text-primary", "Volume Leveling (ReplayGain)" }
+                        p { class: "text-[12px] text-beet-text-tertiary", "Keeps loudness consistent across tracks and albums using embedded tags." }
                     }
                     div { class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken border border-beet-border-subtle",
                         for mode in [ReplayGainMode::Track, ReplayGainMode::Album, ReplayGainMode::Off] {
@@ -621,7 +1143,7 @@ pub fn SettingsView() -> Element {
                             "Accept incoming track shares"
                         }
                         p { class: "text-[12px] text-beet-text-tertiary mt-0.5 leading-relaxed",
-                            "Allow other household members to share tracks and albums directly into your personal library via zero-copy hardlinks."
+                            "Allow other household members to share tracks and albums directly into your personal library without duplicating files."
                         }
                     }
                     button {
@@ -717,6 +1239,99 @@ pub fn SettingsView() -> Element {
                 }
             }
 
+            // Account Security Card (Change Password)
+            if has_server {
+                section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
+                    div {
+                        h3 { class: "text-[16px] font-semibold text-beet-text-primary",
+                            "Account Password"
+                        }
+                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
+                            "Update your Soulbeet password. Other signed-in sessions will be signed out."
+                        }
+                    }
+                    div { class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
+                        input {
+                            r#type: "password",
+                            value: "{pw_current}",
+                            disabled: offline_only || pw_saving(),
+                            placeholder: "Current password",
+                            class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
+                            oninput: move |evt| {
+                                pw_current.set(evt.value());
+                                pw_error.set(None);
+                            },
+                        }
+                        input {
+                            r#type: "password",
+                            value: "{pw_next}",
+                            disabled: offline_only || pw_saving(),
+                            placeholder: "New password",
+                            class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
+                            oninput: move |evt| {
+                                pw_next.set(evt.value());
+                                pw_error.set(None);
+                            },
+                        }
+                        input {
+                            r#type: "password",
+                            value: "{pw_confirm}",
+                            disabled: offline_only || pw_saving(),
+                            placeholder: "Confirm new password",
+                            class: "h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
+                            oninput: move |evt| {
+                                pw_confirm.set(evt.value());
+                                pw_error.set(None);
+                            },
+                        }
+                    }
+                    if let Some(ref err) = pw_error() {
+                        p { class: "text-[12px] text-beet-crimson-text", "{err}" }
+                    }
+                    div { class: "flex items-center justify-end",
+                        button {
+                            r#type: "button",
+                            disabled: offline_only || pw_saving(),
+                            class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                            onclick: move |_| {
+                                let cur = pw_current.peek().clone();
+                                let nxt = pw_next.peek().clone();
+                                let conf = pw_confirm.peek().clone();
+                                if cur.is_empty() {
+                                    pw_error.set(Some("Enter your current password.".into()));
+                                    return;
+                                }
+                                if nxt.is_empty() {
+                                    pw_error.set(Some("Enter a new password.".into()));
+                                    return;
+                                }
+                                if nxt != conf {
+                                    pw_error.set(Some("New passwords do not match.".into()));
+                                    return;
+                                }
+                                pw_saving.set(true);
+                                pw_error.set(None);
+                                spawn(async move {
+                                    match studio.change_account_password(cur, nxt).await {
+                                        Ok(()) => {
+                                            pw_current.set(String::new());
+                                            pw_next.set(String::new());
+                                            pw_confirm.set(String::new());
+                                            studio.show_notice("Password updated.");
+                                        }
+                                        Err(err) => {
+                                            pw_error.set(Some(err));
+                                        }
+                                    }
+                                    pw_saving.set(false);
+                                });
+                            },
+                            if pw_saving() { "Updating..." } else { "Update Password" }
+                        }
+                    }
+                }
+            }
+
             // Storage & Server Card
             section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
@@ -730,13 +1345,13 @@ pub fn SettingsView() -> Element {
                         }
                     }
                     div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "SQLite Mirror" }
+                        dt { class: "text-beet-text-tertiary", "Local Library Database" }
                         dd { class: "tabular-nums-mono text-beet-text-secondary truncate max-w-md",
                             "{db_path.display()}"
                         }
                     }
                     div { class: "flex items-center justify-between gap-3",
-                        dt { class: "text-beet-text-tertiary", "Audio Cache Dir" }
+                        dt { class: "text-beet-text-tertiary", "Offline Audio Cache" }
                         dd { class: "tabular-nums-mono text-beet-text-secondary truncate max-w-md",
                             "{cache_dir.display()}"
                         }
