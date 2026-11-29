@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use shared::recommendation::normalize_for_matching;
 use soulbeet::navidrome::models::NativeSong;
-use soulbeet::ImportedItem;
+use soulbeet::{ImportMode, ImportOutcome, ImportedItem, SkipReason};
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
 use super::link::{link_or_copy_file, predict_link_mode, share_sidecars};
+use super::migrate_legacy::partition_paths_for_registration;
 use super::{
     find_sidecars, trigger_and_wait_scan, wait_for_idle_scan, ScanWaitOutcome, TrackSelection,
     ALBUM_MAX_TRACKS, IDLE_SCAN_WAIT_MAX, SCAN_WAIT_MAX, SONGS_PER_CALL,
@@ -893,14 +894,7 @@ pub(crate) async fn share_tracks(
             .and_then(|r| r);
 
             match link_res {
-                Ok((mode, mut warnings)) => {
-                    match queue.register_in_place(&r.target_root, &target_file).await {
-                        soulbeet::RegisterOutcome::Registered
-                        | soulbeet::RegisterOutcome::AlreadyInLibrary => {}
-                        soulbeet::RegisterOutcome::Failed(e) => {
-                            warnings.push(format!("Shared file, but beets registration warned: {e}"));
-                        }
-                    }
+                Ok((mode, warnings)) => {
                     let entry_idx = entries.len();
                     entries.push(ShareResultEntry {
                         song_id: track.song.id.clone(),
@@ -946,6 +940,87 @@ pub(crate) async fn share_tracks(
                         )
                         .with_cause(Service::Filesystem, None, e.to_string()),
                     ));
+                }
+            }
+        }
+    }
+
+    // 4b. Batch-register newly linked files into each recipient's beets library in place.
+    // Multi-track albums are registered in `ImportMode::Album` so beets keeps album grouping
+    // intact; single-track shares stay in `ImportMode::Singleton`.
+    if !req.dry_run && !linked.is_empty() {
+        let is_album_selection = matches!(req.selection, TrackSelection::Album(_));
+        let mut by_root: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+        let mut root_pos: HashMap<PathBuf, usize> = HashMap::new();
+        for (i, rec) in linked.iter().enumerate() {
+            let idx = *root_pos.entry(rec.target_root.clone()).or_insert_with(|| {
+                let pos = by_root.len();
+                by_root.push((rec.target_root.clone(), Vec::new()));
+                pos
+            });
+            by_root[idx].1.push(i);
+        }
+
+        for (target_root, rec_indices) in by_root {
+            let linked_paths: Vec<PathBuf> = rec_indices
+                .iter()
+                .map(|&i| linked[i].target_file.clone())
+                .collect();
+            let (album_dirs, singleton_files) =
+                partition_paths_for_registration(&target_root, &linked_paths, is_album_selection);
+
+            for (mode, sources) in [
+                (ImportMode::Album, album_dirs),
+                (ImportMode::Singleton, singleton_files),
+            ] {
+                if sources.is_empty() {
+                    continue;
+                }
+                let result = queue
+                    .register_in_place_batch(&target_root, sources.clone(), mode)
+                    .await;
+                let batch_warning: Option<String> = match result.outcome {
+                    ImportOutcome::Imported {
+                        warnings: batch_warnings,
+                        ..
+                    } => {
+                        if batch_warnings.is_empty() {
+                            None
+                        } else {
+                            Some(format!(
+                                "Shared file, but beets registration warned: {}",
+                                batch_warnings.join("; ")
+                            ))
+                        }
+                    }
+                    ImportOutcome::Skipped(SkipReason::NothingToImport) => Some(
+                        "Shared file, but beets registration found nothing to import".to_string(),
+                    ),
+                    ImportOutcome::Skipped(_) => None,
+                    ImportOutcome::Refused { issue } => Some(format!(
+                        "Shared file, but beets registration skipped: {issue}"
+                    )),
+                    ImportOutcome::Failed { message, .. }
+                    | ImportOutcome::LookupFailed { message, .. } => Some(format!(
+                        "Shared file, but beets registration warned: {message}"
+                    )),
+                    ImportOutcome::TimedOut { .. } => {
+                        Some("Shared file, but beets registration timed out".to_string())
+                    }
+                };
+                if let Some(warning) = batch_warning {
+                    for &i in &rec_indices {
+                        let target_file = &linked[i].target_file;
+                        let matches_batch = match mode {
+                            ImportMode::Album => {
+                                sources.iter().any(|dir| target_file.starts_with(dir))
+                            }
+                            ImportMode::Singleton => sources.iter().any(|f| f == target_file),
+                        };
+                        if matches_batch {
+                            entries[linked[i].entry_idx].warnings.push(warning.clone());
+                        }
+                    }
                 }
             }
         }
@@ -1681,5 +1756,75 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn sharing_an_album_batch_registers_in_album_mode_and_single_track_stays_singleton() {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::NavidromeFor;
+
+        let lib = Library::new().await;
+        let (acq, effects) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        // Add a second track in the same album folder A/ so al1 is a 2-track album.
+        lib.song("s2", "alice/A/y.flac", b"audio2");
+        let bob_dir = std::fs::canonicalize(lib.root.join("music/bob")).unwrap();
+
+        // 1. Whole-album share registers the album directory once in ImportMode::Album.
+        let report = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Album("al1".into()),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.shared_count, 2);
+        assert_eq!(report.failed_count, 0);
+        assert!(
+            effects.importer().registers().is_empty(),
+            "album share must not spawn per-track register_in_place calls"
+        );
+        let batches = effects.importer().register_batches();
+        assert_eq!(batches.len(), 1, "expected 1 album batch, got {batches:?}");
+        assert_eq!(batches[0].0, bob_dir);
+        assert_eq!(batches[0].1, vec![bob_dir.join("A")]);
+        assert_eq!(batches[0].2, ImportMode::Album);
+
+        // 2. Single-track share in a separate folder stays ImportMode::Singleton.
+        lib.song("s3", "alice/Solo/z.flac", b"solo-audio");
+        let single_report = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Songs(vec!["s3".into()]),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(single_report.shared_count, 1);
+        assert_eq!(single_report.failed_count, 0);
+        assert!(effects.importer().registers().is_empty());
+        let batches = effects.importer().register_batches();
+        assert_eq!(batches.len(), 2, "expected 1 new singleton batch, got {batches:?}");
+        assert_eq!(batches[1].0, bob_dir);
+        assert_eq!(batches[1].1, vec![bob_dir.join("Solo/z.flac")]);
+        assert_eq!(batches[1].2, ImportMode::Singleton);
     }
 }

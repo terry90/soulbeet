@@ -35,7 +35,8 @@ pub fn resolve_adopted(
         [.., parent, _] => sanitize_filename(parent),
         _ => String::new(),
     };
-    let path = resolve_in_destination(&normalized, download_base, &folder, exclude)?;
+    let remote_name = components.last().copied().ok_or(Unresolved::NotOnDisk)?;
+    let path = resolve_in_folder(remote_name, &download_base.join(&folder), exclude)?;
     if !is_inside(&path, download_base) {
         warn!(
             "Refusing {}: it is not a file inside the download folder {}",
@@ -103,6 +104,11 @@ pub enum Unresolved {
 
 /// Find a finished download in its batch folder `base/destination`.
 ///
+/// For multi-disc remote paths (such as `CD1/01.flac` or `Disc 2/01.flac`),
+/// checks `soulbeet::slskd::staged_destination(destination, filename)` first
+/// and falls back to the flat `base/destination` folder for backward
+/// compatibility with in-flight batches.
+///
 /// A backend keeps the remote basename under one of its `landing_names` and,
 /// when that name is already taken, writes a `ticks_copy` of it. Two files of
 /// one batch with the same basename therefore land as the plain name and its
@@ -120,7 +126,35 @@ pub fn resolve_in_destination(
         .rsplit('/')
         .find(|s| !s.is_empty())
         .ok_or(Unresolved::NotOnDisk)?;
-    let folder = base.join(destination);
+
+    let staged = soulbeet::slskd::staged_destination(destination, filename);
+    if staged != destination {
+        match resolve_in_folder(remote_name, &base.join(&staged), exclude) {
+            Ok(path) => return Ok(path),
+            Err(staged_err) => {
+                return match resolve_in_folder(remote_name, &base.join(destination), exclude) {
+                    Ok(path) => Ok(path),
+                    Err(flat_err) => {
+                        if staged_err == Unresolved::Claimed || flat_err == Unresolved::Claimed {
+                            Err(Unresolved::Claimed)
+                        } else {
+                            Err(Unresolved::NotOnDisk)
+                        }
+                    }
+                };
+            }
+        }
+    }
+
+    resolve_in_folder(remote_name, &base.join(destination), exclude)
+}
+
+#[cfg(feature = "server")]
+fn resolve_in_folder(
+    remote_name: &str,
+    folder: &Path,
+    exclude: &HashSet<FileId>,
+) -> Result<PathBuf, Unresolved> {
     let names = landing_names(remote_name);
 
     let mut excluded = false;
@@ -135,7 +169,7 @@ pub fn resolve_in_destination(
         return Ok(plain);
     }
 
-    let mut copies: Vec<PathBuf> = std::fs::read_dir(&folder)
+    let mut copies: Vec<PathBuf> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
@@ -384,5 +418,61 @@ mod tests {
             resolve_adopted("03.flac", &base, &none),
             Ok(base.join("").join("03.flac"))
         );
+    }
+
+    #[test]
+    fn resolves_multi_disc_subdirectories_without_collisions_and_falls_back_to_flat() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let batch = "Deluxe Edition [12345678]";
+        let cd1 = base.join(batch).join("CD1");
+        let cd2 = base.join(batch).join("CD2");
+        std::fs::create_dir_all(&cd1).unwrap();
+        std::fs::create_dir_all(&cd2).unwrap();
+        std::fs::write(cd1.join("01.flac"), b"disc 1 track 1").unwrap();
+        std::fs::write(cd2.join("01.flac"), b"disc 2 track 1").unwrap();
+
+        let mut claimed = HashSet::new();
+        let first = resolve_in_destination(
+            r"@@share\Artist\Album\CD1\01.flac",
+            base,
+            batch,
+            &claimed,
+        )
+        .unwrap();
+        assert_eq!(first, cd1.join("01.flac"));
+        claimed.insert(file_id(&first).unwrap());
+
+        let second = resolve_in_destination(
+            r"@@share\Artist\Album\CD2\01.flac",
+            base,
+            batch,
+            &claimed,
+        )
+        .unwrap();
+        assert_eq!(second, cd2.join("01.flac"));
+        assert_ne!(first, second);
+        claimed.insert(file_id(&second).unwrap());
+
+        assert_eq!(
+            resolve_in_destination(r"@@share\Artist\Album\CD1\01.flac", base, batch, &claimed),
+            Err(Unresolved::Claimed)
+        );
+
+        // Backward compatibility: an in-flight batch whose files landed flat in
+        // `base/<batch>` still resolves when no disc subfolder exists.
+        let flat_batch = "InFlight [87654321]";
+        let flat_dir = base.join(flat_batch);
+        std::fs::create_dir_all(&flat_dir).unwrap();
+        std::fs::write(flat_dir.join("01.flac"), b"flat disc 1").unwrap();
+
+        let flat_resolved = resolve_in_destination(
+            r"@@share\Artist\Album\CD1\01.flac",
+            base,
+            flat_batch,
+            &HashSet::new(),
+        )
+        .unwrap();
+        assert_eq!(flat_resolved, flat_dir.join("01.flac"));
     }
 }

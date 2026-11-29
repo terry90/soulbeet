@@ -284,6 +284,8 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         };
 
         let album = rows_for_done(
@@ -381,6 +383,8 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         };
         let cases = [
             (

@@ -224,6 +224,24 @@ pub(crate) struct Read {
     /// The Soulful names of the other linked accounts that cannot see the song, so their rating
     /// of it is not read.
     unseen: Vec<String>,
+    /// Linked listeners whose stale/unreadable sessions were bypassed during a verified
+    /// lossy-to-lossless replacement so `every_rater_read` does not re-veto on them.
+    bypassed_for_replacement: Vec<String>,
+}
+
+/// True when `listed` explicitly shows that `username` does NOT have access to `library_id`.
+fn user_lacks_library_access(
+    listed: &[NavidromeUserAccess],
+    username: &str,
+    library_id: i64,
+) -> bool {
+    if library_id <= 0 {
+        return false;
+    }
+    listed
+        .iter()
+        .find(|u| u.user_name.eq_ignore_ascii_case(username))
+        .is_some_and(|u| !u.has_library_access(library_id))
 }
 
 /// Why one other listener keeps the file.
@@ -249,16 +267,12 @@ pub(super) fn item_of(song: &NativeSong) -> ImportedItem {
 }
 
 impl Guard<'_> {
-    /// Rule 3 over every user of User::linked_to_navidrome_in but `actor` (whose user name is
-    /// `actor_name`), for `song`, the actor's record of the canonical file `path`: their positive
-    /// track ratings, or blocked_by_other_user for a track rating above 1, a track star, an album
-    /// rating above 1, an album star or a static playlist they may see that holds the song and
-    /// is not the actor's (kept_in_playlist); veto_unknown when their marks cannot be read (a
-    /// read error, a song answer without albumId, an album answer without userRating, D4, or no
-    /// album for a song they see) or when another song they see is or may be the same file.
-    /// Every listener is read, so each one's record for admins is current: a failed read is
-    /// recorded, any other answer clears it. The refusal is that of the first listener who keeps
-    /// the file.
+    /// Rule 3 over linked Navidrome users (excluding `actor`).
+    /// Readable users are always checked via `marks_of` so private static playlists and
+    /// cross-library canonical file visibility checks remain intact even if a user no longer
+    /// has access to `song.library_id`. Library access scoping (`user_lacks_library_access`)
+    /// is applied lazily only when a listener is unreadable or during `every_rater_read`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn others_permit(
         &self,
         actor: &UserId,
@@ -266,21 +280,35 @@ impl Guard<'_> {
         song: &NativeSong,
         path: &Path,
     ) -> Result<Read, Failure> {
+        self.others_permit_with_options(actor, actor_name, song, path, false)
+            .await
+    }
+
+    /// Rule 3 with optional verified lossy-to-lossless upgrade tolerance for stale listener sessions.
+    pub(crate) async fn others_permit_with_options(
+        &self,
+        actor: &UserId,
+        actor_name: &str,
+        song: &NativeSong,
+        path: &Path,
+        is_lossless_upgrade: bool,
+    ) -> Result<Read, Failure> {
         let users = User::linked_to_navidrome_in(self.db)
             .await
             .map_err(|e| database_failure(Stage::Delete, e))?;
-        let actor = actor.to_string();
+        let actor_str = actor.to_string();
         let mut read = Read {
             ratings: Vec::new(),
             names: users
                 .iter()
-                .filter(|u| u.id == actor)
+                .filter(|u| u.id == actor_str)
                 .map(|u| u.username.clone())
                 .collect(),
             unseen: Vec::new(),
+            bypassed_for_replacement: Vec::new(),
         };
         let mut refusal = None;
-        for user in users.iter().filter(|u| u.id != actor) {
+        for user in users.iter().filter(|u| u.id != actor_str) {
             let listener = UserId::new(&user.id);
             let marks = self.marks_of(&listener, actor_name, song, path).await;
             let recorded = match &marks {
@@ -303,11 +331,36 @@ impl Guard<'_> {
                         read.ratings.push(rating);
                     }
                 }
-                Err(keeps) => {
-                    refusal.get_or_insert(match keeps {
-                        Keeps::Unreadable(_) => veto_unknown(),
-                        Keeps::Refused(f) => f,
-                    });
+                Err(Keeps::Unreadable(_)) => {
+                    // Lazily verify whether this unreadable account even has access to
+                    // `song.library_id` before letting their stale credentials veto.
+                    let lacks_access = if song.library_id > 0 {
+                        self.navidrome_users
+                            .get_or_init(|| self.list_navidrome_users_preferring(Some(actor)))
+                            .await
+                            .as_ref()
+                            .ok()
+                            .is_some_and(|listed| {
+                                user_lacks_library_access(listed, &user.username, song.library_id)
+                            })
+                    } else {
+                        false
+                    };
+                    if lacks_access {
+                        read.unseen.push(user.username.clone());
+                    } else if is_lossless_upgrade {
+                        warn!(
+                            "Skipping unreadable Navidrome session for {} during verified lossless upgrade of '{}'",
+                            user.username, song.title
+                        );
+                        read.unseen.push(user.username.clone());
+                        read.bypassed_for_replacement.push(user.username.clone());
+                    } else {
+                        refusal.get_or_insert(veto_unknown());
+                    }
+                }
+                Err(Keeps::Refused(f)) => {
+                    refusal.get_or_insert(f);
                 }
             }
         }
@@ -479,7 +532,8 @@ impl Guard<'_> {
             return Err(blocked_by_other_user());
         }
         if raters.iter().any(|r| *r > 1) {
-            self.every_rater_read(&after, others).await?;
+            self.every_rater_read_with_prefer(&after, others, Some(actor))
+                .await?;
         }
         Ok(after)
     }
@@ -488,10 +542,20 @@ impl Guard<'_> {
     /// rating this check read (`read`). Scoping by `song.library_id` allows per-user private
     /// Navidrome libraries to delete or upgrade tracks rated > 1 without being falsely vetoed by
     /// other users who cannot access that library.
+    #[cfg_attr(not(test), allow(dead_code))]
     async fn every_rater_read(&self, song: &NativeSong, read: &Read) -> Result<(), Failure> {
+        self.every_rater_read_with_prefer(song, read, None).await
+    }
+
+    async fn every_rater_read_with_prefer(
+        &self,
+        song: &NativeSong,
+        read: &Read,
+        prefer: Option<&UserId>,
+    ) -> Result<(), Failure> {
         let listed = self
             .navidrome_users
-            .get_or_init(|| self.list_navidrome_users())
+            .get_or_init(|| self.list_navidrome_users_preferring(prefer))
             .await
             .clone()?;
         let among =
@@ -499,7 +563,10 @@ impl Guard<'_> {
         let unread: Vec<&str> = listed
             .iter()
             .filter(|u| song.library_id <= 0 || u.has_library_access(song.library_id))
-            .filter(|u| !among(&read.names, &u.user_name))
+            .filter(|u| {
+                !among(&read.names, &u.user_name)
+                    && !among(&read.bypassed_for_replacement, &u.user_name)
+            })
             .map(|u| u.user_name.as_str())
             .collect();
         if unread.is_empty() {
@@ -519,12 +586,23 @@ impl Guard<'_> {
     }
 
     /// Navidrome's users (with library access), as the first linked account that may list them
-    /// lists them. None of them may (none is a Navidrome admin): unknown_listener NoAdmin; a read
-    /// that failed before any list was read: unknown_listener Unreadable with its error.
-    async fn list_navidrome_users(&self) -> Result<Vec<NavidromeUserAccess>, Failure> {
-        let users = User::linked_to_navidrome_in(self.db)
+    /// lists them, trying `prefer` first when provided. None of them may (none is a Navidrome
+    /// admin): unknown_listener NoAdmin; a read that failed before any list was read:
+    /// unknown_listener Unreadable with its error.
+    async fn list_navidrome_users_preferring(
+        &self,
+        prefer: Option<&UserId>,
+    ) -> Result<Vec<NavidromeUserAccess>, Failure> {
+        let mut users = User::linked_to_navidrome_in(self.db)
             .await
             .map_err(|e| database_failure(Stage::Delete, e))?;
+        if let Some(pref) = prefer {
+            let pref_str = pref.to_string();
+            if let Some(pos) = users.iter().position(|u| u.id == pref_str) {
+                let first = users.remove(pos);
+                users.insert(0, first);
+            }
+        }
         let mut failed = None;
         for user in &users {
             match self
@@ -771,6 +849,7 @@ mod tests {
             ratings: vec![],
             names: vec!["alice".into()],
             unseen: vec!["bob".into()],
+            bypassed_for_replacement: vec![],
         };
         assert_eq!(guard_isolated.every_rater_read(&song, &read).await, Ok(()));
 
@@ -792,5 +871,323 @@ mod tests {
         let guard_shared = Guard::new(&lib.db, &listeners_shared, None);
         let err = guard_shared.every_rater_read(&song, &read).await.unwrap_err();
         assert_eq!(err.code, FailureCode::DeleteVetoUnknown);
+    }
+
+    #[tokio::test]
+    async fn others_permit_scopes_to_song_library_and_allows_lossy_replacement_past_stale_session() {
+        use crate::core::delete_guard::test_support::Library;
+
+        struct ScopedStaleListeners {
+            users: Vec<NavidromeUserAccess>,
+            bob_calls: std::sync::atomic::AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl Listeners for ScopedStaleListeners {
+            async fn native_song(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<NativeSong>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn song(
+                &self,
+                user: &UserId,
+                _id: &str,
+            ) -> Result<Option<SubsonicSong>, NavidromeLookupError> {
+                if user.to_string() == "bob" {
+                    self.bob_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Err(NavidromeLookupError::Client(
+                        soulbeet::NavidromeError::Subsonic {
+                            code: 40,
+                            message: "Wrong username or password".into(),
+                        },
+                    ));
+                }
+                Ok(None)
+            }
+            async fn album(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<SubsonicAlbum>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn set_rating(
+                &self,
+                _user: &UserId,
+                _id: &str,
+                _rating: u8,
+            ) -> Result<(), NavidromeLookupError> {
+                Ok(())
+            }
+            async fn song_playlists(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Vec<NativePlaylist>, NavidromeLookupError> {
+                Ok(vec![])
+            }
+            async fn songs_for_item(
+                &self,
+                _user: &UserId,
+                _item: &ImportedItem,
+            ) -> Result<Option<Vec<NativeSong>>, NavidromeLookupError> {
+                Ok(Some(vec![]))
+            }
+            async fn server_version(
+                &self,
+                _user: &UserId,
+            ) -> Result<Option<String>, NavidromeLookupError> {
+                Ok(Some("0.60.0".into()))
+            }
+            async fn navidrome_users(
+                &self,
+                user: &UserId,
+            ) -> Result<Option<Vec<String>>, NavidromeLookupError> {
+                if user.to_string() == "alice" {
+                    Ok(Some(self.users.iter().map(|u| u.user_name.clone()).collect()))
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn navidrome_users_with_libraries(
+                &self,
+                user: &UserId,
+            ) -> Result<Option<Vec<NavidromeUserAccess>>, NavidromeLookupError> {
+                if user.to_string() == "alice" {
+                    Ok(Some(self.users.clone()))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let lib = Library::new().await;
+        let path = std::fs::canonicalize(lib.root.join("music/alice/A/x.flac")).unwrap();
+
+        // Case 1: Alice's song is in private library 2; Bob only has access to library 3 and
+        // has a stale/changed Navidrome password. Bob is queried first, hits Unreadable, is
+        // lazily scoped out because Bob lacks library 2 access, and MUST NOT block Alice.
+        let mut private_song = lib.record("s1");
+        private_song.library_id = 2;
+        let isolated = ScopedStaleListeners {
+            users: vec![
+                NavidromeUserAccess {
+                    user_name: "alice".into(),
+                    is_admin: true,
+                    library_ids: vec![2],
+                },
+                NavidromeUserAccess {
+                    user_name: "bob".into(),
+                    is_admin: false,
+                    library_ids: vec![3],
+                },
+            ],
+            bob_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let guard_iso = Guard::new(&lib.db, &isolated, None);
+        let read = guard_iso
+            .others_permit(&lib.alice(), "alice", &private_song, &path)
+            .await
+            .expect("unreadable bob without library 2 access must not block alice");
+        assert_eq!(
+            isolated.bob_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "bob is queried once and lazily ignored on Unreadable when lacking library 2 access"
+        );
+        assert_eq!(read.unseen, vec!["bob".to_string()]);
+
+        // Case 2: Default library 1 where Bob only has library 2 and a stale password ->
+        // lazily checks library access and skips Bob without vetoing.
+        let mut default_lib_song = lib.record("s1");
+        default_lib_song.library_id = 1;
+        let lazy_isolated = ScopedStaleListeners {
+            users: vec![
+                NavidromeUserAccess {
+                    user_name: "alice".into(),
+                    is_admin: true,
+                    library_ids: vec![1],
+                },
+                NavidromeUserAccess {
+                    user_name: "bob".into(),
+                    is_admin: false,
+                    library_ids: vec![2],
+                },
+            ],
+            bob_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let guard_lazy = Guard::new(&lib.db, &lazy_isolated, None);
+        let read = guard_lazy
+            .others_permit(&lib.alice(), "alice", &default_lib_song, &path)
+            .await
+            .expect("bob without library 1 access must be lazily ignored on stale session");
+        assert_eq!(read.unseen, vec!["bob".to_string()]);
+
+        // Case 3: Bob DOES have access to library 2 and has a stale password:
+        // - normal deletion vetoes with DeleteVetoUnknown;
+        // - verified lossy replacement (`is_lossy_replacement = true`) does not let Bob's stale
+        //   session freeze the FLAC upgrade.
+        let shared = ScopedStaleListeners {
+            users: vec![
+                NavidromeUserAccess {
+                    user_name: "alice".into(),
+                    is_admin: true,
+                    library_ids: vec![2],
+                },
+                NavidromeUserAccess {
+                    user_name: "bob".into(),
+                    is_admin: false,
+                    library_ids: vec![2],
+                },
+            ],
+            bob_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let guard_shared = Guard::new(&lib.db, &shared, None);
+        let err = guard_shared
+            .others_permit(&lib.alice(), "alice", &private_song, &path)
+            .await
+            .err()
+            .expect("normal delete must still veto when shared listener is unreadable");
+        assert_eq!(err.code, FailureCode::DeleteVetoUnknown);
+
+        let lossy_read = guard_shared
+            .others_permit_with_options(&lib.alice(), "alice", &private_song, &path, true)
+            .await
+            .expect("verified lossy replacement must not be frozen by a stale listener session");
+        assert_eq!(lossy_read.bypassed_for_replacement, vec!["bob".to_string()]);
+        assert_eq!(
+            guard_shared
+                .every_rater_read(&private_song, &lossy_read)
+                .await,
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn readable_user_without_library_access_still_vetoes_via_playlist() {
+        use crate::core::delete_guard::test_support::Library;
+
+        struct PlaylistVetoListeners {
+            users: Vec<NavidromeUserAccess>,
+            bob_playlists: Vec<NativePlaylist>,
+        }
+
+        #[async_trait::async_trait]
+        impl Listeners for PlaylistVetoListeners {
+            async fn native_song(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<NativeSong>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn song(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<SubsonicSong>, NavidromeLookupError> {
+                // Bob cannot see the song directly because Bob lost library 2 access.
+                Ok(None)
+            }
+            async fn album(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<SubsonicAlbum>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn set_rating(
+                &self,
+                _user: &UserId,
+                _id: &str,
+                _rating: u8,
+            ) -> Result<(), NavidromeLookupError> {
+                Ok(())
+            }
+            async fn song_playlists(
+                &self,
+                user: &UserId,
+                _id: &str,
+            ) -> Result<Vec<NativePlaylist>, NavidromeLookupError> {
+                if user.to_string() == "bob" {
+                    Ok(self.bob_playlists.clone())
+                } else {
+                    Ok(vec![])
+                }
+            }
+            async fn songs_for_item(
+                &self,
+                _user: &UserId,
+                _item: &ImportedItem,
+            ) -> Result<Option<Vec<NativeSong>>, NavidromeLookupError> {
+                Ok(Some(vec![]))
+            }
+            async fn server_version(
+                &self,
+                _user: &UserId,
+            ) -> Result<Option<String>, NavidromeLookupError> {
+                Ok(Some("0.60.0".into()))
+            }
+            async fn navidrome_users(
+                &self,
+                user: &UserId,
+            ) -> Result<Option<Vec<String>>, NavidromeLookupError> {
+                if user.to_string() == "alice" {
+                    Ok(Some(self.users.iter().map(|u| u.user_name.clone()).collect()))
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn navidrome_users_with_libraries(
+                &self,
+                user: &UserId,
+            ) -> Result<Option<Vec<NavidromeUserAccess>>, NavidromeLookupError> {
+                if user.to_string() == "alice" {
+                    Ok(Some(self.users.clone()))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let lib = Library::new().await;
+        let path = std::fs::canonicalize(lib.root.join("music/alice/A/x.flac")).unwrap();
+        let mut private_song = lib.record("s1");
+        private_song.library_id = 2;
+
+        // Bob is readable, lacks access to library 2 (only library 3), but still keeps the song
+        // in Bob's private static playlist (added before losing library access).
+        let listeners = PlaylistVetoListeners {
+            users: vec![
+                NavidromeUserAccess {
+                    user_name: "alice".into(),
+                    is_admin: true,
+                    library_ids: vec![2],
+                },
+                NavidromeUserAccess {
+                    user_name: "bob".into(),
+                    is_admin: false,
+                    library_ids: vec![3],
+                },
+            ],
+            bob_playlists: vec![NativePlaylist {
+                id: "pl-bob-private".into(),
+                name: "Bob's Classics".into(),
+                owner_name: "bob".into(),
+                sync: false,
+                song_count: 1,
+                rules: None,
+            }],
+        };
+        let guard = Guard::new(&lib.db, &listeners, None);
+        let err = guard
+            .others_permit(&lib.alice(), "alice", &private_song, &path)
+            .await
+            .err()
+            .expect("readable user without library access who holds song in playlist must veto");
+        assert_eq!(err.code, FailureCode::DeleteBlockedByOtherUser);
     }
 }

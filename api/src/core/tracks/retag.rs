@@ -10,7 +10,8 @@
 //!   3. Run `beet move` (`relocate_file`), move track sidecars, and prune empty folders.
 //!   4. Trigger Navidrome scan #2 and verify `song_id` survived.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use shared::download::MatchChoices;
@@ -19,7 +20,7 @@ use soulbeet::navidrome::models::NativeSong;
 use soulbeet::{
     BeetsTrackInfo, DriverChoice, ImportMode, ImportOutcome, RegisterOutcome, SkipReason, TagEdits,
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use super::{
     can_trigger_scan, find_sidecars, transfer_sidecars, trigger_and_wait_scan, wait_for_idle_scan,
@@ -73,6 +74,27 @@ pub struct RetagItemSuccess {
 pub struct RetagEntry {
     pub song_id: String,
     pub outcome: Result<RetagItemSuccess, Failure>,
+    /// Match Picker candidates returned by beets on rematch preview, apply, or `NoMatch`.
+    pub candidates: Option<MatchChoices>,
+}
+
+impl RetagEntry {
+    fn ok(song_id: String, success: RetagItemSuccess) -> Self {
+        let candidates = success.candidates.clone();
+        Self {
+            song_id,
+            outcome: Ok(success),
+            candidates,
+        }
+    }
+
+    fn err(song_id: String, failure: Failure, candidates: Option<MatchChoices>) -> Self {
+        Self {
+            song_id,
+            outcome: Err(failure),
+            candidates,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -88,6 +110,235 @@ struct CheckedTrack {
     song: NativeSong,
     folder_root: PathBuf,
     file: PathBuf,
+}
+
+fn is_disc_dir_name(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    for prefix in ["disc ", "disk ", "cd ", "disc", "disk", "cd"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Groups checked tracks by `(folder_root, album_dir)` preserving first-seen order so
+/// album rematches invoke beets once per album directory instead of once per file.
+///
+/// When selected tracks live inside disc subdirectories (`Disc 1`, `CD 2`, etc.) sharing an
+/// album parent directory with no unrelated direct audio files, no non-disc subdirectories,
+/// and every audio file across all disc subdirectories explicitly selected, they collapse into
+/// one group under the shared album parent directory.
+fn group_by_album_dir(tracks: Vec<CheckedTrack>) -> Vec<(PathBuf, PathBuf, Vec<CheckedTrack>)> {
+    let mut disc_candidates: HashMap<(PathBuf, PathBuf), Vec<PathBuf>> = HashMap::new();
+    for track in &tracks {
+        let Some(parent_dir) = track.file.parent() else {
+            continue;
+        };
+        if !is_disc_dir_name(parent_dir) {
+            continue;
+        }
+        let Some(album_parent) = parent_dir.parent() else {
+            continue;
+        };
+        if album_parent != track.folder_root && album_parent.starts_with(&track.folder_root) {
+            disc_candidates
+                .entry((track.folder_root.clone(), album_parent.to_path_buf()))
+                .or_default()
+                .push(track.file.clone());
+        }
+    }
+
+    let collapsed_multi_disc: HashSet<(PathBuf, PathBuf)> = disc_candidates
+        .into_iter()
+        .filter(|((folder_root, album_parent), files)| {
+            let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            all_dir_audio_selected_paths(folder_root, album_parent, &refs)
+        })
+        .map(|(key, _)| key)
+        .collect();
+
+    let mut groups: Vec<(PathBuf, PathBuf, Vec<CheckedTrack>)> = Vec::new();
+    let mut index_by_key: HashMap<(PathBuf, PathBuf), usize> = HashMap::new();
+    for track in tracks {
+        let immediate_parent = track
+            .file
+            .parent()
+            .unwrap_or(&track.folder_root)
+            .to_path_buf();
+        let group_dir = if is_disc_dir_name(&immediate_parent) {
+            immediate_parent
+                .parent()
+                .map(Path::to_path_buf)
+                .filter(|album_parent| {
+                    collapsed_multi_disc
+                        .contains(&(track.folder_root.clone(), album_parent.clone()))
+                })
+                .unwrap_or(immediate_parent)
+        } else {
+            immediate_parent
+        };
+        let key = (track.folder_root.clone(), group_dir.clone());
+        let pos = *index_by_key.entry(key).or_insert_with(|| {
+            let idx = groups.len();
+            groups.push((track.folder_root.clone(), group_dir, Vec::new()));
+            idx
+        });
+        groups[pos].2.push(track);
+    }
+    groups
+}
+
+/// True when `parent_dir` is a subdirectory of `folder_root`, contains no symlinks and no
+/// unrelated subdirectories (only clean multi-disc subdirectories when all direct audio files
+/// are absent), and every audio file inside `parent_dir` (or across all of its disc
+/// subdirectories) is accounted for in `selected_files`.
+fn all_dir_audio_selected_paths(
+    folder_root: &Path,
+    parent_dir: &Path,
+    selected_files: &[&Path],
+) -> bool {
+    let canon_root =
+        std::fs::canonicalize(folder_root).unwrap_or_else(|_| folder_root.to_path_buf());
+    let canon_dir = std::fs::canonicalize(parent_dir).unwrap_or_else(|_| parent_dir.to_path_buf());
+    if canon_dir == canon_root || !canon_dir.starts_with(&canon_root) {
+        return false;
+    }
+    let selected: HashSet<PathBuf> = selected_files
+        .iter()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(&canon_dir) else {
+        return false;
+    };
+
+    let mut direct_audio_count = 0usize;
+    let mut disc_audio_count = 0usize;
+    let mut has_disc_subdir = false;
+
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let p = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() {
+            return false;
+        }
+        if meta.is_dir() {
+            if !is_disc_dir_name(&p) {
+                return false;
+            }
+            has_disc_subdir = true;
+            let Ok(sub_entries) = std::fs::read_dir(&p) else {
+                return false;
+            };
+            for sub_entry in sub_entries {
+                let Ok(sub_entry) = sub_entry else {
+                    return false;
+                };
+                let sub_p = sub_entry.path();
+                let Ok(sub_meta) = std::fs::symlink_metadata(&sub_p) else {
+                    return false;
+                };
+                if sub_meta.file_type().is_symlink() || sub_meta.is_dir() {
+                    return false;
+                }
+                if sub_meta.is_file() && soulbeet::audio::is_audio_path(&sub_p) {
+                    disc_audio_count += 1;
+                    let canon = std::fs::canonicalize(&sub_p).unwrap_or(sub_p);
+                    if !selected.contains(&canon) {
+                        return false;
+                    }
+                }
+            }
+        } else if meta.is_file() && soulbeet::audio::is_audio_path(&p) {
+            direct_audio_count += 1;
+            let canon = std::fs::canonicalize(&p).unwrap_or(p);
+            if !selected.contains(&canon) {
+                return false;
+            }
+        }
+    }
+
+    if has_disc_subdir && direct_audio_count > 0 {
+        return false;
+    }
+
+    let total_audio_count = direct_audio_count + disc_audio_count;
+    total_audio_count > 0 && total_audio_count == selected.len()
+}
+
+/// True when `parent_dir` is safe to pass to beets `ImportMode::Album` for `group`.
+fn all_dir_audio_selected(folder_root: &Path, parent_dir: &Path, group: &[CheckedTrack]) -> bool {
+    let selected: Vec<&Path> = group.iter().map(|t| t.file.as_path()).collect();
+    all_dir_audio_selected_paths(folder_root, parent_dir, &selected)
+}
+
+/// Chooses source paths for an album rematch batch: passes `[parent_dir]` whenever it is
+/// safe to treat the directory as one album (preventing beets' per-file `missing_tracks`
+/// failures), or falls back to the explicit file paths when unrelated files or subdirectories
+/// live alongside. Used identically for both dry-run previews and real execution.
+fn album_rematch_sources(
+    folder_root: &Path,
+    parent_dir: &Path,
+    group: &[CheckedTrack],
+) -> Vec<PathBuf> {
+    if all_dir_audio_selected(folder_root, parent_dir, group) {
+        vec![parent_dir.to_path_buf()]
+    } else {
+        group.iter().map(|t| t.file.clone()).collect()
+    }
+}
+
+/// Restores an album directory group into beets DB after a skipped/failed rematch using
+/// album batch registration (preserving album membership instead of demoting to singletons).
+async fn restore_album_group(
+    queue: &ImportQueue,
+    folder_root: &Path,
+    parent_dir: &Path,
+    group: &[CheckedTrack],
+) {
+    let (sources, mode) = if group.len() >= 2
+        && all_dir_audio_selected(folder_root, parent_dir, group)
+    {
+        (vec![parent_dir.to_path_buf()], ImportMode::Album)
+    } else if group.len() == 1 {
+        if let RegisterOutcome::Failed(e) = queue.register_in_place(folder_root, &group[0].file).await
+        {
+            warn!(
+                "Could not restore beets entry for {} after failed rematch: {e}",
+                group[0].file.display()
+            );
+        }
+        return;
+    } else {
+        (
+            group.iter().map(|t| t.file.clone()).collect(),
+            ImportMode::Singleton,
+        )
+    };
+
+    let res = queue
+        .register_in_place_batch(folder_root, sources, mode)
+        .await;
+    match res.outcome {
+        ImportOutcome::Imported { .. } | ImportOutcome::Skipped(_) => {}
+        other => {
+            warn!(
+                "Could not restore beets album entries for {} after failed rematch: {other}",
+                parent_dir.display()
+            );
+        }
+    }
 }
 
 /// Checks and (when `!req.dry_run`) re-tags or re-matches tracks in place via beets.
@@ -205,22 +456,24 @@ pub(crate) async fn retag_tracks(
         let song = match guard.read_song(&user, &song_id).await {
             Ok(Some(s)) => s,
             Ok(None) => {
-                entries[idx] = Some(RetagEntry {
+                entries[idx] = Some(RetagEntry::err(
                     song_id,
-                    outcome: Err(Failure::new(
+                    Failure::new(
                         FailureCode::UnknownHandle,
                         Stage::Retag,
                         RetryAdvice::NotRetryable,
                         "Navidrome has no song with this id that this account can see",
-                    )),
-                });
+                    ),
+                    None,
+                ));
                 continue;
             }
             Err(f) => {
-                entries[idx] = Some(RetagEntry {
+                entries[idx] = Some(RetagEntry::err(
                     song_id,
-                    outcome: Err(Failure { stage: Stage::Retag, ..f }),
-                });
+                    Failure { stage: Stage::Retag, ..f },
+                    None,
+                ));
                 continue;
             }
         };
@@ -229,15 +482,16 @@ pub(crate) async fn retag_tracks(
             .iter()
             .any(|t| t.song_id.as_deref() == Some(song.id.as_str()))
         {
-            entries[idx] = Some(RetagEntry {
+            entries[idx] = Some(RetagEntry::err(
                 song_id,
-                outcome: Err(Failure::new(
+                Failure::new(
                     FailureCode::InvalidInput,
                     Stage::Retag,
                     RetryAdvice::NotRetryable,
                     "Cannot re-tag a pending discovery track; promote it into your library first",
-                )),
-            });
+                ),
+                None,
+            ));
             continue;
         }
 
@@ -245,10 +499,11 @@ pub(crate) async fn retag_tracks(
         {
             Ok(found) => found,
             Err(f) => {
-                entries[idx] = Some(RetagEntry {
+                entries[idx] = Some(RetagEntry::err(
                     song_id,
-                    outcome: Err(Failure { stage: Stage::Retag, ..f }),
-                });
+                    Failure { stage: Stage::Retag, ..f },
+                    None,
+                ));
                 continue;
             }
         };
@@ -256,28 +511,31 @@ pub(crate) async fn retag_tracks(
         let folder_root = match rules::owning_folders(&file, &policy_folders, &user) {
             Ok(root) => root.to_path_buf(),
             Err(f) => {
-                entries[idx] = Some(RetagEntry {
+                entries[idx] = Some(RetagEntry::err(
                     song_id,
-                    outcome: Err(Failure { stage: Stage::Retag, ..f }),
-                });
+                    Failure { stage: Stage::Retag, ..f },
+                    None,
+                ));
                 continue;
             }
         };
 
         if let Err(f) = rules::audio_file(&file) {
-            entries[idx] = Some(RetagEntry {
+            entries[idx] = Some(RetagEntry::err(
                 song_id,
-                outcome: Err(Failure { stage: Stage::Retag, ..f }),
-            });
+                Failure { stage: Stage::Retag, ..f },
+                None,
+            ));
             continue;
         }
 
         let holding = rules::holding_folders(&file, &policy_folders);
         if let Err(f) = rules::not_in_use_in(guard.db, &holding, &song, &[]).await {
-            entries[idx] = Some(RetagEntry {
+            entries[idx] = Some(RetagEntry::err(
                 song_id,
-                outcome: Err(Failure { stage: Stage::Retag, ..f }),
-            });
+                Failure { stage: Stage::Retag, ..f },
+                None,
+            ));
             continue;
         }
 
@@ -291,17 +549,17 @@ pub(crate) async fn retag_tracks(
 
     // Dry run: preview direct tag edits or run pretend rematch.
     if req.dry_run {
-        for track in checked {
-            match &req.mode {
-                RetagMode::Direct(_) => {
+        match &req.mode {
+            RetagMode::Direct(_) => {
+                for track in checked {
                     let current = queue
                         .inspect_file(&track.folder_root, &track.file)
                         .await
                         .ok()
                         .flatten();
-                    entries[track.idx] = Some(RetagEntry {
-                        song_id: track.song.id.clone(),
-                        outcome: Ok(RetagItemSuccess {
+                    entries[track.idx] = Some(RetagEntry::ok(
+                        track.song.id.clone(),
+                        RetagItemSuccess {
                             song_id: track.song.id.clone(),
                             status: "would_retag".into(),
                             song: SongFacts::from(&track.song),
@@ -311,10 +569,48 @@ pub(crate) async fn retag_tracks(
                             beets: current,
                             candidates: None,
                             warnings: vec![],
-                        }),
-                    });
+                        },
+                    ));
                 }
-                RetagMode::Rematch { choice, .. } => {
+            }
+            RetagMode::Rematch {
+                choice,
+                album_mode: true,
+            } => {
+                for (folder_root, parent_dir, group) in group_by_album_dir(checked) {
+                    let sources = album_rematch_sources(&folder_root, &parent_dir, &group);
+                    let res = queue
+                        .rematch_in_place(
+                            &folder_root,
+                            sources,
+                            ImportMode::Album,
+                            choice.clone(),
+                            true,
+                        )
+                        .await;
+                    for track in group {
+                        entries[track.idx] = Some(RetagEntry::ok(
+                            track.song.id.clone(),
+                            RetagItemSuccess {
+                                song_id: track.song.id.clone(),
+                                status: "would_retag".into(),
+                                song: SongFacts::from(&track.song),
+                                file: track.file.to_string_lossy().into_owned(),
+                                new_file: None,
+                                song_id_preserved: None,
+                                beets: None,
+                                candidates: res.choices.clone(),
+                                warnings: vec![],
+                            },
+                        ));
+                    }
+                }
+            }
+            RetagMode::Rematch {
+                choice,
+                album_mode: false,
+            } => {
+                for track in checked {
                     let res = queue
                         .rematch_in_place(
                             &track.folder_root,
@@ -324,9 +620,9 @@ pub(crate) async fn retag_tracks(
                             true,
                         )
                         .await;
-                    entries[track.idx] = Some(RetagEntry {
-                        song_id: track.song.id.clone(),
-                        outcome: Ok(RetagItemSuccess {
+                    entries[track.idx] = Some(RetagEntry::ok(
+                        track.song.id.clone(),
+                        RetagItemSuccess {
                             song_id: track.song.id.clone(),
                             status: "would_retag".into(),
                             song: SongFacts::from(&track.song),
@@ -336,8 +632,8 @@ pub(crate) async fn retag_tracks(
                             beets: None,
                             candidates: res.choices,
                             warnings: vec![],
-                        }),
-                    });
+                        },
+                    ));
                 }
             }
         }
@@ -368,29 +664,30 @@ pub(crate) async fn retag_tracks(
     }
 
     let mut updated: Vec<Retagged> = Vec::new();
-    for track in checked {
-        // Copy-on-Write: break any hardlink before beets modifies tags in place so
-        // another user's shared copy is never mutated.
-        let cow_path = track.file.clone();
-        if let Err(e) = tokio::task::spawn_blocking(move || super::cow::break_hardlink_if_shared(&cow_path))
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))
-            .and_then(|r| r)
-        {
-            entries[track.idx] = Some(RetagEntry {
-                song_id: track.song.id,
-                outcome: Err(Failure::new(
-                    FailureCode::RetagFailed,
-                    Stage::Retag,
-                    RetryAdvice::SameSourceLater,
-                    format!("Could not isolate shared file before re-tagging: {e}"),
-                )
-                .with_cause(Service::Filesystem, None, e.to_string())),
-            });
-            continue;
-        }
-        match &req.mode {
-            RetagMode::Direct(edits) => {
+    match &req.mode {
+        RetagMode::Direct(edits) => {
+            for track in checked {
+                let cow_path = track.file.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    super::cow::break_hardlink_if_shared(&cow_path)
+                })
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|r| r)
+                {
+                    entries[track.idx] = Some(RetagEntry::err(
+                        track.song.id,
+                        Failure::new(
+                            FailureCode::RetagFailed,
+                            Stage::Retag,
+                            RetryAdvice::SameSourceLater,
+                            format!("Could not isolate shared file before re-tagging: {e}"),
+                        )
+                        .with_cause(Service::Filesystem, None, e.to_string()),
+                        None,
+                    ));
+                    continue;
+                }
                 match queue
                     .modify_tags(&track.folder_root, &track.file, edits.clone())
                     .await
@@ -405,27 +702,157 @@ pub(crate) async fn retag_tracks(
                         });
                     }
                     Err(f) => {
-                        entries[track.idx] = Some(RetagEntry {
-                            song_id: track.song.id,
-                            outcome: Err(f),
-                        });
+                        entries[track.idx] = Some(RetagEntry::err(track.song.id, f, None));
                     }
                 }
             }
-            RetagMode::Rematch { choice, album_mode } => {
-                // Forget existing beets item first so beets doesn't see the file as a duplicate
-                // of itself; re-register it if rematch skips or fails.
+        }
+        RetagMode::Rematch {
+            choice,
+            album_mode: true,
+        } => {
+            for (folder_root, parent_dir, group) in group_by_album_dir(checked) {
+                // Copy-on-Write: break any hardlinks across the album directory before
+                // beets writes tags in place so another user's shared copy is never mutated.
+                let mut isolated: Vec<CheckedTrack> = Vec::with_capacity(group.len());
+                for track in group {
+                    let cow_path = track.file.clone();
+                    if let Err(e) = tokio::task::spawn_blocking(move || {
+                        super::cow::break_hardlink_if_shared(&cow_path)
+                    })
+                    .await
+                    .map_err(|e| std::io::Error::other(e.to_string()))
+                    .and_then(|r| r)
+                    {
+                        entries[track.idx] = Some(RetagEntry::err(
+                            track.song.id,
+                            Failure::new(
+                                FailureCode::RetagFailed,
+                                Stage::Retag,
+                                RetryAdvice::SameSourceLater,
+                                format!("Could not isolate shared file before re-tagging: {e}"),
+                            )
+                            .with_cause(Service::Filesystem, None, e.to_string()),
+                            None,
+                        ));
+                        continue;
+                    }
+                    isolated.push(track);
+                }
+                if isolated.is_empty() {
+                    continue;
+                }
+
+                // Forget existing beets items for this album group first so beets does not
+                // treat the directory as a duplicate of itself; restore via album batch
+                // registration if rematch skips or fails.
+                for track in &isolated {
+                    let _ = queue.forget(&folder_root, &track.file).await;
+                }
+                let sources = album_rematch_sources(&folder_root, &parent_dir, &isolated);
+                let res = queue
+                    .rematch_in_place(
+                        &folder_root,
+                        sources,
+                        ImportMode::Album,
+                        choice.clone(),
+                        false,
+                    )
+                    .await;
+
+                match res.outcome {
+                    ImportOutcome::Imported { warnings, .. } => {
+                        info!(
+                            "Re-matched album directory in place: {} ({} track(s))",
+                            parent_dir.display(),
+                            isolated.len()
+                        );
+                        for track in isolated {
+                            let info = queue
+                                .inspect_file(&folder_root, &track.file)
+                                .await
+                                .ok()
+                                .flatten();
+                            updated.push(Retagged {
+                                track,
+                                beets: info,
+                                candidates: res.choices.clone(),
+                                warnings: warnings.clone(),
+                            });
+                        }
+                    }
+                    ImportOutcome::Skipped(SkipReason::NoMatch { candidates }) => {
+                        restore_album_group(queue, &folder_root, &parent_dir, &isolated).await;
+                        let msg = match candidates {
+                            Some(n) => format!(
+                                "No close MusicBrainz match ({n} candidates); file tags unchanged"
+                            ),
+                            None => "No close MusicBrainz match; file tags unchanged".into(),
+                        };
+                        for track in isolated {
+                            entries[track.idx] = Some(RetagEntry::err(
+                                track.song.id,
+                                Failure::new(
+                                    FailureCode::ImportNoMatch,
+                                    Stage::Retag,
+                                    RetryAdvice::NeedsDecision,
+                                    msg.clone(),
+                                ),
+                                res.choices.clone(),
+                            ));
+                        }
+                    }
+                    other => {
+                        restore_album_group(queue, &folder_root, &parent_dir, &isolated).await;
+                        let msg = format!("Could not re-match album: {other}");
+                        for track in isolated {
+                            entries[track.idx] = Some(RetagEntry::err(
+                                track.song.id,
+                                Failure::new(
+                                    FailureCode::RetagFailed,
+                                    Stage::Retag,
+                                    RetryAdvice::SameSourceLater,
+                                    msg.clone(),
+                                ),
+                                res.choices.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        RetagMode::Rematch {
+            choice,
+            album_mode: false,
+        } => {
+            for track in checked {
+                let cow_path = track.file.clone();
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    super::cow::break_hardlink_if_shared(&cow_path)
+                })
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|r| r)
+                {
+                    entries[track.idx] = Some(RetagEntry::err(
+                        track.song.id,
+                        Failure::new(
+                            FailureCode::RetagFailed,
+                            Stage::Retag,
+                            RetryAdvice::SameSourceLater,
+                            format!("Could not isolate shared file before re-tagging: {e}"),
+                        )
+                        .with_cause(Service::Filesystem, None, e.to_string()),
+                        None,
+                    ));
+                    continue;
+                }
                 let _ = queue.forget(&track.folder_root, &track.file).await;
-                let mode = if *album_mode {
-                    ImportMode::Album
-                } else {
-                    ImportMode::Singleton
-                };
                 let res = queue
                     .rematch_in_place(
                         &track.folder_root,
                         vec![track.file.clone()],
-                        mode,
+                        ImportMode::Singleton,
                         choice.clone(),
                         false,
                     )
@@ -450,38 +877,42 @@ pub(crate) async fn retag_tracks(
                             .register_in_place(&track.folder_root, &track.file)
                             .await;
                         let msg = match candidates {
-                            Some(n) => format!("No close MusicBrainz match ({n} candidates); file tags unchanged"),
+                            Some(n) => format!(
+                                "No close MusicBrainz match ({n} candidates); file tags unchanged"
+                            ),
                             None => "No close MusicBrainz match; file tags unchanged".into(),
                         };
-                        entries[track.idx] = Some(RetagEntry {
-                            song_id: track.song.id,
-                            outcome: Err(Failure::new(
+                        entries[track.idx] = Some(RetagEntry::err(
+                            track.song.id,
+                            Failure::new(
                                 FailureCode::ImportNoMatch,
                                 Stage::Retag,
                                 RetryAdvice::NeedsDecision,
                                 msg,
-                            )),
-                        });
+                            ),
+                            res.choices,
+                        ));
                     }
                     other => {
                         if let RegisterOutcome::Failed(e) = queue
                             .register_in_place(&track.folder_root, &track.file)
                             .await
                         {
-                            tracing::warn!(
+                            warn!(
                                 "Could not restore beets entry for {} after failed rematch: {e}",
                                 track.file.display()
                             );
                         }
-                        entries[track.idx] = Some(RetagEntry {
-                            song_id: track.song.id,
-                            outcome: Err(Failure::new(
+                        entries[track.idx] = Some(RetagEntry::err(
+                            track.song.id,
+                            Failure::new(
                                 FailureCode::RetagFailed,
                                 Stage::Retag,
                                 RetryAdvice::SameSourceLater,
                                 format!("Could not re-match track: {other}"),
-                            )),
-                        });
+                            ),
+                            res.choices,
+                        ));
                     }
                 }
             }
@@ -610,9 +1041,9 @@ pub(crate) async fn retag_tracks(
             ),
         };
 
-        entries[item.track.idx] = Some(RetagEntry {
-            song_id: item.track.song.id.clone(),
-            outcome: Ok(RetagItemSuccess {
+        entries[item.track.idx] = Some(RetagEntry::ok(
+            item.track.song.id.clone(),
+            RetagItemSuccess {
                 song_id: item.track.song.id,
                 status,
                 song: SongFacts::from(&latest_song),
@@ -622,8 +1053,8 @@ pub(crate) async fn retag_tracks(
                 beets: item.beets,
                 candidates: item.candidates,
                 warnings: item.warnings,
-            }),
-        });
+            },
+        ));
     }
 
     Ok(RetagReport {
@@ -632,4 +1063,602 @@ pub(crate) async fn retag_tracks(
         scan_status,
         entries: entries.into_iter().flatten().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::UserId;
+    use crate::core::delete_guard::test_support::Library;
+    use crate::core::test_ctx;
+    use crate::import_queue::test_support::{candidate, imported, no_match};
+    use crate::import_queue::{ImportQueue, QueueDeps};
+    use crate::ledger::JobEvent;
+    use crate::test_navidrome::{user_body, NavidromeFor, NavidromeStub};
+    use async_trait::async_trait;
+    use shared::download::{DownloadEvent, MatchKind};
+    use shared::system::ImporterHealth;
+    use soulbeet::{
+        DuplicateRun, ForgetOutcome, ImportResult, MusicImporter, PruneOutcome, Relocation,
+    };
+    use sqlx::SqlitePool;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    type RematchCall = (PathBuf, Vec<PathBuf>, ImportMode, bool);
+    type RegisterBatchCall = (PathBuf, Vec<PathBuf>, ImportMode);
+
+    struct RecordingImporter {
+        results: Mutex<VecDeque<ImportResult>>,
+        rematches: Mutex<Vec<RematchCall>>,
+        register_batches: Mutex<Vec<RegisterBatchCall>>,
+        registers: Mutex<Vec<(PathBuf, PathBuf)>>,
+        forgets: Mutex<Vec<(PathBuf, PathBuf)>>,
+    }
+
+    impl RecordingImporter {
+        fn new(results: Vec<ImportResult>) -> Arc<Self> {
+            Arc::new(Self {
+                results: Mutex::new(results.into()),
+                rematches: Mutex::new(Vec::new()),
+                register_batches: Mutex::new(Vec::new()),
+                registers: Mutex::new(Vec::new()),
+                forgets: Mutex::new(Vec::new()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl MusicImporter for RecordingImporter {
+        async fn import(
+            &self,
+            _sources: &[&Path],
+            _target: &Path,
+            _mode: ImportMode,
+            _choice: &DriverChoice,
+            _duplicates: DuplicateRun,
+        ) -> ImportResult {
+            imported()
+        }
+
+        async fn forget(&self, library: &Path, file: &Path) -> ForgetOutcome {
+            self.forgets
+                .lock()
+                .unwrap()
+                .push((library.to_path_buf(), file.to_path_buf()));
+            ForgetOutcome::Removed
+        }
+
+        async fn relocate(&self, _library: &Path, _ids: &[u64]) -> Relocation {
+            Relocation {
+                now: vec![],
+                failure: None,
+            }
+        }
+
+        async fn relocate_file(&self, _library: &Path, _file: &Path) -> Relocation {
+            Relocation {
+                now: vec![],
+                failure: None,
+            }
+        }
+
+        fn refused(&self, issue: String) -> ImportResult {
+            ImportResult {
+                outcome: ImportOutcome::Refused { issue },
+                ..imported()
+            }
+        }
+
+        async fn register_in_place(&self, library: &Path, file: &Path) -> RegisterOutcome {
+            self.registers
+                .lock()
+                .unwrap()
+                .push((library.to_path_buf(), file.to_path_buf()));
+            RegisterOutcome::Registered
+        }
+
+        async fn register_in_place_batch(
+            &self,
+            sources: &[&Path],
+            library: &Path,
+            mode: ImportMode,
+        ) -> ImportResult {
+            self.register_batches.lock().unwrap().push((
+                library.to_path_buf(),
+                sources.iter().map(|p| p.to_path_buf()).collect(),
+                mode,
+            ));
+            imported()
+        }
+
+        async fn inspect_file(
+            &self,
+            _library: &Path,
+            _file: &Path,
+        ) -> Result<Option<BeetsTrackInfo>, String> {
+            Ok(None)
+        }
+
+        async fn modify_tags(
+            &self,
+            _library: &Path,
+            _file: &Path,
+            _edits: &TagEdits,
+        ) -> Result<BeetsTrackInfo, Failure> {
+            Err(Failure::new(
+                FailureCode::RetagFailed,
+                Stage::Retag,
+                RetryAdvice::NotRetryable,
+                "not used in rematch tests",
+            ))
+        }
+
+        async fn rematch_in_place(
+            &self,
+            sources: &[&Path],
+            library: &Path,
+            mode: ImportMode,
+            _choice: &DriverChoice,
+            pretend: bool,
+        ) -> ImportResult {
+            self.rematches.lock().unwrap().push((
+                library.to_path_buf(),
+                sources.iter().map(|p| p.to_path_buf()).collect(),
+                mode,
+                pretend,
+            ));
+            self.results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(imported)
+        }
+
+        async fn prune(&self, _library: &Path) -> PruneOutcome {
+            PruneOutcome::Pruned {
+                removed: 0,
+                kept: 0,
+            }
+        }
+
+        async fn indexed_paths(&self, _library: &Path) -> Result<HashSet<PathBuf>, String> {
+            Ok(HashSet::new())
+        }
+
+        fn health(&self) -> ImporterHealth {
+            ImporterHealth::default()
+        }
+
+        async fn refresh_health(&self) -> ImporterHealth {
+            ImporterHealth::default()
+        }
+
+        async fn health_stale(&self) -> bool {
+            false
+        }
+    }
+
+    struct TestQueueDeps {
+        db: SqlitePool,
+        importer: Arc<RecordingImporter>,
+        listeners: Arc<crate::core::delete_guard::test_support::FakeNavidrome>,
+    }
+
+    #[async_trait]
+    impl QueueDeps for TestQueueDeps {
+        async fn importer(&self) -> Result<Arc<dyn MusicImporter>, String> {
+            Ok(self.importer.clone())
+        }
+        async fn emit(&self, _user: &UserId, _event: DownloadEvent) {}
+        fn record(&self, _event: JobEvent) {}
+        fn guard(&self) -> Guard<'_> {
+            Guard::new(&self.db, self.listeners.as_ref(), None)
+        }
+    }
+
+    fn album_choices(release_id: &str) -> MatchChoices {
+        MatchChoices {
+            kind: MatchKind::Album,
+            candidates: vec![candidate("MusicBrainz", release_id)],
+            missing_tags: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn album_rematch_dry_run_groups_by_directory_and_uses_album_mode() {
+        let lib = Library::new().await;
+        lib.song("s2", "alice/A/y.flac", b"audio2");
+        let navi = NavidromeStub::start();
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let importer = RecordingImporter::new(vec![ImportResult {
+            outcome: ImportOutcome::Skipped(SkipReason::NoMatch { candidates: Some(1) }),
+            choices: Some(album_choices("rel-abc")),
+            ..no_match(1)
+        }]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        let report = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Album("al1".into()),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Auto,
+                    album_mode: true,
+                },
+                dry_run: true,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(report.dry_run);
+        assert_eq!(report.entries.len(), 2);
+        for entry in &report.entries {
+            let ok = entry.outcome.as_ref().unwrap();
+            assert_eq!(ok.status, "would_retag");
+            assert_eq!(
+                ok.candidates.as_ref().map(|c| c.kind),
+                Some(MatchKind::Album)
+            );
+            assert_eq!(
+                ok.candidates.as_ref().unwrap().candidates[0].id,
+                "rel-abc"
+            );
+        }
+
+        let rematches = importer.rematches.lock().unwrap();
+        assert_eq!(rematches.len(), 1, "expected 1 grouped album dry-run call");
+        let canon_alice = std::fs::canonicalize(lib.root.join("music/alice")).unwrap();
+        assert_eq!(rematches[0].0, canon_alice);
+        assert_eq!(rematches[0].1, vec![canon_alice.join("A")]);
+        assert_eq!(rematches[0].2, ImportMode::Album);
+        assert!(rematches[0].3, "dry_run must pass pretend=true");
+    }
+
+    #[tokio::test]
+    async fn album_rematch_no_match_rolls_back_in_album_mode_and_returns_match_choices() {
+        let lib = Library::new().await;
+        lib.song("s2", "alice/A/y.flac", b"audio2");
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/getScanStatus",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#],
+        );
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let importer = RecordingImporter::new(vec![ImportResult {
+            outcome: ImportOutcome::Skipped(SkipReason::NoMatch { candidates: Some(2) }),
+            choices: Some(album_choices("rel-pick-me")),
+            ..no_match(2)
+        }]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        let report = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Album("al1".into()),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Auto,
+                    album_mode: true,
+                },
+                dry_run: false,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.entries.len(), 2);
+        for entry in &report.entries {
+            let err = entry.outcome.as_ref().unwrap_err();
+            assert_eq!(err.code, FailureCode::ImportNoMatch);
+            let choices = entry
+                .candidates
+                .as_ref()
+                .expect("NoMatch entry must preserve MatchChoices");
+            assert_eq!(choices.kind, MatchKind::Album);
+            assert_eq!(choices.candidates[0].id, "rel-pick-me");
+        }
+
+        let canon_alice = std::fs::canonicalize(lib.root.join("music/alice")).unwrap();
+        // Both tracks were forgotten before rematch, rematch ran once in Album mode on dir A/,
+        // and rollback restored via register_in_place_batch in ImportMode::Album (zero singleton registers!).
+        assert_eq!(importer.forgets.lock().unwrap().len(), 2);
+        let rematches = importer.rematches.lock().unwrap();
+        assert_eq!(rematches.len(), 1);
+        assert_eq!(rematches[0].1, vec![canon_alice.join("A")]);
+        assert_eq!(rematches[0].2, ImportMode::Album);
+        assert!(!rematches[0].3);
+
+        assert!(
+            importer.registers.lock().unwrap().is_empty(),
+            "album rollback must not demote tracks via singleton register_in_place"
+        );
+        let rollbacks = importer.register_batches.lock().unwrap();
+        assert_eq!(rollbacks.len(), 1);
+        assert_eq!(rollbacks[0].0, canon_alice);
+        assert_eq!(rollbacks[0].1, vec![canon_alice.join("A")]);
+        assert_eq!(rollbacks[0].2, ImportMode::Album);
+    }
+
+    #[tokio::test]
+    async fn album_rematch_execute_succeeds_in_one_directory_call() {
+        let lib = Library::new().await;
+        lib.song("s2", "alice/A/y.flac", b"audio2");
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        navi.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:05Z"}}}"#,
+            ],
+        );
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let importer = RecordingImporter::new(vec![imported()]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        let report = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Album("al1".into()),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Pick {
+                        data_source: "MusicBrainz".into(),
+                        id: "rel-xyz".into(),
+                    },
+                    album_mode: true,
+                },
+                dry_run: false,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.entries.len(), 2);
+        assert!(report.entries.iter().all(|e| e.outcome.is_ok()));
+        let rematches = importer.rematches.lock().unwrap();
+        assert_eq!(rematches.len(), 1);
+        assert_eq!(rematches[0].2, ImportMode::Album);
+    }
+
+    #[tokio::test]
+    async fn loose_track_alongside_album_subdir_never_passes_artist_directory() {
+        let lib = Library::new().await;
+        lib.song("s-loose", "alice/Artist/loose.flac", b"loose-audio");
+        lib.song("s-loose2", "alice/Artist/loose2.flac", b"loose-audio-2");
+        lib.song("s-sub", "alice/Artist/Album 1/01.flac", b"sub-audio");
+
+        let canon_alice = std::fs::canonicalize(lib.root.join("music/alice")).unwrap();
+        let artist_dir = canon_alice.join("Artist");
+        let loose_file = artist_dir.join("loose.flac");
+        let loose_file_2 = artist_dir.join("loose2.flac");
+
+        let checked_single = vec![CheckedTrack {
+            idx: 0,
+            song: lib.record("s-loose"),
+            folder_root: canon_alice.clone(),
+            file: loose_file.clone(),
+        }];
+        assert!(
+            !all_dir_audio_selected(&canon_alice, &artist_dir, &checked_single),
+            "parent dir containing an unrelated Album 1 subdirectory must never be treated as a full album"
+        );
+        assert_eq!(
+            album_rematch_sources(&canon_alice, &artist_dir, &checked_single),
+            vec![loose_file.clone()]
+        );
+
+        // Even with 2 loose files selected, pretend dry-run and execute MUST pass only the
+        // explicit loose file paths, never `/Artist`.
+        let navi = NavidromeStub::start();
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        navi.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":4,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":4,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":4,"lastScan":"2026-11-14T21:00:05Z"}}}"#,
+            ],
+        );
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let importer = RecordingImporter::new(vec![imported(), imported()]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        // Dry run (pretend = true) with 2 loose files alongside Album 1/ subdir
+        let _ = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Songs(vec!["s-loose".into(), "s-loose2".into()]),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Auto,
+                    album_mode: true,
+                },
+                dry_run: true,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Execute (pretend = false) with 1 loose file alongside Album 1/ subdir
+        let _ = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Songs(vec!["s-loose".into()]),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Auto,
+                    album_mode: true,
+                },
+                dry_run: false,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let rematches = importer.rematches.lock().unwrap();
+        assert_eq!(rematches.len(), 2);
+        assert!(rematches[0].3, "first call should be pretend");
+        assert_eq!(
+            rematches[0].1,
+            vec![loose_file.clone(), loose_file_2],
+            "dry-run must pass only loose files, never Artist directory"
+        );
+        assert!(!rematches[1].3, "second call should be execute");
+        assert_eq!(
+            rematches[1].1,
+            vec![loose_file],
+            "execute must pass only loose.flac, never Artist directory"
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_disc_album_collapses_to_shared_album_directory_when_all_discs_selected() {
+        let lib = Library::new().await;
+        lib.song("md-1", "alice/Album/Disc 1/01.flac", b"disc1-track1");
+        lib.song("md-2", "alice/Album/Disc 2/01.flac", b"disc2-track1");
+
+        let canon_alice = std::fs::canonicalize(lib.root.join("music/alice")).unwrap();
+        let album_dir = canon_alice.join("Album");
+        let d1_track = album_dir.join("Disc 1/01.flac");
+        let d2_track = album_dir.join("Disc 2/01.flac");
+
+        let groups = group_by_album_dir(vec![
+            CheckedTrack {
+                idx: 0,
+                song: lib.record("md-1"),
+                folder_root: canon_alice.clone(),
+                file: d1_track,
+            },
+            CheckedTrack {
+                idx: 1,
+                song: lib.record("md-2"),
+                folder_root: canon_alice.clone(),
+                file: d2_track,
+            },
+        ]);
+        assert_eq!(groups.len(), 1, "Disc 1 and Disc 2 should collapse into one album group");
+        assert_eq!(groups[0].1, album_dir);
+        assert_eq!(groups[0].2.len(), 2);
+        assert_eq!(
+            album_rematch_sources(&groups[0].0, &groups[0].1, &groups[0].2),
+            vec![album_dir.clone()]
+        );
+
+        let navi = NavidromeStub::start();
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+        let importer = RecordingImporter::new(vec![imported()]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        let _ = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Songs(vec!["md-1".into(), "md-2".into()]),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Auto,
+                    album_mode: true,
+                },
+                dry_run: true,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let rematches = importer.rematches.lock().unwrap();
+        assert_eq!(rematches.len(), 1);
+        assert_eq!(rematches[0].1, vec![album_dir]);
+        assert_eq!(rematches[0].2, ImportMode::Album);
+    }
+
+    #[tokio::test]
+    async fn multi_disc_album_partial_selection_does_not_pass_album_directory() {
+        let lib = Library::new().await;
+        lib.song("md-1", "alice/Album/Disc 1/01.flac", b"disc1-track1");
+        lib.song("md-2", "alice/Album/Disc 2/01.flac", b"disc2-track1");
+
+        let canon_alice = std::fs::canonicalize(lib.root.join("music/alice")).unwrap();
+        let album_dir = canon_alice.join("Album");
+        let d1_track = album_dir.join("Disc 1/01.flac");
+
+        let partial = vec![CheckedTrack {
+            idx: 0,
+            song: lib.record("md-1"),
+            folder_root: canon_alice.clone(),
+            file: d1_track,
+        }];
+        assert!(
+            !all_dir_audio_selected(&canon_alice, &album_dir, &partial),
+            "Album directory with unselected Disc 2 track must not pass all_dir_audio_selected"
+        );
+
+        let groups = group_by_album_dir(partial);
+        assert_eq!(groups.len(), 1);
+        assert_ne!(
+            groups[0].1, album_dir,
+            "partial multi-disc selection must not collapse to parent Album directory"
+        );
+        let sources = album_rematch_sources(&groups[0].0, &groups[0].1, &groups[0].2);
+        assert!(
+            !sources.contains(&album_dir),
+            "partial multi-disc selection must never pass Album directory, got {sources:?}"
+        );
+    }
 }

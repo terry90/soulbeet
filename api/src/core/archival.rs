@@ -7,32 +7,50 @@
 //! (Soulseek by default) and imports it into the library with guarded replacement,
 //! preserving Navidrome track identity, ratings, and playlist memberships.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use shared::download::{
     is_lossless_format, is_lossy_format, ArchivalUpgradeJob, ArchivalUpgradeOutcome,
     ArchivalUpgradeStatus, DownloadQuery, DownloadableGroup, DownloadableItem, EnqueueStatus,
-    SearchPriority, TriggerArchivalUpgradeRequest,
+    IndexState, SearchPriority, TriggerArchivalUpgradeRequest,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
 use shared::navidrome::DiscoveryTrack;
-use soulbeet::{audio_duration_secs, ImportMode, VerifyPolicy};
+use shared::recommendation::normalize_for_matching;
+use soulbeet::{
+    audio_duration_secs, ImportMode, ImportOutcome, ImportedItem, RegisterOutcome, SkipReason,
+    TagEdits, VerifyPolicy,
+};
 use sqlx::SqlitePool;
 use tracing::{debug, info, warn};
 
-use crate::auth::{Role, UserCtx};
+use crate::auth::{Role, UserCtx, UserId};
 use crate::core::acquire::{
     enqueue_and_watch_with_durations, numbered, prepare_target, Acquisition, NewBatch,
     AUTO_SELECT_SCORE_THRESHOLD,
 };
 use crate::core::database_failure;
+use crate::core::delete_guard::paths;
 use crate::core::folders;
+use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::sources;
-use crate::ledger::{
-    job_state, store, DuplicateRule, JobKind, JobState, Ledger, NewJob, NewSearch, SlotResult,
+use crate::core::tracks::migrate_legacy::{
+    restore_song_annotations, snapshot_song_annotations, NavidromeAnnotationSnapshot,
 };
+use crate::core::tracks::{
+    atomic_move_file, find_sidecars, transfer_sidecars, trigger_and_wait_scan, SCAN_WAIT_MAX,
+};
+use crate::folder_policy::canonical_folder_path;
+use crate::import_queue::{ImportQueue, IMPORT_QUEUE};
+use crate::ledger::{
+    job_state, store, DuplicateRule, JobKind, JobState, Ledger, NewJob, NewSearch,
+    ReplacementOutcome, SlotResult,
+};
+use crate::models::app_config::AppConfig;
 use crate::models::archival_upgrade::{
     ArchivalUpgradeRow, FastAcquisitionRow, NewArchivalUpgrade, NewFastAcquisition,
 };
@@ -45,8 +63,743 @@ use crate::services::{Backends, DEFAULT_DOWNLOAD_BACKEND};
 /// Maximum background search/enqueue attempts for one archival upgrade job.
 pub const MAX_UPGRADE_ATTEMPTS: i64 = 3;
 
+/// Maximum reconciliation retries while waiting for post-move album registration or
+/// Navidrome indexing of a relocated archival FLAC before failing without touching a stale ID.
+pub const MAX_FINALIZE_RETRIES: u32 = 5;
+
 /// Background polling interval for low-priority archival FLAC upgrades.
 pub const ARCHIVAL_WORKER_INTERVAL: Duration = Duration::from_secs(120);
+
+/// Album metadata captured from an existing lossy track when it belongs to a multi-track
+/// album, so replacing it with FLAC preserves album membership, release tags, and `$track $title`
+/// filename conventions instead of demoting it into a detached singleton.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ArchivalAlbumMembership {
+    pub album_id: String,
+    pub album: String,
+    pub album_artist: String,
+    pub track_number: Option<u32>,
+    pub year: Option<u32>,
+    pub existing_path: Option<PathBuf>,
+}
+
+/// Pre-upgrade snapshot persisted across download/import so Navidrome annotations and
+/// album membership survive replacement even across server restarts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ArchivalTrackContext {
+    pub annotations: Option<NavidromeAnnotationSnapshot>,
+    pub album_membership: Option<ArchivalAlbumMembership>,
+    /// Final canonical path after `preserve_album_membership` relocated the upgraded file,
+    /// persisted across reconciliation retries while waiting for Navidrome to index the new path.
+    #[serde(default)]
+    pub relocated_path: Option<PathBuf>,
+    /// True once `preserve_album_membership` has cleanly re-registered the album directory in beets.
+    #[serde(default)]
+    pub album_registered: bool,
+    /// Number of deferred post-import finalization attempts (bounded by `MAX_FINALIZE_RETRIES`).
+    #[serde(default)]
+    pub finalize_attempts: u32,
+}
+
+fn context_config_key(upgrade_id: &str) -> String {
+    format!("archival_context:{upgrade_id}")
+}
+
+async fn save_track_context_in(
+    db: &SqlitePool,
+    upgrade_id: &str,
+    ctx: &ArchivalTrackContext,
+) {
+    if ctx.annotations.is_none()
+        && ctx.album_membership.is_none()
+        && ctx.relocated_path.is_none()
+        && ctx.finalize_attempts == 0
+    {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(ctx) {
+        if let Err(e) = AppConfig::set_in(db, &context_config_key(upgrade_id), &json).await {
+            warn!("Could not persist archival track context for {upgrade_id}: {e}");
+        }
+    }
+}
+
+async fn load_track_context_in(db: &SqlitePool, upgrade_id: &str) -> ArchivalTrackContext {
+    match AppConfig::get_in(db, &context_config_key(upgrade_id)).await {
+        Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
+        _ => ArchivalTrackContext::default(),
+    }
+}
+
+async fn clear_track_context_in(db: &SqlitePool, upgrade_id: &str) {
+    let _ = AppConfig::delete_in(db, &context_config_key(upgrade_id)).await;
+}
+
+/// Updates an archival upgrade row's status, automatically cleaning up any persisted
+/// `archival_context:{upgrade_id}` entry whenever the job transitions to terminal `Failed`.
+async fn mark_upgrade_status_in(
+    db: &SqlitePool,
+    upgrade_id: &str,
+    status: ArchivalUpgradeStatus,
+    job_id: Option<&str>,
+    attempts_delta: i64,
+    last_error: Option<&str>,
+) -> Result<(), String> {
+    if status == ArchivalUpgradeStatus::Failed {
+        clear_track_context_in(db, upgrade_id).await;
+    }
+    ArchivalUpgradeRow::mark_status_in(db, upgrade_id, status, job_id, attempts_delta, last_error)
+        .await
+}
+
+fn count_dir_audio_files(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            let p = e.path();
+            p.is_file() && soulbeet::audio::is_audio_path(&p)
+        })
+        .count()
+}
+
+/// Captures Navidrome annotations (rating, star, static playlists) and album membership
+/// for the existing lossy copy before the archival FLAC download/replacement starts.
+async fn capture_track_context(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    ctx: &UserCtx,
+    folder_root: &Path,
+    upgrade: &ArchivalUpgradeRow,
+) -> ArchivalTrackContext {
+    let uid = ctx.id();
+    let Ok(navi) = navidrome.navidrome_of(&uid).await else {
+        return ArchivalTrackContext::default();
+    };
+
+    let song = if let Some(song_id) = upgrade
+        .navidrome_song_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        navi.get_native_song(song_id).await.ok().flatten()
+    } else {
+        None
+    };
+
+    let song = match song {
+        Some(s) => Some(s),
+        None => {
+            let probe = ImportedItem {
+                path: PathBuf::new(),
+                recording_mbid: upgrade.recording_mbid.clone(),
+                artist: upgrade.artist.clone(),
+                title: upgrade.title.clone(),
+                album: upgrade.album.clone().unwrap_or_default(),
+                beets_id: None,
+                release_mbid: None,
+                match_per_mille: None,
+            };
+            let want_mbid = upgrade
+                .recording_mbid
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let want_artist = normalize_for_matching(&upgrade.artist);
+            let want_title = normalize_for_matching(&upgrade.title);
+            crate::core::index::candidates(&navi, &probe)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|cands| {
+                    cands.into_iter().find(|c| {
+                        let mbid_ok = want_mbid.is_some()
+                            && c.mbz_recording_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                == want_mbid;
+                        let name_ok = normalize_for_matching(&c.artist) == want_artist
+                            && normalize_for_matching(&c.title) == want_title;
+                        mbid_ok || name_ok
+                    })
+                })
+        }
+    };
+
+    let Some(song) = song else {
+        return ArchivalTrackContext::default();
+    };
+
+    let annotations = snapshot_song_annotations(&navi, &song, &ctx.username).await;
+
+    let existing_path = match paths::local_file_learning(
+        db,
+        &song,
+        crate::config::CONFIG.navidrome_music_path(),
+        &uid,
+    )
+    .await
+    {
+        Ok((local, _)) => Some(local),
+        Err(_) => {
+            let candidate = folder_root.join(&song.path);
+            if candidate.is_file() {
+                std::fs::canonicalize(&candidate).ok().or(Some(candidate))
+            } else {
+                None
+            }
+        }
+    };
+
+    let album_from_navi = if !song.album_id.is_empty() {
+        navi.get_album(&song.album_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|a| a.song.len() > 1)
+    } else {
+        false
+    };
+    let album_from_disk = existing_path
+        .as_deref()
+        .and_then(Path::parent)
+        .is_some_and(|dir| dir != folder_root && count_dir_audio_files(dir) > 1);
+
+    let album_membership = if album_from_navi || album_from_disk {
+        Some(ArchivalAlbumMembership {
+            album_id: song.album_id.clone(),
+            album: song.album.clone(),
+            album_artist: if song.album_artist.trim().is_empty() {
+                song.artist.clone()
+            } else {
+                song.album_artist.clone()
+            },
+            track_number: (song.track_number > 0).then_some(song.track_number),
+            year: (song.year > 0).then_some(song.year),
+            existing_path,
+        })
+    } else {
+        None
+    };
+
+    ArchivalTrackContext {
+        annotations,
+        album_membership,
+        ..Default::default()
+    }
+}
+
+/// Returns a clear explanation when a completed ledger job's replacement was blocked or
+/// only partially removed by `delete_guard`, or when beets skipped the file as already
+/// present instead of importing the FLAC.
+fn blocked_replacement_reason(tracks: &[store::JobTrack]) -> Option<String> {
+    let mut saw_imported = false;
+    let mut saw_already_in_library = false;
+
+    for track in tracks {
+        match &track.result {
+            Some(SlotResult::Imported { replaced, .. }) => {
+                saw_imported = true;
+                for rep in replaced {
+                    match &rep.outcome {
+                        ReplacementOutcome::Replaced => {}
+                        ReplacementOutcome::Kept { failure } => {
+                            return Some(format!(
+                                "Imported FLAC copy, but existing lossy file was kept by delete guard: {}",
+                                failure.message
+                            ));
+                        }
+                        ReplacementOutcome::PartlyRemoved { failure, .. } => {
+                            return Some(format!(
+                                "Imported FLAC copy, but replacement only partially removed earlier files: {}",
+                                failure.message
+                            ));
+                        }
+                    }
+                }
+            }
+            Some(SlotResult::AlreadyInLibrary { .. }) => {
+                saw_already_in_library = true;
+            }
+            None => {}
+        }
+    }
+
+    if !saw_imported && saw_already_in_library {
+        return Some(
+            "Beets skipped the FLAC download because the track is already in the library"
+                .to_string(),
+        );
+    }
+
+    None
+}
+
+/// Detects failures that occurred AFTER the FLAC audio was already downloaded and imported
+/// into the library (at `Stage::Index`), so the worker never re-downloads the audio 3 times.
+fn post_import_index_failure(
+    tracks: &[store::JobTrack],
+    job_failure: Option<&Failure>,
+) -> Option<Failure> {
+    for track in tracks {
+        if let Some(row) = &track.row {
+            if let Some(IndexState::Failed(f)) = &row.index {
+                return Some(f.clone());
+            }
+            if let Some(f) = &row.failure {
+                if f.stage == Stage::Index {
+                    return Some(f.clone());
+                }
+            }
+        }
+    }
+    if let Some(f) = job_failure {
+        if f.stage == Stage::Index {
+            return Some(f.clone());
+        }
+    }
+    if tracks
+        .iter()
+        .any(|t| matches!(t.result, Some(SlotResult::Imported { .. })))
+    {
+        return Some(Failure::new(
+            FailureCode::ScanFailed,
+            Stage::Index,
+            RetryAdvice::SameSourceLater,
+            "Navidrome indexing did not complete after import",
+        ));
+    }
+    None
+}
+
+/// Error returned when `preserve_album_membership` could not re-register the album folder in beets.
+#[derive(Debug)]
+struct AlbumPreserveError {
+    /// Set if the upgraded file was already relocated before batch registration failed.
+    moved_path: Option<PathBuf>,
+    failure: Failure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinalizeOutcome {
+    Completed,
+    Deferred,
+    Failed,
+}
+
+/// Restores album tags, `$track $title` path inside the original album directory, and
+/// beets album grouping when an archival upgrade replaced a track inside a multi-track album.
+/// Returns the final audio path if the file was moved (so Navidrome can be re-scanned).
+///
+/// Surfaces any `register_in_place_batch` failure instead of discarding it, and attempts
+/// per-file fallback registration so album tracks are never left forgotten in beets DB.
+async fn preserve_album_membership(
+    queue: &ImportQueue,
+    folder_root: &Path,
+    imported_item: &ImportedItem,
+    album_ctx: &ArchivalAlbumMembership,
+) -> Result<Option<PathBuf>, AlbumPreserveError> {
+    let imported_path = if imported_item.path.is_absolute() {
+        imported_item.path.clone()
+    } else {
+        folder_root.join(&imported_item.path)
+    };
+    let imported_path = std::fs::canonicalize(&imported_path).unwrap_or(imported_path);
+
+    let edits = TagEdits {
+        album: (!album_ctx.album.trim().is_empty()).then(|| album_ctx.album.clone()),
+        album_artist: (!album_ctx.album_artist.trim().is_empty())
+            .then(|| album_ctx.album_artist.clone()),
+        track: album_ctx.track_number,
+        year: album_ctx.year,
+        ..Default::default()
+    };
+    if !edits.is_empty() {
+        if let Err(f) = queue.modify_tags(folder_root, &imported_path, edits).await {
+            warn!(
+                "Archival upgrade could not restore album tags on {}: {}",
+                imported_path.display(),
+                f.message
+            );
+        }
+    }
+
+    let Some(album_dir) = album_ctx
+        .existing_path
+        .as_deref()
+        .and_then(Path::parent)
+        .filter(|dir| *dir != folder_root && dir.starts_with(folder_root))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            imported_path
+                .parent()
+                .filter(|dir| *dir != folder_root && dir.starts_with(folder_root))
+                .map(Path::to_path_buf)
+        })
+    else {
+        return Ok(None);
+    };
+
+    let mut final_path = imported_path.clone();
+    let mut moved = false;
+
+    if let Some(orig_stem) = album_ctx
+        .existing_path
+        .as_deref()
+        .and_then(Path::file_stem)
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(ext) = imported_path.extension().and_then(|e| e.to_str()) {
+            let desired = album_dir.join(format!("{orig_stem}.{ext}"));
+            if desired != imported_path && imported_path.is_file() && !desired.exists() {
+                let _ = queue.forget(folder_root, &imported_path).await;
+                let src_move = imported_path.clone();
+                let dst_move = desired.clone();
+                let stem_owned = orig_stem.to_string();
+                let move_res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                    let sidecars = find_sidecars(&src_move);
+                    atomic_move_file(&src_move, &dst_move)?;
+                    if let (Some(src_dir), Some(dst_dir)) = (src_move.parent(), dst_move.parent()) {
+                        let _ = transfer_sidecars(&sidecars, src_dir, dst_dir, Some(&stem_owned));
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))
+                .and_then(|r| r);
+
+                match move_res {
+                    Ok(()) => {
+                        final_path = std::fs::canonicalize(&desired).unwrap_or(desired);
+                        moved = true;
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Archival upgrade could not restore album track filename {} -> {}: {e}",
+                            imported_path.display(),
+                            desired.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Re-register the album folder in `ImportMode::Album` so the upgraded FLAC stays
+    // attached to the beets album record instead of a detached `album_id = NULL` singleton.
+    let album_dir_scan = album_dir.clone();
+    let album_audio_files: Vec<PathBuf> = tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(&album_dir_scan) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && soulbeet::audio::is_audio_path(p))
+            .collect();
+        files.sort();
+        files
+    })
+    .await
+    .unwrap_or_default();
+
+    if !album_audio_files.is_empty() {
+        for audio_file in &album_audio_files {
+            let _ = queue.forget(folder_root, audio_file).await;
+        }
+        let batch_res = queue
+            .register_in_place_batch(folder_root, vec![album_dir.clone()], ImportMode::Album)
+            .await;
+        match batch_res.outcome {
+            ImportOutcome::Imported { .. }
+            | ImportOutcome::Skipped(SkipReason::AlreadyInLibrary { .. }) => {}
+            other => {
+                warn!(
+                    "Archival upgrade could not re-register album '{}' in beets ({other}); attempting per-file recovery",
+                    album_dir.display()
+                );
+                let mut recovery_failures = 0usize;
+                for audio_file in &album_audio_files {
+                    if let RegisterOutcome::Failed(e) =
+                        queue.register_in_place(folder_root, audio_file).await
+                    {
+                        recovery_failures += 1;
+                        warn!(
+                            "Archival upgrade fallback register_in_place failed for {}: {e}",
+                            audio_file.display()
+                        );
+                    }
+                }
+                let msg = if recovery_failures == 0 {
+                    format!(
+                        "Could not re-register album '{}' in beets ({other}); restored individual tracks as fallback",
+                        album_dir.display()
+                    )
+                } else {
+                    format!(
+                        "Could not re-register album '{}' in beets ({other}); fallback recovery also failed for {recovery_failures} track(s)",
+                        album_dir.display()
+                    )
+                };
+                return Err(AlbumPreserveError {
+                    moved_path: moved.then_some(final_path),
+                    failure: Failure::new(
+                        FailureCode::ImportBeetsFailed,
+                        Stage::Import,
+                        RetryAdvice::SameSourceLater,
+                        msg,
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(moved.then_some(final_path))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_completed_upgrade(
+    db: &SqlitePool,
+    row: &ArchivalUpgradeRow,
+    navidrome: Option<&dyn NavidromeOf>,
+    queue: Option<&ImportQueue>,
+    imported_item: Option<ImportedItem>,
+    mut new_song_id: Option<String>,
+    listed_codec: Option<String>,
+) -> Result<FinalizeOutcome, Failure> {
+    let mut track_ctx = load_track_context_in(db, &row.id).await;
+    let uid = UserId::new(&row.user_id);
+
+    if let (Some(album_ctx), Some(queue), Some(item)) =
+        (&track_ctx.album_membership, queue, imported_item.as_ref())
+    {
+        if !track_ctx.album_registered {
+            if let Ok(Some(folder)) = Folder::get_by_id_in(db, &row.folder_id).await {
+                let folder_root = canonical_folder_path(Path::new(&folder.path))
+                    .unwrap_or_else(|_| PathBuf::from(&folder.path));
+                let effective_item = match &track_ctx.relocated_path {
+                    Some(moved_path) => ImportedItem {
+                        path: moved_path.clone(),
+                        ..item.clone()
+                    },
+                    None => item.clone(),
+                };
+                match preserve_album_membership(queue, &folder_root, &effective_item, album_ctx)
+                    .await
+                {
+                    Ok(moved_now) => {
+                        if let Some(moved_path) = moved_now {
+                            track_ctx.relocated_path = Some(moved_path);
+                        }
+                        track_ctx.album_registered = true;
+                        save_track_context_in(db, &row.id, &track_ctx).await;
+                    }
+                    Err(err) => {
+                        if let Some(moved_path) = err.moved_path {
+                            track_ctx.relocated_path = Some(moved_path);
+                        }
+                        track_ctx.finalize_attempts = track_ctx.finalize_attempts.saturating_add(1);
+                        if track_ctx.finalize_attempts < MAX_FINALIZE_RETRIES {
+                            save_track_context_in(db, &row.id, &track_ctx).await;
+                            let _ = mark_upgrade_status_in(
+                                db,
+                                &row.id,
+                                ArchivalUpgradeStatus::Downloading,
+                                row.job_id.as_deref(),
+                                0,
+                                Some(&err.failure.message),
+                            )
+                            .await;
+                            warn!(
+                                "Archival FLAC upgrade {} deferred album re-registration (attempt {}/{}): {}",
+                                row.id,
+                                track_ctx.finalize_attempts,
+                                MAX_FINALIZE_RETRIES,
+                                err.failure.message
+                            );
+                            return Ok(FinalizeOutcome::Deferred);
+                        }
+                        mark_upgrade_status_in(
+                            db,
+                            &row.id,
+                            ArchivalUpgradeStatus::Failed,
+                            None,
+                            0,
+                            Some(&err.failure.message),
+                        )
+                        .await
+                        .map_err(|e| database_failure(Stage::Import, e))?;
+                        warn!(
+                            "Archival FLAC upgrade {} failed album re-registration after {} attempts: {}",
+                            row.id, MAX_FINALIZE_RETRIES, err.failure.message
+                        );
+                        return Ok(FinalizeOutcome::Failed);
+                    }
+                }
+            }
+        }
+    }
+
+    // When `preserve_album_membership` relocated/renamed the file, require a verified post-move
+    // song ID from Navidrome at the new path before restoring annotations or completing. Never
+    // apply annotations onto a stale pre-move song ID!
+    if let Some(moved_path) = track_ctx.relocated_path.clone() {
+        if let Some(navi_of) = navidrome {
+            let mut verified_post_move_song_id: Option<String> = None;
+            if let (Ok(navi), Ok(Some(folder))) = (
+                navi_of.navidrome_of(&uid).await,
+                Folder::get_by_id_in(db, &row.folder_id).await,
+            ) {
+                let folder_root = canonical_folder_path(Path::new(&folder.path))
+                    .unwrap_or_else(|_| PathBuf::from(&folder.path));
+                let _ = trigger_and_wait_scan(
+                    db,
+                    navi_of,
+                    &uid,
+                    &navi,
+                    Stage::Index,
+                    SCAN_WAIT_MAX,
+                )
+                .await;
+                let rel = moved_path
+                    .strip_prefix(&folder_root)
+                    .unwrap_or(&moved_path)
+                    .to_path_buf();
+                let moved_item = match imported_item.as_ref() {
+                    Some(item) => ImportedItem {
+                        path: rel,
+                        ..item.clone()
+                    },
+                    None => ImportedItem {
+                        path: rel,
+                        recording_mbid: row.recording_mbid.clone(),
+                        artist: row.artist.clone(),
+                        title: row.title.clone(),
+                        album: row.album.clone().unwrap_or_default(),
+                        beets_id: None,
+                        release_mbid: None,
+                        match_per_mille: None,
+                    },
+                };
+                if let Ok(found) =
+                    crate::core::index::library_songs(&navi, &folder_root, &moved_item).await
+                {
+                    if let Some(first) = found.first() {
+                        verified_post_move_song_id = Some(first.id.clone());
+                    }
+                }
+            }
+
+            if let Some(confirmed_id) = verified_post_move_song_id {
+                new_song_id = Some(confirmed_id);
+            } else {
+                track_ctx.finalize_attempts = track_ctx.finalize_attempts.saturating_add(1);
+                if track_ctx.finalize_attempts < MAX_FINALIZE_RETRIES {
+                    save_track_context_in(db, &row.id, &track_ctx).await;
+                    let reason = format!(
+                        "Waiting for Navidrome to index relocated archival FLAC '{}' before restoring annotations (attempt {}/{})",
+                        moved_path.display(),
+                        track_ctx.finalize_attempts,
+                        MAX_FINALIZE_RETRIES
+                    );
+                    let _ = mark_upgrade_status_in(
+                        db,
+                        &row.id,
+                        ArchivalUpgradeStatus::Downloading,
+                        row.job_id.as_deref(),
+                        0,
+                        Some(&reason),
+                    )
+                    .await;
+                    warn!("Archival FLAC upgrade {} deferred: {reason}", row.id);
+                    return Ok(FinalizeOutcome::Deferred);
+                }
+
+                let reason = format!(
+                    "Archival FLAC was relocated to '{}', but Navidrome did not index the new path after {} attempts; annotations were not restored onto any stale song ID",
+                    moved_path.display(),
+                    MAX_FINALIZE_RETRIES
+                );
+                mark_upgrade_status_in(
+                    db,
+                    &row.id,
+                    ArchivalUpgradeStatus::Failed,
+                    None,
+                    0,
+                    Some(&reason),
+                )
+                .await
+                .map_err(|e| database_failure(Stage::Index, e))?;
+                warn!(
+                    "Archival FLAC upgrade {} failed post-move index confirmation: {reason}",
+                    row.id
+                );
+                return Ok(FinalizeOutcome::Failed);
+            }
+        }
+    }
+
+    if let (Some(snapshot), Some(song_id), Some(navi_of)) =
+        (&track_ctx.annotations, new_song_id.as_deref(), navidrome)
+    {
+        if let Ok(navi) = navi_of.navidrome_of(&uid).await {
+            restore_song_annotations(&navi, snapshot, song_id).await;
+            info!(
+                "Restored Navidrome annotations (rating={}, starred={}, playlists={}) onto upgraded song '{}' for '{} - {}'",
+                snapshot.rating,
+                snapshot.starred,
+                snapshot.static_playlist_ids.len(),
+                song_id,
+                row.artist,
+                row.title
+            );
+        }
+    }
+
+    clear_track_context_in(db, &row.id).await;
+
+    mark_upgrade_status_in(
+        db,
+        &row.id,
+        ArchivalUpgradeStatus::Completed,
+        None,
+        0,
+        None,
+    )
+    .await
+    .map_err(|e| database_failure(Stage::Index, e))?;
+
+    let upgraded_codec = listed_codec
+        .as_deref()
+        .filter(|c| is_lossless_format(c))
+        .unwrap_or("flac");
+    if let Err(e) = FastAcquisitionRow::mark_upgraded_in(
+        db,
+        &row.user_id,
+        row.navidrome_song_id.as_deref(),
+        &row.artist,
+        &row.title,
+        upgraded_codec,
+        new_song_id.as_deref(),
+    )
+    .await
+    {
+        warn!(
+            "Failed to update fast_acquisitions after archival upgrade {}: {e}",
+            row.id
+        );
+    }
+    info!(
+        "Archival FLAC upgrade {} completed for '{} - {}'",
+        row.id, row.artist, row.title
+    );
+    Ok(FinalizeOutcome::Completed)
+}
 
 /// Records a fast-acquired track so a future Keep/Star/Promote knows its codec
 /// and backend. Does NOT schedule an archival upgrade on its own (On-Keep only).
@@ -395,11 +1148,29 @@ pub fn pick_lossless_group(
 
 /// Reconciles all `status = 'downloading'` archival upgrade jobs against their ledger jobs.
 ///
-/// - When the ledger job reaches `JobState::Done` → marks `Completed` and updates matching
-///   `fast_acquisitions` rows to lossless so future keep checks know the track is upgraded.
-/// - When the ledger job reaches `Failed`, `Cancelled`, `NeedsDecision`, or `Dismissed` →
-///   increments `attempts` and marks `Queued` if `attempts < MAX_UPGRADE_ATTEMPTS`, else `Failed`.
+/// - When the ledger job reaches `JobState::Done`:
+///   - Verifies that `ReplacementOutcome` did not keep the old lossy file via `delete_guard`
+///     (or skip the FLAC as already present). Blocked replacements are reported as `Failed`
+///     with the guard's explanation rather than falsely marking `Completed`.
+///   - Preserves album membership and `$track $title` naming when the original track belonged
+///     to a multi-track album.
+///   - Restores snapshotted Navidrome annotations (star, rating, static playlists) onto the
+///     newly indexed FLAC song ID.
+///   - Marks `Completed` and updates matching `fast_acquisitions` rows to lossless.
+/// - When the ledger job fails at `Stage::Index` (audio already imported into the library):
+///   - Never re-queues for another download; attempts one Navidrome index check/recovery and
+///     otherwise marks `Failed` with a clear message without re-downloading.
+/// - When a pre-import download/import fails:
+///   - Increments `attempts` and marks `Queued` if `attempts < MAX_UPGRADE_ATTEMPTS`, else `Failed`.
 pub async fn reconcile_downloading_upgrades_in(db: &SqlitePool) -> Result<usize, Failure> {
+    reconcile_downloading_upgrades_with_deps_in(db, None, None).await
+}
+
+pub(crate) async fn reconcile_downloading_upgrades_with_deps_in(
+    db: &SqlitePool,
+    navidrome: Option<&dyn NavidromeOf>,
+    queue: Option<&ImportQueue>,
+) -> Result<usize, Failure> {
     let downloading = ArchivalUpgradeRow::list_downloading_in(db)
         .await
         .map_err(|e| database_failure(Stage::Index, e))?;
@@ -414,7 +1185,7 @@ pub async fn reconcile_downloading_upgrades_in(db: &SqlitePool) -> Result<usize,
             } else {
                 ArchivalUpgradeStatus::Queued
             };
-            ArchivalUpgradeRow::mark_status_in(db, &row.id, next_status, None, 1, Some(reason))
+            mark_upgrade_status_in(db, &row.id, next_status, None, 1, Some(reason))
                 .await
                 .map_err(|e| database_failure(Stage::Index, e))?;
             reconciled += 1;
@@ -425,13 +1196,20 @@ pub async fn reconcile_downloading_upgrades_in(db: &SqlitePool) -> Result<usize,
             .await
             .map_err(|e| database_failure(Stage::Index, e))?;
 
-        let (state, fallback_reason) = if !tracks.is_empty() {
+        let (state, fallback_reason, job_failure) = if !tracks.is_empty() {
             let slot_states: Vec<JobState> = tracks.iter().map(|t| t.state).collect();
             let reason = tracks
                 .iter()
-                .find_map(|t| t.row.as_ref().and_then(|r| r.failure.as_ref()))
+                .find_map(|t| {
+                    t.row.as_ref().and_then(|r| {
+                        r.failure.as_ref().or(match &r.index {
+                            Some(IndexState::Failed(f)) => Some(f),
+                            _ => None,
+                        })
+                    })
+                })
                 .map(|f| f.message.clone());
-            (job_state(&slot_states), reason)
+            (job_state(&slot_states), reason, None)
         } else {
             let job_row: Option<(String, Option<String>)> =
                 sqlx::query_as("SELECT state, failure FROM jobs WHERE id = ?")
@@ -442,32 +1220,45 @@ pub async fn reconcile_downloading_upgrades_in(db: &SqlitePool) -> Result<usize,
             match job_row {
                 Some((state_str, failure_json)) => {
                     let parsed = JobState::parse(&state_str).unwrap_or(JobState::Failed);
-                    let reason = failure_json
+                    let fail = failure_json
                         .as_deref()
-                        .and_then(|j| serde_json::from_str::<Failure>(j).ok())
-                        .map(|f| f.message);
-                    (parsed, reason)
+                        .and_then(|j| serde_json::from_str::<Failure>(j).ok());
+                    let reason = fail.as_ref().map(|f| f.message.clone());
+                    (parsed, reason, fail)
                 }
                 None => (
                     JobState::Failed,
                     Some(format!("Ledger job '{ledger_job_id}' no longer exists")),
+                    None,
                 ),
             }
         };
 
         match state {
             JobState::Done => {
-                ArchivalUpgradeRow::mark_status_in(
-                    db,
-                    &row.id,
-                    ArchivalUpgradeStatus::Completed,
-                    None,
-                    0,
-                    None,
-                )
-                .await
-                .map_err(|e| database_failure(Stage::Index, e))?;
+                if let Some(blocked_reason) = blocked_replacement_reason(&tracks) {
+                    mark_upgrade_status_in(
+                        db,
+                        &row.id,
+                        ArchivalUpgradeStatus::Failed,
+                        None,
+                        0,
+                        Some(&blocked_reason),
+                    )
+                    .await
+                    .map_err(|e| database_failure(Stage::Index, e))?;
+                    warn!(
+                        "Archival FLAC upgrade {} ({} - {}) did not replace original file: {}",
+                        row.id, row.artist, row.title, blocked_reason
+                    );
+                    reconciled += 1;
+                    continue;
+                }
 
+                let imported_item = tracks.iter().find_map(|t| match &t.result {
+                    Some(SlotResult::Imported { applied, .. }) => applied.first().cloned(),
+                    _ => None,
+                });
                 let (new_song_id, listed_codec) = tracks
                     .into_iter()
                     .find_map(|t| match t.result {
@@ -481,36 +1272,120 @@ pub async fn reconcile_downloading_upgrades_in(db: &SqlitePool) -> Result<usize,
                         _ => None,
                     })
                     .unwrap_or((None, None));
-                let upgraded_codec = listed_codec
-                    .as_deref()
-                    .filter(|c| is_lossless_format(c))
-                    .unwrap_or("flac");
-                if let Err(e) = FastAcquisitionRow::mark_upgraded_in(
+
+                if finalize_completed_upgrade(
                     db,
-                    &row.user_id,
-                    row.navidrome_song_id.as_deref(),
-                    &row.artist,
-                    &row.title,
-                    upgraded_codec,
-                    new_song_id.as_deref(),
+                    &row,
+                    navidrome,
+                    queue,
+                    imported_item,
+                    new_song_id,
+                    listed_codec,
                 )
-                .await
+                .await?
+                    != FinalizeOutcome::Deferred
                 {
-                    warn!(
-                        "Failed to update fast_acquisitions after archival upgrade {}: {e}",
-                        row.id
-                    );
+                    reconciled += 1;
                 }
-                info!(
-                    "Archival FLAC upgrade {} completed for '{} - {}'",
-                    row.id, row.artist, row.title
-                );
-                reconciled += 1;
             }
             JobState::Failed
             | JobState::Cancelled
             | JobState::NeedsDecision
             | JobState::Dismissed => {
+                // If audio was ALREADY imported into the library and only Navidrome indexing
+                // failed (`Stage::Index`), never re-download the audio 3 times. Attempt one
+                // index check/recovery; otherwise record the index failure clearly and stop.
+                if state == JobState::Failed {
+                    if let Some(index_fail) =
+                        post_import_index_failure(&tracks, job_failure.as_ref())
+                    {
+                        let imported_item = tracks.iter().find_map(|t| match &t.result {
+                            Some(SlotResult::Imported { applied, .. }) => applied.first().cloned(),
+                            _ => None,
+                        });
+                        let pending_ctx = load_track_context_in(db, &row.id).await;
+                        if pending_ctx.relocated_path.is_some() {
+                            if finalize_completed_upgrade(
+                                db,
+                                &row,
+                                navidrome,
+                                queue,
+                                imported_item,
+                                None,
+                                None,
+                            )
+                            .await?
+                                != FinalizeOutcome::Deferred
+                            {
+                                reconciled += 1;
+                            }
+                            continue;
+                        }
+                        if let (Some(navi_of), Some(item)) = (navidrome, imported_item.as_ref()) {
+                            let uid = UserId::new(&row.user_id);
+                            if let (Ok(navi), Ok(Some(folder))) = (
+                                navi_of.navidrome_of(&uid).await,
+                                Folder::get_by_id_in(db, &row.folder_id).await,
+                            ) {
+                                let folder_root = canonical_folder_path(Path::new(&folder.path))
+                                    .unwrap_or_else(|_| PathBuf::from(&folder.path));
+                                let _ = trigger_and_wait_scan(
+                                    db,
+                                    navi_of,
+                                    &uid,
+                                    &navi,
+                                    Stage::Index,
+                                    SCAN_WAIT_MAX,
+                                )
+                                .await;
+                                if let Ok(found) =
+                                    crate::core::index::library_songs(&navi, &folder_root, item)
+                                        .await
+                                {
+                                    if let Some(song) = found.first() {
+                                        if finalize_completed_upgrade(
+                                            db,
+                                            &row,
+                                            navidrome,
+                                            queue,
+                                            imported_item,
+                                            Some(song.id.clone()),
+                                            Some(song.suffix.clone()),
+                                        )
+                                        .await?
+                                            != FinalizeOutcome::Deferred
+                                        {
+                                            reconciled += 1;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+
+                        let reason = format!(
+                            "FLAC audio was imported into your library, but Navidrome indexing failed ({}); not re-downloading audio",
+                            index_fail.message
+                        );
+                        mark_upgrade_status_in(
+                            db,
+                            &row.id,
+                            ArchivalUpgradeStatus::Failed,
+                            None,
+                            0,
+                            Some(&reason),
+                        )
+                        .await
+                        .map_err(|e| database_failure(Stage::Index, e))?;
+                        warn!(
+                            "Archival FLAC upgrade {} ({} - {}) stopped without re-downloading: {}",
+                            row.id, row.artist, row.title, reason
+                        );
+                        reconciled += 1;
+                        continue;
+                    }
+                }
+
                 let reason = fallback_reason.unwrap_or_else(|| {
                     format!("Ledger job '{ledger_job_id}' ended in state {}", state.as_str())
                 });
@@ -520,7 +1395,7 @@ pub async fn reconcile_downloading_upgrades_in(db: &SqlitePool) -> Result<usize,
                 } else {
                     ArchivalUpgradeStatus::Queued
                 };
-                ArchivalUpgradeRow::mark_status_in(
+                mark_upgrade_status_in(
                     db,
                     &row.id,
                     next_status,
@@ -565,7 +1440,18 @@ pub async fn process_next_upgrade_in(
     backends: &dyn Backends,
     archival_backend_id: &str,
 ) -> Result<WorkerTickOutcome, Failure> {
-    reconcile_downloading_upgrades_in(db).await?;
+    process_next_upgrade_with_deps_in(db, ledger, backends, None, None, archival_backend_id).await
+}
+
+pub(crate) async fn process_next_upgrade_with_deps_in(
+    db: &SqlitePool,
+    ledger: &Ledger,
+    backends: &dyn Backends,
+    navidrome: Option<&dyn NavidromeOf>,
+    queue: Option<&ImportQueue>,
+    archival_backend_id: &str,
+) -> Result<WorkerTickOutcome, Failure> {
+    reconcile_downloading_upgrades_with_deps_in(db, navidrome, queue).await?;
 
     let Some(upgrade) = ArchivalUpgradeRow::next_queued_in(db, MAX_UPGRADE_ATTEMPTS)
         .await
@@ -580,7 +1466,7 @@ pub async fn process_next_upgrade_in(
             // Do not burn retry attempts on transient backend lookup/connectivity downtime;
             // keep the upgrade queued and defer until the archival backend comes back.
             let reason = format!("Archival backend '{archival_backend_id}' unavailable: {e}");
-            let _ = ArchivalUpgradeRow::mark_status_in(
+            let _ = mark_upgrade_status_in(
                 db,
                 &upgrade.id,
                 ArchivalUpgradeStatus::Queued,
@@ -600,7 +1486,7 @@ pub async fn process_next_upgrade_in(
         .await
         .map_err(|e| database_failure(Stage::SourceSearch, e))?
     else {
-        let _ = ArchivalUpgradeRow::mark_status_in(
+        let _ = mark_upgrade_status_in(
             db,
             &upgrade.id,
             ArchivalUpgradeStatus::Failed,
@@ -624,7 +1510,7 @@ pub async fn process_next_upgrade_in(
     let folder: Folder = match folders::owned_in(db, &ctx, &upgrade.folder_id).await {
         Ok(f) => f,
         Err(f) => {
-            let _ = ArchivalUpgradeRow::mark_status_in(
+            let _ = mark_upgrade_status_in(
                 db,
                 &upgrade.id,
                 ArchivalUpgradeStatus::Failed,
@@ -650,7 +1536,7 @@ pub async fn process_next_upgrade_in(
     let Some(verified_mbid) = verified_mbid else {
         let reason =
             "Skipped archival upgrade: track lacks a verified MusicBrainz recording ID".to_string();
-        let _ = ArchivalUpgradeRow::mark_status_in(
+        let _ = mark_upgrade_status_in(
             db,
             &upgrade.id,
             ArchivalUpgradeStatus::Failed,
@@ -665,7 +1551,7 @@ pub async fn process_next_upgrade_in(
         });
     };
 
-    let _ = ArchivalUpgradeRow::mark_status_in(
+    let _ = mark_upgrade_status_in(
         db,
         &upgrade.id,
         ArchivalUpgradeStatus::Searching,
@@ -710,7 +1596,7 @@ pub async fn process_next_upgrade_in(
         } else {
             ArchivalUpgradeStatus::Queued
         };
-        let _ = ArchivalUpgradeRow::mark_status_in(
+        let _ = mark_upgrade_status_in(
             db,
             &upgrade.id,
             next_status,
@@ -741,7 +1627,7 @@ pub async fn process_next_upgrade_in(
         } else {
             ArchivalUpgradeStatus::Queued
         };
-        let _ = ArchivalUpgradeRow::mark_status_in(
+        let _ = mark_upgrade_status_in(
             db,
             &upgrade.id,
             next_status,
@@ -766,7 +1652,7 @@ pub async fn process_next_upgrade_in(
     let target = match prepare_target(&folder).await {
         Ok(t) => t,
         Err(failure) => {
-            let _ = ArchivalUpgradeRow::mark_status_in(
+            let _ = mark_upgrade_status_in(
                 db,
                 &upgrade.id,
                 ArchivalUpgradeStatus::Failed,
@@ -780,6 +1666,17 @@ pub async fn process_next_upgrade_in(
                 reason: failure.message,
             });
         }
+    };
+
+    // Snapshot Navidrome annotations (star, rating, static playlists) and album membership
+    // BEFORE downloading/replacing the lossy track, and persist it once download enqueue succeeds
+    // (before entering `Downloading`) so pre-download failures never leak `archival_context`.
+    let captured_track_ctx = if let Some(navi_of) = navidrome {
+        let folder_root = canonical_folder_path(Path::new(&folder.path))
+            .unwrap_or_else(|_| PathBuf::from(&folder.path));
+        Some(capture_track_context(db, navi_of, &ctx, &folder_root, &upgrade).await)
+    } else {
+        None
     };
 
     let job_id = uuid::Uuid::new_v4().to_string();
@@ -818,7 +1715,7 @@ pub async fn process_next_upgrade_in(
         } else {
             ArchivalUpgradeStatus::Queued
         };
-        let _ = ArchivalUpgradeRow::mark_status_in(
+        let _ = mark_upgrade_status_in(
             db,
             &upgrade.id,
             next_status,
@@ -845,7 +1742,7 @@ pub async fn process_next_upgrade_in(
         backend: archival_backend_id.to_string(),
         target,
         import_mode: ImportMode::Singleton,
-        duplicates: DuplicateRule::Guarded,
+        duplicates: DuplicateRule::GuardedReplace,
         verify_policy: VerifyPolicy::ArchivalLossless,
     };
     let acquisition = Acquisition {
@@ -866,7 +1763,10 @@ pub async fn process_next_upgrade_in(
     .await
     {
         Ok(results) if results.iter().any(|d| d.status == EnqueueStatus::Enqueued) => {
-            let _ = ArchivalUpgradeRow::mark_status_in(
+            if let Some(track_ctx) = captured_track_ctx.as_ref() {
+                save_track_context_in(db, &upgrade.id, track_ctx).await;
+            }
+            let _ = mark_upgrade_status_in(
                 db,
                 &upgrade.id,
                 ArchivalUpgradeStatus::Downloading,
@@ -897,7 +1797,7 @@ pub async fn process_next_upgrade_in(
             } else {
                 ArchivalUpgradeStatus::Queued
             };
-            let _ = ArchivalUpgradeRow::mark_status_in(
+            let _ = mark_upgrade_status_in(
                 db,
                 &upgrade.id,
                 next_status,
@@ -930,7 +1830,7 @@ pub async fn process_next_upgrade_in(
             } else {
                 ArchivalUpgradeStatus::Queued
             };
-            let _ = ArchivalUpgradeRow::mark_status_in(
+            let _ = mark_upgrade_status_in(
                 db,
                 &upgrade.id,
                 next_status,
@@ -963,10 +1863,12 @@ pub async fn run_archival_worker_tick() {
         );
         return;
     }
-    match process_next_upgrade_in(
+    match process_next_upgrade_with_deps_in(
         &crate::db::DB,
         &crate::ledger::LEDGER,
         &crate::services::Registry,
+        Some(&ServerNavidrome),
+        Some(&IMPORT_QUEUE),
         DEFAULT_DOWNLOAD_BACKEND,
     )
     .await
@@ -1874,5 +2776,1199 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn reconcile_marks_blocked_replacement_as_failed_instead_of_completed() {
+        use crate::ledger::Replacement;
+
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, _dir) = seed_user_and_folder(&db).await;
+        let ledger = Ledger::start(db.clone());
+
+        record_fast_acquisition_in(
+            &db,
+            NewFastAcquisition {
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: Some("song-kept-old"),
+                discovery_track_id: None,
+                artist: "Artist K",
+                title: "Track K",
+                album: Some("Album K"),
+                recording_mbid: Some("mbid-k"),
+                backend_id: "fast-net",
+                codec: "opus",
+                is_lossy: true,
+                duration_s: Some(210),
+                imported_as_is: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let up = ArchivalUpgradeRow::insert_in(
+            &db,
+            NewArchivalUpgrade {
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: Some("song-kept-old"),
+                artist: "Artist K",
+                title: "Track K",
+                album: Some("Album K"),
+                recording_mbid: Some("mbid-k"),
+                original_codec: "opus",
+                original_backend: "fast-net",
+                original_duration_s: Some(210),
+                trigger_reason: "keep",
+            },
+        )
+        .await
+        .unwrap();
+
+        let job_id = "ledger-job-kept".to_string();
+        let slot = JobSlot {
+            job: job_id.clone(),
+            slot: 0,
+        };
+        ledger
+            .create(
+                NewJob {
+                    id: job_id.clone(),
+                    user: ctx.id(),
+                    folder_id: folder_id.clone(),
+                    wanted: DownloadQuery::new(vec![]),
+                    import_mode: ImportMode::Singleton,
+                    state: JobState::Downloading,
+                    search_id: None,
+                    picked: vec![(0, item_on("slskd", "peer", "Track K", "k.flac"))],
+                    kind: JobKind::Track,
+                    options: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut done_row = DownloadProgress::queued("t-k".into(), "peer".into(), "k.flac".into(), 10)
+            .with_state(DownloadState::Imported)
+            .with_job(slot.clone());
+        done_row.index = Some(IndexState::Listed);
+        ledger.record(JobEvent::Settled {
+            state: JobState::Done,
+            rows: vec![done_row],
+            results: vec![(
+                slot,
+                SlotResult::Imported {
+                    applied: vec![ImportedItem {
+                        path: "Artist K/Album K/Track K.flac".into(),
+                        recording_mbid: Some("mbid-k".into()),
+                        artist: "Artist K".into(),
+                        title: "Track K".into(),
+                        album: "Album K".into(),
+                        beets_id: None,
+                        release_mbid: None,
+                        match_per_mille: None,
+                    }],
+                    untagged: false,
+                    listed: Some(vec![SongFacts {
+                        song_id: "song-k-flac".into(),
+                        title: "Track K".into(),
+                        artist: Some("Artist K".into()),
+                        album: Some("Album K".into()),
+                        album_id: None,
+                        year: None,
+                        track: None,
+                        duration_s: Some(210),
+                        format: Some("flac".into()),
+                        bitrate_kbps: Some(900),
+                        size_bytes: Some(20_000_000),
+                        path: Some("Artist K/Album K/Track K.flac".into()),
+                        recording_mbid: Some("mbid-k".into()),
+                        rating: 0,
+                        starred: false,
+                        starred_at: None,
+                        play_count: 0,
+                        folder: None,
+                    }]),
+                    replaced: vec![Replacement {
+                        existing: vec![ImportedItem {
+                            path: "Artist K/Album K/Track K.opus".into(),
+                            recording_mbid: Some("mbid-k".into()),
+                            artist: "Artist K".into(),
+                            title: "Track K".into(),
+                            album: "Album K".into(),
+                            beets_id: None,
+                            release_mbid: None,
+                            match_per_mille: None,
+                        }],
+                        outcome: ReplacementOutcome::Kept {
+                            failure: Failure::new(
+                                FailureCode::DeleteBlockedByOtherUser,
+                                Stage::Delete,
+                                RetryAdvice::NeedsUser,
+                                "Another listener rated, starred or kept this track in a playlist",
+                            ),
+                        },
+                    }],
+                    not_replaced: vec![],
+                },
+            )],
+        });
+        ledger.settled().await;
+
+        ArchivalUpgradeRow::mark_status_in(
+            &db,
+            &up.id,
+            ArchivalUpgradeStatus::Downloading,
+            Some(&job_id),
+            0,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let count = reconcile_downloading_upgrades_in(&db).await.unwrap();
+        assert_eq!(count, 1);
+
+        let after = ArchivalUpgradeRow::get_by_id_in(&db, &up.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ArchivalUpgradeStatus::parse(&after.status),
+            ArchivalUpgradeStatus::Failed,
+            "blocked replacement must not be reported as Completed"
+        );
+        assert!(
+            after
+                .last_error
+                .as_deref()
+                .is_some_and(|m| m.contains("kept by delete guard")),
+            "expected delete guard explanation, got {:?}",
+            after.last_error
+        );
+
+        // fast_acquisitions must remain lossy since the old file was kept.
+        let fast = FastAcquisitionRow::find_matching_in(
+            &db,
+            &ctx.user_id,
+            Some("song-kept-old"),
+            None,
+            "Artist K",
+            "Track K",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(fast.codec, "opus");
+        assert_eq!(fast.is_lossy, 1);
+    }
+
+    #[tokio::test]
+    async fn reconcile_does_not_requeue_download_on_stage_index_failure() {
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, _dir) = seed_user_and_folder(&db).await;
+        let ledger = Ledger::start(db.clone());
+
+        let up = ArchivalUpgradeRow::insert_in(
+            &db,
+            NewArchivalUpgrade {
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: Some("song-idx-old"),
+                artist: "Artist I",
+                title: "Track I",
+                album: Some("Album I"),
+                recording_mbid: Some("mbid-i"),
+                original_codec: "opus",
+                original_backend: "fast-net",
+                original_duration_s: Some(190),
+                trigger_reason: "keep",
+            },
+        )
+        .await
+        .unwrap();
+
+        let job_id = "ledger-job-index-fail".to_string();
+        let slot = JobSlot {
+            job: job_id.clone(),
+            slot: 0,
+        };
+        ledger
+            .create(
+                NewJob {
+                    id: job_id.clone(),
+                    user: ctx.id(),
+                    folder_id: folder_id.clone(),
+                    wanted: DownloadQuery::new(vec![]),
+                    import_mode: ImportMode::Singleton,
+                    state: JobState::Indexing,
+                    search_id: None,
+                    picked: vec![(0, item_on("slskd", "peer", "Track I", "i.flac"))],
+                    kind: JobKind::Track,
+                    options: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut idx_fail_row =
+            DownloadProgress::queued("t-i".into(), "peer".into(), "i.flac".into(), 10)
+                .with_state(DownloadState::Imported)
+                .with_job(slot.clone());
+        idx_fail_row.index = Some(IndexState::Failed(Failure::new(
+            FailureCode::ScanFailed,
+            Stage::Index,
+            RetryAdvice::SameSourceLater,
+            "Navidrome's scan failed: database is locked",
+        )));
+        ledger.record(JobEvent::Settled {
+            state: JobState::Failed,
+            rows: vec![idx_fail_row],
+            results: vec![(
+                slot,
+                SlotResult::Imported {
+                    applied: vec![ImportedItem {
+                        path: "Artist I/Album I/Track I.flac".into(),
+                        recording_mbid: Some("mbid-i".into()),
+                        artist: "Artist I".into(),
+                        title: "Track I".into(),
+                        album: "Album I".into(),
+                        beets_id: None,
+                        release_mbid: None,
+                        match_per_mille: None,
+                    }],
+                    untagged: false,
+                    listed: None,
+                    replaced: vec![],
+                    not_replaced: vec![],
+                },
+            )],
+        });
+        ledger.settled().await;
+
+        ArchivalUpgradeRow::mark_status_in(
+            &db,
+            &up.id,
+            ArchivalUpgradeStatus::Downloading,
+            Some(&job_id),
+            0,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let count = reconcile_downloading_upgrades_in(&db).await.unwrap();
+        assert_eq!(count, 1);
+
+        let after = ArchivalUpgradeRow::get_by_id_in(&db, &up.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ArchivalUpgradeStatus::parse(&after.status),
+            ArchivalUpgradeStatus::Failed,
+            "Stage::Index failure must NOT re-queue for audio re-download"
+        );
+        assert_eq!(after.attempts, 0);
+        assert!(
+            after
+                .last_error
+                .as_deref()
+                .is_some_and(|m| m.contains("not re-downloading audio")),
+            "expected non-redownload explanation, got {:?}",
+            after.last_error
+        );
+    }
+
+    #[tokio::test]
+    async fn archival_upgrade_preserves_navidrome_annotations_and_album_membership() {
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::{user_body, NavidromeFor, NavidromeStub};
+
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, dir) = seed_user_and_folder(&db).await;
+        let ledger = Ledger::start(db.clone());
+        let (acq, effects) = Acquire::for_test(db.clone());
+
+        // Set up an existing 2-track album on disk: 01 Intro.flac + 05 Wake Up.opus
+        let album_dir = dir.path().join("Kowloon/Come Over");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        std::fs::write(album_dir.join("01 Intro.flac"), b"intro-audio").unwrap();
+        std::fs::write(album_dir.join("05 Wake Up.opus"), b"lossy-wake-up").unwrap();
+        let root_str = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        record_fast_acquisition_in(
+            &db,
+            NewFastAcquisition {
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: Some("song-old-opus"),
+                discovery_track_id: None,
+                artist: "Kowloon",
+                title: "Wake Up",
+                album: Some("Come Over"),
+                recording_mbid: Some("mbid-wake-up"),
+                backend_id: "fast-net",
+                codec: "opus",
+                is_lossy: true,
+                duration_s: Some(263),
+                imported_as_is: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let enqueued = enqueue_on_keep_in(
+            &db,
+            &ctx,
+            &TriggerArchivalUpgradeRequest {
+                navidrome_song_id: Some("song-old-opus".into()),
+                discovery_track_id: None,
+                artist: "Kowloon".into(),
+                title: "Wake Up".into(),
+                album: Some("Come Over".into()),
+                recording_mbid: Some("mbid-wake-up".into()),
+                folder_id: Some(folder_id.clone()),
+                codec: None,
+                duration_s: None,
+                trigger_reason: "keep".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let upgrade_id = match enqueued {
+            ArchivalUpgradeOutcome::Enqueued { job } => job.id,
+            other => panic!("unexpected {other:?}"),
+        };
+
+        // Stub Navidrome returning the old opus song (rated 5, starred, in static playlist pl-1,
+        // and part of 2-track album al-1).
+        let navi = NavidromeStub::start();
+        let old_song_json = format!(
+            r#"[{{"id":"song-old-opus","libraryId":1,"libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.opus","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":13,"suffix":"opus","missing":false,"rating":5,"starred":true,"updatedAt":"2026-11-15T10:01:30Z"}}]"#
+        );
+        navi.answer_when("/api/song", "id=song-old-opus", 200, &old_song_json);
+        navi.answer(
+            "/api/song/song-old-opus/playlists",
+            &[r#"[{"id":"pl-1","name":"Favorites","ownerName":"alice","public":false,"rules":null}]"#],
+        );
+        navi.answer(
+            "/rest/getAlbum",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"album":{"id":"al-1","name":"Come Over","song":[{"id":"song-intro","title":"Intro"},{"id":"song-old-opus","title":"Wake Up"}]}}}"#],
+        );
+
+        let stub = StubBackend::new(vec![ScriptedOutcome::Enqueued]);
+        let backend_id = stub.id();
+        let flac_item = item_on(backend_id, "peer_flac", "Wake Up", "flac/wake.flac");
+        let flac_group = group("peer_flac", vec![flac_item], 0.95);
+        stub.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![flac_group],
+        ))]);
+        let backends = StubBackends::default().with(backend_id, stub.clone());
+        let navidrome = NavidromeFor(Ok(navi.client()));
+
+        // Phase 1: worker snapshots context and starts download.
+        let tick = process_next_upgrade_with_deps_in(
+            &db,
+            &ledger,
+            &backends,
+            Some(&navidrome),
+            Some(&acq.queue),
+            backend_id,
+        )
+        .await
+        .unwrap();
+        let ledger_job_id = match tick {
+            WorkerTickOutcome::Enqueued { job_id, .. } => job_id,
+            other => panic!("expected Enqueued, got {other:?}"),
+        };
+
+        // Simulate beets singleton import writing `Wake Up.flac` and delete_guard removing `05 Wake Up.opus`.
+        std::fs::remove_file(album_dir.join("05 Wake Up.opus")).unwrap();
+        std::fs::write(album_dir.join("Wake Up.flac"), b"lossless-flac-bytes").unwrap();
+
+        let slot = JobSlot {
+            job: ledger_job_id.clone(),
+            slot: 0,
+        };
+        let mut done_row =
+            DownloadProgress::queued("t-w".into(), "peer_flac".into(), "flac/wake.flac".into(), 19)
+                .with_state(DownloadState::Imported)
+                .with_job(slot.clone());
+        done_row.index = Some(IndexState::Listed);
+        ledger.record(JobEvent::Settled {
+            state: JobState::Done,
+            rows: vec![done_row],
+            results: vec![(
+                slot,
+                SlotResult::Imported {
+                    applied: vec![ImportedItem {
+                        path: "Kowloon/Come Over/Wake Up.flac".into(),
+                        recording_mbid: Some("mbid-wake-up".into()),
+                        artist: "Kowloon".into(),
+                        title: "Wake Up".into(),
+                        album: "Come Over".into(),
+                        beets_id: None,
+                        release_mbid: None,
+                        match_per_mille: None,
+                    }],
+                    untagged: false,
+                    listed: Some(vec![SongFacts {
+                        song_id: "song-new-flac".into(),
+                        title: "Wake Up".into(),
+                        artist: Some("Kowloon".into()),
+                        album: Some("Come Over".into()),
+                        album_id: Some("al-1".into()),
+                        year: Some(2021),
+                        track: None,
+                        duration_s: Some(263),
+                        format: Some("flac".into()),
+                        bitrate_kbps: Some(950),
+                        size_bytes: Some(19),
+                        path: Some("Kowloon/Come Over/Wake Up.flac".into()),
+                        recording_mbid: Some("mbid-wake-up".into()),
+                        rating: 0,
+                        starred: false,
+                        starred_at: None,
+                        play_count: 0,
+                        folder: None,
+                    }]),
+                    replaced: vec![crate::ledger::Replacement {
+                        existing: vec![ImportedItem {
+                            path: "Kowloon/Come Over/05 Wake Up.opus".into(),
+                            recording_mbid: Some("mbid-wake-up".into()),
+                            artist: "Kowloon".into(),
+                            title: "Wake Up".into(),
+                            album: "Come Over".into(),
+                            beets_id: None,
+                            release_mbid: None,
+                            match_per_mille: None,
+                        }],
+                        outcome: ReplacementOutcome::Replaced,
+                    }],
+                    not_replaced: vec![],
+                },
+            )],
+        });
+        ledger.settled().await;
+
+        // Stub Navidrome for post-move scan + playlist/rating/star restoration.
+        navi.answer("/rest/getUser", &[&user_body(true)]);
+        navi.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-15T10:02:00Z","elapsedTime":1000000000}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-15T10:03:00Z","elapsedTime":1000000000}}}"#,
+            ],
+        );
+        let moved_song_json = format!(
+            r#"[{{"id":"song-new-flac-moved","libraryId":1,"libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":19,"suffix":"flac","missing":false,"rating":0,"starred":false,"updatedAt":"2026-11-15T10:03:00Z"}}]"#
+        );
+        navi.answer("/api/song", &[&moved_song_json]);
+        navi.answer(
+            "/api/playlist/pl-1/tracks",
+            &[r#"[{"id":1,"mediaFileId":"song-old-opus","playlistId":"pl-1","title":"Wake Up","artist":"Kowloon","album":"Come Over"}]"#],
+        );
+
+        // Phase 2: reconcile completes, restores album tags + `$track $title` filename +
+        // album DB registration + Navidrome rating/star/playlist membership!
+        let reconciled = reconcile_downloading_upgrades_with_deps_in(
+            &db,
+            Some(&navidrome),
+            Some(&acq.queue),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reconciled, 1);
+
+        // 1. Album tags were restored via modify_tags.
+        let edits = effects.importer().tag_edits();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].2.album.as_deref(), Some("Come Over"));
+        assert_eq!(edits[0].2.album_artist.as_deref(), Some("Kowloon"));
+        assert_eq!(edits[0].2.track, Some(5));
+        assert_eq!(edits[0].2.year, Some(2021));
+
+        // 2. File was renamed back to `05 Wake Up.flac` and album dir registered in Album mode.
+        assert!(!album_dir.join("Wake Up.flac").exists());
+        assert!(album_dir.join("05 Wake Up.flac").exists());
+        let batches = effects.importer().register_batches();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].2, ImportMode::Album);
+        assert_eq!(
+            batches[0].1,
+            vec![std::fs::canonicalize(&album_dir).unwrap()]
+        );
+
+        // 3. Navidrome rating, star, and playlist membership were restored onto the new song ID.
+        let rating_posts = navi.posted("/rest/setRating");
+        assert!(
+            rating_posts
+                .iter()
+                .any(|body| body.contains("id=song-new-flac-moved") && body.contains("rating=5")),
+            "expected setRating(5) on new song, got: {rating_posts:?}"
+        );
+        let star_posts = navi.posted("/rest/star");
+        assert!(
+            star_posts
+                .iter()
+                .any(|body| body.contains("id=song-new-flac-moved")),
+            "expected star on new song, got: {star_posts:?}"
+        );
+        assert!(
+            navi.asked()
+                .iter()
+                .any(|p| p == "/api/playlist/pl-1/tracks")
+                && navi
+                    .posted("/rest/updatePlaylist")
+                    .iter()
+                    .any(|body| body.contains("playlistId=pl-1")
+                        && body.contains("songIdToAdd=song-new-flac-moved")),
+            "expected playlist update on pl-1 adding song-new-flac-moved, got: {:?}",
+            navi.posted("/rest/updatePlaylist")
+        );
+
+        // 4. Upgrade marked Completed and fast_acquisitions marked lossless with new song_id.
+        let after = ArchivalUpgradeRow::get_by_id_in(&db, &upgrade_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ArchivalUpgradeStatus::parse(&after.status),
+            ArchivalUpgradeStatus::Completed
+        );
+        let fast = FastAcquisitionRow::find_matching_in(
+            &db,
+            &ctx.user_id,
+            Some("song-new-flac-moved"),
+            None,
+            "Kowloon",
+            "Wake Up",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(fast.codec, "flac");
+        assert_eq!(fast.is_lossy, 0);
+    }
+
+    #[tokio::test]
+    async fn preserve_album_membership_surfaces_register_in_place_batch_failure_and_recovers_tracks(
+    ) {
+        use crate::core::delete_guard::test_support::FakeNavidrome;
+        use crate::core::delete_guard::Guard;
+        use crate::import_queue::test_support::imported;
+        use crate::import_queue::{ImportQueue, QueueDeps};
+        use async_trait::async_trait;
+        use shared::download::DownloadEvent;
+        use shared::system::ImporterHealth;
+        use soulbeet::{
+            BeetsTrackInfo, DriverChoice, DuplicateRun, FailKind, ForgetOutcome, ImportResult,
+            MusicImporter, PruneOutcome, Relocation,
+        };
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        struct FailingBatchImporter {
+            forgets: Mutex<Vec<PathBuf>>,
+            batch_calls: Mutex<Vec<(Vec<PathBuf>, ImportMode)>>,
+            fallback_registers: Mutex<Vec<PathBuf>>,
+        }
+
+        #[async_trait]
+        impl MusicImporter for FailingBatchImporter {
+            async fn import(
+                &self,
+                _sources: &[&Path],
+                _target: &Path,
+                _mode: ImportMode,
+                _choice: &DriverChoice,
+                _duplicates: DuplicateRun,
+            ) -> ImportResult {
+                imported()
+            }
+            async fn forget(&self, _library: &Path, file: &Path) -> ForgetOutcome {
+                self.forgets.lock().unwrap().push(file.to_path_buf());
+                ForgetOutcome::Removed
+            }
+            async fn relocate(&self, _library: &Path, _ids: &[u64]) -> Relocation {
+                Relocation {
+                    now: vec![],
+                    failure: None,
+                }
+            }
+            async fn relocate_file(&self, _library: &Path, _file: &Path) -> Relocation {
+                Relocation {
+                    now: vec![],
+                    failure: None,
+                }
+            }
+            fn refused(&self, issue: String) -> ImportResult {
+                ImportResult {
+                    outcome: ImportOutcome::Refused { issue },
+                    ..imported()
+                }
+            }
+            async fn register_in_place(&self, _library: &Path, file: &Path) -> RegisterOutcome {
+                self.fallback_registers
+                    .lock()
+                    .unwrap()
+                    .push(file.to_path_buf());
+                RegisterOutcome::Registered
+            }
+            async fn register_in_place_batch(
+                &self,
+                sources: &[&Path],
+                _library: &Path,
+                mode: ImportMode,
+            ) -> ImportResult {
+                self.batch_calls
+                    .lock()
+                    .unwrap()
+                    .push((sources.iter().map(|p| p.to_path_buf()).collect(), mode));
+                ImportResult {
+                    outcome: ImportOutcome::Failed {
+                        kind: FailKind::LibraryLocked,
+                        message: "sqlite database is locked".into(),
+                    },
+                    ..imported()
+                }
+            }
+            async fn inspect_file(
+                &self,
+                _library: &Path,
+                _file: &Path,
+            ) -> Result<Option<BeetsTrackInfo>, String> {
+                Ok(None)
+            }
+            async fn modify_tags(
+                &self,
+                _library: &Path,
+                file: &Path,
+                _edits: &TagEdits,
+            ) -> Result<BeetsTrackInfo, Failure> {
+                Ok(BeetsTrackInfo {
+                    beets_id: 1,
+                    path: file.to_path_buf(),
+                    title: "Wake Up".into(),
+                    artist: "Kowloon".into(),
+                    album: "Come Over".into(),
+                    album_artist: "Kowloon".into(),
+                    year: Some(2021),
+                    track: Some(5),
+                    disc: Some(1),
+                    genre: String::new(),
+                    comments: String::new(),
+                    recording_mbid: None,
+                    release_mbid: None,
+                })
+            }
+            async fn rematch_in_place(
+                &self,
+                _sources: &[&Path],
+                _library: &Path,
+                _mode: ImportMode,
+                _choice: &DriverChoice,
+                _pretend: bool,
+            ) -> ImportResult {
+                imported()
+            }
+            async fn prune(&self, _library: &Path) -> PruneOutcome {
+                PruneOutcome::Pruned {
+                    removed: 0,
+                    kept: 0,
+                }
+            }
+            async fn indexed_paths(&self, _library: &Path) -> Result<HashSet<PathBuf>, String> {
+                Ok(HashSet::new())
+            }
+            fn health(&self) -> ImporterHealth {
+                ImporterHealth::default()
+            }
+            async fn refresh_health(&self) -> ImporterHealth {
+                ImporterHealth::default()
+            }
+            async fn health_stale(&self) -> bool {
+                false
+            }
+        }
+
+        struct LocalQueueDeps {
+            db: SqlitePool,
+            importer: Arc<FailingBatchImporter>,
+            listeners: Arc<FakeNavidrome>,
+        }
+
+        #[async_trait]
+        impl QueueDeps for LocalQueueDeps {
+            async fn importer(&self) -> Result<Arc<dyn MusicImporter>, String> {
+                Ok(self.importer.clone())
+            }
+            async fn emit(&self, _user: &UserId, _event: DownloadEvent) {}
+            fn record(&self, _event: JobEvent) {}
+            fn guard(&self) -> Guard<'_> {
+                Guard::new(&self.db, self.listeners.as_ref(), None)
+            }
+        }
+
+        let db = test_db::migrated().await;
+        let (_ctx, _folder_id, dir) = seed_user_and_folder(&db).await;
+        let folder_root = std::fs::canonicalize(dir.path()).unwrap();
+        let album_dir = folder_root.join("Kowloon/Come Over");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        std::fs::write(album_dir.join("01 Intro.flac"), b"intro").unwrap();
+        std::fs::write(album_dir.join("Wake Up.flac"), b"upgraded-flac").unwrap();
+
+        let importer = Arc::new(FailingBatchImporter {
+            forgets: Mutex::new(Vec::new()),
+            batch_calls: Mutex::new(Vec::new()),
+            fallback_registers: Mutex::new(Vec::new()),
+        });
+        let queue = ImportQueue::new(Arc::new(LocalQueueDeps {
+            db,
+            importer: importer.clone(),
+            listeners: Arc::new(FakeNavidrome::default()),
+        }));
+
+        let imported_item = ImportedItem {
+            path: "Kowloon/Come Over/Wake Up.flac".into(),
+            recording_mbid: Some("mbid-wake".into()),
+            artist: "Kowloon".into(),
+            title: "Wake Up".into(),
+            album: "Come Over".into(),
+            beets_id: None,
+            release_mbid: None,
+            match_per_mille: None,
+        };
+        let album_ctx = ArchivalAlbumMembership {
+            album_id: "al-1".into(),
+            album: "Come Over".into(),
+            album_artist: "Kowloon".into(),
+            track_number: Some(5),
+            year: Some(2021),
+            existing_path: Some(album_dir.join("05 Wake Up.opus")),
+        };
+
+        let err = preserve_album_membership(&queue, &folder_root, &imported_item, &album_ctx)
+            .await
+            .expect_err("register_in_place_batch failure must be surfaced, not discarded");
+
+        assert_eq!(err.failure.code, FailureCode::ImportBeetsFailed);
+        assert!(
+            err.failure.message.contains("sqlite database is locked"),
+            "error should report beets failure cause, got: {}",
+            err.failure.message
+        );
+        assert_eq!(
+            err.moved_path,
+            Some(album_dir.join("05 Wake Up.flac")),
+            "error must report moved_path when rename already succeeded"
+        );
+
+        let recovered = importer.fallback_registers.lock().unwrap().clone();
+        assert_eq!(
+            recovered,
+            vec![
+                album_dir.join("01 Intro.flac"),
+                album_dir.join("05 Wake Up.flac"),
+            ],
+            "fallback per-file registration must restore every forgotten album track"
+        );
+    }
+
+    #[tokio::test]
+    async fn relocated_upgrade_waits_for_post_move_index_without_corrupting_stale_song_id() {
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::{user_body, NavidromeFor, NavidromeStub};
+
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, dir) = seed_user_and_folder(&db).await;
+        let ledger = Ledger::start(db.clone());
+        let (acq, _effects) = Acquire::for_test(db.clone());
+
+        let album_dir = dir.path().join("Kowloon/Come Over");
+        std::fs::create_dir_all(&album_dir).unwrap();
+        std::fs::write(album_dir.join("01 Intro.flac"), b"intro-audio").unwrap();
+        std::fs::write(album_dir.join("Wake Up.flac"), b"lossless-flac-bytes").unwrap();
+        let root_str = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let canon_album_dir = std::fs::canonicalize(&album_dir).unwrap();
+
+        let up = ArchivalUpgradeRow::insert_in(
+            &db,
+            NewArchivalUpgrade {
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: Some("song-old-opus"),
+                artist: "Kowloon",
+                title: "Wake Up",
+                album: Some("Come Over"),
+                recording_mbid: Some("mbid-wake-up"),
+                original_codec: "opus",
+                original_backend: "fast-net",
+                original_duration_s: Some(263),
+                trigger_reason: "keep",
+            },
+        )
+        .await
+        .unwrap();
+
+        // Persist pre-upgrade context (annotations + album membership).
+        save_track_context_in(
+            &db,
+            &up.id,
+            &ArchivalTrackContext {
+                annotations: Some(NavidromeAnnotationSnapshot {
+                    source_song_id: "song-old-opus".into(),
+                    rating: 5,
+                    starred: true,
+                    static_playlist_ids: vec!["pl-1".into()],
+                }),
+                album_membership: Some(ArchivalAlbumMembership {
+                    album_id: "al-1".into(),
+                    album: "Come Over".into(),
+                    album_artist: "Kowloon".into(),
+                    track_number: Some(5),
+                    year: Some(2021),
+                    existing_path: Some(canon_album_dir.join("05 Wake Up.opus")),
+                }),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let job_id = "ledger-job-reloc-wait".to_string();
+        let slot = JobSlot {
+            job: job_id.clone(),
+            slot: 0,
+        };
+        ledger
+            .create(
+                NewJob {
+                    id: job_id.clone(),
+                    user: ctx.id(),
+                    folder_id: folder_id.clone(),
+                    wanted: DownloadQuery::new(vec![]),
+                    import_mode: ImportMode::Singleton,
+                    state: JobState::Downloading,
+                    search_id: None,
+                    picked: vec![(0, item_on("slskd", "peer", "Wake Up", "wake.flac"))],
+                    kind: JobKind::Track,
+                    options: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut done_row =
+            DownloadProgress::queued("t-rw".into(), "peer".into(), "wake.flac".into(), 19)
+                .with_state(DownloadState::Imported)
+                .with_job(slot.clone());
+        done_row.index = Some(IndexState::Listed);
+        ledger.record(JobEvent::Settled {
+            state: JobState::Done,
+            rows: vec![done_row],
+            results: vec![(
+                slot,
+                SlotResult::Imported {
+                    applied: vec![ImportedItem {
+                        path: "Kowloon/Come Over/Wake Up.flac".into(),
+                        recording_mbid: Some("mbid-wake-up".into()),
+                        artist: "Kowloon".into(),
+                        title: "Wake Up".into(),
+                        album: "Come Over".into(),
+                        beets_id: None,
+                        release_mbid: None,
+                        match_per_mille: None,
+                    }],
+                    untagged: false,
+                    listed: Some(vec![SongFacts {
+                        song_id: "song-stale-pre-move".into(),
+                        title: "Wake Up".into(),
+                        artist: Some("Kowloon".into()),
+                        album: Some("Come Over".into()),
+                        album_id: Some("al-1".into()),
+                        year: Some(2021),
+                        track: None,
+                        duration_s: Some(263),
+                        format: Some("flac".into()),
+                        bitrate_kbps: Some(950),
+                        size_bytes: Some(19),
+                        path: Some("Kowloon/Come Over/Wake Up.flac".into()),
+                        recording_mbid: Some("mbid-wake-up".into()),
+                        rating: 0,
+                        starred: false,
+                        starred_at: None,
+                        play_count: 0,
+                        folder: None,
+                    }]),
+                    replaced: vec![],
+                    not_replaced: vec![],
+                },
+            )],
+        });
+        ledger.settled().await;
+        ArchivalUpgradeRow::mark_status_in(
+            &db,
+            &up.id,
+            ArchivalUpgradeStatus::Downloading,
+            Some(&job_id),
+            0,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // Tick 1: Navidrome scan does NOT yet return the relocated `05 Wake Up.flac` path!
+        let navi_unindexed = NavidromeStub::start();
+        navi_unindexed.answer("/rest/getUser", &[&user_body(true)]);
+        navi_unindexed.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-15T10:02:00Z","elapsedTime":1000000000}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-15T10:03:00Z","elapsedTime":1000000000}}}"#,
+            ],
+        );
+        navi_unindexed.answer("/api/song", &["[]"]);
+        let navidrome_1 = NavidromeFor(Ok(navi_unindexed.client()));
+
+        let count_1 = reconcile_downloading_upgrades_with_deps_in(
+            &db,
+            Some(&navidrome_1),
+            Some(&acq.queue),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            count_1, 0,
+            "relocated upgrade must defer when post-move path is not indexed yet"
+        );
+
+        // Must NOT have applied annotations to the stale pre-move song ID!
+        assert!(
+            navi_unindexed.posted("/rest/setRating").is_empty(),
+            "must never restore rating onto stale pre-move song ID"
+        );
+        assert!(
+            navi_unindexed.posted("/rest/star").is_empty(),
+            "must never restore star onto stale pre-move song ID"
+        );
+        assert!(
+            navi_unindexed.posted("/rest/updatePlaylist").is_empty(),
+            "must never update playlists with stale pre-move song ID"
+        );
+
+        // Must keep archival_context persisted and keep status in Downloading!
+        let persisted_raw = AppConfig::get_in(&db, &context_config_key(&up.id))
+            .await
+            .unwrap();
+        assert!(
+            persisted_raw.is_some(),
+            "archival_context must remain persisted while awaiting post-move index"
+        );
+        let ctx_after_1 = load_track_context_in(&db, &up.id).await;
+        assert_eq!(
+            ctx_after_1.relocated_path,
+            Some(canon_album_dir.join("05 Wake Up.flac"))
+        );
+        assert!(ctx_after_1.album_registered);
+        assert_eq!(ctx_after_1.finalize_attempts, 1);
+
+        let row_after_1 = ArchivalUpgradeRow::get_by_id_in(&db, &up.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ArchivalUpgradeStatus::parse(&row_after_1.status),
+            ArchivalUpgradeStatus::Downloading,
+            "upgrade must stay in retryable Downloading state until post-move song ID is verified"
+        );
+
+        // Tick 2: Navidrome now indexes `05 Wake Up.flac` under `song-confirmed-post-move`!
+        let navi_indexed = NavidromeStub::start();
+        navi_indexed.answer("/rest/getUser", &[&user_body(true)]);
+        navi_indexed.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-15T10:03:00Z","elapsedTime":1000000000}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":10,"lastScan":"2026-11-15T10:04:00Z","elapsedTime":1000000000}}}"#,
+            ],
+        );
+        let moved_song_json = format!(
+            r#"[{{"id":"song-confirmed-post-move","libraryId":1,"libraryPath":"{root_str}","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":5,"year":2021,"size":19,"suffix":"flac","missing":false,"rating":0,"starred":false,"updatedAt":"2026-11-15T10:04:00Z"}}]"#
+        );
+        navi_indexed.answer("/api/song", &[&moved_song_json]);
+        navi_indexed.answer(
+            "/api/playlist/pl-1/tracks",
+            &[r#"[{"id":1,"mediaFileId":"song-old-opus","playlistId":"pl-1","title":"Wake Up","artist":"Kowloon","album":"Come Over"}]"#],
+        );
+        let navidrome_2 = NavidromeFor(Ok(navi_indexed.client()));
+
+        let count_2 = reconcile_downloading_upgrades_with_deps_in(
+            &db,
+            Some(&navidrome_2),
+            Some(&acq.queue),
+        )
+        .await
+        .unwrap();
+        assert_eq!(count_2, 1);
+
+        assert!(navi_indexed
+            .posted("/rest/setRating")
+            .iter()
+            .any(|b| b.contains("id=song-confirmed-post-move") && b.contains("rating=5")));
+        assert!(navi_indexed
+            .posted("/rest/star")
+            .iter()
+            .any(|b| b.contains("id=song-confirmed-post-move")));
+        assert!(navi_indexed
+            .posted("/rest/updatePlaylist")
+            .iter()
+            .any(|b| b.contains("playlistId=pl-1")
+                && b.contains("songIdToAdd=song-confirmed-post-move")));
+
+        assert_eq!(
+            AppConfig::get_in(&db, &context_config_key(&up.id))
+                .await
+                .unwrap(),
+            None,
+            "archival_context must be cleared once Completed"
+        );
+        let row_after_2 = ArchivalUpgradeRow::get_by_id_in(&db, &up.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ArchivalUpgradeStatus::parse(&row_after_2.status),
+            ArchivalUpgradeStatus::Completed
+        );
+    }
+
+    #[tokio::test]
+    async fn pre_downloading_failure_cleans_up_archival_context_from_app_config() {
+        use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, dir) = seed_user_and_folder(&db).await;
+        let ledger = Ledger::start(db.clone());
+
+        let up = ArchivalUpgradeRow::insert_in(
+            &db,
+            NewArchivalUpgrade {
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: Some("song-cleanup-1"),
+                artist: "Kowloon",
+                title: "Wake Up",
+                album: Some("Come Over"),
+                recording_mbid: Some("mbid-cleanup-1"),
+                original_codec: "opus",
+                original_backend: "fast-net",
+                original_duration_s: Some(263),
+                trigger_reason: "keep",
+            },
+        )
+        .await
+        .unwrap();
+
+        // Simulate a final attempt (attempts == MAX_UPGRADE_ATTEMPTS - 1) that already had a
+        // persisted archival_context from an earlier retry, and whose download enqueue now fails.
+        ArchivalUpgradeRow::mark_status_in(
+            &db,
+            &up.id,
+            ArchivalUpgradeStatus::Queued,
+            None,
+            MAX_UPGRADE_ATTEMPTS - 1,
+            None,
+        )
+        .await
+        .unwrap();
+        save_track_context_in(
+            &db,
+            &up.id,
+            &ArchivalTrackContext {
+                annotations: Some(NavidromeAnnotationSnapshot {
+                    source_song_id: "song-cleanup-1".into(),
+                    rating: 4,
+                    starred: true,
+                    static_playlist_ids: vec!["pl-clean".into()],
+                }),
+                album_membership: None,
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            AppConfig::get_in(&db, &context_config_key(&up.id))
+                .await
+                .unwrap()
+                .is_some(),
+            "precondition: archival_context exists before final failed attempt"
+        );
+
+        let root_str = std::fs::canonicalize(dir.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let navi = NavidromeStub::start();
+        let song_json = format!(
+            r#"[{{"id":"song-cleanup-1","libraryId":1,"libraryPath":"{root_str}","path":"Kowloon/Wake Up.opus","title":"Wake Up","album":"Come Over","artist":"Kowloon","albumArtist":"Kowloon","albumId":"al-1","trackNumber":1,"year":2021,"size":13,"suffix":"opus","missing":false,"rating":4,"starred":true,"updatedAt":"2026-11-15T10:01:30Z"}}]"#
+        );
+        navi.answer_when("/api/song", "id=song-cleanup-1", 200, &song_json);
+        navi.answer("/api/song/song-cleanup-1/playlists", &["[]"]);
+        let navidrome = NavidromeFor(Ok(navi.client()));
+
+        let stub = StubBackend::new(vec![ScriptedOutcome::Rejected]);
+        let backend_id = stub.id();
+        let flac_item = item_on(backend_id, "peer_flac", "Wake Up", "flac/wake.flac");
+        let flac_group = group("peer_flac", vec![flac_item], 0.95);
+        stub.script_polls(vec![Ok(search_result(
+            "search",
+            SearchState::Completed,
+            vec![flac_group],
+        ))]);
+        let backends = StubBackends::default().with(backend_id, stub);
+
+        let outcome = process_next_upgrade_with_deps_in(
+            &db,
+            &ledger,
+            &backends,
+            Some(&navidrome),
+            None,
+            backend_id,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(outcome, WorkerTickOutcome::Failed { .. }),
+            "expected terminal Failed outcome, got {outcome:?}"
+        );
+
+        let after = ArchivalUpgradeRow::get_by_id_in(&db, &up.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ArchivalUpgradeStatus::parse(&after.status),
+            ArchivalUpgradeStatus::Failed
+        );
+        assert_eq!(
+            AppConfig::get_in(&db, &context_config_key(&up.id))
+                .await
+                .unwrap(),
+            None,
+            "terminal Failed archival upgrade must remove archival_context from app_config"
+        );
     }
 }

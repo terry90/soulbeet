@@ -1736,45 +1736,107 @@ impl PendingBatch {
     }
 }
 
-/// Split one call into slskd batches: one user per batch, at most
-/// `batch_size` files each, all into `destination`. Users keep the order of
-/// their first file, and a file asked for twice is sent once. The batches are
-/// numbered in order as batches of `request`.
+/// Extracts and sanitizes a disc subdirectory name (such as `CD1`, `Disc 2`, or
+/// `Disk 1`) from a remote Soulseek path so multi-disc albums keep per-disc
+/// subdirectories instead of flattening colliding filenames like `CD1/01.flac`
+/// and `CD2/01.flac` into one folder.
+///
+/// Returns `None` when the file is not inside a disc folder or when any path
+/// segment contains traversal (`..` / `.`) or NUL bytes.
+pub fn disc_subdir_for_remote_path(remote_path: &str) -> Option<String> {
+    if remote_path.contains('\0') {
+        return None;
+    }
+    let normalized = remote_path.replace('\\', "/");
+    let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    if segments.iter().any(|&seg| seg == "." || seg == "..") {
+        return None;
+    }
+    let parent = segments[segments.len() - 2].trim();
+    if !crate::matching::path::is_disc_folder(parent) {
+        return None;
+    }
+    let sanitized = shared::download::sanitize_filename(parent);
+    let cleaned = sanitized.trim().trim_matches('.');
+    if cleaned.is_empty()
+        || cleaned == "."
+        || cleaned == ".."
+        || cleaned.contains("..")
+        || cleaned.contains(['/', '\\', '\0'])
+    {
+        return None;
+    }
+    Some(cleaned.to_string())
+}
+
+/// Computes the slskd destination folder for `remote_path` under
+/// `base_destination`, preserving any safe disc subdirectory (`CD1`, `Disc 2`,
+/// etc.).
+pub fn staged_destination(base_destination: &str, remote_path: &str) -> String {
+    let Some(disc) = disc_subdir_for_remote_path(remote_path) else {
+        return base_destination.to_string();
+    };
+    let base = base_destination.trim_end_matches(['/', '\\']);
+    if base.is_empty() {
+        disc
+    } else {
+        format!("{base}/{disc}")
+    }
+}
+
+/// Split one call into slskd batches: one user and destination folder per
+/// batch, at most `batch_size` files each. Files inside disc subdirectories
+/// (`CD1`, `Disc 2`, etc.) keep their disc subfolder under `destination` so
+/// repeated track filenames across discs do not collide. Users and destinations
+/// keep the order of their first file, and a file asked for twice is sent once.
+/// The batches are numbered in order as batches of `request`.
 fn plan_batches(
     wanted: Vec<(String, DownloadRequestFile)>,
     destination: &str,
     batch_size: usize,
     request: &str,
 ) -> Vec<PendingBatch> {
-    let mut per_user: Vec<(String, Vec<DownloadRequestFile>)> = Vec::new();
+    let mut per_user_dest: Vec<(String, String, Vec<DownloadRequestFile>)> = Vec::new();
     for (username, file) in wanted {
-        let at = match per_user.iter().position(|(u, _)| *u == username) {
+        let dest = staged_destination(destination, &file.filename);
+        let at = match per_user_dest
+            .iter()
+            .position(|(u, d, _)| *u == username && *d == dest)
+        {
             Some(at) => at,
             None => {
-                per_user.push((username, Vec::new()));
-                per_user.len() - 1
+                per_user_dest.push((username, dest, Vec::new()));
+                per_user_dest.len() - 1
             }
         };
-        let files = &mut per_user[at].1;
+        let files = &mut per_user_dest[at].2;
         if !files.iter().any(|f| f.filename == file.filename) {
             files.push(file);
         }
     }
 
-    per_user
+    let mut per_user_index: HashMap<String, usize> = HashMap::new();
+    per_user_dest
         .into_iter()
-        .flat_map(|(username, files)| {
+        .flat_map(|(username, dest, files)| {
+            let next_index = per_user_index.entry(username.clone()).or_insert(0);
             files
                 .chunks(batch_size.max(1))
-                .enumerate()
-                .map(|(index, chunk)| (username.clone(), index, chunk.to_vec()))
+                .map(|chunk| {
+                    let index = *next_index;
+                    *next_index += 1;
+                    (username.clone(), dest.clone(), index, chunk.to_vec())
+                })
                 .collect::<Vec<_>>()
         })
         .zip(0..)
-        .map(|((username, index, files), n)| PendingBatch {
+        .map(|((username, dest, index, files), n)| PendingBatch {
             id: shared::slskd::request_batch_id(request, n),
             username,
-            destination: destination.to_string(),
+            destination: dest,
             files,
             index,
         })
@@ -2615,6 +2677,62 @@ mod tests {
         assert_eq!(request["username"], "peer");
         assert_eq!(request["files"].as_array().unwrap().len(), 2);
         assert_eq!(request["options"]["destination"], "Album A [12345678]");
+    }
+
+    #[test]
+    fn multi_disc_batches_preserve_disc_subdirectories_without_collisions() {
+        let batches = plan_batches(
+            vec![
+                wanted("peer", r"@@share\Artist\Album\CD1\01.flac"),
+                wanted("peer", r"@@share\Artist\Album\CD1\02.flac"),
+                wanted("peer", r"@@share\Artist\Album\CD2\01.flac"),
+                wanted("peer", r"@@share\Artist\Album\CD2\02.flac"),
+            ],
+            "Album [12345678]",
+            10,
+            REQUEST,
+        );
+
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].destination, "Album [12345678]/CD1");
+        assert_eq!(batches[0].index, 0);
+        assert_eq!(batches[0].files.len(), 2);
+        assert_eq!(batches[1].destination, "Album [12345678]/CD2");
+        assert_eq!(batches[1].index, 1);
+        assert_eq!(batches[1].files.len(), 2);
+
+        assert_eq!(
+            staged_destination("Deluxe [abcd]", "music/Artist/Album/Disc 1/01.flac"),
+            "Deluxe [abcd]/Disc 1"
+        );
+        assert_eq!(
+            staged_destination("Deluxe [abcd]", "music/Artist/Album/Disc 2/01.flac"),
+            "Deluxe [abcd]/Disc 2"
+        );
+    }
+
+    #[test]
+    fn disc_subdir_extraction_guards_against_path_traversal() {
+        for suspicious in [
+            r"..\CD1\01.flac",
+            r"music\Album\..\CD1\01.flac",
+            r"music\Album\CD1\..\01.flac",
+            r"music\Album\CD1..evil\01.flac",
+            "music/Album/CD1\0/01.flac",
+            r"music\Album\.\CD1\01.flac",
+            "01.flac",
+        ] {
+            assert_eq!(
+                disc_subdir_for_remote_path(suspicious),
+                None,
+                "expected None for {suspicious:?}"
+            );
+            assert_eq!(
+                staged_destination("Album [1]", suspicious),
+                "Album [1]",
+                "expected base destination for {suspicious:?}"
+            );
+        }
     }
 
     #[tokio::test]

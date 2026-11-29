@@ -108,6 +108,30 @@ fn list_or_none(items: &[String]) -> String {
     }
 }
 
+/// Enriches common beets plugin load errors with actionable configuration hints.
+fn plugin_error_detail(plugin: &str, error: &str, config: &Path) -> String {
+    let cfg = config.display();
+    let hint = match plugin.to_ascii_lowercase().as_str() {
+        "imagemagick" => Some(format!(
+            "Hint: 'imagemagick' is a system image tool used by fetchart/embedart, not a beets plugin. Remove it from plugins: in {cfg}."
+        )),
+        "pillow" => Some(format!(
+            "Hint: 'pillow' is a Python imaging library used by fetchart/embedart, not a beets plugin. Remove it from plugins: in {cfg}."
+        )),
+        "mbtwopass" => Some(format!(
+            "Hint: 'mbtwopass' is a Soulbeet-bundled plugin in /opt/beets-plugins. Add /opt/beets-plugins to pluginpath: in {cfg}, or remove 'mbtwopass' from plugins: to use beets' built-in musicbrainz plugin directly."
+        )),
+        "replaygain" => Some(format!(
+            "Hint: Install ffmpeg (or use the full Soulbeet image) and set replaygain.backend to ffmpeg, or remove 'replaygain' from plugins: in {cfg}."
+        )),
+        _ => None,
+    };
+    match hint {
+        Some(hint) => format!("{error}\n{hint}"),
+        None => error.to_string(),
+    }
+}
+
 pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -> ImporterHealth {
     use HealthLevel::{Broken, Degraded};
     let mut facts = vec![("Config".to_string(), config.display().to_string())];
@@ -159,14 +183,22 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
             } else {
                 // Acoustid needs MusicBrainz, which is a usable source itself.
                 if !report.metadata_sources.iter().any(|s| s != ACOUSTID) {
-                    issues.push(issue(
-                        Broken,
-                        "No metadata source plugin loaded",
+                    let detail = if report
+                        .plugin_errors
+                        .iter()
+                        .any(|e| e.plugin.eq_ignore_ascii_case("musicbrainz"))
+                    {
+                        format!(
+                            "musicbrainz is listed in plugins: in {}, but failed to load (see plugin error below).",
+                            config.display()
+                        )
+                    } else {
                         format!(
                             "BEETS_CONFIG replaces /app/beets_config.yaml. Add musicbrainz to plugins: in {}.",
                             config.display()
-                        ),
-                    ));
+                        )
+                    };
+                    issues.push(issue(Broken, "No metadata source plugin loaded", detail));
                 }
                 if !report.import_hook {
                     issues.push(issue(
@@ -179,7 +211,7 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
                     issues.push(issue(
                         Degraded,
                         format!("Plugin {} failed to load", e.plugin),
-                        e.error.clone(),
+                        plugin_error_detail(&e.plugin, &e.error, config),
                     ));
                 }
                 if !report.autotag {
@@ -409,6 +441,52 @@ mod tests {
             "ModuleNotFoundError: No module named 'flask'"
         );
         assert!(h.issues.iter().all(|i| i.severity == HealthLevel::Degraded));
+    }
+
+    #[test]
+    fn smart_hints_for_common_plugin_misconfigurations() {
+        let mut r = report(&["MusicBrainz"]);
+        r.plugin_errors = vec![
+            PluginError {
+                plugin: "imagemagick".into(),
+                error: "ModuleNotFoundError: No module named 'beetsplug.imagemagick'".into(),
+            },
+            PluginError {
+                plugin: "pillow".into(),
+                error: "ModuleNotFoundError: No module named 'beetsplug.pillow'".into(),
+            },
+            PluginError {
+                plugin: "mbtwopass".into(),
+                error: "ModuleNotFoundError: No module named 'beetsplug.mbtwopass'".into(),
+            },
+            PluginError {
+                plugin: "replaygain".into(),
+                error: "UserError: replaygain initialization failed: could not find ffmpeg".into(),
+            },
+        ];
+        let h = assess_ok(r);
+        assert_eq!(h.level, HealthLevel::Degraded);
+        assert!(h.issues[0].detail.contains("system image tool"));
+        assert!(h.issues[0].detail.contains(CFG));
+        assert!(h.issues[1].detail.contains("Python imaging library"));
+        assert!(h.issues[2].detail.contains("/opt/beets-plugins"));
+        assert!(h.issues[3].detail.contains("Install ffmpeg"));
+    }
+
+    #[test]
+    fn failed_musicbrainz_plugin_does_not_falsely_ask_to_add_it() {
+        let mut r = report(&[]);
+        r.loaded = vec![];
+        r.plugin_errors = vec![PluginError {
+            plugin: "musicbrainz".into(),
+            error: "ImportError: broken dependency".into(),
+        }];
+        let h = assess_ok(r);
+        assert_eq!(h.level, HealthLevel::Broken);
+        assert!(h.issues[0].detail.contains("failed to load"));
+        assert!(!h.issues[0].detail.contains("Add musicbrainz"));
+        assert_eq!(h.issues[1].title, "Plugin musicbrainz failed to load");
+        assert_eq!(h.issues[1].detail, "ImportError: broken dependency");
     }
 
     #[test]

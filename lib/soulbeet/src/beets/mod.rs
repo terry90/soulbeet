@@ -13,10 +13,12 @@ use crate::{
     ImportPlacement, ImportResult, MusicImporter, PruneOutcome, RegisterOutcome, Relocation,
     TagEdits,
 };
-use classify::{parse_run_log, Classifier};
+use classify::{parse_run_log, Classifier, RunLogAction};
 use probe::{assess, fingerprint, run_probe, Fingerprint, ProbeFailure, ProbeReport};
 use report::Report;
-pub use report::{duplicate_note, DuplicateNote};
+pub use report::{
+    collect_skipped_choices, duplicate_note, is_partial_import, DuplicateNote, TaskChoices,
+};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
 use shared::system::ImporterHealth;
 use std::ffi::OsString;
@@ -172,9 +174,16 @@ impl BeetsImporter {
         let report = read_report(&run.end, &report_file.0).await;
         drop(report_file);
 
+        let skipped_paths: Vec<String> = entries
+            .iter()
+            .filter(|e| e.action == RunLogAction::Skip)
+            .flat_map(|e| e.paths.iter().cloned())
+            .collect();
         let result = classifier.finish(&run.end, &s.limits, &entries, run.tail);
         let result = match report {
-            Some(report) => report.apply(result, mode, choice, target),
+            Some(report) => {
+                report.apply_with_skipped_paths(result, mode, choice, target, &skipped_paths)
+            }
             None => result,
         };
         info!(
@@ -264,9 +273,20 @@ impl BeetsImporter {
         drop(run_log);
         let report = read_report(&run.end, &report_file.0).await;
         drop(report_file);
+        let skipped_paths: Vec<String> = entries
+            .iter()
+            .filter(|e| e.action == RunLogAction::Skip)
+            .flat_map(|e| e.paths.iter().cloned())
+            .collect();
         let result = classifier.finish(&run.end, &s.limits, &entries, run.tail);
         match report {
-            Some(report) => report.apply(result, mode, &DriverChoice::AsIs, target),
+            Some(report) => report.apply_with_skipped_paths(
+                result,
+                mode,
+                &DriverChoice::AsIs,
+                target,
+                &skipped_paths,
+            ),
             None => result,
         }
     }
@@ -417,9 +437,16 @@ impl BeetsImporter {
         drop(run_log);
         let report = read_report(&run.end, &report_file.0).await;
         drop(report_file);
+        let skipped_paths: Vec<String> = entries
+            .iter()
+            .filter(|e| e.action == RunLogAction::Skip)
+            .flat_map(|e| e.paths.iter().cloned())
+            .collect();
         let result = classifier.finish(&run.end, &s.limits, &entries, run.tail);
         match report {
-            Some(report) => report.apply(result, mode, choice, target),
+            Some(report) => {
+                report.apply_with_skipped_paths(result, mode, choice, target, &skipped_paths)
+            }
             None => result,
         }
     }

@@ -529,6 +529,8 @@ def test_pick_applies_a_weak_track_and_tags_it(beets_env):
                 "match_per_mille": match_per_mille,
             }
         ],
+        "imported_source_paths": [str(track)],
+        "skipped_source_paths": [],
     }
     assert not track.exists()
     assert beets_env.music_files() == ["Some Other Artist/Totally Different 1.mp3"]
@@ -651,7 +653,8 @@ def test_asis_imports_with_the_files_own_tags(beets_env, singleton):
             "Zzqx Artist/Qzz Album/01 Song Number 1.mp3",
             "Zzqx Artist/Qzz Album/02 Song Number 2.mp3",
         ]
-    first = sorted(beets_env.src.iterdir())[0]
+    src_files = sorted(str(p) for p in beets_env.src.iterdir())
+    first = Path(src_files[0])
     tags_before = beets_env.tags(first)
 
     # Any lookup would log an error, so a clean run shows none was made.
@@ -666,6 +669,8 @@ def test_asis_imports_with_the_files_own_tags(beets_env, singleton):
         "pick_missing": False,
         "refused": None,
         "duplicates": [],
+        "imported_source_paths": src_files,
+        "skipped_source_paths": [],
     }
     assert run.runlog_lines == []
     assert run.stdout == ""
@@ -853,3 +858,210 @@ def test_beets_without_the_hook_is_refused(beets_env, layout, version):
     )
     assert run.report is None
     assert beets_env.files_under(beets_env.src) == ["one.mp3"]
+
+
+def test_album_import_reports_existing_matching_singleton_for_removal(beets_env):
+    one_track(beets_env)
+    first = beets_env.driver("auto", singleton=True, env={"FAKESRC_MODE": "strong"})
+    assert first.code == 0, first
+    [singleton_rel] = beets_env.music_files()
+    singleton_abs = str(beets_env.music / singleton_rel)
+
+    beets_env.album(beets_env.src)
+    run = beets_env.driver(
+        "auto", duplicates="report-removals", env={"FAKESRC_MODE": "strong"}
+    )
+
+    assert run.code == 0, run
+    assert len(run.report["items"]) == 2
+    [wanted] = run.report["duplicates"]
+    assert wanted["action"] == "removal_wanted", run
+    assert [i["path"] for i in wanted["existing"]] == [singleton_abs]
+    assert len(wanted["imported"]) == 1
+    assert wanted["imported"][0]["path"].endswith("01 Song Number 1.mp3")
+    # report-removals keeps the earlier file for Soulbeet's guarded cleanup.
+    assert Path(singleton_abs).exists()
+
+
+def test_album_import_as_configured_removes_existing_matching_singleton(beets_env):
+    one_track(beets_env)
+    beets_env.driver("auto", singleton=True, env={"FAKESRC_MODE": "strong"})
+    [singleton_rel] = beets_env.music_files()
+    singleton_abs = str(beets_env.music / singleton_rel)
+
+    beets_env.album(beets_env.src)
+    run = beets_env.driver(
+        "auto", duplicates="as-configured", env={"FAKESRC_MODE": "strong"}
+    )
+
+    assert run.code == 0, run
+    assert not Path(singleton_abs).exists()
+    assert beets_env.music_files() == [
+        "Zzqx Artist/Qzz Album/01 Song Number 1.mp3",
+        "Zzqx Artist/Qzz Album/02 Song Number 2.mp3",
+    ]
+    assert run.report["duplicates"] == [
+        {"action": "replaced", "existing": [singleton_abs]}
+    ]
+
+
+@pytest.mark.parametrize("duplicates", ["report-removals", "as-configured"])
+def test_singleton_import_protects_existing_album_track_in_routine_runs(
+    beets_env, duplicates
+):
+    beets_env.album(beets_env.src)
+    first = beets_env.driver("auto", env={"FAKESRC_MODE": "strong"})
+    assert first.code == 0, first
+    album_files = beets_env.music_files()
+    assert len(album_files) == 2
+
+    track = one_track(beets_env)
+    run = beets_env.driver(
+        "auto",
+        sources=[track],
+        singleton=True,
+        duplicates=duplicates,
+        env={"FAKESRC_MODE": "strong"},
+    )
+
+    assert run.code == 0, run
+    assert run.report["items"] == []
+    [dup] = run.report["duplicates"]
+    assert dup["action"] == "skipped", run
+    assert any(
+        i["path"].endswith("01 Song Number 1.mp3") for i in dup["existing"]
+    )
+    assert [line.split(" ", 1)[0] for line in run.runlog_lines] == ["duplicate-skip"]
+    assert beets_env.music_files() == album_files
+    # Both tracks still belong to the album (non-empty album_id).
+    assert all(row != "" for row in beets_env.ls("$album_id"))
+
+
+def test_singleton_import_with_explicit_replace_still_reports_album_track_removal(
+    beets_env,
+):
+    beets_env.album(beets_env.src)
+    beets_env.driver("auto", env={"FAKESRC_MODE": "strong"})
+
+    track = one_track(beets_env)
+    run = beets_env.driver(
+        "auto",
+        sources=[track],
+        singleton=True,
+        duplicates="replace",
+        env={"FAKESRC_MODE": "strong"},
+    )
+
+    assert run.code == 0, run
+    [wanted] = run.report["duplicates"]
+    assert wanted["action"] == "removal_wanted", run
+    assert any(
+        i["path"].endswith("01 Song Number 1.mp3") for i in wanted["existing"]
+    )
+    assert len(wanted["imported"]) == 1
+
+
+def test_shipped_singleton_path_template_handles_missing_album_and_albumartist(
+    beets_env,
+):
+    shipped = yaml.safe_load((SRC.parents[3] / "beets_config.yaml").read_text())
+    cfg = yaml.safe_load(beets_env.config.read_text())
+    cfg["paths"]["singleton"] = shipped["paths"]["singleton"]
+    beets_env.config.write_text(yaml.safe_dump(cfg))
+
+    one_track(beets_env)
+    run = beets_env.driver("asis", singleton=True)
+
+    assert run.code == 0, run
+    assert beets_env.music_files() == ["Zzqx Artist/Non-Album/Song Number 1.mp3"]
+
+
+def test_auto_records_per_task_skipped_flag_in_multi_task_run(beets_env):
+    a1 = beets_env.src / "a1"
+    a2 = beets_env.src / "a2"
+    beets_env.album(a1)
+    for i in (1, 2):
+        beets_env.mp3(
+            a2 / f"0{i} - Weak Track {i}.mp3",
+            artist="Weakband Artist",
+            albumartist="Weakband Artist",
+            album="Weak Album",
+            title=f"Weak Track {i}",
+            tracknumber=f"{i}/2",
+        )
+
+    a1_files = sorted(str(p) for p in a1.iterdir())
+    a2_files = sorted(str(p) for p in a2.iterdir())
+    run = beets_env.driver(
+        "auto", sources=[a1, a2], env={"FAKESRC_MODE": "strong"}
+    )
+
+    assert run.code == 0, run
+    assert len(run.report["tasks"]) == 2
+    by_path = {t["paths"][0]: t for t in run.report["tasks"]}
+    assert by_path[str(a1)]["skipped"] is False
+    assert by_path[str(a2)]["skipped"] is True
+    assert len(run.report["items"]) == 2
+    assert sorted(run.report["imported_source_paths"]) == a1_files
+    assert sorted(run.report["skipped_source_paths"]) == a2_files
+    assert sorted(by_path[str(a1)]["source_paths"]) == a1_files
+    assert sorted(by_path[str(a2)]["source_paths"]) == a2_files
+
+
+def test_distinct_non_empty_mb_trackids_do_not_false_match_across_album_and_singleton(
+    beets_env,
+):
+    from mediafile import MediaFile
+
+    # 1. Existing album track has mb_trackid = mbid-studio (album "Studio LP").
+    album_dir = beets_env.src / "studio"
+    album_track = beets_env.mp3(
+        album_dir / "01 - Same Song.mp3",
+        artist="Zzqx Artist",
+        albumartist="Zzqx Artist",
+        album="Studio LP",
+        title="Same Song",
+        tracknumber="1/1",
+    )
+    mf = MediaFile(album_track)
+    mf.mb_trackid = "11111111-1111-1111-1111-111111111111"
+    mf.save()
+    first = beets_env.driver("asis", sources=[album_dir])
+    assert first.code == 0, first
+
+    # 2. Incoming singleton has same artist+title, empty album, DIFFERENT mb_trackid (live recording).
+    live_singleton = beets_env.mp3(
+        beets_env.src / "live.mp3",
+        artist="Zzqx Artist",
+        title="Same Song",
+    )
+    mf = MediaFile(live_singleton)
+    mf.mb_trackid = "22222222-2222-2222-2222-222222222222"
+    mf.save()
+    second = beets_env.driver(
+        "asis", sources=[live_singleton], singleton=True, duplicates="replace"
+    )
+    assert second.code == 0, second
+    assert second.report["duplicates"] == [], second
+    assert len(second.report["items"]) == 1
+
+    # 3. Incoming album has same artist+title on a different album with a third mb_trackid:
+    # must NOT report the live singleton as a duplicate removal_wanted.
+    acoustic_dir = beets_env.src / "acoustic"
+    acoustic_track = beets_env.mp3(
+        acoustic_dir / "01 - Same Song.mp3",
+        artist="Zzqx Artist",
+        albumartist="Zzqx Artist",
+        album="Acoustic EP",
+        title="Same Song",
+        tracknumber="1/1",
+    )
+    mf = MediaFile(acoustic_track)
+    mf.mb_trackid = "33333333-3333-3333-3333-333333333333"
+    mf.save()
+    third = beets_env.driver(
+        "asis", sources=[acoustic_dir], duplicates="report-removals"
+    )
+    assert third.code == 0, third
+    assert third.report["duplicates"] == [], third
+    assert len(third.report["items"]) == 1

@@ -329,6 +329,10 @@ pub struct ImportResult {
     /// The files of every task an automatic run recorded, in task order, each tag cut to
     /// `shared::failure::TEXT_MAX_CHARS` characters, since a peer chose them.
     pub files: Vec<SourceFile>,
+    /// Exact staged source file paths that beets imported (from the driver report).
+    pub imported_source_paths: Vec<PathBuf>,
+    /// Exact staged source file paths that beets skipped (from the driver report).
+    pub skipped_source_paths: Vec<PathBuf>,
 }
 
 impl ImportResult {
@@ -341,6 +345,8 @@ impl ImportResult {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         }
     }
 

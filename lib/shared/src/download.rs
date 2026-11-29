@@ -606,12 +606,20 @@ pub fn apply_snapshot(
 }
 
 /// User-provided tags stamped onto staged audio files before an as-is import.
+/// For singletons, `artist` and `title` are required. For albums, `artist` (or
+/// `album_artist`) and `album` are required while missing track titles and numbers
+/// are inferred from filenames.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AsIsTagOverrides {
     pub artist: String,
+    #[serde(default)]
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<String>,
 }
 
 /// How a skipped import is run again.
@@ -621,8 +629,10 @@ pub enum ImportChoice {
     Auto,
     /// Import with the files' own tags.
     AsIs,
-    /// Stamp minimal artist/title/album tags onto staged audio files, then import as-is.
+    /// Stamp minimal tags onto staged audio files, then import as-is.
     AsIsWithTags(AsIsTagOverrides),
+    /// Re-run a skipped album's staged files track-by-track in singleton mode.
+    AsSingletons,
     /// One of the candidates beets found for this import.
     Candidate { data_source: String, id: String },
     /// A MusicBrainz link or ID as the user typed it.

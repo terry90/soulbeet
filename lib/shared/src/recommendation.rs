@@ -84,11 +84,18 @@ impl std::str::FromStr for DiscoveryProfile {
 pub struct ProfileConfig {
     pub exploration_budget: f64,
     pub max_per_artist: u32,
+    /// Maximum tracks allowed from the same album (0 disables the cap).
+    #[serde(default = "default_max_per_album")]
+    pub max_per_album: u32,
     pub new_release_boost: f64,
     pub popularity_penalty_strength: f64,
     pub cross_source_bonus: f64,
     pub hop2_weight: f64,
     pub momentum_weight: f64,
+}
+
+fn default_max_per_album() -> u32 {
+    1
 }
 
 impl ProfileConfig {
@@ -97,6 +104,7 @@ impl ProfileConfig {
             DiscoveryProfile::Conservative => Self {
                 exploration_budget: 0.10,
                 max_per_artist: 3,
+                max_per_album: default_max_per_album(),
                 new_release_boost: 1.05,
                 popularity_penalty_strength: 0.3,
                 cross_source_bonus: 1.5,
@@ -106,6 +114,7 @@ impl ProfileConfig {
             DiscoveryProfile::Balanced => Self {
                 exploration_budget: 0.20,
                 max_per_artist: 2,
+                max_per_album: default_max_per_album(),
                 new_release_boost: 1.15,
                 popularity_penalty_strength: 0.6,
                 cross_source_bonus: 1.3,
@@ -115,6 +124,7 @@ impl ProfileConfig {
             DiscoveryProfile::Adventurous => Self {
                 exploration_budget: 0.35,
                 max_per_artist: 1,
+                max_per_album: default_max_per_album(),
                 new_release_boost: 1.25,
                 popularity_penalty_strength: 1.0,
                 cross_source_bonus: 1.1,
@@ -208,6 +218,77 @@ pub fn without_marks(s: &str) -> String {
 /// marks, since one source writes "SKÁLD" where another writes "SKALD".
 pub fn discovery_name(s: &str) -> String {
     normalize_for_matching(&without_marks(s))
+}
+
+/// Folds lowercase Latin characters that do not decompose under NFD (such as `ø`, `ł`, `ß`, `æ`).
+fn fold_non_decomposing_latin(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'đ' | 'ð' => out.push('d'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'þ' => out.push_str("th"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Canonical `(artist_key, track_key)` pair used across Discovery history, rejections,
+/// deletions, candidate sets, and live-library deduplication.
+///
+/// Reuses `search_norm` to lowercase, fold diacritics, strip punctuation/apostrophes uniformly
+/// (so `"Guns N' Roses"` equals `"Guns N Roses"`), and strip benign edition/remaster suffixes
+/// (such as `(2011 Remaster)`, `(Deluxe Edition)`, `[Explicit]`) while keeping meaningful version
+/// differences like `(Live)` or `(Remix)`.
+pub fn canonical_track_parts(artist: &str, track: &str) -> (String, String) {
+    let artist_key = fold_non_decomposing_latin(&crate::search_norm::canonical_artist_key(artist));
+    let track_key = fold_non_decomposing_latin(&crate::search_norm::canonical_title_key(track));
+    (artist_key, track_key)
+}
+
+/// Canonical `"artist:track"` matching key shared by `CandidateSet::key`, `seen_key`,
+/// `DiscoveryRejectionRow`, and live Navidrome library deduplication.
+pub fn canonical_track_key(artist: &str, track: &str) -> String {
+    let (a, t) = canonical_track_parts(artist, track);
+    format!("{a}:{t}")
+}
+
+/// Re-canonicalizes a stored `"artist:track"` key (for example legacy rows written before
+/// punctuation and edition normalization). Returns both first-colon and last-colon splits when
+/// a legacy key contained more than one colon.
+pub fn canonicalize_stored_track_key(stored_key: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some((a, t)) = stored_key.split_once(':') {
+        keys.push(canonical_track_key(a, t));
+    }
+    if let Some((a, t)) = stored_key.rsplit_once(':') {
+        let alt = canonical_track_key(a, t);
+        if !keys.contains(&alt) {
+            keys.push(alt);
+        }
+    }
+    if keys.is_empty() {
+        keys.push(fold_non_decomposing_latin(
+            &crate::search_norm::canonical_title_key(stored_key),
+        ));
+    }
+    keys
+}
+
+/// Canonical album name for per-album deduplication and capping.
+/// Returns `None` for blank or placeholder values (`"Unknown"`, `"Unknown Album"`, `"N/A"`,
+/// `"None"`) so untagged tracks are never falsely grouped into the same album.
+pub fn canonical_album_name(album: &str) -> Option<String> {
+    let folded = fold_non_decomposing_latin(&crate::search_norm::canonical_album_key(album));
+    match folded.as_str() {
+        "" | "unknown" | "unknown album" | "none" | "n a" | "na" => None,
+        _ => Some(folded),
+    }
 }
 
 /// An artist as a source names it, with its MusicBrainz id when known.
@@ -387,11 +468,7 @@ impl CandidateSet {
 
     /// Generate a key for deduplication
     pub fn key(artist: &str, track: &str) -> String {
-        format!(
-            "{}:{}",
-            discovery_name(artist),
-            discovery_name(track)
-        )
+        canonical_track_key(artist, track)
     }
 
     /// Insert or update a candidate, merging signals and accumulating score
@@ -518,6 +595,8 @@ pub struct FreshnessSummary {
 pub struct DiversifierSummary {
     pub popularity_penalized: usize,
     pub artist_cap_skipped: usize,
+    #[serde(default)]
+    pub album_cap_skipped: usize,
     pub genre_quota_skipped: usize,
     pub exploration_backfilled: usize,
     pub effective_exploration_budget: f64,
@@ -630,9 +709,10 @@ impl EngineReport {
             d.effective_exploration_budget * 100.0
         ));
         out.push_str(&format!(
-            "  Popularity penalized: {}, Artist-capped: {}, Genre-skipped: {}, Backfilled: {}\n",
+            "  Popularity penalized: {}, Artist-capped: {}, Album-capped: {}, Genre-skipped: {}, Backfilled: {}\n",
             d.popularity_penalized,
             d.artist_cap_skipped,
+            d.album_cap_skipped,
             d.genre_quota_skipped,
             d.exploration_backfilled
         ));
@@ -2436,5 +2516,98 @@ mod tests {
             "Late Coding"
         );
         assert_eq!(canonical_mix_title("___", Some("..."), None), "Curated Mix");
+    }
+
+    #[test]
+    fn canonical_track_key_unifies_punctuation_diacritics_and_edition_suffixes() {
+        // Punctuation and apostrophes
+        assert_eq!(
+            canonical_track_key("Guns N' Roses", "Sweet Child o' Mine"),
+            "guns n roses:sweet child o mine"
+        );
+        assert_eq!(
+            canonical_track_key("Guns N' Roses", "Sweet Child o' Mine"),
+            canonical_track_key("Guns N Roses", "Sweet Child O Mine")
+        );
+        assert_eq!(
+            canonical_track_key("Guns N’ Roses", "Sweet Child o’ Mine"),
+            canonical_track_key("guns n roses", "sweet child o mine")
+        );
+
+        // Edition/remaster suffixes stripped
+        assert_eq!(
+            canonical_track_key("Pink Floyd", "Time (2011 Remaster)"),
+            canonical_track_key("Pink Floyd", "Time")
+        );
+        assert_eq!(
+            canonical_track_key("Pink Floyd", "Time (Remastered 2011)"),
+            canonical_track_key("Pink Floyd", "Time")
+        );
+        assert_eq!(
+            canonical_track_key("Pink Floyd", "Time (Deluxe Edition)"),
+            canonical_track_key("Pink Floyd", "Time")
+        );
+        assert_eq!(
+            canonical_track_key("Pink Floyd", "Time [Explicit]"),
+            canonical_track_key("Pink Floyd", "Time")
+        );
+        assert_eq!(
+            canonical_track_key("Pink Floyd", "Time - 2011 Remaster"),
+            canonical_track_key("Pink Floyd", "Time")
+        );
+
+        // Real version differences preserved, while matching across punctuation differences
+        assert_ne!(
+            canonical_track_key("Guns N' Roses", "Sweet Child o' Mine (Live)"),
+            canonical_track_key("Guns N' Roses", "Sweet Child o' Mine")
+        );
+        assert_ne!(
+            canonical_track_key("Daft Punk", "Around the World (Remix)"),
+            canonical_track_key("Daft Punk", "Around the World")
+        );
+        assert_eq!(
+            canonical_track_key("Guns N' Roses", "Sweet Child o' Mine (Live)"),
+            canonical_track_key("Guns N Roses", "Sweet Child O Mine (Live)")
+        );
+        assert_eq!(
+            canonical_track_key("Guns N' Roses", "Sweet Child o' Mine (Live) (2011 Remaster)"),
+            canonical_track_key("Guns N Roses", "Sweet Child O Mine (Live)")
+        );
+
+        // Latin diacritics including non-decomposing letters
+        assert_eq!(
+            canonical_track_key("Søren", "Łódź"),
+            canonical_track_key("Soren", "Lodz")
+        );
+        assert_eq!(
+            canonical_track_key("Motörhead", "Ace of Spades (Remastered)"),
+            canonical_track_key("Motorhead", "Ace of Spades")
+        );
+        assert_eq!(
+            CandidateSet::key("Guns N' Roses", "Sweet Child o' Mine (2011 Remaster)"),
+            canonical_track_key("Guns N Roses", "Sweet Child O Mine")
+        );
+    }
+
+    #[test]
+    fn canonicalize_stored_track_key_recovers_legacy_punctuation_keys() {
+        let legacy = "guns n' roses:sweet child o' mine (2011 remaster)";
+        assert!(canonicalize_stored_track_key(legacy)
+            .contains(&canonical_track_key("Guns N Roses", "Sweet Child O Mine")));
+    }
+
+    #[test]
+    fn canonical_album_name_ignores_empty_and_unknown_placeholders() {
+        for blank in ["", "   ", "Unknown", "Unknown Album", "[Unknown]", "N/A", "None"] {
+            assert_eq!(canonical_album_name(blank), None, "expected None for {blank:?}");
+        }
+        assert_eq!(
+            canonical_album_name("Discovery (Deluxe Edition)"),
+            Some("discovery".to_string())
+        );
+        assert_eq!(
+            canonical_album_name("Discovery (2011 Remaster)"),
+            canonical_album_name("Discovery")
+        );
     }
 }

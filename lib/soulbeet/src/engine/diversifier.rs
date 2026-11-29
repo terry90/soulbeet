@@ -4,8 +4,8 @@ use rand::seq::SliceRandom;
 use tracing::info;
 
 use shared::recommendation::{
-    discovery_name, Candidate, CandidateSet, CandidateSnapshot, DiversifierSummary,
-    ProfileConfig, UserMusicProfile,
+    canonical_album_name, discovery_name, Candidate, CandidateSet, CandidateSnapshot,
+    DiversifierSummary, ProfileConfig, UserMusicProfile,
 };
 
 /// Select a diverse final track list from the scored candidate pool.
@@ -56,6 +56,7 @@ pub fn diversify(
     // Step 2: greedy selection
     let mut selected: Vec<Candidate> = Vec::with_capacity(target_count);
     let mut artist_counts: HashMap<String, u32> = HashMap::new();
+    let mut album_counts: HashMap<String, u32> = HashMap::new();
     let mut genre_counts: HashMap<String, u32> = HashMap::new();
 
     // Pre-compute the top 10% score threshold for genre quota override
@@ -98,6 +99,7 @@ pub fn diversify(
 
     let mut exploration_count = 0usize;
     let mut artist_cap_skipped = 0usize;
+    let mut album_cap_skipped = 0usize;
     let mut genre_quota_skipped = 0usize;
 
     for (candidate, is_exploration) in &all_sorted {
@@ -112,6 +114,18 @@ pub fn diversify(
         if count >= config.max_per_artist {
             artist_cap_skipped += 1;
             continue;
+        }
+
+        // Per-album cap (only when meaningful album metadata is present)
+        let alb = album_key(candidate);
+        if config.max_per_album > 0 {
+            if let Some(ref alb_key) = alb {
+                let alb_count = album_counts.get(alb_key).copied().unwrap_or(0);
+                if alb_count >= config.max_per_album {
+                    album_cap_skipped += 1;
+                    continue;
+                }
+            }
         }
 
         // Soft genre quota: check if any of the candidate's genres exceed target by 1.5x
@@ -130,6 +144,9 @@ pub fn diversify(
 
         // Accept
         *artist_counts.entry(act).or_default() += 1;
+        if let Some(alb_key) = alb {
+            *album_counts.entry(alb_key).or_default() += 1;
+        }
         update_genre_counts(&mut genre_counts, candidate, profile);
         if *is_exploration {
             exploration_count += 1;
@@ -158,7 +175,19 @@ pub fn diversify(
             if count >= config.max_per_artist {
                 continue;
             }
+            let alb = album_key(c);
+            if config.max_per_album > 0 {
+                if let Some(ref alb_key) = alb {
+                    let alb_count = album_counts.get(alb_key).copied().unwrap_or(0);
+                    if alb_count >= config.max_per_album {
+                        continue;
+                    }
+                }
+            }
             *artist_counts.entry(act).or_default() += 1;
+            if let Some(alb_key) = alb {
+                *album_counts.entry(alb_key).or_default() += 1;
+            }
             selected.push(c.clone());
             backfill_count += 1;
         }
@@ -198,6 +227,7 @@ pub fn diversify(
     let summary = DiversifierSummary {
         popularity_penalized,
         artist_cap_skipped,
+        album_cap_skipped,
         genre_quota_skipped,
         exploration_backfilled: backfill_count,
         effective_exploration_budget,
@@ -217,6 +247,14 @@ fn artist_key(c: &Candidate) -> String {
         Some(mbid) => format!("mbid:{}", mbid.to_lowercase()),
         None => format!("name:{}", discovery_name(&c.artist)),
     }
+}
+
+/// Canonical album key scoped to the candidate's artist, returning `None` when album
+/// metadata is missing, blank, or a generic unknown placeholder so untagged tracks
+/// are never falsely grouped together.
+fn album_key(c: &Candidate) -> Option<String> {
+    let album = canonical_album_name(c.album.as_deref()?)?;
+    Some(format!("{}:{album}", artist_key(c)))
 }
 
 /// Penalises the most listened tenth of the candidates with a listener count,
@@ -370,5 +408,93 @@ mod tests {
         let mut pool = counted(10);
         penalise_popular(&mut pool, 1.0);
         assert!((score_of(&pool, 10) - 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_album_cap_limits_to_one_track_per_album_while_allowing_other_albums_and_untagged_tracks()
+    {
+        // Conservative allows up to 3 tracks per artist, but defaults to 1 per album.
+        let config = ProfileConfig::from_profile(DiscoveryProfile::Conservative);
+        assert_eq!((config.max_per_artist, config.max_per_album), (3, 1));
+
+        let mut a1 = candidate("catalog", "Daft Punk", "One More Time", 1.0);
+        a1.album = Some("Discovery".into());
+        let mut a2 = candidate("catalog", "Daft Punk", "Aerodynamic", 0.95);
+        a2.album = Some("Discovery (Deluxe Edition)".into());
+        let mut a3 = candidate("catalog", "Daft Punk", "Around the World", 0.9);
+        a3.album = Some("Homework".into());
+        let mut a4 = candidate("catalog", "Daft Punk", "Giorgio by Moroder", 0.85);
+        a4.album = Some("Random Access Memories".into());
+
+        // Untagged / empty / unknown album tracks by another artist must NOT collide.
+        let mut u1 = candidate("catalog", "Burial", "Untrue", 0.8);
+        u1.album = None;
+        let mut u2 = candidate("catalog", "Burial", "Archangel", 0.75);
+        u2.album = Some("   ".into());
+        let mut u3 = candidate("catalog", "Burial", "Ghost Hardware", 0.7);
+        u3.album = Some("Unknown Album".into());
+
+        // Different artist sharing the exact same album title must NOT collide.
+        let mut other_artist_same_album = candidate("catalog", "Mike Oldfield", "To France", 0.65);
+        other_artist_same_album.album = Some("Discovery".into());
+
+        let mut set = CandidateSet::new();
+        for c in [a1, a2, a3, a4, u1, u2, u3, other_artist_same_album] {
+            set.insert(c);
+        }
+
+        let (got, summary) = diversify(set, &UserMusicProfile::default(), &config, 10);
+        let mut tracks: Vec<_> = got.iter().map(|c| c.track.as_str()).collect();
+        tracks.sort();
+        assert_eq!(
+            tracks,
+            [
+                "Archangel",
+                "Around the World",
+                "Ghost Hardware",
+                "Giorgio by Moroder",
+                "One More Time",
+                "To France",
+                "Untrue",
+            ]
+        );
+        assert_eq!(summary.album_cap_skipped, 1);
+    }
+
+    #[test]
+    fn configurable_album_cap_and_exploration_backfill_respect_max_per_album() {
+        let mut config = ProfileConfig::from_profile(DiscoveryProfile::Conservative);
+        config.max_per_album = 2;
+
+        let mut set = CandidateSet::new();
+        for (i, title) in ["Track 1", "Track 2", "Track 3"].iter().enumerate() {
+            let mut c = candidate("catalog", "Massive Attack", title, 1.0 - i as f64 * 0.1);
+            c.album = Some("Mezzanine".into());
+            set.insert(c);
+        }
+        let (got, summary) = diversify(set, &UserMusicProfile::default(), &config, 10);
+        let mut tracks: Vec<_> = got.iter().map(|c| c.track.as_str()).collect();
+        tracks.sort();
+        assert_eq!(tracks, ["Track 1", "Track 2"]);
+        assert_eq!(summary.album_cap_skipped, 1);
+
+        // Exploration backfill must also respect max_per_album = 1.
+        let strict = ProfileConfig::from_profile(DiscoveryProfile::Conservative);
+        let mut set2 = CandidateSet::new();
+        let mut regular = candidate("catalog", "Portishead", "Mysterons", 1.0);
+        regular.album = Some("Dummy".into());
+        let mut explore_same_album = candidate("catalog", "Portishead", "Sour Times", 0.5);
+        explore_same_album.album = Some("Dummy".into());
+        explore_same_album.signals = vec!["tag_explore".into()];
+        let mut explore_other_album = candidate("catalog", "Portishead", "All Mine", 0.4);
+        explore_other_album.album = Some("Portishead".into());
+        explore_other_album.signals = vec!["tag_explore".into()];
+        for c in [regular, explore_same_album, explore_other_album] {
+            set2.insert(c);
+        }
+        let (got2, _) = diversify(set2, &UserMusicProfile::default(), &strict, 10);
+        let mut tracks2: Vec<_> = got2.iter().map(|c| c.track.as_str()).collect();
+        tracks2.sort();
+        assert_eq!(tracks2, ["All Mine", "Mysterons"]);
     }
 }

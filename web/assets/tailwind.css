@@ -1497,6 +1497,12 @@
       border-color: color-mix(in oklab, var(--color-beet-crimson-text) 35%, transparent);
     }
   }
+  .border-beet-crimson-text\/40 {
+    border-color: color-mix(in srgb, #ff668c 40%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-beet-crimson-text) 40%, transparent);
+    }
+  }
   .border-beet-crimson-text\/45 {
     border-color: color-mix(in srgb, #ff668c 45%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -3122,6 +3128,22 @@
     }
     .hover\:bg-beet-crimson-surface:hover {
       background-color: var(--color-beet-crimson-surface);
+    }
+    .hover\:bg-beet-crimson-text\/15:hover {
+      background-color: color-mix(in srgb, #ff668c 15%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-beet-crimson-text\/15:hover {
+        background-color: color-mix(in oklab, var(--color-beet-crimson-text) 15%, transparent);
+      }
+    }
+    .hover\:bg-beet-crimson-text\/20:hover {
+      background-color: color-mix(in srgb, #ff668c 20%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-beet-crimson-text\/20:hover {
+        background-color: color-mix(in oklab, var(--color-beet-crimson-text) 20%, transparent);
+      }
     }
     .hover\:bg-beet-leaf-solid:hover {
       background-color: var(--color-beet-leaf-solid);

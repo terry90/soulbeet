@@ -361,32 +361,37 @@ impl Classifier {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         }
     }
 
-    /// Precedence after exit 0: lookup failure, already in library, nothing to
-    /// import, no match, imported. Lookup failure and nothing to import are not
-    /// tied to a task, so they only count when something was left unimported.
+    /// Precedence after exit 0: when nothing imported, lookup failure, already
+    /// in library, nothing to import, no match, or silent failure. When at
+    /// least one task imported in a multi-task run while other tasks skipped
+    /// or failed lookup, keep `Imported` with warnings so callers settle the
+    /// imported items and trigger a library scan while preserving skipped-task
+    /// choices for recovery.
     fn exited_cleanly(self, run_log: &[RunLogEntry]) -> ImportOutcome {
         let has = |action| run_log.iter().any(|e| e.action == action);
         let all_imported = self.tasks.imported > 0 && self.tasks.imported >= self.tasks.total;
 
-        if let Some((source, message)) = self.lookup_failure.filter(|_| !all_imported) {
-            return ImportOutcome::LookupFailed { source, message };
-        }
-        if self.already_in_library || has(RunLogAction::DuplicateSkip) {
-            return ImportOutcome::Skipped(SkipReason::AlreadyInLibrary {
-                existing: Vec::new(),
-            });
-        }
-        if self.nothing_imported_from && self.tasks.imported == 0 {
-            return ImportOutcome::Skipped(SkipReason::NothingToImport);
-        }
-        if has(RunLogAction::Skip) || self.stdout_skipping {
-            let candidates = self.candidates.filter(|_| !self.candidates_differ);
-            return ImportOutcome::Skipped(SkipReason::NoMatch { candidates });
-        }
         if self.tasks.imported == 0 {
+            if let Some((source, message)) = self.lookup_failure {
+                return ImportOutcome::LookupFailed { source, message };
+            }
+            if self.already_in_library || has(RunLogAction::DuplicateSkip) {
+                return ImportOutcome::Skipped(SkipReason::AlreadyInLibrary {
+                    existing: Vec::new(),
+                });
+            }
+            if self.nothing_imported_from {
+                return ImportOutcome::Skipped(SkipReason::NothingToImport);
+            }
+            if has(RunLogAction::Skip) || self.stdout_skipping {
+                let candidates = self.candidates.filter(|_| !self.candidates_differ);
+                return ImportOutcome::Skipped(SkipReason::NoMatch { candidates });
+            }
             if self.tasks.total == 0 {
                 return ImportOutcome::Skipped(SkipReason::NothingToImport);
             }
@@ -398,6 +403,22 @@ impl Classifier {
         }
 
         let mut warnings = Vec::new();
+        if !all_imported {
+            let unimported = self.tasks.total.saturating_sub(self.tasks.imported);
+            if let Some((source, message)) = &self.lookup_failure {
+                warnings.push(format!(
+                    "{unimported} task(s) not imported (lookup failed in {source}: {message})"
+                ));
+            } else if has(RunLogAction::Skip) || self.stdout_skipping {
+                warnings.push(format!("{unimported} task(s) skipped (no close match)"));
+            } else if self.already_in_library || has(RunLogAction::DuplicateSkip) {
+                warnings.push(format!(
+                    "{unimported} task(s) skipped (already in library)"
+                ));
+            } else if unimported > 0 {
+                warnings.push(format!("{unimported} task(s) were not imported"));
+            }
+        }
         if self.tag_errors > 0 {
             warnings.push(format!(
                 "beets could not write tags to {} file(s)",
@@ -942,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn several_tasks_report_the_worst_outcome_with_counts() {
+    fn partial_multi_task_run_preserves_imported_outcome_with_skip_warning() {
         let result = classify(fixture!("multi_task"), false);
         assert_eq!(
             result.tasks,
@@ -951,13 +972,76 @@ mod tests {
                 total: 2
             }
         );
-        // The two tasks weighed 1 and 3 candidates, so no single count is right.
-        assert_eq!(result.outcome, no_match(None));
+        assert_eq!(
+            result.outcome,
+            imported(false, &["1 task(s) skipped (no close match)"])
+        );
         assert!(
             result.to_string().ends_with(" (1 of 2 imported)"),
             "{result}"
         );
-        assert_eq!(result.to_string(), "No close match (1 of 2 imported)");
+        assert_eq!(
+            result.to_string(),
+            "Imported; 1 task(s) skipped (no close match) (1 of 2 imported)"
+        );
+    }
+
+    #[test]
+    fn multi_task_all_skipped_remains_no_match() {
+        let mut c = Classifier::new(ImportMode::Album, Path::new("/music"), 4, false);
+        c.feed(Stream::Stderr, "Sending event: import_task_created");
+        c.feed(Stream::Stderr, "Evaluating 1 candidates.");
+        c.feed(Stream::Stdout, "Skipping.");
+        c.feed(Stream::Stderr, "Sending event: import_task_created");
+        c.feed(Stream::Stderr, "Evaluating 3 candidates.");
+        c.feed(Stream::Stdout, "Skipping.");
+        let run_log = parse_run_log("skip /src/a1\nskip /src/a2\n");
+        let result = c.finish(&exited(0), &RunLimits::default(), &run_log, String::new());
+        assert_eq!(
+            result.tasks,
+            TaskCount {
+                imported: 0,
+                total: 2
+            }
+        );
+        assert_eq!(result.outcome, no_match(None));
+        assert_eq!(result.to_string(), "No close match (0 of 2 imported)");
+    }
+
+    #[test]
+    fn multi_task_partial_duplicate_and_lookup_failure_preserve_imported() {
+        let mut dup = Classifier::new(ImportMode::Album, Path::new("/music"), 4, false);
+        dup.feed(Stream::Stdout, "/src/a1 (2 items)");
+        dup.feed(Stream::Stdout, "/src/a2 (2 items)");
+        dup.feed(Stream::Stderr, "Sending event: import_task_created");
+        dup.feed(Stream::Stderr, "Sending event: album_imported");
+        dup.feed(Stream::Stderr, "Sending event: import_task_created");
+        dup.feed(Stream::Stderr, "This album is already in the library!");
+        let dup_log = parse_run_log("duplicate-skip /src/a2\n");
+        let dup_res = dup.finish(&exited(0), &RunLimits::default(), &dup_log, String::new());
+        assert_eq!(
+            dup_res.outcome,
+            imported(false, &["1 task(s) skipped (already in library)"])
+        );
+
+        let mut lookup = Classifier::new(ImportMode::Album, Path::new("/music"), 4, false);
+        lookup.feed(Stream::Stdout, "/src/a1 (2 items)");
+        lookup.feed(Stream::Stdout, "/src/a2 (2 items)");
+        lookup.feed(Stream::Stderr, "Sending event: import_task_created");
+        lookup.feed(Stream::Stderr, "Sending event: album_imported");
+        lookup.feed(Stream::Stderr, "Sending event: import_task_created");
+        lookup.feed(
+            Stream::Stderr,
+            "Error in 'FakeSrc.candidates': simulated network failure",
+        );
+        let lookup_res = lookup.finish(&exited(0), &RunLimits::default(), &[], String::new());
+        assert_eq!(
+            lookup_res.outcome,
+            imported(
+                false,
+                &["1 task(s) not imported (lookup failed in FakeSrc: simulated network failure)"]
+            )
+        );
     }
 
     #[test]

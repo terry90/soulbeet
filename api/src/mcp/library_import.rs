@@ -370,6 +370,8 @@ async fn resolve_library_import_item(
                                 artist,
                                 title,
                                 album,
+                                album_artist: None,
+                                year: None,
                             },
                         )),
                         true,

@@ -89,6 +89,38 @@ fn id_label(kind: MatchKind) -> &'static str {
     }
 }
 
+/// Infers initial `(artist, album)` defaults from a batch label or staged path
+/// so the album "Tag & Import As-Is" form starts pre-filled when possible.
+fn infer_artist_and_album(batch_label: Option<&str>, item: &str) -> (String, String) {
+    if let Some(label) = batch_label.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((artist, album)) = label.split_once(" - ") {
+            let a = artist.trim();
+            let b = album.trim();
+            if !a.is_empty() && !b.is_empty() {
+                return (a.to_string(), b.to_string());
+            }
+        }
+        return (String::new(), label.to_string());
+    }
+    let normalized = item.replace('\\', "/");
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        let folder = parts[parts.len() - 2];
+        if let Some((artist, album)) = folder.split_once(" - ") {
+            return (artist.trim().to_string(), album.trim().to_string());
+        }
+        if parts.len() >= 3 {
+            return (parts[parts.len() - 3].to_string(), folder.to_string());
+        }
+        return (String::new(), folder.to_string());
+    }
+    (String::new(), String::new())
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct MatchPickerProps {
     pub item: String,
@@ -98,10 +130,18 @@ pub struct MatchPickerProps {
     pub on_choose: Callback<ImportChoice>,
     /// Why the last load or pick failed. The picker sets it for loads.
     pub notice: Signal<Option<String>>,
+    /// Optional human-readable batch label (album name) used to pre-fill album tags.
+    #[props(default)]
+    pub batch_label: Option<String>,
+    /// Optional destructive discard handler for download recovery (never set on
+    /// existing-library imports, which use non-destructive Dismiss instead).
+    #[props(default)]
+    pub on_discard: Option<Callback<String>>,
 }
 
-/// The matches beets weighed for a skipped import, loaded on open, and a
-/// field for a MusicBrainz link or ID, to import with one of them.
+/// The matches beets weighed for a skipped import, loaded on open, plus
+/// recovery escape hatches (MusicBrainz link/ID, Tag & Import As-Is for both
+/// tracks and albums, Import as singletons for albums, and Discard).
 #[component]
 pub fn MatchPicker(props: MatchPickerProps) -> Element {
     let mut found = use_signal(|| None::<MatchChoices>);
@@ -113,17 +153,54 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
     let mut tag_artist = use_signal(String::new);
     let mut tag_title = use_signal(String::new);
     let mut tag_album = use_signal(String::new);
+    let mut tag_year = use_signal(String::new);
+    let mut confirm_discard = use_signal(|| false);
 
     let on_load = props.on_load;
     let mut notice = props.notice;
     let item = props.item.clone();
+    let batch_label = props.batch_label.clone();
     let load = use_open_handler(move || {
         let item = item.clone();
+        let batch_label = batch_label.clone();
         async move {
-            match on_load.call(item).await {
+            match on_load.call(item.clone()).await {
                 Ok(choices) => {
-                    if choices.missing_tags && choices.kind == MatchKind::Track {
+                    if choices.missing_tags {
                         tag_form_open.set(true);
+                    }
+                    // Pre-fill tag fields once from best candidate or batch label/path.
+                    if tag_artist.peek().trim().is_empty() && tag_album.peek().trim().is_empty() {
+                        if let Some(best) = choices.candidates.first() {
+                            tag_artist.set(best.artist.clone());
+                            match choices.kind {
+                                MatchKind::Album => {
+                                    tag_album.set(best.title.clone());
+                                }
+                                MatchKind::Track => {
+                                    if tag_title.peek().trim().is_empty() {
+                                        tag_title.set(best.title.clone());
+                                    }
+                                    if let Some(alb) = &best.album {
+                                        tag_album.set(alb.clone());
+                                    }
+                                }
+                            }
+                            if let Some(year) = best.year {
+                                if tag_year.peek().trim().is_empty() {
+                                    tag_year.set(year.to_string());
+                                }
+                            }
+                        } else {
+                            let (inferred_artist, inferred_album) =
+                                infer_artist_and_album(batch_label.as_deref(), &item);
+                            if !inferred_artist.is_empty() {
+                                tag_artist.set(inferred_artist);
+                            }
+                            if !inferred_album.is_empty() {
+                                tag_album.set(inferred_album);
+                            }
+                        }
                     }
                     found.set(Some(choices));
                     notice.set(None);
@@ -145,6 +222,8 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
         None => "matches".to_string(),
     };
     let on_choose = props.on_choose;
+    let on_discard = props.on_discard;
+    let item_for_discard = props.item.clone();
 
     rsx! {
         div { class: "mt-2",
@@ -167,16 +246,16 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                         let on_enter = choice.clone();
                         let id_label = id_label(choices.kind);
                         let busy = props.busy;
-                        let allows_tag_as_is = choices.kind == MatchKind::Track;
+                        let is_album = choices.kind == MatchKind::Album;
                         rsx! {
-                            div { class: "mt-2 p-2.5 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-2.5",
+                            div { class: "mt-2 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-2.5",
                                 if list.is_empty() {
-                                    p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary", "beets found no matches." }
+                                    p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary", "No automatic matches found." }
                                 } else {
                                     ChoiceList {
                                         class: "max-h-80 overflow-y-auto studio-scrollbar",
                                         name: "matches-{props.item}",
-                                        label: "Matches beets found",
+                                        label: "Matches found",
                                         choices: list,
                                         selected,
                                         on_select: move |i: usize| {
@@ -205,87 +284,171 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                     },
                                 }
                                 div { class: "flex flex-wrap items-center justify-between gap-2",
-                                    RowAction {
-                                        busy,
-                                        disabled: choice.is_none(),
-                                        onclick: move |_| {
-                                            if !busy {
-                                                if let Some(choice) = choice.clone() {
-                                                    on_choose.call(choice);
-                                                }
-                                            }
-                                        },
-                                        "Import with this match"
-                                    }
-                                    if allows_tag_as_is {
-                                        button {
-                                            r#type: "button",
-                                            class: "text-[11px] font-medium text-beet-accent-text hover:underline cursor-pointer",
+                                    div { class: "flex flex-wrap items-center gap-2",
+                                        RowAction {
+                                            busy,
+                                            disabled: choice.is_none(),
                                             onclick: move |_| {
-                                                let next = !*tag_form_open.peek();
-                                                tag_form_open.set(next);
+                                                if !busy {
+                                                    if let Some(choice) = choice.clone() {
+                                                        on_choose.call(choice);
+                                                    }
+                                                }
                                             },
-                                            if tag_form_open() { "Hide tag form" } else { "Tag & Import As-Is" }
+                                            "Import with this match"
+                                        }
+                                        if is_album {
+                                            RowAction {
+                                                busy,
+                                                onclick: move |_| {
+                                                    if !busy {
+                                                        on_choose.call(ImportChoice::AsSingletons);
+                                                    }
+                                                },
+                                                "Import as singletons"
+                                            }
                                         }
                                     }
+                                    button {
+                                        r#type: "button",
+                                        class: "text-[11px] font-medium text-beet-accent-text hover:underline cursor-pointer",
+                                        onclick: move |_| {
+                                            let next = !*tag_form_open.peek();
+                                            tag_form_open.set(next);
+                                        },
+                                        if tag_form_open() { "Hide tag form" } else { "Tag & Import As-Is" }
+                                    }
                                 }
-                                if allows_tag_as_is && tag_form_open() {
+                                if tag_form_open() {
                                     {
-                                        let can_stamp = !tag_artist.read().trim().is_empty()
-                                            && !tag_title.read().trim().is_empty();
+                                        let can_stamp = if is_album {
+                                            !tag_artist.read().trim().is_empty()
+                                                && !tag_album.read().trim().is_empty()
+                                        } else {
+                                            !tag_artist.read().trim().is_empty()
+                                                && !tag_title.read().trim().is_empty()
+                                        };
                                         let submit_tags = move || {
                                             if busy {
                                                 return;
                                             }
                                             let artist = tag_artist.read().trim().to_string();
                                             let title = tag_title.read().trim().to_string();
-                                            if artist.is_empty() || title.is_empty() {
-                                                return;
-                                            }
                                             let album = {
                                                 let a = tag_album.read().trim().to_string();
                                                 (!a.is_empty()).then_some(a)
                                             };
-                                            on_choose.call(ImportChoice::AsIsWithTags(AsIsTagOverrides {
-                                                artist,
-                                                title,
-                                                album,
-                                            }));
+                                            let year = {
+                                                let y = tag_year.read().trim().to_string();
+                                                (!y.is_empty()).then_some(y)
+                                            };
+                                            if is_album {
+                                                if artist.is_empty() || album.is_none() {
+                                                    return;
+                                                }
+                                                on_choose.call(ImportChoice::AsIsWithTags(
+                                                    AsIsTagOverrides {
+                                                        artist: artist.clone(),
+                                                        title: String::new(),
+                                                        album,
+                                                        album_artist: Some(artist),
+                                                        year,
+                                                    },
+                                                ));
+                                            } else {
+                                                if artist.is_empty() || title.is_empty() {
+                                                    return;
+                                                }
+                                                on_choose.call(ImportChoice::AsIsWithTags(
+                                                    AsIsTagOverrides {
+                                                        artist,
+                                                        title,
+                                                        album,
+                                                        album_artist: None,
+                                                        year,
+                                                    },
+                                                ));
+                                            }
                                         };
                                         rsx! {
                                             div { class: "pt-2.5 border-t border-beet-border-subtle space-y-2",
-                                                p { class: "text-[11px] text-beet-text-secondary",
-                                                    if choices.missing_tags {
+                                                p { class: "text-[11px] text-beet-text-secondary leading-relaxed",
+                                                    if is_album {
+                                                        if choices.missing_tags {
+                                                            "One or more files lack embedded tags. Enter album details below; missing track titles and numbers will be inferred from filenames."
+                                                        } else {
+                                                            "Stamp shared album tags onto staged files and import directly without MusicBrainz. Missing track titles and numbers will be inferred from filenames."
+                                                        }
+                                                    } else if choices.missing_tags {
                                                         "This file has no artist or title tags. Enter them below to tag and import as-is."
                                                     } else {
                                                         "Stamp tags onto the file and import directly without MusicBrainz."
                                                     }
                                                 }
-                                                div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
-                                                    TextInput {
-                                                        class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
-                                                        placeholder: "Artist (required)",
-                                                        aria_label: "Artist",
-                                                        value: tag_artist(),
-                                                        oninput: move |v: String| tag_artist.set(v),
-                                                        on_enter: move |_| submit_tags(),
+                                                if is_album {
+                                                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+                                                        TextInput {
+                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                                            placeholder: "Artist / Album Artist (required)",
+                                                            aria_label: "Artist / Album Artist",
+                                                            value: tag_artist(),
+                                                            oninput: move |v: String| tag_artist.set(v),
+                                                            on_enter: move |_| submit_tags(),
+                                                        }
+                                                        TextInput {
+                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                                            placeholder: "Album title (required)",
+                                                            aria_label: "Album title",
+                                                            value: tag_album(),
+                                                            oninput: move |v: String| tag_album.set(v),
+                                                            on_enter: move |_| submit_tags(),
+                                                        }
                                                     }
                                                     TextInput {
                                                         class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
-                                                        placeholder: "Title (required)",
-                                                        aria_label: "Title",
-                                                        value: tag_title(),
-                                                        oninput: move |v: String| tag_title.set(v),
+                                                        placeholder: "Year (optional)",
+                                                        aria_label: "Year",
+                                                        value: tag_year(),
+                                                        oninput: move |v: String| tag_year.set(v),
                                                         on_enter: move |_| submit_tags(),
                                                     }
-                                                }
-                                                TextInput {
-                                                    class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
-                                                    placeholder: "Album (optional)",
-                                                    aria_label: "Album",
-                                                    value: tag_album(),
-                                                    oninput: move |v: String| tag_album.set(v),
-                                                    on_enter: move |_| submit_tags(),
+                                                } else {
+                                                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+                                                        TextInput {
+                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                                            placeholder: "Artist (required)",
+                                                            aria_label: "Artist",
+                                                            value: tag_artist(),
+                                                            oninput: move |v: String| tag_artist.set(v),
+                                                            on_enter: move |_| submit_tags(),
+                                                        }
+                                                        TextInput {
+                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                                            placeholder: "Title (required)",
+                                                            aria_label: "Title",
+                                                            value: tag_title(),
+                                                            oninput: move |v: String| tag_title.set(v),
+                                                            on_enter: move |_| submit_tags(),
+                                                        }
+                                                    }
+                                                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
+                                                        TextInput {
+                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                                            placeholder: "Album (optional)",
+                                                            aria_label: "Album",
+                                                            value: tag_album(),
+                                                            oninput: move |v: String| tag_album.set(v),
+                                                            on_enter: move |_| submit_tags(),
+                                                        }
+                                                        TextInput {
+                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                                            placeholder: "Year (optional)",
+                                                            aria_label: "Year",
+                                                            value: tag_year(),
+                                                            oninput: move |v: String| tag_year.set(v),
+                                                            on_enter: move |_| submit_tags(),
+                                                        }
+                                                    }
                                                 }
                                                 RowAction {
                                                     busy: props.busy,
@@ -293,6 +456,44 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                     onclick: move |_| submit_tags(),
                                                     "Tag & Import As-Is"
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(discard_cb) = on_discard {
+                                    div { class: "pt-2.5 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2",
+                                        span { class: "text-[11px] text-beet-text-tertiary",
+                                            "Or remove this skipped download and free disk space."
+                                        }
+                                        if confirm_discard() {
+                                            div { class: "flex items-center gap-1.5",
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: busy,
+                                                    class: "text-[11px] font-semibold px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/40 text-beet-crimson-text hover:bg-beet-crimson-text/20 transition-colors cursor-pointer disabled:opacity-50",
+                                                    onclick: move |_| {
+                                                        if !busy {
+                                                            confirm_discard.set(false);
+                                                            discard_cb.call(item_for_discard.clone());
+                                                        }
+                                                    },
+                                                    if busy { "Deleting..." } else { "Confirm delete" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    disabled: busy,
+                                                    class: "text-[11px] font-medium px-2 py-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-50",
+                                                    onclick: move |_| confirm_discard.set(false),
+                                                    "Cancel"
+                                                }
+                                            }
+                                        } else {
+                                            button {
+                                                r#type: "button",
+                                                disabled: busy,
+                                                class: "text-[11px] font-medium px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-text/15 transition-colors cursor-pointer disabled:opacity-50",
+                                                onclick: move |_| confirm_discard.set(true),
+                                                "Discard & delete files"
                                             }
                                         }
                                     }
@@ -552,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn album_imports_hide_single_track_tag_and_import_as_is_form() {
+    fn album_imports_show_album_tag_form_singletons_and_discard_controls() {
         let mut picker = ToggleDriver::new(VirtualDom::new(|| {
             let notice = use_signal(|| None::<String>);
             let on_load: ChoicesLoader = Callback::new(move |_: String| {
@@ -565,12 +766,26 @@ mod tests {
                 }) as Pin<Box<dyn Future<Output = Result<MatchChoices, Failure>>>>
             });
             rsx! {
-                MatchPicker { item: "album-dir", busy: false, on_load, on_choose: |_| {}, notice }
+                MatchPicker {
+                    item: "album-dir",
+                    busy: false,
+                    on_load,
+                    on_choose: |_| {},
+                    notice,
+                    batch_label: Some("Burial - Untrue".to_string()),
+                    on_discard: Some(Callback::new(|_| {})),
+                }
             }
         }));
         picker.click();
         let html = picker.html();
-        assert!(!html.contains("Artist (required)"), "{html}");
-        assert!(!html.contains("Tag &#38; Import As-Is"), "{html}");
+        assert!(html.contains("Artist / Album Artist (required)"), "{html}");
+        assert!(html.contains("Album title (required)"), "{html}");
+        assert!(html.contains("Import as singletons"), "{html}");
+        assert!(html.contains("Discard &#38; delete files"), "{html}");
+        assert!(html.contains("Tag &#38; Import As-Is"), "{html}");
+        assert!(html.contains("inferred from filenames"), "{html}");
+        assert!(html.contains("Burial"), "{html}");
+        assert!(html.contains("Untrue"), "{html}");
     }
 }

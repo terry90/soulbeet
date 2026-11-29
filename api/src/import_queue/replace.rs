@@ -557,17 +557,34 @@ struct Remover<'a> {
     target: &'a Path,
 }
 
+/// Returns true when `path` has an explicitly lossless audio file extension.
+fn is_lossless_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(shared::download::is_lossless_format)
+}
+
 impl Remover<'_> {
     /// `item`, an earlier copy in the target, checked by the guard and, for a replacing job,
     /// against the preview.
-    async fn check(&self, item: &ImportedItem) -> Result<Checked, Failure> {
+    async fn check(
+        &self,
+        item: &ImportedItem,
+        incoming_is_lossless: bool,
+    ) -> Result<Checked, Failure> {
         // A copy the preview does not hold is kept before the guard's checks, whose rule 4
         // re-sends a rating to Navidrome; the checked file is held to the preview again after.
         if let Some(previewed) = self.previewed {
             previewed_at(&self.target.join(&item.path), previewed).await?;
         }
         let checked = (self.guard)
-            .check_file(self.actor, item, self.target, self.exempt_jobs)
+            .check_file_with_upgrade(
+                self.actor,
+                item,
+                self.target,
+                self.exempt_jobs,
+                incoming_is_lossless,
+            )
             .await?;
         if let Some(previewed) = self.previewed {
             checked.is_in(previewed)?;
@@ -638,9 +655,14 @@ impl Run<'_> {
             );
             return kept(&overlapping());
         }
+        let incoming_is_lossless = !removal.imported.is_empty()
+            && removal
+                .imported
+                .iter()
+                .all(|(_, rel)| is_lossless_ext(rel));
         let mut checked = Vec::with_capacity(removal.existing.len());
         for (item, file) in removal.existing.iter().zip(&earlier) {
-            match remover.check(item).await {
+            match remover.check(item, incoming_is_lossless).await {
                 Ok(c) => checked.push(c),
                 Err(f) => {
                     warn!(

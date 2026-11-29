@@ -7,7 +7,7 @@
 //! and optionally removes legacy copies ONLY after verifying every target link
 //! exists on disk with matching byte size.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
@@ -15,6 +15,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use soulbeet::navidrome::models::NativeSong;
+use soulbeet::navidrome::{NavidromeClient, StarTarget};
 use soulbeet::{ImportMode, ImportOutcome, ImportedItem, SkipReason};
 use sqlx::SqlitePool;
 use tracing::{info, warn};
@@ -435,13 +436,189 @@ async fn find_overlapping_active_folder(
     Ok(None)
 }
 
+/// Reusable snapshot of a user's Navidrome annotations (rating, star, and own
+/// static playlist memberships) on a song before replacement or migration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NavidromeAnnotationSnapshot {
+    pub source_song_id: String,
+    pub rating: u8,
+    pub starred: bool,
+    pub static_playlist_ids: Vec<String>,
+}
+
+/// Captures `owner_username`'s rating, star, and own static playlist memberships
+/// on `song`. Returns `None` when the song carries no annotations to preserve.
+pub(crate) async fn snapshot_song_annotations(
+    navi: &NavidromeClient,
+    song: &NativeSong,
+    owner_username: &str,
+) -> Option<NavidromeAnnotationSnapshot> {
+    let starred = song.starred;
+    let rating = song.rating;
+    let static_playlist_ids: Vec<String> = navi
+        .get_song_playlists(&song.id)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !p.is_smart() && p.owner_name.eq_ignore_ascii_case(owner_username))
+        .map(|p| p.id)
+        .collect();
+    if rating > 0 || starred || !static_playlist_ids.is_empty() {
+        Some(NavidromeAnnotationSnapshot {
+            source_song_id: song.id.clone(),
+            rating,
+            starred,
+            static_playlist_ids,
+        })
+    } else {
+        None
+    }
+}
+
+/// Restores `snapshot` (rating, star, and static playlist memberships) onto `new_song_id`.
+/// Removes `snapshot.source_song_id` from each updated static playlist when `new_song_id`
+/// differs from `source_song_id` and appending `new_song_id` succeeded.
+pub(crate) async fn restore_song_annotations(
+    navi: &NavidromeClient,
+    snapshot: &NavidromeAnnotationSnapshot,
+    new_song_id: &str,
+) {
+    if snapshot.rating > 0 {
+        let _ = navi.set_rating(new_song_id, snapshot.rating).await;
+    }
+    if snapshot.starred {
+        let _ = navi.set_star(StarTarget::Song(new_song_id), true).await;
+    }
+    let new_id_owned = new_song_id.to_string();
+    for pl_id in &snapshot.static_playlist_ids {
+        let existing_tracks = navi.playlist_tracks(pl_id).await.ok().flatten();
+        let already_has_new = existing_tracks
+            .as_ref()
+            .is_some_and(|tracks| tracks.iter().any(|t| t.song.id == new_song_id));
+        let appended = if already_has_new {
+            true
+        } else {
+            navi.append_playlist_tracks(pl_id, std::slice::from_ref(&new_id_owned))
+                .await
+                .unwrap_or(false)
+        };
+        if appended && snapshot.source_song_id != new_song_id {
+            if let Some(tracks) = existing_tracks {
+                let old_indexes: Vec<usize> = tracks
+                    .iter()
+                    .filter(|t| t.song.id == snapshot.source_song_id)
+                    .map(|t| (t.position.get() - 1) as usize)
+                    .collect();
+                if !old_indexes.is_empty() {
+                    let _ = navi.remove_playlist_tracks(pl_id, &old_indexes).await;
+                }
+            }
+        }
+    }
+}
+
+fn is_singleton_dir_name(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("Singles") || name.eq_ignore_ascii_case("Non-Album")
+        })
+}
+
+fn is_disc_dir_name(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    for prefix in ["disc ", "disk ", "cd ", "disc", "disk", "cd"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn count_direct_audio_files(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let p = entry.path();
+            p.is_file() && soulbeet::audio::is_audio_path(&p)
+        })
+        .count()
+}
+
+/// Partitions newly linked library files under `target_root` into:
+/// - `album_dirs`: parent directories holding multi-track albums to register in `ImportMode::Album`
+/// - `singleton_files`: individual files to register in `ImportMode::Singleton`
+///
+/// Multi-disc subdirectories (`Disc 1`, `CD 2`, etc.) whose parent album folder is distinct from
+/// `target_root` and contains no direct audio files are collapsed to their parent album folder so
+/// beets registers the multi-disc release as a single album.
+pub(crate) fn partition_paths_for_registration(
+    target_root: &Path,
+    linked_files: &[PathBuf],
+    treat_multi_audio_dirs_as_album: bool,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut by_parent: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut singleton_files: Vec<PathBuf> = Vec::new();
+    let mut album_dirs: Vec<PathBuf> = Vec::new();
+
+    for file in linked_files {
+        match file.parent() {
+            Some(dir) if dir != target_root => {
+                by_parent
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .push(file.clone());
+            }
+            _ => singleton_files.push(file.clone()),
+        }
+    }
+
+    for (dir, files) in by_parent {
+        if is_singleton_dir_name(&dir) {
+            singleton_files.extend(files);
+            continue;
+        }
+        let is_album_dir = files.len() >= 2
+            || (treat_multi_audio_dirs_as_album && count_direct_audio_files(&dir) >= 2);
+        if is_album_dir {
+            let mut register_dir = dir.clone();
+            if is_disc_dir_name(&dir) {
+                if let Some(album_parent) = dir.parent() {
+                    if album_parent != target_root
+                        && !is_singleton_dir_name(album_parent)
+                        && count_direct_audio_files(album_parent) == 0
+                    {
+                        register_dir = album_parent.to_path_buf();
+                    }
+                }
+            }
+            album_dirs.push(register_dir);
+        } else {
+            singleton_files.extend(files);
+        }
+    }
+
+    album_dirs.sort();
+    album_dirs.dedup();
+    singleton_files.sort();
+    singleton_files.dedup();
+    (album_dirs, singleton_files)
+}
+
 /// Snapshot of one user's Navidrome annotations on a legacy track before migration.
 struct SavedAnnotation {
     user_id: String,
     source_song: NativeSong,
-    rating: u8,
-    starred: bool,
-    static_playlist_ids: Vec<String>,
+    snapshot: NavidromeAnnotationSnapshot,
 }
 
 pub(crate) struct ValidatedLegacyMigration {
@@ -671,26 +848,14 @@ pub(crate) async fn migrate_legacy_folder(
                 if !local.starts_with(&source_root) {
                     continue;
                 }
-                let starred = song.starred;
-                let rating = song.rating;
-                let static_playlists: Vec<String> = navi
-                    .get_song_playlists(&song.id)
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| !p.is_smart() && p.owner_name.eq_ignore_ascii_case(&row.owner))
-                    .map(|p| p.id)
-                    .collect();
-                if rating > 0 || starred || !static_playlists.is_empty() {
+                if let Some(snapshot) = snapshot_song_annotations(&navi, &song, &row.owner).await {
                     if let Ok(rel) = local.strip_prefix(&source_root) {
                         saved_annotations.push((
                             rel.to_path_buf(),
                             SavedAnnotation {
                                 user_id: row.legacy.user_id.clone(),
                                 source_song: song,
-                                rating,
-                                starred,
-                                static_playlist_ids: static_playlists,
+                                snapshot,
                             },
                         ));
                     }
@@ -819,52 +984,65 @@ pub(crate) async fn migrate_legacy_folder(
 
     // Batch-register newly linked files into each user's beets library in place
     // (`-A -C -M -W`, plugins disabled, hardlink write guard active).
+    // Multi-track album folders are registered in `ImportMode::Album` so beets
+    // preserves album grouping and duplicate detection; single-track folders stay
+    // in `ImportMode::Singleton`.
     for (owner, target_root, paths) in to_register {
         if paths.is_empty() {
             continue;
         }
-        for chunk in paths.chunks(REGISTER_BATCH_CHUNK_SIZE) {
-            let result = queue
-                .register_in_place_batch(&target_root, chunk.to_vec(), ImportMode::Singleton)
-                .await;
-            match result.outcome {
-                ImportOutcome::Imported {
-                    warnings: batch_warnings,
-                    ..
-                } => {
-                    for w in batch_warnings {
-                        warn!("Beets batch registration warning for {owner}: {w}");
-                        warnings.push(format!("Beets registration warning for {owner}: {w}"));
+        let (album_dirs, singleton_files) =
+            partition_paths_for_registration(&target_root, &paths, false);
+        for (mode, batch_paths) in [
+            (ImportMode::Album, album_dirs),
+            (ImportMode::Singleton, singleton_files),
+        ] {
+            if batch_paths.is_empty() {
+                continue;
+            }
+            for chunk in batch_paths.chunks(REGISTER_BATCH_CHUNK_SIZE) {
+                let result = queue
+                    .register_in_place_batch(&target_root, chunk.to_vec(), mode)
+                    .await;
+                match result.outcome {
+                    ImportOutcome::Imported {
+                        warnings: batch_warnings,
+                        ..
+                    } => {
+                        for w in batch_warnings {
+                            warn!("Beets batch registration warning for {owner}: {w}");
+                            warnings.push(format!("Beets registration warning for {owner}: {w}"));
+                        }
                     }
-                }
-                ImportOutcome::Skipped(SkipReason::NothingToImport) => {
-                    warn!("Beets batch registration found nothing to import for {owner}");
-                    warnings.push(format!(
-                        "Beets registration found nothing to import for {owner}"
-                    ));
-                }
-                ImportOutcome::Skipped(_) => {}
-                ImportOutcome::Refused { issue } => {
-                    warn!("Beets batch registration refused for {owner}: {issue}");
-                    warnings.push(format!(
-                        "Beets registration skipped for {owner}: {issue}"
-                    ));
-                }
-                ImportOutcome::Failed { message, .. } => {
-                    warn!("Beets batch registration failed for {owner}: {message}");
-                    warnings.push(format!(
-                        "Beets registration failed for {owner}: {message}"
-                    ));
-                }
-                ImportOutcome::TimedOut { .. } => {
-                    warn!("Beets batch registration timed out for {owner}");
-                    warnings.push(format!("Beets registration timed out for {owner}"));
-                }
-                ImportOutcome::LookupFailed { message, .. } => {
-                    warn!("Beets batch registration lookup failed for {owner}: {message}");
-                    warnings.push(format!(
-                        "Beets registration failed for {owner}: {message}"
-                    ));
+                    ImportOutcome::Skipped(SkipReason::NothingToImport) => {
+                        warn!("Beets batch registration found nothing to import for {owner}");
+                        warnings.push(format!(
+                            "Beets registration found nothing to import for {owner}"
+                        ));
+                    }
+                    ImportOutcome::Skipped(_) => {}
+                    ImportOutcome::Refused { issue } => {
+                        warn!("Beets batch registration refused for {owner}: {issue}");
+                        warnings.push(format!(
+                            "Beets registration skipped for {owner}: {issue}"
+                        ));
+                    }
+                    ImportOutcome::Failed { message, .. } => {
+                        warn!("Beets batch registration failed for {owner}: {message}");
+                        warnings.push(format!(
+                            "Beets registration failed for {owner}: {message}"
+                        ));
+                    }
+                    ImportOutcome::TimedOut { .. } => {
+                        warn!("Beets batch registration timed out for {owner}");
+                        warnings.push(format!("Beets registration timed out for {owner}"));
+                    }
+                    ImportOutcome::LookupFailed { message, .. } => {
+                        warn!("Beets batch registration lookup failed for {owner}: {message}");
+                        warnings.push(format!(
+                            "Beets registration failed for {owner}: {message}"
+                        ));
+                    }
                 }
             }
         }
@@ -936,39 +1114,7 @@ pub(crate) async fn migrate_legacy_folder(
                 let Some(new_id) = new_song_id else {
                     continue;
                 };
-                if saved.rating > 0 {
-                    let _ = navi.set_rating(&new_id, saved.rating).await;
-                }
-                if saved.starred {
-                    let _ = navi
-                        .set_star(soulbeet::navidrome::StarTarget::Song(&new_id), true)
-                        .await;
-                }
-                for pl_id in &saved.static_playlist_ids {
-                    let existing_tracks = navi.playlist_tracks(pl_id).await.ok().flatten();
-                    let already_has_new = existing_tracks
-                        .as_ref()
-                        .is_some_and(|tracks| tracks.iter().any(|t| t.song.id == new_id));
-                    let appended = if already_has_new {
-                        true
-                    } else {
-                        navi.append_playlist_tracks(pl_id, std::slice::from_ref(&new_id))
-                            .await
-                            .unwrap_or(false)
-                    };
-                    if appended && saved.source_song.id != new_id {
-                        if let Some(tracks) = existing_tracks {
-                            let old_indexes: Vec<usize> = tracks
-                                .iter()
-                                .filter(|t| t.song.id == saved.source_song.id)
-                                .map(|t| (t.position.get() - 1) as usize)
-                                .collect();
-                            if !old_indexes.is_empty() {
-                                let _ = navi.remove_playlist_tracks(pl_id, &old_indexes).await;
-                            }
-                        }
-                    }
-                }
+                restore_song_annotations(&navi, &saved.snapshot, &new_id).await;
                 annotations_restored += 1;
             }
             scan_and_restore_completed = annotations_restored == saved_annotations.len();
@@ -1339,19 +1485,100 @@ mod tests {
             .iter()
             .find(|(lib_root, _, _)| *lib_root == canon_alice)
             .expect("alice batch missing");
-        assert_eq!(alice_batch.2, ImportMode::Singleton);
-        assert_eq!(alice_batch.1.len(), 3);
+        assert_eq!(alice_batch.2, ImportMode::Album);
+        assert_eq!(alice_batch.1, vec![canon_alice.join("Band/Album")]);
 
         let bob_batch = batches
             .iter()
             .find(|(lib_root, _, _)| *lib_root == canon_bob)
             .expect("bob batch missing");
-        assert_eq!(bob_batch.2, ImportMode::Singleton);
-        assert_eq!(bob_batch.1.len(), 2);
-        assert!(bob_batch
-            .1
+        assert_eq!(bob_batch.2, ImportMode::Album);
+        assert_eq!(bob_batch.1, vec![canon_bob.join("Band/Album")]);
+    }
+
+    #[tokio::test]
+    async fn registers_multi_track_albums_in_album_mode_and_singletons_in_singleton_mode() {
+        let lib = Library::new().await;
+        let (acq, effects) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let shared_dir = lib.root.join("music/shared_mixed");
+        let bob_dir = lib.root.join("music/bob");
+        // Multi-track album
+        std::fs::create_dir_all(shared_dir.join("Band/Album")).unwrap();
+        std::fs::write(shared_dir.join("Band/Album/01.flac"), b"T1").unwrap();
+        std::fs::write(shared_dir.join("Band/Album/02.flac"), b"T2").unwrap();
+        // Multi-disc album (should collapse to parent album folder)
+        std::fs::create_dir_all(shared_dir.join("Band/Double/Disc 1")).unwrap();
+        std::fs::create_dir_all(shared_dir.join("Band/Double/Disc 2")).unwrap();
+        std::fs::write(shared_dir.join("Band/Double/Disc 1/01.flac"), b"D1T1").unwrap();
+        std::fs::write(shared_dir.join("Band/Double/Disc 1/02.flac"), b"D1T2").unwrap();
+        std::fs::write(shared_dir.join("Band/Double/Disc 2/01.flac"), b"D2T1").unwrap();
+        std::fs::write(shared_dir.join("Band/Double/Disc 2/02.flac"), b"D2T2").unwrap();
+        // Single track
+        std::fs::create_dir_all(shared_dir.join("Solo/OneOff")).unwrap();
+        std::fs::write(shared_dir.join("Solo/OneOff/track.flac"), b"SOLO").unwrap();
+        // Explicit Singles folder with 2 tracks (must stay Singleton)
+        std::fs::create_dir_all(shared_dir.join("Artist/Singles")).unwrap();
+        std::fs::write(shared_dir.join("Artist/Singles/a.flac"), b"SA").unwrap();
+        std::fs::write(shared_dir.join("Artist/Singles/b.flac"), b"SB").unwrap();
+
+        let bob_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'bob'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        insert_legacy(&lib.db, "leg-mixed", "bob", &shared_dir, &bob_folder_id).await;
+
+        let report = migrate_legacy_folder(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &admin_ctx(),
+            MigrateLegacyRequest {
+                legacy_path: shared_dir.to_string_lossy().into_owned(),
+                remove_source_after: false,
+                dry_run: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.total_audio_files, 9);
+        assert_eq!(report.linked_count, 9);
+        assert!(effects.importer().registers().is_empty());
+
+        let batches = effects.importer().register_batches();
+        assert_eq!(batches.len(), 2, "expected 1 album batch + 1 singleton batch, got {batches:?}");
+        let canon_bob = std::fs::canonicalize(&bob_dir).unwrap();
+
+        let album_batch = batches
             .iter()
-            .all(|p| !p.ends_with("01.flac")));
+            .find(|(_, _, mode)| *mode == ImportMode::Album)
+            .expect("album batch missing");
+        assert_eq!(album_batch.0, canon_bob);
+        assert_eq!(
+            album_batch.1,
+            vec![
+                canon_bob.join("Band/Album"),
+                canon_bob.join("Band/Double"),
+            ]
+        );
+
+        let singleton_batch = batches
+            .iter()
+            .find(|(_, _, mode)| *mode == ImportMode::Singleton)
+            .expect("singleton batch missing");
+        assert_eq!(singleton_batch.0, canon_bob);
+        assert_eq!(
+            singleton_batch.1,
+            vec![
+                canon_bob.join("Artist/Singles/a.flac"),
+                canon_bob.join("Artist/Singles/b.flac"),
+                canon_bob.join("Solo/OneOff/track.flac"),
+            ]
+        );
     }
 
     struct BlockingNavidrome {
@@ -1893,6 +2120,8 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         });
         effects.importer().script(soulbeet::ImportResult::nothing_to_import());
 

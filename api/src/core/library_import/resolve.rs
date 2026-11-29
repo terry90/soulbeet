@@ -8,10 +8,10 @@ use crate::core::library_import::runner::{
     trigger_navidrome_scan_best_effort, LibraryImportCoordinator, COORDINATOR,
 };
 use crate::core::library_import::scan::validate_unit_before_beets;
-use crate::core::tracks::cow::break_hardlink_if_shared;
 use crate::db::DB;
 use crate::import_queue::{
-    musicbrainz_id, validate_tag_overrides, Duplicates, ImportJob, ImportQueue, IMPORT_QUEUE,
+    musicbrainz_id, stamp_tags_on_files, validate_tag_overrides_for_mode, Duplicates, ImportJob,
+    ImportQueue, IMPORT_QUEUE,
 };
 use crate::models::library_import::{
     claim_item_for_resolve_in, dismiss_item_cas_in, get_item_for_user_in, update_item_result_in,
@@ -23,7 +23,6 @@ use shared::library_import::{
     LibraryImportResolveAction,
 };
 use soulbeet::audio::collect_audio_files;
-use soulbeet::tags::{write_tags, WantedTags};
 use soulbeet::{DriverChoice, DuplicateRun, ImportMode, ImportPlacement};
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
@@ -138,7 +137,9 @@ pub(crate) async fn resolve_item_in(
             get_batch_detail_in(db, actor, Some(&batch.id), None, 50, 0).await
         }
         LibraryImportResolveAction::Choose(choice) => {
-            let import_mode = if item.is_album_dir {
+            let import_mode = if matches!(choice, ImportChoice::AsSingletons) {
+                ImportMode::Singleton
+            } else if item.is_album_dir {
                 ImportMode::Album
             } else {
                 ImportMode::Singleton
@@ -194,8 +195,12 @@ pub(crate) async fn resolve_item_in(
                 let mut _staging_guard: Option<TempStagingDir> = None;
                 let effective_item_path = if let Some(overrides) = tag_overrides {
                     if in_place {
-                        if let Err(failure) =
-                            stamp_singleton_tags_with_cow(&canon_item_path, &overrides).await
+                        if let Err(failure) = stamp_in_place_tags_with_cow(
+                            &canon_item_path,
+                            import_mode,
+                            &overrides,
+                        )
+                        .await
                         {
                             if let Ok((b, updated)) = update_item_result_in(
                                 &db_bg,
@@ -214,13 +219,19 @@ pub(crate) async fn resolve_item_in(
                         }
                         canon_item_path
                     } else {
-                        // External source folder: NEVER mutate the original file. Stage a
+                        // External source folder: NEVER mutate the original file(s). Stage a
                         // copy in a temporary directory, write tags on the copy, and let
                         // beets CopyOnly from the staged copy before dropping the temp dir.
-                        match stage_and_tag_external_singleton(&canon_item_path, &overrides).await {
-                            Ok((staging, staged_file)) => {
+                        match stage_and_tag_external_item(
+                            &canon_item_path,
+                            import_mode,
+                            &overrides,
+                        )
+                        .await
+                        {
+                            Ok((staging, staged_path)) => {
                                 _staging_guard = Some(staging);
-                                staged_file
+                                staged_path
                             }
                             Err(failure) => {
                                 if let Ok((b, updated)) = update_item_result_in(
@@ -371,22 +382,31 @@ fn resolve_choice(
             FailureCode::InvalidInput,
             Stage::Input,
             RetryAdvice::NeedsDecision,
-            "Register-as-is batches do not run metadata matching; use as_is, as_is_with_tags (for singletons), or dismiss",
+            "Register-as-is batches do not run metadata matching; use as_is, as_is_with_tags, as_singletons, or dismiss",
         ));
     }
     match choice {
         ImportChoice::Auto => Ok((DriverChoice::Auto, None)),
         ImportChoice::AsIs => Ok((DriverChoice::AsIs, None)),
-        ImportChoice::AsIsWithTags(overrides) => {
-            if item.is_album_dir {
+        ImportChoice::AsSingletons => {
+            if !item.is_album_dir {
                 return Err(Failure::new(
                     FailureCode::InvalidInput,
                     Stage::Input,
                     RetryAdvice::NeedsDecision,
-                    "Tagging and importing as-is is only supported for single-track imports",
+                    "Importing as singletons is only supported for album imports",
                 ));
             }
-            let valid = validate_tag_overrides(overrides).map_err(|r| r.failure)?;
+            let driver = match batch_mode {
+                LibraryImportMode::RegisterAsIs => DriverChoice::AsIs,
+                LibraryImportMode::TagAndOrganize | LibraryImportMode::TagInPlace => {
+                    DriverChoice::Auto
+                }
+            };
+            Ok((driver, None))
+        }
+        ImportChoice::AsIsWithTags(overrides) => {
+            let valid = validate_tag_overrides_for_mode(overrides, mode).map_err(|r| r.failure)?;
             Ok((DriverChoice::AsIs, Some(valid)))
         }
         ImportChoice::Candidate { data_source, id } => {
@@ -431,73 +451,97 @@ fn resolve_choice(
     }
 }
 
-fn wanted_tags_from_overrides(overrides: &AsIsTagOverrides) -> WantedTags {
-    WantedTags {
-        title: overrides.title.clone(),
-        artist: overrides.artist.clone(),
-        album: overrides.album.clone().unwrap_or_default(),
-        album_artist: overrides.artist.clone(),
-        track_no: None,
-        track_total: None,
-        date: None,
-        musicbrainz: None,
-        comment: None,
-    }
-}
-
-/// Breaks any shared hardlink via CoW and writes minimal tags onto a validated in-place
-/// singleton file.
-async fn stamp_singleton_tags_with_cow(
-    canon_file: &Path,
+/// Breaks any shared hardlink via CoW and writes tags onto a validated in-place
+/// singleton file or album directory.
+async fn stamp_in_place_tags_with_cow(
+    canon_item: &Path,
+    mode: ImportMode,
     overrides: &AsIsTagOverrides,
 ) -> Result<(), Failure> {
-    let target = canon_file.to_path_buf();
-    let wanted = wanted_tags_from_overrides(overrides);
+    let files = match mode {
+        ImportMode::Singleton => vec![canon_item.to_path_buf()],
+        ImportMode::Album => collect_audio_files(&[canon_item]).await,
+    };
+    let overrides = overrides.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        break_hardlink_if_shared(&target)
-            .map_err(|e| format!("Could not isolate shared hardlink before tagging: {e}"))?;
-        write_tags(&target, &wanted).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| {
-        Failure::new(
-            FailureCode::ImportBeetsFailed,
-            Stage::Import,
-            RetryAdvice::SameSourceLater,
-            format!("Tag writer task panicked: {e}"),
-        )
-    })?
-    .map_err(|e| {
-        Failure::new(
-            FailureCode::ImportChoiceInvalid,
-            Stage::Import,
-            RetryAdvice::NeedsDecision,
-            format!("Could not write tags before as-is import: {e}"),
-        )
-    })
+    tokio::task::spawn_blocking(move || stamp_tags_on_files(&files, mode, &overrides, true))
+        .await
+        .map_err(|e| {
+            Failure::new(
+                FailureCode::ImportBeetsFailed,
+                Stage::Import,
+                RetryAdvice::SameSourceLater,
+                format!("Tag writer task panicked: {e}"),
+            )
+        })?
+        .map_err(|e| {
+            Failure::new(
+                FailureCode::ImportChoiceInvalid,
+                Stage::Import,
+                RetryAdvice::NeedsDecision,
+                format!("Could not write tags before as-is import: {e}"),
+            )
+        })
 }
 
-/// Copies a validated external singleton file into a fresh temporary staging directory and
-/// writes the requested tags onto the staged copy so the external source file is never mutated.
-async fn stage_and_tag_external_singleton(
-    canon_file: &Path,
+/// Copies a validated external singleton file or album directory into a fresh temporary
+/// staging directory and writes the requested tags onto the staged copy(ies) so external
+/// source files are never mutated.
+async fn stage_and_tag_external_item(
+    canon_item: &Path,
+    mode: ImportMode,
     overrides: &AsIsTagOverrides,
 ) -> Result<(TempStagingDir, PathBuf), Failure> {
-    let source = canon_file.to_path_buf();
-    let wanted = wanted_tags_from_overrides(overrides);
+    let source = canon_item.to_path_buf();
+    let audio_files = match mode {
+        ImportMode::Singleton => vec![source.clone()],
+        ImportMode::Album => collect_audio_files(&[canon_item]).await,
+    };
+    let overrides = overrides.clone();
 
     tokio::task::spawn_blocking(move || -> Result<(TempStagingDir, PathBuf), String> {
+        if audio_files.is_empty() {
+            return Err("No audio files found to stage and tag".to_string());
+        }
         let staging = TempStagingDir::create()
             .map_err(|e| format!("Could not create temporary staging directory: {e}"))?;
-        let file_name = source
-            .file_name()
-            .ok_or_else(|| "Source file has no filename".to_string())?;
-        let staged_path = staging.path().join(file_name);
-        std::fs::copy(&source, &staged_path)
-            .map_err(|e| format!("Could not copy external source file to staging: {e}"))?;
-        write_tags(&staged_path, &wanted).map_err(|e| e.to_string())?;
-        Ok((staging, staged_path))
+        match mode {
+            ImportMode::Singleton => {
+                let file_name = source
+                    .file_name()
+                    .ok_or_else(|| "Source file has no filename".to_string())?;
+                let staged_path = staging.path().join(file_name);
+                std::fs::copy(&source, &staged_path)
+                    .map_err(|e| format!("Could not copy external source file to staging: {e}"))?;
+                stamp_tags_on_files(std::slice::from_ref(&staged_path), mode, &overrides, false)?;
+                Ok((staging, staged_path))
+            }
+            ImportMode::Album => {
+                let dir_name = source
+                    .file_name()
+                    .ok_or_else(|| "Source album directory has no name".to_string())?;
+                let staged_album_dir = staging.path().join(dir_name);
+                std::fs::create_dir_all(&staged_album_dir)
+                    .map_err(|e| format!("Could not create staged album directory: {e}"))?;
+                let mut staged_files = Vec::with_capacity(audio_files.len());
+                for file in &audio_files {
+                    let rel = file
+                        .strip_prefix(&source)
+                        .map_err(|e| format!("Audio file is outside album directory: {e}"))?;
+                    let dest = staged_album_dir.join(rel);
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("Could not create staged subdirectory: {e}"))?;
+                    }
+                    std::fs::copy(file, &dest).map_err(|e| {
+                        format!("Could not copy external album file to staging: {e}")
+                    })?;
+                    staged_files.push(dest);
+                }
+                stamp_tags_on_files(&staged_files, mode, &overrides, false)?;
+                Ok((staging, staged_album_dir))
+            }
+        }
     })
     .await
     .map_err(|e| {
@@ -696,6 +740,8 @@ mod tests {
                 artist: "Burial".into(),
                 title: "Archangel".into(),
                 album: Some("Untrue".into()),
+                album_artist: None,
+                year: None,
             })),
         )
         .await
@@ -745,6 +791,8 @@ mod tests {
                 artist: "Artist".into(),
                 title: "Title".into(),
                 album: None,
+                album_artist: None,
+                year: None,
             },
         ));
 
@@ -873,6 +921,8 @@ mod tests {
                 artist: "Four Tet".into(),
                 title: "Two Thousand and Seventeen".into(),
                 album: Some("New Energy".into()),
+                album_artist: None,
+                year: None,
             })),
         )
         .await
@@ -1142,5 +1192,209 @@ mod tests {
         .unwrap_err();
         assert_eq!(err_symlink_alb.code, FailureCode::InvalidInput);
         assert_eq!(stub.calls(), 0);
+    }
+
+    #[test]
+    fn resolve_choice_register_as_is_with_as_singletons_returns_driver_as_is() {
+        let album_item = LibraryImportItem {
+            id: "i-alb".into(),
+            batch_id: "b-reg".into(),
+            seq: 0,
+            source_path: "/music/alice/Album".into(),
+            display_name: "Album".into(),
+            is_album_dir: true,
+            file_count: 2,
+            status: LibraryImportItemStatus::NeedsDecision,
+            skip_kind: Some("no_match".into()),
+            failure: None,
+            choices: None,
+            updated_at: String::new(),
+        };
+        let (driver, overrides) = resolve_choice(
+            &ImportChoice::AsSingletons,
+            LibraryImportMode::RegisterAsIs,
+            &album_item,
+            ImportMode::Singleton,
+        )
+        .unwrap();
+        assert_eq!(driver, DriverChoice::AsIs);
+        assert!(overrides.is_none());
+
+        let (tag_driver, _) = resolve_choice(
+            &ImportChoice::AsSingletons,
+            LibraryImportMode::TagAndOrganize,
+            &album_item,
+            ImportMode::Singleton,
+        )
+        .unwrap();
+        assert_eq!(tag_driver, DriverChoice::Auto);
+    }
+
+    #[tokio::test]
+    async fn resolve_album_and_singleton_as_is_with_tags_respects_year_album_artist_and_external_isolation()
+    {
+        use soulbeet::tags::read_tags;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let alice_lib = root.join("music/alice");
+        let ext_album = root.join("external/DoubleAlbum");
+        let ext_cd1 = ext_album.join("CD1");
+        let ext_cd2 = ext_album.join("CD2");
+        std::fs::create_dir_all(&alice_lib).unwrap();
+        std::fs::create_dir_all(&ext_cd1).unwrap();
+        std::fs::create_dir_all(&ext_cd2).unwrap();
+
+        let orig = minimal_flac();
+        let ext_t1 = ext_cd1.join("01 - Dawn.flac");
+        let ext_t2 = ext_cd2.join("01 - Dusk.flac");
+        std::fs::write(&ext_t1, &orig).unwrap();
+        std::fs::write(&ext_t2, &orig).unwrap();
+
+        let in_place_track = alice_lib.join("single.flac");
+        std::fs::write(&in_place_track, &orig).unwrap();
+
+        let db = test_db::migrated().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES ('alice', 'alice', 'x', 'user')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO folders (id, user_id, name, path) VALUES ('f-alice', 'alice', 'Music', ?)")
+            .bind(alice_lib.to_str().unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // 1. External album AsIsWithTags stages & tags copy without mutating external files.
+        create_batch_with_items_in(
+            &db,
+            &NewLibraryImportBatch {
+                id: "b-ext-alb".into(),
+                user_id: "alice".into(),
+                target_folder_id: "f-alice".into(),
+                target_path: alice_lib.to_string_lossy().into_owned(),
+                source_path: root.join("external").to_string_lossy().into_owned(),
+                mode: LibraryImportMode::TagAndOrganize,
+                status: LibraryImportBatchStatus::Completed,
+                total_units: 1,
+                total_files: 2,
+                already_indexed_files: 0,
+                origin: LibraryImportOrigin::Ui,
+            },
+            &[NewLibraryImportItem {
+                id: "i-ext-alb".into(),
+                seq: 0,
+                source_path: ext_album.to_string_lossy().into_owned(),
+                display_name: "DoubleAlbum".into(),
+                is_album_dir: true,
+                file_count: 2,
+            }],
+        )
+        .await
+        .unwrap();
+        update_item_result_in(
+            &db,
+            "b-ext-alb",
+            "i-ext-alb",
+            LibraryImportItemStatus::NeedsDecision,
+            Some("no_match"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // 2. In-place singleton AsIsWithTags writes year + album_artist.
+        create_batch_with_items_in(
+            &db,
+            &NewLibraryImportBatch {
+                id: "b-in-single".into(),
+                user_id: "alice".into(),
+                target_folder_id: "f-alice".into(),
+                target_path: alice_lib.to_string_lossy().into_owned(),
+                source_path: alice_lib.to_string_lossy().into_owned(),
+                mode: LibraryImportMode::TagInPlace,
+                status: LibraryImportBatchStatus::Completed,
+                total_units: 1,
+                total_files: 1,
+                already_indexed_files: 0,
+                origin: LibraryImportOrigin::Ui,
+            },
+            &[NewLibraryImportItem {
+                id: "i-in-single".into(),
+                seq: 0,
+                source_path: in_place_track.to_string_lossy().into_owned(),
+                display_name: "single.flac".into(),
+                is_album_dir: false,
+                file_count: 1,
+            }],
+        )
+        .await
+        .unwrap();
+        update_item_result_in(
+            &db,
+            "b-in-single",
+            "i-in-single",
+            LibraryImportItemStatus::NeedsDecision,
+            Some("no_match"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let stub = Arc::new(StubImporter::new());
+        stub.script(imported());
+        stub.script(imported());
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+
+        let detail_alb = resolve_item_in(
+            coord.clone(),
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            "i-ext-alb",
+            LibraryImportResolveAction::Choose(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                artist: "Four Tet".into(),
+                title: String::new(),
+                album: Some("Parallel".into()),
+                album_artist: Some("Kieran Hebden".into()),
+                year: Some("2020".into()),
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail_alb.items[0].status, LibraryImportItemStatus::Imported);
+        assert_eq!(std::fs::read(&ext_t1).unwrap(), orig);
+        assert_eq!(std::fs::read(&ext_t2).unwrap(), orig);
+        assert_eq!(stub.choices()[0], DriverChoice::AsIs);
+        assert_eq!(stub.placements()[0], ImportPlacement::CopyOnly);
+
+        let detail_single = resolve_item_in(
+            coord,
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            "i-in-single",
+            LibraryImportResolveAction::Choose(ImportChoice::AsIsWithTags(AsIsTagOverrides {
+                artist: "Four Tet".into(),
+                title: "Baby".into(),
+                album: Some("Sixteen Oceans".into()),
+                album_artist: Some("Kieran Hebden".into()),
+                year: Some("2020".into()),
+            })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail_single.items[0].status, LibraryImportItemStatus::Imported);
+        let written = read_tags(&in_place_track).unwrap();
+        assert_eq!(written.artist.as_deref(), Some("Four Tet"));
+        assert_eq!(written.title.as_deref(), Some("Baby"));
+        assert_eq!(written.album.as_deref(), Some("Sixteen Oceans"));
+        assert_eq!(written.album_artist.as_deref(), Some("Kieran Hebden"));
+        assert_eq!(written.date.as_deref(), Some("2020"));
     }
 }

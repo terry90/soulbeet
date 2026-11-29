@@ -1440,6 +1440,8 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         });
         stub.script(ImportResult::failed(FailKind::Beets, "corrupt file".into()));
         let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
@@ -1625,6 +1627,8 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         });
         // 2) Single fallback for f1 -> AlreadyInLibrary
         stub.script(ImportResult {
@@ -1638,6 +1642,8 @@ mod tests {
             user_action: None,
             removals: vec![],
             files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
         });
         // 3) Single fallback for f2 -> Imported (default StubImporter returns matching path)
 

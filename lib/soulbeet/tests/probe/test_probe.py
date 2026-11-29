@@ -156,3 +156,100 @@ def test_import_hook_is_reported_after_a_fatal_error(run_probe, tmp_path):
 def test_beets_without_the_hook_has_no_import_hook(run_probe, layout):
     report = run_probe(CONFIGS / "empty.yaml", env={"PYTHONPATH": str(FAKE_BEETS / layout)})
     assert report["import_hook"] is False
+
+
+def test_plugin_init_error_is_captured_with_real_plugin_name(run_probe, tmp_path):
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    (plugins_dir / "crashinit.py").write_text(
+        "from beets.plugins import BeetsPlugin\n"
+        "class CrashInitPlugin(BeetsPlugin):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        raise RuntimeError('boom during init')\n"
+    )
+    cfg = tmp_path / "crashinit.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": ["musicbrainz", "crashinit"],
+                "pluginpath": [str(plugins_dir)],
+            }
+        )
+    )
+    report = run_probe(cfg)
+    assert report["fatal"] is None
+    assert "MusicBrainz" in report["metadata_sources"]
+    assert "boom during init" in errors_by_plugin(report)["crashinit"]
+
+
+def test_replaygain_ffmpeg_missing_reports_plugin_error(run_probe, tmp_path):
+    cfg = tmp_path / "rg.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": ["musicbrainz", "replaygain"],
+                "replaygain": {"backend": "ffmpeg"},
+            }
+        )
+    )
+    report = run_probe(cfg, env={"PATH": ""})
+    assert report["fatal"] is None
+    assert "MusicBrainz" in report["metadata_sources"]
+    assert "ffmpeg" in errors_by_plugin(report)["replaygain"].lower()
+
+
+def test_non_plugin_names_like_imagemagick_and_pillow_report_plugin_errors(
+    run_probe, tmp_path
+):
+    cfg = tmp_path / "nonplugins.yaml"
+    cfg.write_text(
+        yaml.safe_dump({"plugins": ["musicbrainz", "imagemagick", "pillow"]})
+    )
+    report = run_probe(cfg)
+    assert report["fatal"] is None
+    assert "MusicBrainz" in report["metadata_sources"]
+    errs = errors_by_plugin(report)
+    assert "imagemagick" in errs
+    assert "pillow" in errs
+
+
+def test_probe_reuses_instances_and_ignores_non_string_cls_name(run_probe, tmp_path):
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    counter_file = tmp_path / "init_count.txt"
+    (plugins_dir / "countok.py").write_text(
+        "from pathlib import Path\n"
+        "from beets.plugins import BeetsPlugin\n"
+        "class CountOkPlugin(BeetsPlugin):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        p = Path({str(counter_file)!r})\n"
+        "        n = int(p.read_text()) if p.exists() else 0\n"
+        "        p.write_text(str(n + 1))\n"
+    )
+    (plugins_dir / "badnamecrash.py").write_text(
+        "from beets.plugins import BeetsPlugin\n"
+        "class BadNameCrashPlugin(BeetsPlugin):\n"
+        "    name = property(lambda self: 'badnamecrash')\n"
+        "    def __init__(self):\n"
+        "        raise RuntimeError('non-string name descriptor crash')\n"
+    )
+    cfg = tmp_path / "reuse.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": ["musicbrainz", "countok", "badnamecrash"],
+                "pluginpath": [str(plugins_dir)],
+            }
+        )
+    )
+    report = run_probe(cfg)
+    assert report["fatal"] is None
+    assert "MusicBrainz" in report["metadata_sources"]
+    assert "countok" in report["loaded"]
+    # CountOkPlugin must only be instantiated once (reused from plugins._instances).
+    assert counter_file.read_text() == "1"
+    errs = errors_by_plugin(report)
+    assert "badnamecrash" in errs
+    assert "non-string name descriptor crash" in errs["badnamecrash"]

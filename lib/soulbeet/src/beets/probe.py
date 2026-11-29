@@ -8,6 +8,7 @@ import json
 import logging
 import optparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -27,6 +28,24 @@ sys.stdout = sys.stderr
 def describe(exc):
     text = str(exc)
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+def plugin_name_from_exc(exc):
+    """Best-effort plugin name from a traceback rooted in beetsplug.<name>."""
+    tb = exc.__traceback__
+    found = None
+    while tb is not None:
+        mod = tb.tb_frame.f_globals.get("__name__", "")
+        if mod.startswith("beetsplug."):
+            found = mod.split(".", 2)[1]
+        tb = tb.tb_next
+    return found
+
+
+def record_plugin_error(name, exc_or_text):
+    error = exc_or_text if isinstance(exc_or_text, str) else describe(exc_or_text)
+    if not any(e["plugin"] == name and e["error"] == error for e in plugin_errors):
+        plugin_errors.append({"plugin": name, "error": error})
 
 
 plugin_errors = []
@@ -86,13 +105,85 @@ try:
     report["user_config_path"] = config.user_config_path()
 except BaseException:
     pass
-try:
-    report["loaded"] = [p.name for p in plugins.find_plugins()]
-    report["metadata_sources"] = [
-        p.data_source for p in metadata_plugins.find_metadata_source_plugins()
-    ]
-except BaseException:
-    pass
+
+loaded_plugins = []
+if "plugins" in locals():
+    try:
+        loaded_plugins = list(plugins.find_plugins())
+    except BaseException as exc:
+        # On beets versions where find_plugins() lazily instantiates _classes,
+        # instantiate each plugin individually so one crashing __init__ is
+        # captured with its real plugin name and exception instead of hiding
+        # healthy metadata sources like musicbrainz.
+        classes = getattr(plugins, "_classes", None)
+        if classes:
+            instances = getattr(plugins, "_instances", None)
+            for cls in list(classes):
+                try:
+                    existing = (
+                        instances.get(cls) if isinstance(instances, dict) else None
+                    )
+                    if existing is not None:
+                        loaded_plugins.append(existing)
+                    else:
+                        inst = cls()
+                        if isinstance(instances, dict):
+                            instances[cls] = inst
+                        loaded_plugins.append(inst)
+                except BaseException as init_exc:
+                    raw_name = getattr(cls, "name", None)
+                    name = (
+                        (raw_name if isinstance(raw_name, str) and raw_name else None)
+                        or plugin_name_from_exc(init_exc)
+                        or getattr(cls, "__name__", "unknown")
+                    )
+                    record_plugin_error(name, init_exc)
+        else:
+            name = plugin_name_from_exc(exc) or "unknown"
+            record_plugin_error(name, exc)
+            if report["fatal"] is None:
+                report["fatal"] = f"plugin initialization failed ({name}): {describe(exc)}"
+
+    report["loaded"] = [p.name for p in loaded_plugins]
+
+    try:
+        if "metadata_plugins" in locals():
+            report["metadata_sources"] = [
+                p.data_source
+                for p in metadata_plugins.find_metadata_source_plugins()
+            ]
+        else:
+            report["metadata_sources"] = [
+                p.data_source for p in loaded_plugins if hasattr(p, "data_source")
+            ]
+    except BaseException as exc:
+        name = plugin_name_from_exc(exc)
+        if name:
+            record_plugin_error(name, exc)
+        # Fall back to already-instantiated plugins so a failing source plugin
+        # does not blank out healthy metadata sources.
+        sources = []
+        for p in loaded_plugins:
+            if not hasattr(p, "data_source"):
+                continue
+            try:
+                sources.append(p.data_source)
+            except BaseException as src_exc:
+                record_plugin_error(getattr(p, "name", "unknown"), src_exc)
+        report["metadata_sources"] = sources
+
+# Validate replaygain backend binary availability when replaygain loaded.
+if report["fatal"] is None and "replaygain" in report["loaded"]:
+    try:
+        rg_backend = config["replaygain"]["backend"].as_str()
+    except BaseException:
+        rg_backend = None
+    if rg_backend in ("ffmpeg", "bs1770gain") and shutil.which(rg_backend) is None:
+        if not any(e["plugin"] == "replaygain" for e in plugin_errors):
+            record_plugin_error(
+                "replaygain",
+                f"replaygain backend '{rg_backend}' requires the '{rg_backend}' binary on PATH, which was not found",
+            )
 
 
 def import_hook():
