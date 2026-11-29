@@ -5,7 +5,9 @@ use crate::core::database_failure;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library_import::runner::{
     classify_import_result, emit_batch_event, get_batch_detail_in, is_source_in_place,
-    trigger_navidrome_scan_best_effort, LibraryImportCoordinator, COORDINATOR,
+    match_annotations_to_imported, restore_navidrome_annotations, snapshot_navidrome_annotations,
+    trigger_navidrome_scan_best_effort, LibraryImportCoordinator, ANNOTATION_RESTORE_SCAN_WAIT_MAX,
+    COORDINATOR,
 };
 use crate::core::library_import::scan::validate_unit_before_beets;
 use crate::db::DB;
@@ -23,7 +25,7 @@ use shared::library_import::{
     LibraryImportResolveAction,
 };
 use soulbeet::audio::collect_audio_files;
-use soulbeet::{DriverChoice, DuplicateRun, ImportMode, ImportPlacement};
+use soulbeet::{DriverChoice, DuplicateRun, ImportMode, ImportOutcome, ImportPlacement};
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -256,9 +258,29 @@ pub(crate) async fn resolve_item_in(
                 };
 
                 let target_path = PathBuf::from(&batch_bg.target_path);
+                let user_id = UserId::new(&batch_bg.user_id);
+                let music_path = crate::config::CONFIG.navidrome_music_path().map(PathBuf::from);
+                let mut tracked_files: Vec<PathBuf> = Vec::new();
+                let mut saved_annotations = std::collections::HashMap::new();
+
                 let result = match batch_bg.mode {
                     LibraryImportMode::TagAndOrganize => {
                         let files = collect_audio_files(&[effective_item_path.as_path()]).await;
+                        if in_place {
+                            let source_root = PathBuf::from(&batch_bg.source_path);
+                            saved_annotations = snapshot_navidrome_annotations(
+                                &db_bg,
+                                navidrome.as_ref(),
+                                &user_id,
+                                &source_root,
+                                std::slice::from_ref(&effective_item_path),
+                                music_path.as_deref(),
+                            )
+                            .await;
+                            if !saved_annotations.is_empty() {
+                                tracked_files = files.clone();
+                            }
+                        }
                         let placement = if in_place {
                             ImportPlacement::MoveInPlace
                         } else {
@@ -268,7 +290,7 @@ pub(crate) async fn resolve_item_in(
                             .submit(ImportJob {
                                 sources: vec![effective_item_path],
                                 files,
-                                target: target_path,
+                                target: target_path.clone(),
                                 mode: import_mode,
                                 owner: None,
                                 snapshot_target: false,
@@ -313,6 +335,25 @@ pub(crate) async fn resolve_item_in(
                 let (status, skip_kind, failure, choices) =
                     classify_import_result(&result, item_bg.is_album_dir, item_bg.choices.as_ref());
 
+                let pending_restores = if status == LibraryImportItemStatus::Imported
+                    && !tracked_files.is_empty()
+                    && !saved_annotations.is_empty()
+                {
+                    if let ImportOutcome::Imported { items, .. } = &result.outcome {
+                        match_annotations_to_imported(
+                            &tracked_files,
+                            item_bg.is_album_dir,
+                            &target_path,
+                            items,
+                            &mut saved_annotations,
+                        )
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                };
+
                 let (updated_batch, updated_item) = update_item_result_in(
                     &db_bg,
                     &batch_bg.id,
@@ -327,11 +368,20 @@ pub(crate) async fn resolve_item_in(
 
                 emit_batch_event(&updated_batch, Some(updated_item)).await;
                 if status == LibraryImportItemStatus::Imported {
-                    trigger_navidrome_scan_best_effort(
-                        db_bg.clone(),
-                        navidrome,
-                        UserId::new(&updated_batch.user_id),
-                    );
+                    if !pending_restores.is_empty() {
+                        restore_navidrome_annotations(
+                            &db_bg,
+                            navidrome.as_ref(),
+                            &user_id,
+                            &target_path,
+                            music_path.as_deref(),
+                            &pending_restores,
+                            ANNOTATION_RESTORE_SCAN_WAIT_MAX,
+                        )
+                        .await;
+                    } else {
+                        trigger_navidrome_scan_best_effort(db_bg.clone(), navidrome, user_id);
+                    }
                 }
                 Ok(())
             });
@@ -1396,5 +1446,214 @@ mod tests {
         assert_eq!(written.album.as_deref(), Some("Sixteen Oceans"));
         assert_eq!(written.album_artist.as_deref(), Some("Kieran Hebden"));
         assert_eq!(written.date.as_deref(), Some("2020"));
+    }
+
+    #[tokio::test]
+    async fn resolve_in_place_tag_and_organize_preserves_navidrome_annotations() {
+        use crate::test_navidrome::NavidromeStub;
+        use soulbeet::{ImportResult, ImportedItem, TaskCount};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let alice_lib = root.join("music/alice");
+        let new_dir = alice_lib.join("Artist/Album");
+        std::fs::create_dir_all(&new_dir).unwrap();
+
+        let old_file = alice_lib.join("needs_decision_song.flac");
+        let new_file = new_dir.join("01 Clean Title.flac");
+        let flac_bytes = minimal_flac();
+        let flac_size = flac_bytes.len();
+        std::fs::write(&old_file, &flac_bytes).unwrap();
+        std::fs::write(&new_file, &flac_bytes).unwrap();
+
+        let db = test_db::migrated().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES ('alice', 'alice', 'x', 'user')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO folders (id, user_id, name, path) VALUES ('f-alice', 'alice', 'Music', ?)")
+            .bind(alice_lib.to_str().unwrap())
+            .execute(&db)
+            .await
+            .unwrap();
+
+        create_batch_with_items_in(
+            &db,
+            &NewLibraryImportBatch {
+                id: "b-in-place-org".into(),
+                user_id: "alice".into(),
+                target_folder_id: "f-alice".into(),
+                target_path: alice_lib.to_string_lossy().into_owned(),
+                source_path: alice_lib.to_string_lossy().into_owned(),
+                mode: LibraryImportMode::TagAndOrganize,
+                status: LibraryImportBatchStatus::Completed,
+                total_units: 1,
+                total_files: 1,
+                already_indexed_files: 0,
+                origin: LibraryImportOrigin::Ui,
+            },
+            &[NewLibraryImportItem {
+                id: "i-in-place-org".into(),
+                seq: 0,
+                source_path: old_file.to_string_lossy().into_owned(),
+                display_name: "needs_decision_song.flac".into(),
+                is_album_dir: false,
+                file_count: 1,
+            }],
+        )
+        .await
+        .unwrap();
+        let choices = track_choices(vec![candidate("MusicBrainz", "rec-1")]);
+        update_item_result_in(
+            &db,
+            "b-in-place-org",
+            "i-in-place-org",
+            LibraryImportItemStatus::NeedsDecision,
+            Some("no_match"),
+            None,
+            Some(&choices),
+        )
+        .await
+        .unwrap();
+
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/getUser",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","user":{"username":"alice","adminRole":true}}}"#],
+        );
+        navi.answer(
+            "/rest/getScanStatus",
+            &[
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":1,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":1,"lastScan":"2026-11-14T21:00:00Z"}}}"#,
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":false,"count":1,"lastScan":"2026-11-14T21:05:00Z"}}}"#,
+            ],
+        );
+        let before_songs = serde_json::json!([{
+            "id": "old-manual-id",
+            "title": "Messy Manual",
+            "artist": "Old Artist",
+            "album": "Old Album",
+            "albumArtist": "Old Artist",
+            "path": "needs_decision_song.flac",
+            "size": flac_size,
+            "libraryId": 2,
+            "libraryPath": alice_lib.to_string_lossy(),
+            "missing": false,
+            "updatedAt": "2026-11-14T21:00:00Z",
+            "rating": 4,
+            "starred": true
+        }])
+        .to_string();
+        let after_songs = serde_json::json!([{
+            "id": "new-manual-id",
+            "title": "Clean Title",
+            "artist": "Artist",
+            "album": "Album",
+            "albumArtist": "Artist",
+            "path": "Artist/Album/01 Clean Title.flac",
+            "size": flac_size,
+            "libraryId": 2,
+            "libraryPath": alice_lib.to_string_lossy(),
+            "missing": false,
+            "updatedAt": "2026-11-14T21:05:00Z",
+            "rating": 0,
+            "starred": false
+        }])
+        .to_string();
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/song", &[&before_songs, &after_songs]);
+        navi.answer(
+            "/api/playlist",
+            &[r#"[{"id":"pl-manual","name":"Manual Favs","ownerName":"alice","public":false,"rules":null}]"#],
+        );
+        let pl_tracks = serde_json::json!([{
+            "id": "1",
+            "playlistId": "pl-manual",
+            "mediaFileId": "old-manual-id",
+            "title": "Messy Manual",
+            "artist": "Old Artist",
+            "album": "Old Album",
+            "albumArtist": "Old Artist",
+            "path": "needs_decision_song.flac",
+            "size": flac_size,
+            "libraryId": 2,
+            "libraryPath": "",
+            "missing": false,
+            "updatedAt": "2026-11-14T21:00:00Z"
+        }])
+        .to_string();
+        navi.answer("/api/playlist/pl-manual/tracks", &[&pl_tracks, &pl_tracks]);
+
+        let stub = Arc::new(StubImporter::new());
+        stub.script(ImportResult {
+            outcome: ImportOutcome::Imported {
+                untagged: false,
+                warnings: vec![],
+                items: vec![ImportedItem {
+                    path: PathBuf::from("Artist/Album/01 Clean Title.flac"),
+                    recording_mbid: None,
+                    artist: "Artist".into(),
+                    title: "Clean Title".into(),
+                    album: "Album".into(),
+                    beets_id: Some(42),
+                    release_mbid: None,
+                    match_per_mille: Some(990),
+                }],
+                failure: None,
+            },
+            output_tail: "imported".into(),
+            tasks: TaskCount {
+                imported: 1,
+                total: 1,
+            },
+            choices: None,
+            user_action: None,
+            removals: vec![],
+            files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
+        });
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+        let navidrome: Arc<dyn NavidromeOf> = Arc::new(NavidromeFor(Ok(navi.client())));
+
+        let detail = resolve_item_in(
+            coord,
+            &db,
+            &queue,
+            navidrome,
+            &alice_ctx(),
+            "i-in-place-org",
+            LibraryImportResolveAction::Choose(ImportChoice::Candidate {
+                data_source: "MusicBrainz".into(),
+                id: "rec-1".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(detail.items[0].status, LibraryImportItemStatus::Imported);
+        assert_eq!(stub.placements(), vec![ImportPlacement::MoveInPlace]);
+
+        let ratings = navi.posted("/rest/setRating");
+        assert!(
+            ratings
+                .iter()
+                .any(|b| b.contains("id=new-manual-id") && b.contains("rating=4")),
+            "expected restored rating on new-manual-id, got {ratings:?}"
+        );
+        let stars = navi.posted("/rest/star");
+        assert!(
+            stars.iter().any(|b| b.contains("id=new-manual-id")),
+            "expected restored star on new-manual-id, got {stars:?}"
+        );
+        let updates = navi.posted("/rest/updatePlaylist");
+        assert!(
+            updates.iter().any(|b| {
+                b.contains("playlistId=pl-manual") && b.contains("songIdToAdd=new-manual-id")
+            }),
+            "expected restored playlist entry in pl-manual, got {updates:?}"
+        );
     }
 }

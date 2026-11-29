@@ -9,8 +9,10 @@
 //!   redirects disabled).
 //! - Only an explicit allowlist of client Subsonic `/rest/*` endpoints (with optional `.view`
 //!   suffix) is proxied; admin and server-management endpoints are rejected.
-//! - Callers must supply non-empty Subsonic auth query parameters (`u` + (`t` & `s` or `p`)),
-//!   which are forwarded so Navidrome enforces per-user and per-library authorization.
+//! - Callers must supply either non-empty Subsonic auth query parameters (`u` + (`t` & `s` or `p`)),
+//!   OR (when `NAVIDROME_PROXY_USER_HEADER` is configured) a valid Soulbeet session (cookie or
+//!   Bearer JWT), in which case Soulbeet strips any spoofed inbound proxy header, verifies `u`,
+//!   and injects `<NAVIDROME_PROXY_USER_HEADER>: <authenticated_username>` upstream.
 //! - Media responses stream zero-buffer via `Body::from_stream` with `Range` support and no
 //!   overall request timeout so lossless FLAC streams never truncate.
 
@@ -25,7 +27,7 @@ use axum::{
         header::{
             ACCEPT, ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION,
             CONTENT_LENGTH, CONTENT_RANGE, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG,
-            IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, RANGE,
+            IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, RANGE, VARY,
         },
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
     },
@@ -43,6 +45,7 @@ const ROUTE_PATH: &str = "/api/navidrome-proxy/rest/{*endpoint}";
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 const X_CONTENT_TYPE_OPTIONS: HeaderName = HeaderName::from_static("x-content-type-options");
 const PROXY_CSP: HeaderValue = HeaderValue::from_static("default-src 'none'; sandbox");
+const VARY_AUTH: HeaderValue = HeaderValue::from_static("Cookie, Authorization");
 
 /// Explicit allowlist of OpenSubsonic client endpoints (canonical names without `.view`).
 /// Admin and server-management endpoints (such as `startScan`, `createUser`, `deleteUser`,
@@ -108,7 +111,11 @@ const SCROBBLE_OK_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?><subsonic
 enum UpstreamSource {
     Config,
     #[cfg(test)]
-    Fixed(Option<String>),
+    Fixed {
+        base_url: Option<String>,
+        proxy_user_header: Option<String>,
+        session_store: Option<(sqlx::SqlitePool, std::sync::Arc<crate::secret_key::SecretKey>)>,
+    },
 }
 
 impl UpstreamSource {
@@ -116,8 +123,62 @@ impl UpstreamSource {
         match self {
             Self::Config => crate::config::CONFIG.navidrome_url(),
             #[cfg(test)]
-            Self::Fixed(url) => url.as_deref(),
+            Self::Fixed { base_url, .. } => base_url.as_deref(),
         }
+    }
+
+    fn proxy_user_header(&self) -> Option<&str> {
+        match self {
+            Self::Config => crate::config::CONFIG.navidrome_proxy_user_header(),
+            #[cfg(test)]
+            Self::Fixed {
+                proxy_user_header, ..
+            } => proxy_user_header.as_deref(),
+        }
+    }
+
+    async fn verify_session(
+        &self,
+        token: Option<&str>,
+    ) -> Result<crate::auth::UserCtx, (StatusCode, String)> {
+        match self {
+            Self::Config => {
+                crate::server_fns::guard::load_session(
+                    token,
+                    &crate::db::DB,
+                    crate::secret_key::current(),
+                )
+                .await
+            }
+            #[cfg(test)]
+            Self::Fixed {
+                session_store: Some((db, key)),
+                ..
+            } => crate::server_fns::guard::load_session(token, db, key).await,
+            #[cfg(test)]
+            Self::Fixed {
+                session_store: None,
+                ..
+            } => Err((StatusCode::UNAUTHORIZED, "No auth token found".to_string())),
+        }
+    }
+}
+
+struct OptionalCookies(Option<tower_cookies::Cookies>);
+
+impl<S> axum::extract::FromRequestParts<S> for OptionalCookies
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Self(
+            parts.extensions.get::<tower_cookies::Cookies>().cloned(),
+        ))
     }
 }
 
@@ -186,19 +247,48 @@ pub fn router() -> Router {
     })
 }
 
+#[cfg(test)]
+fn fixed_upstream(upstream_url: Option<String>) -> UpstreamSource {
+    UpstreamSource::Fixed {
+        base_url: upstream_url,
+        proxy_user_header: None,
+        session_store: None,
+    }
+}
+
 /// Builds the Subsonic proxy router pinned to an explicit upstream URL (for tests without a DB).
 #[cfg(test)]
 pub(crate) fn router_with_upstream(upstream_url: Option<String>) -> Router {
     router_with_state(ProxyState {
-        upstream: UpstreamSource::Fixed(upstream_url),
+        upstream: fixed_upstream(upstream_url),
         discovery: DiscoverySongLookup::Static(std::sync::Arc::new(HashSet::new())),
     })
+}
+
+/// Builds the Subsonic proxy router pinned to an explicit upstream URL, proxy user header,
+/// and test session store (for tests).
+#[cfg(test)]
+pub(crate) fn router_with_proxy_auth(
+    upstream_url: Option<String>,
+    proxy_user_header: Option<String>,
+    db: sqlx::SqlitePool,
+    key: std::sync::Arc<crate::secret_key::SecretKey>,
+) -> Router {
+    router_with_state(ProxyState {
+        upstream: UpstreamSource::Fixed {
+            base_url: upstream_url,
+            proxy_user_header,
+            session_store: Some((db.clone(), key)),
+        },
+        discovery: DiscoverySongLookup::Sqlite(db),
+    })
+    .layer(tower_cookies::CookieManagerLayer::new())
 }
 
 #[cfg(test)]
 fn router_with_discovery_ids(upstream_url: Option<String>, ids: HashSet<String>) -> Router {
     router_with_state(ProxyState {
-        upstream: UpstreamSource::Fixed(upstream_url),
+        upstream: fixed_upstream(upstream_url),
         discovery: DiscoverySongLookup::Static(std::sync::Arc::new(ids)),
     })
 }
@@ -206,7 +296,7 @@ fn router_with_discovery_ids(upstream_url: Option<String>, ids: HashSet<String>)
 #[cfg(test)]
 fn router_with_db(upstream_url: Option<String>, db: sqlx::SqlitePool) -> Router {
     router_with_state(ProxyState {
-        upstream: UpstreamSource::Fixed(upstream_url),
+        upstream: fixed_upstream(upstream_url),
         discovery: DiscoverySongLookup::Sqlite(db),
     })
 }
@@ -214,7 +304,7 @@ fn router_with_db(upstream_url: Option<String>, db: sqlx::SqlitePool) -> Router 
 #[cfg(test)]
 fn router_with_failing_discovery_lookup(upstream_url: Option<String>) -> Router {
     router_with_state(ProxyState {
-        upstream: UpstreamSource::Fixed(upstream_url),
+        upstream: fixed_upstream(upstream_url),
         discovery: DiscoverySongLookup::Failing,
     })
 }
@@ -395,7 +485,11 @@ fn subsonic_response_format(query_pairs: &[(String, String)]) -> SubsonicRespons
     }
 }
 
-fn subsonic_scrobble_ok_response(query_pairs: &[(String, String)], method: &Method) -> Response {
+fn subsonic_scrobble_ok_response(
+    query_pairs: &[(String, String)],
+    method: &Method,
+    vary_auth: bool,
+) -> Response {
     let (content_type, payload): (&'static str, String) =
         match subsonic_response_format(query_pairs) {
             SubsonicResponseFormat::Json => ("application/json", SCROBBLE_OK_JSON.to_string()),
@@ -411,13 +505,17 @@ fn subsonic_scrobble_ok_response(query_pairs: &[(String, String)], method: &Meth
     } else {
         Body::from(payload)
     };
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, content_type)
         .header(CONTENT_LENGTH, len.to_string())
         .header(CACHE_CONTROL, "no-store")
         .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(CONTENT_SECURITY_POLICY, PROXY_CSP)
+        .header(CONTENT_SECURITY_POLICY, PROXY_CSP);
+    if vary_auth {
+        builder = builder.header(VARY, VARY_AUTH);
+    }
+    builder
         .body(body)
         .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR))
 }
@@ -439,16 +537,21 @@ fn ping_auth_query_pairs(query_pairs: &[(String, String)]) -> Vec<(String, Strin
 async fn verify_subsonic_auth_via_ping(
     upstream_base: &str,
     query_pairs: &[(String, String)],
+    injected_proxy_header: Option<&(HeaderName, HeaderValue)>,
     method: &Method,
 ) -> Result<(), Response> {
     let ping_pairs = ping_auth_query_pairs(query_pairs);
     let ping_url =
         build_upstream_url(upstream_base, "ping", &ping_pairs).map_err(error_response)?;
 
-    let upstream_resp = PROXY_CLIENT
+    let mut ping_req = PROXY_CLIENT
         .get(ping_url)
         .header(ACCEPT_ENCODING, "identity")
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(15));
+    if let Some((header_name, header_value)) = injected_proxy_header {
+        ping_req = ping_req.header(header_name.clone(), header_value.clone());
+    }
+    let upstream_resp = ping_req
         .send()
         .await
         .map_err(|err| {
@@ -497,6 +600,9 @@ async fn verify_subsonic_auth_via_ping(
         .header(CACHE_CONTROL, "no-store")
         .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(CONTENT_SECURITY_POLICY, PROXY_CSP);
+    if injected_proxy_header.is_some() {
+        builder = builder.header(VARY, VARY_AUTH);
+    }
     if let Some(ct) = content_type {
         builder = builder.header(CONTENT_TYPE, ct);
     }
@@ -520,6 +626,7 @@ fn error_response(status: StatusCode) -> Response {
 
 async fn proxy_subsonic(
     State(state): State<ProxyState>,
+    cookies: OptionalCookies,
     method: Method,
     uri: Uri,
     req_headers: HeaderMap,
@@ -540,8 +647,44 @@ async fn proxy_subsonic(
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
+    let configured_proxy_header = state
+        .upstream
+        .proxy_user_header()
+        .map(str::trim)
+        .filter(|h| !h.is_empty());
+
+    let mut injected_proxy_header: Option<(HeaderName, HeaderValue)> = None;
+
     if !has_subsonic_auth(&query_pairs) {
-        return error_response(StatusCode::UNAUTHORIZED);
+        let Some(header_name_str) = configured_proxy_header else {
+            return error_response(StatusCode::UNAUTHORIZED);
+        };
+        let token =
+            crate::server_fns::guard::extract_session_token(cookies.0.as_ref(), &req_headers);
+        let auth_user = match state.upstream.verify_session(token.as_deref()).await {
+            Ok(user) => user,
+            Err((status, _)) => return error_response(status),
+        };
+
+        // Never trust a caller-supplied `u` query parameter to impersonate another user.
+        if query_pairs
+            .iter()
+            .any(|(k, v)| k == "u" && !v.trim().is_empty() && v != &auth_user.username)
+        {
+            return error_response(StatusCode::FORBIDDEN);
+        }
+
+        let Ok(header_name) = HeaderName::from_bytes(header_name_str.as_bytes()) else {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR);
+        };
+        let Ok(header_value) = HeaderValue::from_str(&auth_user.username) else {
+            return error_response(StatusCode::BAD_REQUEST);
+        };
+
+        // Strip empty/partial credential params and pin `u` to the authenticated Soulbeet user.
+        query_pairs.retain(|(k, _)| !matches!(k.as_str(), "u" | "t" | "s" | "p"));
+        query_pairs.push(("u".to_string(), auth_user.username));
+        injected_proxy_header = Some((header_name, header_value));
     }
 
     let Some(upstream_base) = state
@@ -583,13 +726,21 @@ async fn proxy_subsonic(
                     let format_ref = query_pairs.clone();
                     match filter_scrobble_query_pairs(query_pairs, &excluded_ids) {
                         ScrobbleDecision::ShortCircuit => {
-                            if let Err(err_resp) =
-                                verify_subsonic_auth_via_ping(upstream_base, &format_ref, &method)
-                                    .await
+                            if let Err(err_resp) = verify_subsonic_auth_via_ping(
+                                upstream_base,
+                                &format_ref,
+                                injected_proxy_header.as_ref(),
+                                &method,
+                            )
+                            .await
                             {
                                 return err_resp;
                             }
-                            return subsonic_scrobble_ok_response(&format_ref, &method);
+                            return subsonic_scrobble_ok_response(
+                                &format_ref,
+                                &method,
+                                injected_proxy_header.is_some(),
+                            );
                         }
                         ScrobbleDecision::Forward(filtered) => {
                             query_pairs = filtered;
@@ -618,9 +769,15 @@ async fn proxy_subsonic(
         .header(ACCEPT_ENCODING, "identity");
 
     for header_name in FORWARDED_REQUEST_HEADERS {
+        if configured_proxy_header.is_some_and(|h| header_name.as_str().eq_ignore_ascii_case(h)) {
+            continue;
+        }
         if let Some(value) = req_headers.get(header_name) {
             upstream_req = upstream_req.header(header_name.clone(), value.clone());
         }
+    }
+    if let Some((header_name, header_value)) = injected_proxy_header.as_ref() {
+        upstream_req = upstream_req.header(header_name.clone(), header_value.clone());
     }
 
     let upstream_resp = match upstream_req.send().await {
@@ -651,6 +808,9 @@ async fn proxy_subsonic(
         }
         headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         headers.insert(CONTENT_SECURITY_POLICY, PROXY_CSP);
+        if injected_proxy_header.is_some() {
+            headers.insert(VARY, VARY_AUTH);
+        }
         if is_streaming_endpoint(canonical) {
             headers.insert(X_ACCEL_BUFFERING, HeaderValue::from_static("no"));
         }
@@ -695,6 +855,7 @@ mod tests {
         if_none_match: Option<String>,
         cookie: Option<String>,
         authorization: Option<String>,
+        remote_user: Option<String>,
     }
 
     async fn start_mock_navidrome() -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
@@ -734,6 +895,10 @@ mod tests {
                                     .map(str::to_string),
                                 authorization: headers
                                     .get(axum::http::header::AUTHORIZATION)
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_string),
+                                remote_user: headers
+                                    .get("remote-user")
                                     .and_then(|v| v.to_str().ok())
                                     .map(str::to_string),
                             });
@@ -876,6 +1041,10 @@ mod tests {
                                     .map(str::to_string),
                                 cookie: None,
                                 authorization: None,
+                                remote_user: headers
+                                    .get("remote-user")
+                                    .and_then(|v| v.to_str().ok())
+                                    .map(str::to_string),
                             });
                             Response::builder()
                                 .status(StatusCode::OK)
@@ -1703,5 +1872,206 @@ mod tests {
         assert_eq!(log[1].path, "/rest/scrobble");
         assert!(log[1].query.as_deref().unwrap().contains("id=s-bob-only"));
         assert_eq!(log[2].path, "/rest/ping");
+    }
+
+    #[tokio::test]
+    async fn proxy_user_header_allows_authenticated_passwordless_user_and_blocks_spoofing() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let db = crate::db::test_db::migrated().await;
+        let alice = crate::models::user::User::create_in(&db, "alice", "pw")
+            .await
+            .unwrap();
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let token = crate::auth::create_token(&key, &alice.id, alice.credentials_version).unwrap();
+
+        let app = router_with_proxy_auth(
+            Some(base),
+            Some("Remote-User".to_string()),
+            db.clone(),
+            key.clone(),
+        );
+
+        // Authenticated via auth_token cookie with empty t/s and spoofed inbound Remote-User header.
+        let resp_cookie = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream.view?id=song-1&u=alice&t=&s=&v=1.16.1&c=Soulbeet",
+                )
+                .header("cookie", format!("auth_token={token}"))
+                .header("Remote-User", "admin")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_cookie.status(), StatusCode::OK);
+        assert_eq!(resp_cookie.headers()[VARY], "Cookie, Authorization");
+
+        // Authenticated via Bearer token with omitted u/t/s.
+        let resp_bearer = app
+            .clone()
+            .oneshot(
+                Request::get("/api/navidrome-proxy/rest/ping?v=1.16.1&c=Soulbeet&f=json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("Remote-User", "evil")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_bearer.status(), StatusCode::OK);
+
+        // Spoofing another user via ?u=admin (or duplicate u=alice&u=admin) is rejected with 403.
+        for spoof_uri in [
+            "/api/navidrome-proxy/rest/ping?u=admin&v=1.16.1&c=Soulbeet&f=json",
+            "/api/navidrome-proxy/rest/ping?u=alice&u=admin&v=1.16.1&c=Soulbeet&f=json",
+        ] {
+            let spoof_resp = app
+                .clone()
+                .oneshot(
+                    Request::get(spoof_uri)
+                        .header("cookie", format!("auth_token={token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(spoof_resp.status(), StatusCode::FORBIDDEN, "uri={spoof_uri}");
+        }
+
+        // Only the 2 legitimate authenticated requests reached upstream, both pinned to alice.
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].remote_user.as_deref(), Some("alice"));
+        assert_eq!(log[0].cookie, None);
+        assert_eq!(log[0].authorization, None);
+        let q0 = log[0].query.as_deref().unwrap();
+        assert!(q0.contains("u=alice"), "{q0}");
+        assert!(!q0.contains("t=") && !q0.contains("s="), "{q0}");
+
+        assert_eq!(log[1].remote_user.as_deref(), Some("alice"));
+        assert_eq!(log[1].cookie, None);
+        assert_eq!(log[1].authorization, None);
+        assert!(log[1].query.as_deref().unwrap().contains("u=alice"));
+    }
+
+    #[tokio::test]
+    async fn proxy_user_header_rejects_unauthenticated_and_keeps_password_mode_unchanged() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let db = crate::db::test_db::migrated().await;
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+
+        let app = router_with_proxy_auth(
+            Some(base),
+            Some("Remote-User".to_string()),
+            db,
+            key,
+        );
+
+        // Unauthenticated caller with empty t/s (even with spoofed Remote-User) gets 401.
+        for uri in [
+            "/api/navidrome-proxy/rest/ping?u=alice&t=&s=&v=1.16.1&c=Soulbeet&f=json",
+            "/api/navidrome-proxy/rest/ping?u=alice&v=1.16.1&c=Soulbeet&f=json",
+            "/api/navidrome-proxy/rest/ping?v=1.16.1&c=Soulbeet&f=json",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(uri)
+                        .header("Remote-User", "admin")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "uri={uri}");
+        }
+
+        // Invalid bearer token also gets 401.
+        let bad_tok = app
+            .clone()
+            .oneshot(
+                Request::get("/api/navidrome-proxy/rest/ping?u=alice&t=&s=")
+                    .header("authorization", "Bearer invalid.jwt.here")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_tok.status(), StatusCode::UNAUTHORIZED);
+        assert!(recorded.lock().await.is_empty());
+
+        // Existing password-mode t/s works unchanged and strips any spoofed inbound Remote-User header.
+        let pw_resp = app
+            .oneshot(
+                Request::get(format!("/api/navidrome-proxy/rest/ping?{AUTH_QS}"))
+                    .header("Remote-User", "admin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pw_resp.status(), StatusCode::OK);
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].remote_user, None);
+        assert!(log[0].query.as_deref().unwrap().contains("t=deadbeef"));
+    }
+
+    #[tokio::test]
+    async fn proxy_user_header_short_circuits_discovery_scrobble_with_forwarded_ping_header() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let db = crate::db::test_db::migrated().await;
+        let alice = crate::models::user::User::create_in(&db, "alice", "pw")
+            .await
+            .unwrap();
+        let alice_folder = "alice-folder";
+        sqlx::query("INSERT INTO folders (id, user_id, name, path) VALUES (?, ?, 'f', '/music/alice')")
+            .bind(alice_folder)
+            .bind(&alice.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-proxy-pend', 's-proxy-pend', 'Title', 'Artist', 'Album', '/music/01.flac', ?, 'Balanced', 'Pending')",
+        )
+        .bind(alice_folder)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let token = crate::auth::create_token(&key, &alice.id, alice.credentials_version).unwrap();
+        let app = router_with_proxy_auth(
+            Some(base),
+            Some("Remote-User".to_string()),
+            db,
+            key,
+        );
+
+        let resp = app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/scrobble?id=s-proxy-pend&submission=true&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[VARY], "Cookie, Authorization");
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(std::str::from_utf8(&body).unwrap(), SCROBBLE_OK_JSON);
+
+        let log = recorded.lock().await;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].path, "/rest/ping");
+        assert_eq!(log[0].remote_user.as_deref(), Some("alice"));
+        assert!(log[0].query.as_deref().unwrap().contains("u=alice"));
     }
 }

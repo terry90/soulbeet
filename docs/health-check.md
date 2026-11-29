@@ -2,11 +2,11 @@
 
 This page describes `/healthz`, the address Docker and Kubernetes can check to tell whether Soulbeet is up.
 
-`GET /healthz` answers `200 ok` while Soulbeet serves requests and its database answers a query within 2 seconds, and `503 unavailable` otherwise. It needs no sign-in and checks neither slskd nor Navidrome. Use the port you set in `PORT` if it is not `9765`.
+`GET /healthz` answers `200 ok` while Soulbeet serves requests and its database answers a query within 2 seconds, and `503 unavailable` otherwise. It needs no sign-in and checks neither slskd nor Navidrome (for authenticated backend, beets, and storage mount diagnostics, see **Settings > Config** or `GET /api/system/health`). Use the port you set in `PORT` if it is not `9765`.
 
 ## Docker Compose
 
-The image has no shell, `curl` or `wget`, so a Docker health check makes the request with the image's Python, which exits with an error on a `503` or no answer. Add this to the `soulbeet` service of the [Quick Start](../README.md#quick-start):
+The image has no shell, `curl` or `wget`, so a Docker health check makes the request with the image's Python, which exits with an error on a `503` or no answer. The shipped `compose.yaml` (and `docker-compose.dev.yml`) already includes this `healthcheck` block on the `soulbeet` service; copy it if you write a custom Compose file:
 
 ```yaml
     healthcheck:

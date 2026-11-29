@@ -51,24 +51,44 @@ pub async fn get_app_config() -> Result<AppConfigValues, ServerFnError> {
     })
 }
 
-#[post("/api/config", _: AdminSession)]
-pub async fn update_app_config(config: AppConfigValues) -> Result<AppConfigValues, ServerFnError> {
+#[cfg(feature = "server")]
+pub(crate) async fn apply_app_config_update_in(
+    db: &sqlx::SqlitePool,
+    config: &AppConfigValues,
+) -> Result<(), String> {
     use crate::models::app_config::keys;
-    use crate::services::reload_providers;
+    use crate::services::SLSKD_ENV_BOOTSTRAPPED_KEY;
 
-    async fn set_or_delete(key: &str, value: &Option<String>) -> Result<(), ServerFnError> {
+    async fn set_or_delete(
+        db: &sqlx::SqlitePool,
+        key: &str,
+        value: &Option<String>,
+    ) -> Result<(), String> {
         if let Some(v) = value {
-            if v.is_empty() {
-                AppConfig::delete(key).await.map_err(server_error)?;
+            if v.trim().is_empty() {
+                AppConfig::delete_in(db, key).await?;
             } else {
-                AppConfig::set(key, v).await.map_err(server_error)?;
+                AppConfig::set_in(db, key, v).await?;
             }
         }
         Ok(())
     }
 
-    set_or_delete(keys::SLSKD_URL, &config.slskd_url).await?;
-    set_or_delete(keys::SLSKD_API_KEY, &config.slskd_api_key).await?;
+    set_or_delete(db, keys::SLSKD_URL, &config.slskd_url).await?;
+    if config.slskd_url.is_some() {
+        AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    }
+    set_or_delete(db, keys::SLSKD_API_KEY, &config.slskd_api_key).await?;
+    Ok(())
+}
+
+#[post("/api/config", _: AdminSession)]
+pub async fn update_app_config(config: AppConfigValues) -> Result<AppConfigValues, ServerFnError> {
+    use crate::services::reload_providers;
+
+    apply_app_config_update_in(&crate::db::DB, &config)
+        .await
+        .map_err(server_error)?;
 
     reload_providers().await;
 

@@ -67,12 +67,31 @@ pub enum Route {
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
 
+#[cfg(feature = "server")]
+fn server_bind_addr() -> std::net::SocketAddr {
+    let ip = std::env::var("IP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(8080);
+    std::net::SocketAddr::new(ip, port)
+}
+
 fn main() {
     #[cfg(feature = "server")]
     {
         use tower_cookies::CookieManagerLayer;
 
-        dioxus::serve(|| async move {
+        dioxus::logger::initialize_default();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to start tokio runtime");
+
+        runtime.block_on(async move {
             // Nothing may sign a session or read a stored password without it.
             if let Err(e) = api::secret_key::load() {
                 dioxus::logger::tracing::error!("{e}");
@@ -111,7 +130,7 @@ fn main() {
 
             // Only the app's pages get the framing header: the consent
             // page sets its own policy.
-            Ok(compression::compress(
+            let router = compression::compress(
                 dioxus::server::router(App)
                     .layer(axum::middleware::map_response(
                         api::connection::deny_framing,
@@ -124,7 +143,18 @@ fn main() {
                     .merge(api::cover_art::router())
                     .merge(api::navidrome_proxy::router())
                     .layer(CookieManagerLayer::new()),
-            ))
+            );
+
+            let addr = server_bind_addr();
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .unwrap_or_else(|e| panic!("Failed to bind to address {addr}: {e}"));
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("axum server exited with error");
         });
     }
 
@@ -416,5 +446,63 @@ mod tests {
                 "expected {uri} to pass query extraction and reach AuthSession (401), got {status}: {text}"
             );
         }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn proxy_login_and_editions_endpoints_are_registered_and_connect_info_reaches_peer_extractor() {
+        use axum::http::Method;
+        use axum::routing::get;
+        use axum::Router;
+        use dioxus::server::ServerFunction;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fns: Vec<(Method, String)> = ServerFunction::collect()
+            .into_iter()
+            .map(|sf| (sf.method(), sf.path().to_string()))
+            .collect();
+        assert!(
+            fns.iter()
+                .any(|(m, p)| *m == Method::POST && p == "/api/auth/proxy-login"),
+            "expected POST /api/auth/proxy-login to be registered"
+        );
+        assert!(
+            fns.iter()
+                .any(|(m, p)| *m == Method::POST && p == "/api/metadata/editions"),
+            "expected POST /api/metadata/editions to be registered"
+        );
+
+        let app = Router::new().route(
+            "/peer",
+            get(|peer: api::server_fns::auth::OptionalPeerAddr| async move {
+                peer.0
+                    .map(|addr| addr.ip().to_string())
+                    .unwrap_or_else(|| "none".to_string())
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /peer HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        server.abort();
+
+        assert!(
+            response.ends_with("127.0.0.1"),
+            "expected ConnectInfo<SocketAddr> to populate OptionalPeerAddr with 127.0.0.1, got: {response}"
+        );
     }
 }

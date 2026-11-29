@@ -11,7 +11,7 @@ services:
       - 9765:9765
     environment:
       - DATABASE_URL=sqlite:/data/soulbeet.db
-      # This path must match the volume mapping for downloads inside the container
+      # This path must match the physical downloads folder mapped into slskd (/app/downloads)
       - DOWNLOAD_PATH=/downloads
       # Optional. Unset, a key is generated on the first start and stored in
       # /data/secret.key next to the database: back it up with the database.
@@ -19,60 +19,86 @@ services:
       # (at least 32 random bytes, for example openssl rand -hex 32).
       # Passed on only when it is set.
       - SECRET_KEY
-      # Your Navidrome server URL (set ND_MUSICFOLDER=/music/_default on Navidrome
-      # so per-user hardlinked libraries under /music/<username> do not duplicate).
-      - NAVIDROME_URL=http://localhost:4533
+      # Your Navidrome server URL on the Docker network (use http://navidrome:4533 when
+      # running the navidrome service below, or your host/LAN Navidrome URL).
+      # Set ND_MUSICFOLDER=/music/_default on Navidrome so per-user hardlinked libraries
+      # under /music/<username> do not duplicate.
+      - NAVIDROME_URL=http://navidrome:4533
+      - NAVIDROME_MUSIC_PATH=/music
+      # Optional: auto-bootstrap initial slskd connection (still editable in Settings afterwards).
+      - SLSKD_URL=http://slskd:5030
+      # - SLSKD_API_KEY
+      # - BEETS_ALBUM_MODE=auto
       # - BEETS_CONFIG=/config/config.yaml # Needs the ./beets:/config volume below
     volumes:
       # Soulbeet's database, secret.key and the beets library databases. Keep it
-      # on a local disk: SQLite cannot lock files on most network shares.
+      # on a local disk: SQLite cannot lock files on most network shares (NFS/SMB).
       - soulbeet_data:/data
       # Map the download folder.
-      # IMPORTANT: This must be the SAME physical folder that slskd writes to.
-      - /path/to/your/downloads:/downloads
-      # Map your music libraries where beets will move files
-      - /path/to/your/music:/music
+      # IMPORTANT: This must be the SAME physical folder that slskd writes to (/app/downloads).
+      - ${DOWNLOADS_DIR:-./downloads}:/downloads
+      # Map your music libraries where beets will move files (must match Navidrome's /music).
+      - ${MUSIC_DIR:-./music}:/music
       # Custom beets config. BEETS_CONFIG replaces the shipped /app/beets_config.yaml,
       # so start from a copy of it (see README). Leave commented to use the shipped one.
       # - ./beets:/config
       # Drop-in pure-Python beets plugins (see docs/beets-plugins.md):
       # - ./my-plugins:/data/beets-plugins:ro
-      # depends_on:
-      #   - slskd
-      # Optional: Slskd service if you want to run it together
-      # If you already have slskd running elsewhere, ensure Soulbeet can reach it via network
-      # slskd:
-      #   image: slskd/slskd
-      #   container_name: slskd
-      #   environment:
-      #     - SLSKD_REMOTE_CONFIGURATION=true
-      #     - SLSKD_SLSK_USERNAME=xxx
-      #     - SLSKD_SLSK_PASSWORD=xxx
-      #   volumes:
-      #     - /path/to/your/slskd_data:/app
-      #     - /path/to/your/downloads:/app/downloads
-      #   ports:
-      #     - "5030:5030"
-      #   restart: unless-stopped
-      # Optional: an AirDC++ Web Client for the Direct Connect download source, off until an
-      # admin turns it on (docs/direct-connect.md). Soulbeet reaches it at http://airdcpp:5600.
-      # airdcpp:
-      #   image: gangefors/airdcpp-webclient:2.14.0
-      #   container_name: airdcpp
-      #   environment:
-      #     # Soulbeet's user and group, so beets can move what AirDC++ saves.
-      #     - PUID=1000
-      #     - PGID=1000
-      #     - UMASK=0022
-      #   volumes:
-      #     - /path/to/your/airdcpp_data:/.airdcpp
-      #     # IMPORTANT: the SAME physical folder as Soulbeet's /downloads.
-      #     - /path/to/your/downloads:/Downloads
-      #     # Mount nothing under /Share: AirDC++ shares every folder there with the hubs.
-      #   # Its web UI, for setting it up from this machine only. Never publish 5600 to the internet.
-      #   ports:
-      #     - "127.0.0.1:5600:5600"
-      #   restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9765/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+    # depends_on:
+    #   - navidrome
+    #   - slskd
+  # Optional: Navidrome service if you want to run the full dev stack together
+  # navidrome:
+  #   image: deluan/navidrome:latest
+  #   container_name: navidrome
+  #   restart: unless-stopped
+  #   ports:
+  #     - "${NAVIDROME_PORT:-4533}:4533"
+  #   environment:
+  #     - ND_MUSICFOLDER=/music/_default
+  #   volumes:
+  #     - ./navidrome-data:/data
+  #     - ${MUSIC_DIR:-./music}:/music
+  # Optional: Slskd service if you want to run it together
+  # If you already have slskd running elsewhere, ensure Soulbeet can reach it via network
+  # slskd:
+  #   image: slskd/slskd:latest
+  #   container_name: slskd
+  #   environment:
+  #     - SLSKD_REMOTE_CONFIGURATION=true
+  #     - SLSKD_SLSK_USERNAME=xxx
+  #     - SLSKD_SLSK_PASSWORD=xxx
+  #   volumes:
+  #     - ./slskd-data:/app
+  #     - ${DOWNLOADS_DIR:-./downloads}:/app/downloads
+  #   ports:
+  #     - "${SLSKD_PORT:-5030}:5030"
+  #   restart: unless-stopped
+  # Optional: an AirDC++ Web Client for the Direct Connect download source, off until an
+  # admin turns it on (docs/direct-connect.md). Soulbeet reaches it at http://airdcpp:5600.
+  # airdcpp:
+  #   image: gangefors/airdcpp-webclient:2.14.0
+  #   container_name: airdcpp
+  #   environment:
+  #     # Soulbeet's user and group, so beets can move what AirDC++ saves.
+  #     - PUID=1000
+  #     - PGID=1000
+  #     - UMASK=0022
+  #   volumes:
+  #     - ./airdcpp-data:/.airdcpp
+  #     # IMPORTANT: the SAME physical folder as Soulbeet's /downloads.
+  #     - ${DOWNLOADS_DIR:-./downloads}:/Downloads
+  #     # Mount nothing under /Share: AirDC++ shares every folder there with the hubs.
+  #   # Its web UI, for setting it up from this machine only. Never publish 5600 to the internet.
+  #   ports:
+  #     - "127.0.0.1:5600:5600"
+  #   restart: unless-stopped
 
 volumes:
   soulbeet_data:

@@ -11,19 +11,18 @@ pub fn AuthProvider(children: Element) -> Element {
     let auth_state =
         use_resource(move || async move { api::get_current_user().await.ok().flatten() });
 
-    let mut auth_signal = use_signal(|| None::<AuthResponse>);
+    let auth_signal = use_signal(|| None::<AuthResponse>);
     let mut initialized = use_signal(|| false);
+    let mut auth = use_context_provider(|| Auth::new(auth_signal));
 
     // Nothing below renders until the server has answered: a page opened by
     // its address must not be taken for signed out and sent to the login.
     use_effect(move || {
         if let Some(user) = auth_state.read().clone() {
-            auth_signal.set(user);
+            auth.sync_initial(user);
             initialized.set(true);
         }
     });
-
-    let auth = use_context_provider(|| Auth::new(auth_signal));
 
     // Clear per-tab playback session whenever auth finishes resolving as signed out
     // (explicit sign-out, 401 session expiry, or landing on login) so another user
@@ -33,7 +32,6 @@ pub fn AuthProvider(children: Element) -> Element {
             crate::web_player::clear_persisted_web_session();
         }
     });
-
     if !*initialized.read() {
         return rsx! {
             div { class: "flex flex-col items-center justify-center h-screen",

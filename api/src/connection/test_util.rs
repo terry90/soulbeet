@@ -703,6 +703,7 @@ pub(crate) fn sample_facts() -> StatusFacts {
             },
             navidrome_online: true,
             navidrome_failure: None,
+            storage: Default::default(),
         },
         navidrome: Some(NavidromeFacts {
             admin: Ok(false),

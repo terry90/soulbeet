@@ -13,8 +13,8 @@ use dioxus::prelude::*;
 use shared::backends::BackendMeta;
 use shared::download::{AcquireAndPlayRequest, AutoDownloadEvent, DownloadQuery, DownloadableItem};
 use shared::metadata::{
-    ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack,
-    UnifiedCatalogSearch,
+    AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider,
+    CatalogTrack, UnifiedCatalogSearch,
 };
 use shared::recommendation::ContextualMixKind;
 use shared::search_norm::{
@@ -75,6 +75,17 @@ struct AutoDownloadFailureNotice {
     item_label: String,
     message: String,
     query: DownloadQuery,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct EditionsModalState {
+    album_id: String,
+    title: String,
+    artist: String,
+    return_to_artist: Option<(String, String)>,
+    loading: bool,
+    editions: Vec<AlbumEdition>,
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -316,6 +327,9 @@ pub fn SearchPage() -> Element {
 
     let mut expanded_albums = use_signal::<HashSet<String>>(HashSet::new);
     let mut album_cache = use_signal::<HashMap<String, CatalogAlbumDetail>>(HashMap::new);
+    let mut editions_modal = use_signal(|| None::<EditionsModalState>);
+    let mut editions_req_id = use_signal(|| 0u64);
+    let mut editions_cache = use_signal::<HashMap<String, Vec<AlbumEdition>>>(HashMap::new);
 
     // Enabled download backends, personal library folder, auto-download tracking & multi-backend source picker
     let mut enabled_backends = use_signal::<Vec<BackendMeta>>(Vec::new);
@@ -389,6 +403,9 @@ pub fn SearchPage() -> Element {
         source_searching.set(false);
         expanded_albums.write().clear();
         album_cache.write().clear();
+        let next_ed = editions_req_id.peek().wrapping_add(1);
+        editions_req_id.set(next_ed);
+        editions_modal.set(None);
     };
 
     // Honor SearchReset context
@@ -1026,6 +1043,88 @@ pub fn SearchPage() -> Element {
                         detail: None,
                         error: Some(friendly_error(&e)),
                         return_to_artist,
+                    }));
+                }
+            }
+        });
+    };
+
+    let mut open_editions_picker = move |album_id: String,
+                                         mbid: Option<String>,
+                                         title: String,
+                                         artist: String,
+                                         return_to_artist: Option<(String, String)>| {
+        if player.offline_only() {
+            studio.show_toast("Offline Only mode is active: editions lookup is unavailable.");
+            return;
+        }
+        let cache_key = mbid.clone().unwrap_or_else(|| {
+            format!(
+                "{}::{}",
+                canonical_artist_key(&artist),
+                shared::search_norm::canonical_album_key(&title)
+            )
+        });
+        let next_req = editions_req_id.peek().wrapping_add(1);
+        editions_req_id.set(next_req);
+
+        if let Some(cached) = editions_cache.peek().get(&cache_key).cloned() {
+            editions_modal.set(Some(EditionsModalState {
+                album_id,
+                title,
+                artist,
+                return_to_artist,
+                loading: false,
+                editions: cached,
+                error: None,
+            }));
+            return;
+        }
+
+        editions_modal.set(Some(EditionsModalState {
+            album_id: album_id.clone(),
+            title: title.clone(),
+            artist: artist.clone(),
+            return_to_artist: return_to_artist.clone(),
+            loading: true,
+            editions: Vec::new(),
+            error: None,
+        }));
+
+        spawn(async move {
+            let query = api::AlbumEditionsQuery {
+                id: mbid,
+                artist: (!artist.trim().is_empty()).then_some(artist.clone()),
+                title: (!title.trim().is_empty()).then_some(title.clone()),
+            };
+            let res = auth.call(api::find_album_editions(query)).await;
+            if *editions_req_id.peek() != next_req {
+                return;
+            }
+            match res {
+                Ok(editions) => {
+                    editions_cache
+                        .write()
+                        .insert(cache_key, editions.clone());
+                    editions_modal.set(Some(EditionsModalState {
+                        album_id,
+                        title,
+                        artist,
+                        return_to_artist,
+                        loading: false,
+                        editions,
+                        error: None,
+                    }));
+                }
+                Err(e) => {
+                    editions_modal.set(Some(EditionsModalState {
+                        album_id,
+                        title,
+                        artist,
+                        return_to_artist,
+                        loading: false,
+                        editions: Vec::new(),
+                        error: Some(friendly_error(&e)),
                     }));
                 }
             }
@@ -1690,6 +1789,24 @@ pub fn SearchPage() -> Element {
                                                             let eff_state = if !has_folder { DownloadRowState::Disabled } else { dl_state };
                                                             let alb_src = album.clone();
                                                             let alb_dl = album.clone();
+                                                            let alb_ed = album.clone();
+                                                            let return_artist_ed = (cat.artist.id.clone(), cat.artist.name.clone());
+                                                            let on_editions = alb_ed.mbid.is_some().then(|| {
+                                                                let id_c = alb_ed.id.clone();
+                                                                let mbid_c = alb_ed.mbid.clone();
+                                                                let title_c = alb_ed.title.clone();
+                                                                let artist_c = alb_ed.artist.clone();
+                                                                let ret_c = return_artist_ed.clone();
+                                                                EventHandler::new(move |()| {
+                                                                    open_editions_picker(
+                                                                        id_c.clone(),
+                                                                        mbid_c.clone(),
+                                                                        title_c.clone(),
+                                                                        artist_c.clone(),
+                                                                        Some(ret_c.clone()),
+                                                                    );
+                                                                })
+                                                            });
                                                             let art_id = album.artist_id.clone().unwrap_or_default();
                                                             let art_name = album.artist.clone();
                                                             rsx! {
@@ -1704,6 +1821,7 @@ pub fn SearchPage() -> Element {
                                                                         has_folder,
                                                                         on_toggle: move |_| toggle_expand_album(aid.clone()),
                                                                         on_artist_click: move |_| open_catalog_artist(art_id.clone(), art_name.clone()),
+                                                                        on_editions,
                                                                         on_search_sources: move |_| {
                                                                             open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
                                                                         },
@@ -1814,6 +1932,11 @@ pub fn SearchPage() -> Element {
                                             let alb_src = alb.clone();
                                             let alb_src_pick = alb.clone();
                                             let alb_dl = alb.clone();
+                                            let alb_ed_id = alb.id.clone();
+                                            let alb_ed_mbid = alb.mbid.clone();
+                                            let alb_ed_title = alb.title.clone();
+                                            let alb_ed_artist = alb.artist.clone();
+                                            let alb_ed_ret = return_to_artist.clone();
                                             let alb_dl_state = download_states
                                                 .read()
                                                 .get(&alb.id)
@@ -1852,7 +1975,25 @@ pub fn SearchPage() -> Element {
                                                             }
                                                         }
                                                     }
-                                                    div { class: "flex items-center gap-1.5 shrink-0",
+                                                    div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[12px] font-medium text-beet-accent-text transition-colors cursor-pointer",
+                                                            aria_label: "Switch album edition",
+                                                            title: "Browse pressings and switch edition",
+                                                            onclick: move |evt: MouseEvent| {
+                                                                evt.stop_propagation();
+                                                                open_editions_picker(
+                                                                    alb_ed_id.clone(),
+                                                                    alb_ed_mbid.clone(),
+                                                                    alb_ed_title.clone(),
+                                                                    alb_ed_artist.clone(),
+                                                                    alb_ed_ret.clone(),
+                                                                );
+                                                            },
+                                                            IconDisc3 { size: 13 }
+                                                            span { "Editions" }
+                                                        }
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
@@ -2576,6 +2717,22 @@ pub fn SearchPage() -> Element {
                                                         let eff_state = if !has_folder { DownloadRowState::Disabled } else { dl_state };
                                                         let alb_src = album.clone();
                                                         let alb_dl = album.clone();
+                                                        let alb_ed = album.clone();
+                                                        let on_editions = alb_ed.mbid.is_some().then(|| {
+                                                            let id_c = alb_ed.id.clone();
+                                                            let mbid_c = alb_ed.mbid.clone();
+                                                            let title_c = alb_ed.title.clone();
+                                                            let artist_c = alb_ed.artist.clone();
+                                                            EventHandler::new(move |()| {
+                                                                open_editions_picker(
+                                                                    id_c.clone(),
+                                                                    mbid_c.clone(),
+                                                                    title_c.clone(),
+                                                                    artist_c.clone(),
+                                                                    None,
+                                                                );
+                                                            })
+                                                        });
                                                         let art_id = album.artist_id.clone().unwrap_or_default();
                                                         let art_name = album.artist.clone();
 
@@ -2598,6 +2755,7 @@ pub fn SearchPage() -> Element {
                                                                         );
                                                                     },
                                                                     on_artist_click: move |_| open_catalog_artist(art_id.clone(), art_name.clone()),
+                                                                    on_editions,
                                                                     on_search_sources: move |_| {
                                                                         open_source_picker(DownloadQuery::new(vec![]).album(alb_src.to_album()));
                                                                     },
@@ -2688,6 +2846,33 @@ pub fn SearchPage() -> Element {
                                 query: trimmed_query.clone(),
                                 on_search_sources: move |q: DownloadQuery| open_source_picker(q),
                             }
+                        }
+                    }
+                }
+            }
+
+            if let Some(modal) = editions_modal.read().clone() {
+                {
+                    let modal_artist = modal.artist.clone();
+                    let modal_ret = modal.return_to_artist.clone();
+                    rsx! {
+                        AlbumEditionsPickerModal {
+                            album_title: modal.title,
+                            album_artist: modal.artist,
+                            active_edition_id: Some(modal.album_id),
+                            editions: modal.editions,
+                            loading: modal.loading,
+                            error: modal.error,
+                            on_select: move |edition: AlbumEdition| {
+                                editions_modal.set(None);
+                                open_catalog_album(
+                                    edition.id,
+                                    edition.title,
+                                    modal_artist.clone(),
+                                    modal_ret.clone(),
+                                );
+                            },
+                            on_close: move |_| editions_modal.set(None),
                         }
                     }
                 }
@@ -3264,6 +3449,8 @@ struct CatalogAlbumRowProps {
     has_folder: bool,
     on_toggle: EventHandler<()>,
     on_artist_click: EventHandler<()>,
+    #[props(default)]
+    on_editions: Option<EventHandler<()>>,
     on_search_sources: EventHandler<()>,
     on_download: EventHandler<()>,
     on_track_acquire: EventHandler<CatalogTrack>,
@@ -3357,8 +3544,23 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                     }
                 }
 
-                // Action buttons: Search sources + Download Album
+                // Action buttons: Editions (when MBID available) + Search sources + Download Album
                 div { class: "flex items-center gap-1 shrink-0",
+                    if let Some(on_editions) = props.on_editions {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[11px] font-medium text-beet-accent-text transition-colors cursor-pointer",
+                            aria_label: "Choose album edition",
+                            title: "Browse pressings and switch edition",
+                            onclick: move |evt: MouseEvent| {
+                                evt.stop_propagation();
+                                on_editions.call(());
+                            },
+                            IconDisc3 { size: 12 }
+                            span { class: "hidden sm:inline", "Editions" }
+                        }
+                    }
+
                     button {
                         r#type: "button",
                         class: "p-2 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
@@ -3498,6 +3700,210 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[derive(Props, PartialEq, Clone)]
+pub(crate) struct AlbumEditionsPickerPanelProps {
+    pub album_title: String,
+    pub album_artist: String,
+    #[props(default)]
+    pub active_edition_id: Option<String>,
+    pub editions: Vec<AlbumEdition>,
+    #[props(default)]
+    pub loading: bool,
+    #[props(default)]
+    pub error: Option<String>,
+    pub on_select: EventHandler<AlbumEdition>,
+    pub on_close: EventHandler<()>,
+}
+
+/// Presentational Album Edition Picker card showing each official audio pressing's
+/// Title, Disambiguation, Year, Country, Format, and Track Count.
+#[component]
+pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> Element {
+    let edition_count = props.editions.len();
+    rsx! {
+        div {
+            role: "dialog",
+            aria_modal: "true",
+            aria_label: "Select album edition",
+            class: "w-full max-w-2xl rounded-[16px] bg-beet-surface border border-beet-border-default shadow-2xl overflow-hidden flex flex-col max-h-[85vh]",
+            onclick: move |evt: MouseEvent| evt.stop_propagation(),
+
+            // Header
+            div { class: "px-5 py-4 border-b border-beet-border-subtle flex items-start justify-between gap-4 bg-beet-surface-low",
+                div { class: "min-w-0",
+                    span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text inline-block",
+                        "SELECT EDITION"
+                    }
+                    h2 { class: "text-[18px] font-bold tracking-[-0.015em] text-beet-text-primary mt-1.5 truncate",
+                        "{props.album_title}"
+                    }
+                    p { class: "text-[12px] text-beet-text-secondary mt-0.5 truncate",
+                        if props.album_artist.trim().is_empty() {
+                            "Choose a pressing to load its exact tracklist and release metadata."
+                        } else {
+                            "{props.album_artist} · Choose a pressing to load its exact tracklist."
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    aria_label: "Close edition picker",
+                    title: "Close",
+                    class: "w-8 h-8 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+                    onclick: move |_| props.on_close.call(()),
+                    IconX { size: 16 }
+                }
+            }
+
+            // Body
+            div { class: "p-4 overflow-y-auto space-y-2.5",
+                if props.loading {
+                    div { class: "py-10 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
+                        IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                        span { "Loading official audio editions..." }
+                    }
+                } else if let Some(ref err) = props.error {
+                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-3 text-[13px] text-beet-crimson-text",
+                        "{err}"
+                    }
+                } else if props.editions.is_empty() {
+                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-1",
+                        p { class: "text-[14px] font-medium text-beet-text-primary",
+                            "No alternate audio editions found"
+                        }
+                        p { class: "text-[12px] text-beet-text-tertiary",
+                            "MusicBrainz did not list any additional official audio pressings for this release group."
+                        }
+                    }
+                } else {
+                    div {
+                        role: "listbox",
+                        aria_label: "Available album editions",
+                        class: "space-y-2",
+                        for edition in props.editions.iter() {
+                            {
+                                let is_selected = props
+                                    .active_edition_id
+                                    .as_deref()
+                                    .is_some_and(|aid| aid == edition.id);
+                                let ed_click = edition.clone();
+                                let track_label = if edition.track_count == 1 {
+                                    "1 track".to_string()
+                                } else {
+                                    format!("{} tracks", edition.track_count)
+                                };
+                                let card_cls = if is_selected {
+                                    "bg-beet-leaf-surface/55 border-beet-leaf-solid/50"
+                                } else {
+                                    "bg-beet-surface-low hover:bg-beet-surface-high border-beet-border-subtle hover:border-beet-border-default"
+                                };
+                                rsx! {
+                                    button {
+                                        key: "ed-{edition.id}",
+                                        r#type: "button",
+                                        role: "option",
+                                        aria_selected: if is_selected { "true" } else { "false" },
+                                        class: "w-full text-left rounded-[12px] border p-3.5 transition-colors cursor-pointer {card_cls}",
+                                        onclick: move |_| props.on_select.call(ed_click.clone()),
+                                        div { class: "flex items-start justify-between gap-3",
+                                            div { class: "min-w-0",
+                                                p { class: "text-[14px] font-semibold text-beet-text-primary leading-snug break-words",
+                                                    "{edition.title}"
+                                                }
+                                                if let Some(ref disambig) = edition.disambiguation {
+                                                    p { class: "text-[12px] text-beet-accent-text mt-0.5 break-words",
+                                                        "{disambig}"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "flex items-center gap-1.5 shrink-0",
+                                                if is_selected {
+                                                    span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide",
+                                                        IconCheck { size: 11 }
+                                                        span { "Selected" }
+                                                    }
+                                                }
+                                                span { class: "inline-flex items-center px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary tabular-nums-mono text-[11px] font-semibold",
+                                                    "{track_label}"
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex flex-wrap items-center gap-1.5 mt-2.5",
+                                            if let Some(ref yr) = edition.year {
+                                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-secondary",
+                                                    "{yr}"
+                                                }
+                                            }
+                                            if let Some(ref country) = edition.country {
+                                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-secondary",
+                                                    "{country}"
+                                                }
+                                            }
+                                            if let Some(ref fmt) = edition.format {
+                                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                    "{fmt}"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer
+            div { class: "px-5 py-3 border-t border-beet-border-subtle bg-beet-surface-low flex flex-wrap items-center justify-between gap-2 text-[11px] text-beet-text-tertiary",
+                span { class: "tabular-nums-mono uppercase tracking-wide",
+                    if edition_count == 1 {
+                        "1 AUDIO EDITION"
+                    } else {
+                        "{edition_count} AUDIO EDITIONS"
+                    }
+                }
+                span { "Audio tracks only (DVD-Video & bonus video discs excluded)" }
+            }
+        }
+    }
+}
+
+#[derive(Props, PartialEq, Clone)]
+pub(crate) struct AlbumEditionsPickerModalProps {
+    pub album_title: String,
+    pub album_artist: String,
+    #[props(default)]
+    pub active_edition_id: Option<String>,
+    pub editions: Vec<AlbumEdition>,
+    #[props(default)]
+    pub loading: bool,
+    #[props(default)]
+    pub error: Option<String>,
+    pub on_select: EventHandler<AlbumEdition>,
+    pub on_close: EventHandler<()>,
+}
+
+/// Modal wrapper around `AlbumEditionsPickerPanel`.
+#[component]
+pub(crate) fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> Element {
+    rsx! {
+        div {
+            class: "fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4",
+            onclick: move |_| props.on_close.call(()),
+            AlbumEditionsPickerPanel {
+                album_title: props.album_title,
+                album_artist: props.album_artist,
+                active_edition_id: props.active_edition_id,
+                editions: props.editions,
+                loading: props.loading,
+                error: props.error,
+                on_select: props.on_select,
+                on_close: props.on_close,
             }
         }
     }
@@ -3655,5 +4061,77 @@ mod tests {
             "(Don't Fear) The Reaper",
             "Agents of Fortune",
         ));
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn album_editions_picker_renders_pressings_with_badges_and_selection() {
+        #[component]
+        fn Harness() -> Element {
+            let editions = vec![
+                AlbumEdition {
+                    id: "11111111-1111-4111-8111-111111111111".into(),
+                    title: "Agents of Fortune".into(),
+                    year: Some("1976".into()),
+                    country: Some("US".into()),
+                    disambiguation: None,
+                    track_count: 10,
+                    format: Some("12\" Vinyl".into()),
+                    release_group_id: Some("rg-aof".into()),
+                },
+                AlbumEdition {
+                    id: "22222222-2222-4222-8222-222222222222".into(),
+                    title: "Agents of Fortune".into(),
+                    year: Some("2009".into()),
+                    country: Some("GB".into()),
+                    disambiguation: Some("2009 Remastered Edition".into()),
+                    track_count: 12,
+                    format: Some("CD".into()),
+                    release_group_id: Some("rg-aof".into()),
+                },
+                AlbumEdition {
+                    id: "33333333-3333-4333-8333-333333333333".into(),
+                    title: "Agents of Fortune (Deluxe Edition)".into(),
+                    year: Some("2019".into()),
+                    country: Some("XW".into()),
+                    disambiguation: Some("Deluxe Edition + Bonus Sessions".into()),
+                    track_count: 18,
+                    format: Some("2xCD".into()),
+                    release_group_id: Some("rg-aof".into()),
+                },
+            ];
+            rsx! {
+                AlbumEditionsPickerPanel {
+                    album_title: "Agents of Fortune".to_string(),
+                    album_artist: "Blue Öyster Cult".to_string(),
+                    active_edition_id: Some("22222222-2222-4222-8222-222222222222".to_string()),
+                    editions,
+                    loading: false,
+                    error: None,
+                    on_select: move |_| {},
+                    on_close: move |_| {},
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new(Harness);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom).replace("<!-- -->", "");
+
+        assert!(html.contains("SELECT EDITION"));
+        assert!(html.contains("Agents of Fortune"));
+        assert!(html.contains("Blue Öyster Cult"));
+        assert!(html.contains("10 tracks"));
+        assert!(html.contains("2009 Remastered Edition"));
+        assert!(html.contains("12 tracks"));
+        assert!(html.contains("Selected"));
+        assert!(html.contains("Deluxe Edition + Bonus Sessions"));
+        assert!(html.contains("18 tracks"));
+        assert!(html.contains("2xCD"));
+        assert!(html.contains("3 AUDIO EDITIONS"));
+
+        if let Ok(dump_path) = std::env::var("SOULBEET_DUMP_EDITION_PICKER_HTML") {
+            std::fs::write(dump_path, &html).expect("write edition picker SSR HTML");
+        }
     }
 }

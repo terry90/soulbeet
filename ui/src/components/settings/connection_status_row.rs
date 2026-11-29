@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use shared::system::{HealthLevel, ImporterHealth};
 
-use crate::{importer_chip, Disclosure};
+use crate::importer_chip;
 
 #[derive(Props, Clone, PartialEq)]
 pub(crate) struct ConnectionStatusRowProps {
@@ -14,11 +14,33 @@ pub(crate) struct ConnectionStatusRowProps {
     pub note: Option<String>,
     #[props(default)]
     pub details: Option<Element>,
+    #[props(default)]
+    pub default_open: bool,
+}
+
+/// Whether a status dot represents a Degraded warning state that should
+/// auto-expand its diagnostic details for admins. Broken rows already render
+/// their blocking title and detail in the row header, so they stay collapsed
+/// until expanded to avoid duplicating the blocking message.
+pub(crate) fn should_auto_expand(dot_class: &str) -> bool {
+    dot_class.contains("bg-beet-gold")
 }
 
 /// One service under Settings > Config > Connections: status dot, summary, note and details.
+/// Details auto-expand whenever the service is in a Degraded warning state.
 #[component]
 pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {
+    let auto_open = props.default_open || should_auto_expand(props.dot_class);
+    let mut open = use_signal(|| auto_open);
+    let mut last_auto_open = use_signal(|| auto_open);
+
+    if auto_open != last_auto_open() {
+        last_auto_open.set(auto_open);
+        if auto_open {
+            open.set(true);
+        }
+    }
+
     rsx! {
         div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
             h3 { class: "text-sm font-semibold text-beet-text-primary mb-2", "{props.label}" }
@@ -29,7 +51,18 @@ pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {
                 p { class: "text-xs text-beet-text-secondary leading-relaxed", "{note}" }
             }
             if let Some(details) = props.details {
-                Disclosure { class: "mt-2.5", label: "details", {details} }
+                div { class: "mt-2.5",
+                    button {
+                        r#type: "button",
+                        class: "text-xs font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer underline decoration-dotted underline-offset-4 transition-colors",
+                        aria_expanded: open(),
+                        onclick: move |_| open.toggle(),
+                        if open() { "Hide details" } else { "Show details" }
+                    }
+                    if open() {
+                        {details}
+                    }
+                }
             }
         }
     }
@@ -170,5 +203,83 @@ mod tests {
                 Some("Add musicbrainz to plugins:.")
             )
         );
+    }
+
+    fn render_beets_row(h: ImporterHealth) -> VirtualDom {
+        let mut dom = VirtualDom::new_with_props(
+            |health: ImporterHealth| {
+                let row = beets_row(&health);
+                let has_details = !health.issues.is_empty() || !health.facts.is_empty();
+                rsx! {
+                    ConnectionStatusRow {
+                        label: "Beets",
+                        dot_class: row.dot_class,
+                        summary: row.summary,
+                        note: row.note,
+                        details: has_details.then(|| rsx! { ImporterDetails { health: health.clone() } }),
+                    }
+                }
+            },
+            h,
+        );
+        dom.rebuild_in_place();
+        dom
+    }
+
+    #[test]
+    fn degraded_rows_auto_expand_while_ready_and_broken_stay_collapsed() {
+        let warning = HealthIssue {
+            severity: HealthLevel::Degraded,
+            title: "import.autotag is off".into(),
+            detail: "Imports will not be tagged.".into(),
+        };
+
+        // Ready starts collapsed.
+        let ready_dom = render_beets_row(ImporterHealth {
+            level: HealthLevel::Ready,
+            issues: vec![],
+            facts: vec![("config".into(), "/app/beets_config.yaml".into())],
+        });
+        let ready_html = dioxus_ssr::render(&ready_dom);
+        assert!(ready_html.contains("Show details"), "{ready_html}");
+        assert!(ready_html.contains("aria-expanded=\"false\"") || ready_html.contains("aria-expanded=false"), "{ready_html}");
+        assert!(!ready_html.contains("/app/beets_config.yaml"), "{ready_html}");
+
+        // Degraded auto-expands immediately so warnings are visible without clicking.
+        let mut degraded_dom = render_beets_row(health(HealthLevel::Degraded, vec![warning.clone()]));
+        let degraded_html = dioxus_ssr::render(&degraded_dom);
+        assert!(degraded_html.contains("Hide details"), "{degraded_html}");
+        assert!(degraded_html.contains("import.autotag is off"), "{degraded_html}");
+        assert!(degraded_html.contains("Imports will not be tagged."), "{degraded_html}");
+
+        // Admin can still collapse an auto-expanded warning row.
+        let toggle = crate::listeners(&mut degraded_dom, "click");
+        assert_eq!(toggle.len(), 1);
+        crate::click(&mut degraded_dom, toggle[0]);
+        let collapsed_html = dioxus_ssr::render(&degraded_dom);
+        assert!(collapsed_html.contains("Show details"), "{collapsed_html}");
+        assert!(!collapsed_html.contains("Imports will not be tagged."), "{collapsed_html}");
+
+        // Broken renders its blocking title and detail once in the header and stays collapsed
+        // by default so the blocking message is not duplicated until expanded.
+        let blocking = HealthIssue {
+            severity: HealthLevel::Broken,
+            title: "Plugin init failed".into(),
+            detail: "Install ffmpeg for replaygain.".into(),
+        };
+        let mut broken_dom = render_beets_row(health(HealthLevel::Broken, vec![warning, blocking]));
+        let broken_html = dioxus_ssr::render(&broken_dom);
+        assert!(broken_html.contains("Show details"), "{broken_html}");
+        assert_eq!(broken_html.matches("Plugin init failed").count(), 1, "{broken_html}");
+        assert!(broken_html.contains("Install ffmpeg for replaygain."), "{broken_html}");
+        assert!(!broken_html.contains("import.autotag is off"), "{broken_html}");
+
+        // Clicking Show details on Broken reveals all issues.
+        let broken_toggle = crate::listeners(&mut broken_dom, "click");
+        assert_eq!(broken_toggle.len(), 1);
+        crate::click(&mut broken_dom, broken_toggle[0]);
+        let broken_expanded_html = dioxus_ssr::render(&broken_dom);
+        assert!(broken_expanded_html.contains("Hide details"), "{broken_expanded_html}");
+        assert!(broken_expanded_html.contains("import.autotag is off"), "{broken_expanded_html}");
     }
 }

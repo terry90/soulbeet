@@ -3,25 +3,494 @@
 
 use dioxus::prelude::*;
 use shared::recommendation::{ContextualMixKind, CultureSteering};
+use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use ui::{
     format_mix_subtitle, format_mix_title, format_mix_window_badge,
-    resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, CoverImage, IconArrowRight,
-    IconCompass, IconLibrary, IconPlay, IconSparkles, LibraryImportModal, MixSleeveShelves,
-    PlaylistArtwork, PlaylistCategory, SeasonalHeroCard, TrackRow, TrackRowState,
+    resolve_playlist_mix_sleeve_slug, use_player, use_system_health, ArtFallbackKind, CoverImage,
+    IconArrowRight, IconCheck, IconCompass, IconLibrary, IconPlay, IconShieldAlert, IconSparkles,
+    IconX, LibraryImportModal, MixSleeveShelves, PlaylistArtwork, PlaylistCategory,
+    SeasonalHeroCard, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
 use crate::navidrome_web::{fetch_album_tracks, fetch_playlist_tracks};
+use crate::views::{SettingsTab, SettingsTabRequest};
 use crate::web_player::use_studio;
 use crate::Route;
+
+#[cfg(feature = "web")]
+const CHECKLIST_DISMISSED_KEY: &str = "soulbeet_admin_setup_checklist_dismissed";
+
+fn load_checklist_dismissed() -> bool {
+    #[cfg(feature = "web")]
+    {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(CHECKLIST_DISMISSED_KEY).ok().flatten())
+            .as_deref()
+            == Some("true")
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        false
+    }
+}
+
+fn save_checklist_dismissed(dismissed: bool) {
+    #[cfg(feature = "web")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(
+                CHECKLIST_DISMISSED_KEY,
+                if dismissed { "true" } else { "false" },
+            );
+        }
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = dismissed;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChecklistState {
+    Ready,
+    Optional,
+    Checking,
+    Attention,
+    Broken,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SetupChecklistItem {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub state: ChecklistState,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub cta_label: &'static str,
+    pub target_tab: SettingsTab,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SetupChecklist {
+    pub items: Vec<SetupChecklistItem>,
+}
+
+impl SetupChecklist {
+    pub(crate) fn ready_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|i| i.state == ChecklistState::Ready)
+            .count()
+    }
+
+    pub(crate) fn should_show(&self) -> bool {
+        let all_ready = self.ready_count() == self.items.len();
+        if all_ready {
+            return false;
+        }
+        self.items
+            .iter()
+            .any(|i| matches!(i.state, ChecklistState::Attention | ChecklistState::Broken))
+    }
+}
+
+fn is_navidrome_unconfigured(health: &SystemHealth) -> bool {
+    let Some(failure) = health.navidrome_failure.as_ref() else {
+        return false;
+    };
+    failure
+        .user_action
+        .as_ref()
+        .is_some_and(|a| a.code == shared::failure::UserActionCode::ConfigureNavidrome)
+        || failure.message.contains("NAVIDROME_URL")
+}
+
+pub(crate) fn compute_setup_checklist(
+    navidrome_status: NavidromeStatus,
+    health: &SystemHealth,
+) -> SetupChecklist {
+    let navidrome_item = if health.navidrome_online {
+        SetupChecklistItem {
+            id: "navidrome",
+            label: "Navidrome linked",
+            state: ChecklistState::Ready,
+            summary: "Connected for library streaming, ratings, and scans.".to_string(),
+            detail: None,
+            cta_label: "Settings > Users",
+            target_tab: SettingsTab::Users,
+        }
+    } else if is_navidrome_unconfigured(health) {
+        SetupChecklistItem {
+            id: "navidrome",
+            label: "Navidrome linked",
+            state: ChecklistState::Optional,
+            summary: "Optional on local-only installs. Set NAVIDROME_URL to enable library streaming, ratings, and scans.".to_string(),
+            detail: None,
+            cta_label: "Open Connections",
+            target_tab: SettingsTab::Config,
+        }
+    } else {
+        let summary = match navidrome_status {
+            NavidromeStatus::NotLinked => {
+                "Link your Navidrome account in Settings > Users.".to_string()
+            }
+            NavidromeStatus::InvalidCredentials => {
+                "Create a matching user in Navidrome or re-link your password.".to_string()
+            }
+            NavidromeStatus::Offline => health
+                .navidrome_failure
+                .as_ref()
+                .map(|f| f.message.clone())
+                .unwrap_or_else(|| "Navidrome server is unreachable.".to_string()),
+            NavidromeStatus::Unknown => {
+                "Connect Navidrome so Soulbeet can stream and index your library.".to_string()
+            }
+            NavidromeStatus::Connected => health
+                .navidrome_failure
+                .as_ref()
+                .map(|f| f.message.clone())
+                .unwrap_or_else(|| "Navidrome did not answer health check.".to_string()),
+        };
+        SetupChecklistItem {
+            id: "navidrome",
+            label: "Navidrome linked",
+            state: ChecklistState::Attention,
+            summary,
+            detail: None,
+            cta_label: "Open Users",
+            target_tab: SettingsTab::Users,
+        }
+    };
+
+    let online_downloaders: Vec<&str> = health
+        .downloaders
+        .iter()
+        .filter(|d| d.online)
+        .map(|d| d.name.as_str())
+        .collect();
+    let downloader_item = if health.downloader_online || !online_downloaders.is_empty() {
+        let names = if online_downloaders.is_empty() {
+            "Soulseek".to_string()
+        } else {
+            online_downloaders.join(", ")
+        };
+        SetupChecklistItem {
+            id: "downloader",
+            label: "Download backend online",
+            state: ChecklistState::Ready,
+            summary: format!("Online: {names}"),
+            detail: None,
+            cta_label: "Open Connections",
+            target_tab: SettingsTab::Config,
+        }
+    } else if health.downloaders.is_empty()
+        && health.downloader_failure.is_none()
+        && health.importer.level == HealthLevel::Checking
+    {
+        SetupChecklistItem {
+            id: "downloader",
+            label: "Download backend online",
+            state: ChecklistState::Checking,
+            summary: "Checking configured download sources...".to_string(),
+            detail: None,
+            cta_label: "Open Connections",
+            target_tab: SettingsTab::Config,
+        }
+    } else {
+        let reason = health
+            .downloaders
+            .iter()
+            .find_map(|d| d.failure.as_ref().map(|f| f.message.clone()))
+            .or_else(|| health.downloader_failure.as_ref().map(|f| f.message.clone()))
+            .unwrap_or_else(|| {
+                "Add your slskd URL and API key, or turn on Internet Archive / Direct Connect."
+                    .to_string()
+            });
+        SetupChecklistItem {
+            id: "downloader",
+            label: "Download backend online",
+            state: ChecklistState::Attention,
+            summary: reason,
+            detail: None,
+            cta_label: "Configure Backends",
+            target_tab: SettingsTab::Config,
+        }
+    };
+
+    let beets_item = match health.importer.level {
+        HealthLevel::Ready => SetupChecklistItem {
+            id: "beets",
+            label: "Beets importer ready",
+            state: ChecklistState::Ready,
+            summary: "Ready to tag and organize imported music.".to_string(),
+            detail: None,
+            cta_label: "Inspect Beets",
+            target_tab: SettingsTab::Config,
+        },
+        HealthLevel::Checking => SetupChecklistItem {
+            id: "beets",
+            label: "Beets importer ready",
+            state: ChecklistState::Checking,
+            summary: "Checking beets configuration...".to_string(),
+            detail: None,
+            cta_label: "Inspect Beets",
+            target_tab: SettingsTab::Config,
+        },
+        HealthLevel::Degraded => {
+            let first = health.importer.issues.first();
+            SetupChecklistItem {
+                id: "beets",
+                label: "Beets importer ready",
+                state: ChecklistState::Attention,
+                summary: first
+                    .map(|i| i.title.clone())
+                    .unwrap_or_else(|| "Beets reported configuration warnings.".to_string()),
+                detail: first
+                    .map(|i| i.detail.clone())
+                    .filter(|d| !d.is_empty()),
+                cta_label: "Inspect Beets",
+                target_tab: SettingsTab::Config,
+            }
+        }
+        HealthLevel::Broken => {
+            let blocking = health
+                .importer
+                .blocking_issue()
+                .or_else(|| health.importer.issues.first());
+            SetupChecklistItem {
+                id: "beets",
+                label: "Beets importer ready",
+                state: ChecklistState::Broken,
+                summary: blocking
+                    .map(|i| i.title.clone())
+                    .unwrap_or_else(|| "Beets importer is broken.".to_string()),
+                detail: blocking
+                    .map(|i| i.detail.clone())
+                    .filter(|d| !d.is_empty()),
+                cta_label: "Fix Beets",
+                target_tab: SettingsTab::Config,
+            }
+        }
+    };
+
+    let storage_item = match health.storage.level {
+        HealthLevel::Ready => SetupChecklistItem {
+            id: "storage",
+            label: "Storage paths healthy",
+            state: ChecklistState::Ready,
+            summary: "Data directory and DOWNLOAD_PATH verified.".to_string(),
+            detail: None,
+            cta_label: "Inspect Storage",
+            target_tab: SettingsTab::Config,
+        },
+        HealthLevel::Checking => SetupChecklistItem {
+            id: "storage",
+            label: "Storage paths healthy",
+            state: ChecklistState::Checking,
+            summary: "Checking /data filesystem and DOWNLOAD_PATH...".to_string(),
+            detail: None,
+            cta_label: "Inspect Storage",
+            target_tab: SettingsTab::Config,
+        },
+        HealthLevel::Degraded => {
+            let first = health.storage.issues.first();
+            SetupChecklistItem {
+                id: "storage",
+                label: "Storage paths healthy",
+                state: ChecklistState::Attention,
+                summary: first
+                    .map(|i| i.title.clone())
+                    .unwrap_or_else(|| "Storage mount warning detected.".to_string()),
+                detail: first
+                    .map(|i| i.detail.clone())
+                    .filter(|d| !d.is_empty()),
+                cta_label: "Inspect Storage",
+                target_tab: SettingsTab::Config,
+            }
+        }
+        HealthLevel::Broken => {
+            let blocking = health
+                .storage
+                .blocking_issue()
+                .or_else(|| health.storage.issues.first());
+            SetupChecklistItem {
+                id: "storage",
+                label: "Storage paths healthy",
+                state: ChecklistState::Broken,
+                summary: blocking
+                    .map(|i| i.title.clone())
+                    .unwrap_or_else(|| "DOWNLOAD_PATH is unreachable or unwritable.".to_string()),
+                detail: blocking
+                    .map(|i| i.detail.clone())
+                    .filter(|d| !d.is_empty()),
+                cta_label: "Fix Storage",
+                target_tab: SettingsTab::Config,
+            }
+        }
+    };
+
+    SetupChecklist {
+        items: vec![navidrome_item, downloader_item, beets_item, storage_item],
+    }
+}
+
+#[component]
+pub(crate) fn AdminSetupChecklistCard(
+    checklist: SetupChecklist,
+    on_open_tab: EventHandler<SettingsTab>,
+    on_import_library: EventHandler<()>,
+    on_dismiss: EventHandler<()>,
+) -> Element {
+    let ready = checklist.ready_count();
+    let total = checklist.items.len();
+
+    rsx! {
+        section {
+            aria_label: "Admin Setup Checklist",
+            class: "rounded-[14px] bg-beet-surface-low border border-beet-border-default p-4 sm:p-5 space-y-4",
+            div { class: "flex flex-wrap items-start justify-between gap-3",
+                div { class: "space-y-1 min-w-0",
+                    div { class: "flex flex-wrap items-center gap-2",
+                        IconShieldAlert { size: 17, class: "text-beet-gold".to_string() }
+                        h2 { class: "text-[16px] font-semibold tracking-tight text-beet-text-primary",
+                            "Admin Setup Checklist"
+                        }
+                        span { class: "px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-border-default text-beet-gold tabular-nums-mono text-[11px] font-semibold",
+                            "{ready} OF {total} READY"
+                        }
+                    }
+                    p { class: "text-[12px] text-beet-text-secondary",
+                        "Finish wiring your stack so downloads, tagging, and library streaming work smoothly."
+                    }
+                }
+                button {
+                    r#type: "button",
+                    aria_label: "Dismiss setup checklist",
+                    class: "inline-flex items-center gap-1 px-2.5 h-8 rounded-[8px] text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface transition-colors cursor-pointer shrink-0",
+                    onclick: move |_| on_dismiss.call(()),
+                    IconX { size: 14 }
+                    span { "Dismiss" }
+                }
+            }
+
+            ul { class: "grid grid-cols-1 md:grid-cols-2 gap-3",
+                for item in checklist.items.iter() {
+                    {
+                        let tab = item.target_tab;
+                        let (badge_class, dot_class, border_class) = match item.state {
+                            ChecklistState::Ready => (
+                                "bg-beet-leaf-surface text-beet-leaf-text",
+                                "bg-beet-leaf-solid",
+                                "border-beet-border-subtle",
+                            ),
+                            ChecklistState::Optional => (
+                                "bg-beet-surface-high text-beet-text-tertiary",
+                                "bg-beet-text-tertiary",
+                                "border-beet-border-subtle",
+                            ),
+                            ChecklistState::Checking => (
+                                "bg-beet-surface-high text-beet-text-tertiary",
+                                "bg-beet-text-tertiary animate-pulse",
+                                "border-beet-border-subtle",
+                            ),
+                            ChecklistState::Attention => (
+                                "bg-beet-gold-surface text-beet-gold",
+                                "bg-beet-gold",
+                                "border-beet-border-default",
+                            ),
+                            ChecklistState::Broken => (
+                                "bg-beet-crimson-surface text-beet-crimson-text",
+                                "bg-beet-crimson-text",
+                                "border-beet-crimson-solid/40",
+                            ),
+                        };
+                        let status_text = match item.state {
+                            ChecklistState::Ready => "READY",
+                            ChecklistState::Optional => "OPTIONAL",
+                            ChecklistState::Checking => "CHECKING",
+                            ChecklistState::Attention => "ACTION NEEDED",
+                            ChecklistState::Broken => "BLOCKED",
+                        };
+                        rsx! {
+                            li {
+                                key: "setup-{item.id}",
+                                class: "p-3.5 rounded-[12px] bg-beet-surface border {border_class} flex flex-col justify-between gap-2.5",
+                                div { class: "space-y-1.5",
+                                    div { class: "flex items-center justify-between gap-2",
+                                        div { class: "flex items-center gap-2 min-w-0",
+                                            span { class: "w-5 h-5 rounded-full {badge_class} flex items-center justify-center shrink-0",
+                                                if item.state == ChecklistState::Ready {
+                                                    IconCheck { size: 12 }
+                                                } else {
+                                                    span { class: "w-2 h-2 rounded-full {dot_class}" }
+                                                }
+                                            }
+                                            span { class: "text-[13px] font-semibold text-beet-text-primary truncate",
+                                                "{item.label}"
+                                            }
+                                        }
+                                        span { class: "px-1.5 py-0.5 rounded {badge_class} tabular-nums-mono text-[10px] font-semibold shrink-0",
+                                            "{status_text}"
+                                        }
+                                    }
+                                    p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
+                                        "{item.summary}"
+                                    }
+                                    if let Some(detail) = &item.detail {
+                                        p { class: "text-[11px] text-beet-text-tertiary leading-relaxed p-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
+                                            "{detail}"
+                                        }
+                                    }
+                                }
+                                if item.state != ChecklistState::Ready {
+                                    div { class: "pt-0.5",
+                                        button {
+                                            r#type: "button",
+                                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-leaf-text hover:text-beet-text-primary cursor-pointer",
+                                            onclick: move |_| on_open_tab.call(tab),
+                                            span { "{item.cta_label}" }
+                                            IconArrowRight { size: 13 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            div { class: "flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-beet-border-subtle",
+                p { class: "text-[12px] text-beet-text-tertiary",
+                    "Already have MP3 or FLAC files under /music? Import them into your beets database anytime."
+                }
+                button {
+                    r#type: "button",
+                    class: "inline-flex items-center gap-1.5 px-3 h-8 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+                    onclick: move |_| on_import_library.call(()),
+                    IconLibrary { size: 14 }
+                    span { "Import Existing Library" }
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub fn HomePage() -> Element {
     let auth = use_auth();
+    let health = use_system_health();
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
+    let SettingsTabRequest(mut requested_tab) = use_context();
     let mut import_modal_open = use_signal(|| false);
+    let mut checklist_dismissed = use_signal(load_checklist_dismissed);
+
+    let setup_checklist = compute_setup_checklist(auth.navidrome_status(), &health.get());
+    let show_admin_checklist =
+        auth.is_admin() && !checklist_dismissed() && setup_checklist.should_show();
 
     let offline_only = player.offline_only();
     let mixes = studio.contextual_mixes.read().clone();
@@ -139,6 +608,23 @@ pub fn HomePage() -> Element {
 
     rsx! {
         div { class: "space-y-8",
+            if show_admin_checklist {
+                AdminSetupChecklistCard {
+                    checklist: setup_checklist,
+                    on_open_tab: move |tab| {
+                        requested_tab.set(Some(tab));
+                        nav.push(Route::SettingsPage {});
+                    },
+                    on_import_library: move |_| {
+                        import_modal_open.set(true);
+                    },
+                    on_dismiss: move |_| {
+                        checklist_dismissed.set(true);
+                        save_checklist_dismissed(true);
+                    },
+                }
+            }
+
             // 1. Quick-Resume Bento Grid (Recent Albums + Playlists)
             if !recent_albums.is_empty() || !jump_playlists.is_empty() {
                 section { class: "space-y-3",
@@ -551,5 +1037,161 @@ pub fn HomePage() -> Element {
                 },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::system::{DownloaderHealth, HealthIssue, ImporterHealth, StorageHealth};
+
+    #[test]
+    fn setup_checklist_hides_when_everything_is_ready() {
+        let health = SystemHealth {
+            downloader_online: true,
+            downloaders: vec![DownloaderHealth {
+                id: "slskd".into(),
+                name: "Soulseek".into(),
+                online: true,
+                failure: None,
+            }],
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            navidrome_online: true,
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let checklist = compute_setup_checklist(NavidromeStatus::Connected, &health);
+        assert_eq!(checklist.ready_count(), 4);
+        assert!(!checklist.should_show());
+    }
+
+    #[test]
+    fn setup_checklist_surfaces_degraded_beets_and_storage_warnings() {
+        let health = SystemHealth {
+            downloader_online: false,
+            downloaders: vec![DownloaderHealth {
+                id: "slskd".into(),
+                name: "Soulseek".into(),
+                online: false,
+                failure: None,
+            }],
+            importer: ImporterHealth {
+                level: HealthLevel::Degraded,
+                issues: vec![HealthIssue {
+                    severity: HealthLevel::Degraded,
+                    title: "replaygain plugin could not load".into(),
+                    detail: "Install ffmpeg or switch replaygain backend.".into(),
+                }],
+                facts: vec![],
+            },
+            navidrome_online: false,
+            storage: StorageHealth {
+                level: HealthLevel::Degraded,
+                issues: vec![HealthIssue {
+                    severity: HealthLevel::Degraded,
+                    title: "Data directory is on NFS network storage".into(),
+                    detail: "Move /data to a local disk to prevent SQLite locking errors.".into(),
+                }],
+                facts: vec![],
+            },
+            ..Default::default()
+        };
+        let checklist = compute_setup_checklist(NavidromeStatus::NotLinked, &health);
+        assert_eq!(checklist.ready_count(), 0);
+        assert!(checklist.should_show());
+        assert_eq!(checklist.items[2].state, ChecklistState::Attention);
+        assert_eq!(
+            checklist.items[2].detail.as_deref(),
+            Some("Install ffmpeg or switch replaygain backend.")
+        );
+        assert_eq!(checklist.items[3].state, ChecklistState::Attention);
+        assert_eq!(
+            checklist.items[3].detail.as_deref(),
+            Some("Move /data to a local disk to prevent SQLite locking errors.")
+        );
+    }
+
+    #[test]
+    fn setup_checklist_marks_navidrome_ready_when_live_health_is_online() {
+        let health = SystemHealth {
+            downloader_online: true,
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            navidrome_online: true,
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let checklist = compute_setup_checklist(NavidromeStatus::NotLinked, &health);
+        assert_eq!(checklist.items[0].state, ChecklistState::Ready);
+        assert_eq!(checklist.ready_count(), 4);
+        assert!(!checklist.should_show());
+    }
+
+    #[test]
+    fn setup_checklist_treats_unconfigured_navidrome_as_optional_not_attention() {
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
+
+        let no_server_failure = Failure::new(
+            FailureCode::NavidromeNotLinked,
+            Stage::LibraryCheck,
+            RetryAdvice::NeedsUser,
+            "NAVIDROME_URL environment variable not set",
+        )
+        .with_user_action(UserAction::new(
+            UserActionCode::ConfigureNavidrome,
+            "Configure Navidrome",
+            "Set NAVIDROME_URL",
+        ));
+
+        // Local-only install where downloader, beets, and storage are Ready:
+        // Navidrome is Optional and the checklist stays hidden.
+        let ready_local = SystemHealth {
+            downloader_online: true,
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            navidrome_online: false,
+            navidrome_failure: Some(no_server_failure.clone()),
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let checklist = compute_setup_checklist(NavidromeStatus::Unknown, &ready_local);
+        assert_eq!(checklist.items[0].state, ChecklistState::Optional);
+        assert!(!checklist.should_show());
+
+        // When another component still needs attention, the card shows, and Navidrome stays Optional.
+        let degraded_local = SystemHealth {
+            downloader_online: false,
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            navidrome_online: false,
+            navidrome_failure: Some(no_server_failure),
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let checklist = compute_setup_checklist(NavidromeStatus::Unknown, &degraded_local);
+        assert!(checklist.should_show());
+        assert_eq!(checklist.items[0].state, ChecklistState::Optional);
+        assert_eq!(checklist.items[1].state, ChecklistState::Attention);
     }
 }

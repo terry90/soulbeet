@@ -84,6 +84,10 @@ pub struct SystemHealth {
     /// Why Navidrome is offline, when it is.
     #[serde(default)]
     pub navidrome_failure: Option<Failure>,
+    /// Storage and mount diagnostics (/data filesystem type, DOWNLOAD_PATH writability,
+    /// and slskd download volume visibility).
+    #[serde(default)]
+    pub storage: StorageHealth,
 }
 
 /// Whether one download backend can take work, and why not when it cannot.
@@ -139,6 +143,26 @@ impl ImporterHealth {
     }
 }
 
+/// Health of Soulbeet's storage mounts (`/data` filesystem, `DOWNLOAD_PATH` access,
+/// and `slskd` download volume visibility).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct StorageHealth {
+    pub level: HealthLevel,
+    #[serde(default)]
+    pub issues: Vec<HealthIssue>,
+    #[serde(default)]
+    pub facts: Vec<(String, String)>,
+}
+
+impl StorageHealth {
+    /// The first issue that blocks storage operations.
+    pub fn blocking_issue(&self) -> Option<&HealthIssue> {
+        self.issues
+            .iter()
+            .find(|i| i.severity == HealthLevel::Broken)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BackendInfo {
     pub id: String,
@@ -182,6 +206,8 @@ mod tests {
         let v = serde_json::json!({"downloader_online":true,"navidrome_online":false});
         let h: SystemHealth = serde_json::from_value(v).unwrap();
         assert_eq!(h.importer.level, HealthLevel::Checking);
+        assert_eq!(h.storage.level, HealthLevel::Checking);
+        assert!(h.storage.issues.is_empty());
         assert_eq!(h.navidrome_failure, None);
         assert!(h.downloaders.is_empty());
     }

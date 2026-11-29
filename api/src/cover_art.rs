@@ -125,6 +125,20 @@ fn cache_control_for_id(id: &str) -> &'static str {
     }
 }
 
+fn build_cover_art_request(
+    client: &reqwest::Client,
+    navidrome: &soulbeet::NavidromeClient,
+    id: &str,
+    size: Option<u32>,
+) -> Option<reqwest::RequestBuilder> {
+    let url = navidrome.cover_art_url(id, size).ok()?;
+    let mut req = client.get(url);
+    if let Some((header, username)) = navidrome.proxy_auth_header() {
+        req = req.header(header, username);
+    }
+    Some(req)
+}
+
 async fn get_cover_art(
     auth: AuthSession,
     Path(id): Path<String>,
@@ -140,11 +154,11 @@ async fn get_cover_art(
         Err(_) => return unconfigured_not_found(),
     };
 
-    let Ok(url) = navidrome.cover_art_url(valid_id, size) else {
+    let Some(req) = build_cover_art_request(&COVER_ART_CLIENT, &navidrome, valid_id, size) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
 
-    let mut resp = match COVER_ART_CLIENT.get(url).send().await {
+    let mut resp = match req.send().await {
         Ok(resp) => resp,
         Err(err) => {
             tracing::warn!("Cover art upstream fetch failed for {valid_id}: {err}");
@@ -788,5 +802,45 @@ mod tests {
             bad_gw.headers().get(VARY).and_then(|v| v.to_str().ok()),
             Some("Cookie, Authorization")
         );
+    }
+
+    #[test]
+    fn build_cover_art_request_attaches_proxy_auth_header_for_proxy_clients() {
+        let proxy_client =
+            soulbeet::NavidromeClient::with_proxy_user("http://127.0.0.1:4533", "Remote-User", "alice")
+                .unwrap();
+        let req = build_cover_art_request(&COVER_ART_CLIENT, &proxy_client, "al-123", Some(300))
+            .unwrap()
+            .build()
+            .unwrap();
+
+        assert_eq!(
+            req.headers()
+                .get("Remote-User")
+                .and_then(|v| v.to_str().ok()),
+            Some("alice")
+        );
+        let query = req.url().query().unwrap_or("");
+        assert!(query.contains("id=al-123"), "{query}");
+        assert!(query.contains("size=300"), "{query}");
+        assert!(query.contains("u=alice"), "{query}");
+        assert!(!query.contains("&t=") && !query.starts_with("t="), "{query}");
+        assert!(!query.contains("&s=") && !query.starts_with("s="), "{query}");
+
+        let pw_client = soulbeet::NavidromeClientBuilder::new()
+            .base_url("http://127.0.0.1:4533")
+            .username("alice")
+            .password("secret")
+            .build()
+            .unwrap();
+        let pw_req = build_cover_art_request(&COVER_ART_CLIENT, &pw_client, "al-123", None)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(pw_req.headers().get("Remote-User").is_none());
+        let pw_query = pw_req.url().query().unwrap_or("");
+        assert!(pw_query.contains("u=alice"), "{pw_query}");
+        assert!(pw_query.contains("t="), "{pw_query}");
+        assert!(pw_query.contains("s="), "{pw_query}");
     }
 }

@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use shared::{
     download::{DownloadQuery, SearchResult as DownloadSearchResult},
     metadata::{
-        AlbumWithTracks, ArtistCatalog, CatalogAlbumDetail, CatalogProvider, Discography,
-        SearchResult, UnifiedCatalogSearch,
+        AlbumEdition, AlbumWithTracks, ArtistCatalog, CatalogAlbumDetail, CatalogProvider,
+        Discography, SearchResult, UnifiedCatalogSearch,
     },
 };
 
@@ -52,6 +52,19 @@ pub struct ArtistCatalogQuery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlbumQuery {
     pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlbumEditionsQuery {
+    /// MusicBrainz release MBID or release-group MBID, when available.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Optional artist name fallback (for Deezer or local Navidrome albums without an MBID).
+    #[serde(default)]
+    pub artist: Option<String>,
+    /// Optional album title fallback (for Deezer or local Navidrome albums without an MBID).
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,6 +159,45 @@ pub async fn artist_discography(
 #[post("/api/metadata/album", _: AuthSession)]
 pub async fn find_album(input: AlbumQuery) -> Result<AlbumWithTracks, ServerFnError> {
     metadata::album(&input.id).await.map_err(failure_error)
+}
+
+#[cfg(feature = "server")]
+async fn resolve_album_editions(input: AlbumEditionsQuery) -> Result<Vec<AlbumEdition>, Failure> {
+    let mbid = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .map(|u| u.hyphenated().to_string());
+
+    if let Some(canonical_mbid) = mbid {
+        return soulbeet::musicbrainz::find_album_editions(&canonical_mbid)
+            .await
+            .map_err(|e| metadata::provider_failure(&e));
+    }
+
+    let artist = input.artist.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let title = input.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let (Some(artist), Some(title)) = (artist, title) {
+        return soulbeet::musicbrainz::find_album_editions_by_artist_title(artist, title)
+            .await
+            .map_err(|e| metadata::provider_failure(&e));
+    }
+
+    Err(Failure::new(
+        FailureCode::InvalidInput,
+        Stage::Input,
+        RetryAdvice::NotRetryable,
+        "Provide a MusicBrainz release/release-group ID or both artist and album title to list editions.",
+    ))
+}
+
+#[post("/api/metadata/editions", _: AuthSession)]
+pub async fn find_album_editions(
+    input: AlbumEditionsQuery,
+) -> Result<Vec<AlbumEdition>, ServerFnError> {
+    resolve_album_editions(input).await.map_err(failure_error)
 }
 
 #[post("/api/download/search/start", auth: AuthSession)]
@@ -271,5 +323,48 @@ mod tests {
                 "MusicBrainz no longer finds the artist picked under this name. Search again to pick one."
             )
         );
+    }
+
+    #[test]
+    fn metadata_editions_query_deserializes_with_optional_fields() {
+        let by_id: AlbumEditionsQuery = serde_json::from_value(serde_json::json!({
+            "id": "11111111-2222-4333-8444-555555555555"
+        }))
+        .unwrap();
+        assert_eq!(
+            by_id,
+            AlbumEditionsQuery {
+                id: Some("11111111-2222-4333-8444-555555555555".into()),
+                artist: None,
+                title: None,
+            }
+        );
+
+        let by_name: AlbumEditionsQuery = serde_json::from_value(serde_json::json!({
+            "artist": "The Beatles",
+            "title": "Abbey Road"
+        }))
+        .unwrap();
+        assert_eq!(
+            by_name,
+            AlbumEditionsQuery {
+                id: None,
+                artist: Some("The Beatles".into()),
+                title: Some("Abbey Road".into()),
+            }
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn metadata_editions_rejects_empty_lookup() {
+        let err = resolve_album_editions(AlbumEditionsQuery {
+            id: Some("not-a-uuid".into()),
+            artist: None,
+            title: Some("Abbey Road".into()),
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, FailureCode::InvalidInput);
     }
 }

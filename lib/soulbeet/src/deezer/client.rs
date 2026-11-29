@@ -11,10 +11,10 @@ use shared::recommendation::fold_name;
 use shared::search_norm::{classify_track_variant, fold_search_text};
 
 use super::models::{
-    AlbumDetailResponse, ArtistDetailResponse, ArtistHit, DeezerAlbumDetail, DeezerAlbumTrack,
-    DeezerArtistAlbum, DeezerArtistDetail, DeezerPlaylist, DeezerPlaylistTrack, DeezerSearchAlbum,
-    DeezerSearchArtist, DeezerSearchTrack, DeezerTrack, Envelope, PlaylistResponse,
-    PlaylistTrackItem, RadioTrack,
+    AlbumDetailResponse, AlbumTrackItem, ArtistDetailResponse, ArtistHit, DeezerAlbumDetail,
+    DeezerAlbumTrack, DeezerArtistAlbum, DeezerArtistDetail, DeezerPlaylist, DeezerPlaylistTrack,
+    DeezerSearchAlbum, DeezerSearchArtist, DeezerSearchTrack, DeezerTrack, Envelope,
+    PlaylistResponse, PlaylistTrackItem, RadioTrack,
 };
 use crate::catalog_rank::{
     clean_release_date, dedup_and_order_artist_albums, dedup_artist_top_tracks,
@@ -36,6 +36,40 @@ const NO_DATA: u32 = 800;
 
 /// Upper bound on search/lookup query lengths sent to Deezer.
 const MAX_QUERY_CHARS: usize = 256;
+
+/// Page size requested when paginating `/album/{id}/tracks` for deluxe albums & box sets.
+const ALBUM_TRACKS_PAGE_SIZE: usize = 50;
+
+/// Maximum extra `/album/{id}/tracks` pages fetched per album detail request.
+const MAX_ALBUM_TRACK_PAGES: usize = 20;
+
+/// Maximum total tracks collected for a single Deezer album detail.
+const MAX_ALBUM_TRACKS: usize = 1000;
+
+/// Safely turns a Deezer pagination `next` URL (full URL or relative path) into a
+/// relative `/album/{album_id}/tracks?...` path so pagination always stays pinned to
+/// `self.base_url`.
+fn album_tracks_next_path(next: &str, album_id: u64) -> Option<String> {
+    let trimmed = next.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expected_path = format!("/album/{album_id}/tracks");
+    if let Some(rest) = trimmed.strip_prefix(&expected_path) {
+        if rest.is_empty() || rest.starts_with('?') {
+            return Some(trimmed.to_string());
+        }
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.path() != expected_path {
+        return None;
+    }
+    match parsed.query() {
+        Some(q) if !q.is_empty() => Some(format!("{expected_path}?{q}")),
+        _ => None,
+    }
+}
 
 /// Upper bound on unhashed folded cache key fragments before hashing with SHA-256.
 const MAX_CACHE_FRAGMENT_CHARS: usize = 160;
@@ -266,13 +300,24 @@ impl DeezerClient {
     pub async fn album_detail(&self, id: u64) -> Result<Option<DeezerAlbumDetail>, KnowledgeError> {
         let key = format!("kc1:deezer:album:{id}");
         cached(self.cache.as_ref(), &key, TTL_DEEZER_DETAIL, async {
-            let Some(resp) = self
+            let Some(raw) = self
                 .http
-                .get::<AlbumDetailResponse>(&format!("/album/{id}"))
+                .get::<serde_json::Value>(&format!("/album/{id}"))
                 .await?
             else {
                 return Ok(None);
             };
+            let embedded_next = raw
+                .get("tracks")
+                .and_then(|t| t.get("next"))
+                .and_then(|n| n.as_str())
+                .map(str::to_string);
+            let resp: AlbumDetailResponse = serde_json::from_value(raw).map_err(|e| {
+                RemoteError::Unreadable {
+                    service: "Deezer",
+                    detail: e.to_string(),
+                }
+            })?;
             if let Some(e) = resp.error {
                 if e.code == NO_DATA {
                     return Ok(None);
@@ -303,11 +348,12 @@ impl DeezerClient {
                 }
                 .into());
             };
-            let tracks = resp
+            let mut tracks: Vec<DeezerAlbumTrack> = resp
                 .tracks
                 .map(|t| {
                     t.data
                         .into_iter()
+                        .take(MAX_ALBUM_TRACKS)
                         .map(|item| DeezerAlbumTrack {
                             id: item.id,
                             title: item.title,
@@ -318,6 +364,67 @@ impl DeezerClient {
                 })
                 .unwrap_or_default();
 
+            let expected_total = resp.nb_tracks.map(|n| n as usize);
+            let mut next_url = embedded_next;
+            let mut pages_fetched = 0usize;
+            let mut seen_paths = std::collections::HashSet::new();
+
+            while pages_fetched < MAX_ALBUM_TRACK_PAGES
+                && tracks.len() < MAX_ALBUM_TRACKS
+                && (next_url.is_some()
+                    || expected_total.is_some_and(|total| tracks.len() < total))
+            {
+                let path = next_url
+                    .as_deref()
+                    .and_then(|u| album_tracks_next_path(u, id))
+                    .unwrap_or_else(|| {
+                        format!(
+                            "/album/{id}/tracks?index={}&limit={ALBUM_TRACKS_PAGE_SIZE}",
+                            tracks.len()
+                        )
+                    });
+                if !seen_paths.insert(path.clone()) {
+                    break;
+                }
+                let Some(envelope) = self
+                    .http
+                    .get::<Envelope<AlbumTrackItem>>(&path)
+                    .await?
+                else {
+                    break;
+                };
+                if let Some(e) = envelope.error {
+                    if e.code == NO_DATA {
+                        break;
+                    }
+                    return Err(KnowledgeError::Deezer {
+                        code: e.code,
+                        message: e.message,
+                    });
+                }
+                let page_items = envelope.data.unwrap_or_default();
+                if page_items.is_empty() {
+                    break;
+                }
+                for item in page_items {
+                    if tracks.len() >= MAX_ALBUM_TRACKS {
+                        break;
+                    }
+                    tracks.push(DeezerAlbumTrack {
+                        id: item.id,
+                        title: item.title,
+                        duration: item.duration,
+                        artist: item.artist.unwrap_or_else(|| artist.clone()),
+                    });
+                }
+                pages_fetched += 1;
+                next_url = envelope.next;
+            }
+
+            let nb_tracks = resp
+                .nb_tracks
+                .map(|n| n.max(tracks.len() as u32));
+
             Ok(Some(DeezerAlbumDetail {
                 id: album_id,
                 title,
@@ -325,7 +432,7 @@ impl DeezerClient {
                 cover_big: resp.cover_big,
                 release_date: clean_release_date(resp.release_date),
                 record_type: resp.record_type,
-                nb_tracks: resp.nb_tracks,
+                nb_tracks,
                 artist,
                 tracks,
             }))
@@ -1334,5 +1441,124 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn album_detail_paginates_tracks_across_multiple_pages() {
+        use crate::test_http::serve_fn;
+
+        let make_track = |n: u64| {
+            serde_json::json!({
+                "id": 1000 + n,
+                "title": format!("Box Set Track {n}"),
+                "duration": 200 + n,
+                "artist": {"id": 55, "name": "The Beatles"}
+            })
+        };
+
+        let page1: Vec<_> = (1..=25).map(&make_track).collect();
+        let page2: Vec<_> = (26..=50).map(&make_track).collect();
+        let page3: Vec<_> = (51..=60).map(&make_track).collect();
+
+        let album_body = serde_json::json!({
+            "id": 777,
+            "title": "Abbey Road (Super Deluxe Edition)",
+            "release_date": "2019-09-27",
+            "record_type": "album",
+            "nb_tracks": 60,
+            "artist": {"id": 55, "name": "The Beatles"},
+            "tracks": {
+                "data": page1
+            }
+        })
+        .to_string();
+
+        let tracks_p2 = serde_json::json!({
+            "data": page2,
+            "total": 60,
+            "next": "https://api.deezer.com/album/777/tracks?index=50&limit=50"
+        })
+        .to_string();
+
+        let tracks_p3 = serde_json::json!({
+            "data": page3,
+            "total": 60
+        })
+        .to_string();
+
+        let (base, seen) = serve_fn(move |req| match req.target.as_str() {
+            "/album/777" => ok(&album_body),
+            "/album/777/tracks?index=25&limit=50" => ok(&tracks_p2),
+            "/album/777/tracks?index=50&limit=50" => ok(&tracks_p3),
+            other => panic!("unexpected Deezer pagination target: {other}"),
+        });
+
+        let dz = client(&base);
+        let detail = dz.album_detail(777).await.unwrap().unwrap();
+        assert_eq!(detail.nb_tracks, Some(60));
+        assert_eq!(detail.tracks.len(), 60);
+        assert_eq!(detail.tracks[0].title, "Box Set Track 1");
+        assert_eq!(detail.tracks[24].title, "Box Set Track 25");
+        assert_eq!(detail.tracks[25].title, "Box Set Track 26");
+        assert_eq!(detail.tracks[59].title, "Box Set Track 60");
+
+        let targets: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.target.clone())
+            .collect();
+        assert_eq!(
+            targets,
+            vec![
+                "/album/777",
+                "/album/777/tracks?index=25&limit=50",
+                "/album/777/tracks?index=50&limit=50",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn album_detail_pagination_respects_page_cap_and_rejects_foreign_next_path() {
+        assert_eq!(
+            album_tracks_next_path("https://api.deezer.com/album/777/tracks?index=50", 777)
+                .as_deref(),
+            Some("/album/777/tracks?index=50")
+        );
+        assert_eq!(
+            album_tracks_next_path("https://evil.example/album/999/tracks?index=50", 777),
+            None
+        );
+
+        use crate::test_http::serve_fn;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let (base, _seen) = serve_fn(move |req| {
+            if req.target == "/album/888" {
+                ok(r#"{
+                    "id": 888,
+                    "title": "Endless Box Set",
+                    "nb_tracks": 2000,
+                    "artist": {"id": 1, "name": "Artist"},
+                    "tracks": {"data": [{"id": 1, "title": "T1", "duration": 180}]}
+                }"#)
+            } else {
+                let n = calls_c.fetch_add(1, Ordering::SeqCst) + 1;
+                let next_idx = n * 2 + 1;
+                let body = serde_json::json!({
+                    "data": [{"id": next_idx, "title": format!("T{next_idx}"), "duration": 180}],
+                    "next": format!("https://api.deezer.com/album/888/tracks?index={next_idx}")
+                })
+                .to_string();
+                ok(&body)
+            }
+        });
+
+        let dz = client(&base);
+        let detail = dz.album_detail(888).await.unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_ALBUM_TRACK_PAGES);
+        assert_eq!(detail.tracks.len(), 1 + MAX_ALBUM_TRACK_PAGES);
     }
 }

@@ -1129,7 +1129,7 @@ fn NavidromeBanner() -> Element {
         .map(|s| s.navidrome_banner_dismissed)
         .unwrap_or(false);
 
-    let back_online = matches!(status, NavidromeStatus::Offline) && health.navidrome_online();
+    let back_online = health.navidrome_online();
     if dismissed || back_online {
         return rsx! {};
     }

@@ -99,6 +99,10 @@ pub const OIDC_CALLBACK_PATH: &str = "/api/auth/oidc/callback";
 pub struct LoginOptions {
     /// Name of the OpenID Connect provider, when single sign-on is set up
     pub sso_provider: Option<String>,
+    /// Whether trusted reverse-proxy header authentication
+    /// (`TRUST_PROXY_AUTH_HEADER` + `TRUST_PROXY_AUTH_CIDRS`) is enabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proxy_auth_enabled: bool,
 }
 
 /// Why a single sign-on attempt failed, passed to the login page as

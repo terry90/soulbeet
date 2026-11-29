@@ -250,6 +250,7 @@ pub(crate) fn registration_refusal(mode: RegistrationMode) -> Option<&'static st
 pub async fn get_login_options() -> Result<LoginOptions, ServerFnError> {
     Ok(LoginOptions {
         sso_provider: CONFIG.oidc().map(|oidc| oidc.provider_name.clone()),
+        proxy_auth_enabled: CONFIG.proxy_auth().is_some(),
     })
 }
 
@@ -970,6 +971,363 @@ pub async fn logout() -> Result<(), ServerFnError> {
     )
     .await
     .map_err(server_error)
+}
+
+/// Builds a `NavidromeClient` for a user: uses the stored decrypted password when present,
+/// or falls back to outbound proxy-header authentication (`NAVIDROME_PROXY_USER_HEADER`) when
+/// configured for deployments where Navidrome runs with `ReverseProxyWhitelist` +
+/// `ReverseProxyUserHeader`.
+#[cfg(feature = "server")]
+pub fn build_navidrome_client_for_user(
+    url: &str,
+    username: &str,
+    stored_password: Option<&str>,
+    proxy_user_header: Option<&str>,
+) -> Result<soulbeet::NavidromeClient, soulbeet::NavidromeError> {
+    use soulbeet::NavidromeClientBuilder;
+
+    if let Some(password) = stored_password {
+        return NavidromeClientBuilder::new()
+            .base_url(url)
+            .username(username)
+            .password(password)
+            .build();
+    }
+    if let Some(header) = proxy_user_header.map(str::trim).filter(|h| !h.is_empty()) {
+        return soulbeet::NavidromeClient::with_proxy_user(url, header, username);
+    }
+    Err(soulbeet::NavidromeError::Config(
+        "No Navidrome password or NAVIDROME_PROXY_USER_HEADER configured".to_string(),
+    ))
+}
+
+/// Try to authenticate against this server's Navidrome via the configured outbound proxy user
+/// header (`NAVIDROME_PROXY_USER_HEADER`), without requiring a plaintext password.
+#[cfg(feature = "server")]
+pub(crate) async fn try_navidrome_proxy_auth(username: &str) -> NavidromeAuthResult {
+    let (Some(url), Some(header)) = (CONFIG.navidrome_url(), CONFIG.navidrome_proxy_user_header())
+    else {
+        return NavidromeAuthResult::NotConfigured;
+    };
+    navidrome_proxy_auth_at(url, header, username).await
+}
+
+#[cfg(feature = "server")]
+async fn navidrome_proxy_auth_at(
+    url: &str,
+    header: &str,
+    username: &str,
+) -> NavidromeAuthResult {
+    let ping = match build_navidrome_client_for_user(url, username, None, Some(header)) {
+        Ok(client) => client.ping().await,
+        Err(e) => Err(e),
+    };
+    let result = ping_verdict(&ping);
+    if let Err(e) = &ping {
+        match result {
+            NavidromeAuthResult::AuthFailed => tracing::info!(
+                "Navidrome proxy-header auth refused {}: {e}",
+                crate::oidc::loggable(username)
+            ),
+            _ => tracing::warn!("Navidrome proxy-header auth gave no verdict: {e}"),
+        }
+    }
+    result
+}
+
+/// Extracts the TCP peer `SocketAddr` from Axum's `ConnectInfo<SocketAddr>` extension when
+/// present, returning `None` otherwise so callers can fail closed without panicking.
+#[cfg(feature = "server")]
+pub struct OptionalPeerAddr(pub Option<std::net::SocketAddr>);
+
+#[cfg(feature = "server")]
+impl<S> axum::extract::FromRequestParts<S> for OptionalPeerAddr
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let addr = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0);
+        Ok(Self(addr))
+    }
+}
+
+/// Why an inbound trusted-proxy-header authentication attempt was rejected.
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProxyAuthRejection {
+    /// `TRUST_PROXY_AUTH_HEADER` and/or `TRUST_PROXY_AUTH_CIDRS` are not configured.
+    Disabled,
+    /// The socket peer address is unavailable (`ConnectInfo<SocketAddr>` missing).
+    MissingPeerAddr,
+    /// The TCP peer IP does not fall inside `TRUST_PROXY_AUTH_CIDRS`.
+    UntrustedPeer(std::net::IpAddr),
+    /// The configured header is absent from the request.
+    MissingHeader,
+    /// Multiple values were sent for the configured header (rejected to prevent smuggling).
+    AmbiguousHeader,
+    /// Header value is empty, whitespace-padded, non-UTF-8, contains control chars, or too long.
+    InvalidUsername,
+}
+
+/// Extracts a proxy-authenticated username strictly gated on:
+/// 1. `TRUST_PROXY_AUTH_HEADER` + `TRUST_PROXY_AUTH_CIDRS` both configured (`config.is_some()`),
+/// 2. TCP peer socket IP present via `ConnectInfo<SocketAddr>` (NEVER `X-Forwarded-For`),
+/// 3. TCP peer IP matching `TRUST_PROXY_AUTH_CIDRS`,
+/// 4. Exactly one well-formed header value.
+#[cfg(feature = "server")]
+pub(crate) fn extract_trusted_proxy_user(
+    config: Option<&crate::config::ProxyAuthConfig>,
+    peer: Option<std::net::SocketAddr>,
+    headers: &HeaderMap,
+) -> Result<String, ProxyAuthRejection> {
+    let cfg = config.ok_or(ProxyAuthRejection::Disabled)?;
+    let peer_addr = peer.ok_or(ProxyAuthRejection::MissingPeerAddr)?;
+    if !cfg.is_trusted_peer(peer_addr.ip()) {
+        return Err(ProxyAuthRejection::UntrustedPeer(peer_addr.ip()));
+    }
+    let header_name = axum::http::HeaderName::from_bytes(cfg.header.as_bytes())
+        .map_err(|_| ProxyAuthRejection::Disabled)?;
+    let mut values = headers.get_all(&header_name).iter();
+    let Some(first) = values.next() else {
+        return Err(ProxyAuthRejection::MissingHeader);
+    };
+    if values.next().is_some() {
+        return Err(ProxyAuthRejection::AmbiguousHeader);
+    }
+    let raw = first
+        .to_str()
+        .map_err(|_| ProxyAuthRejection::InvalidUsername)?;
+    if raw.is_empty()
+        || raw != raw.trim()
+        || raw.chars().any(|c| c.is_control())
+        || !models::user::username_fits(raw)
+    {
+        return Err(ProxyAuthRejection::InvalidUsername);
+    }
+    Ok(raw.to_string())
+}
+
+/// Persists the current Navidrome status for a passwordless proxy-auth account when
+/// `NAVIDROME_PROXY_USER_HEADER` is configured, preventing stale `"connected"` state in SQLite.
+#[cfg(feature = "server")]
+async fn sync_proxy_user_navidrome_status(
+    db: &sqlx::SqlitePool,
+    user: models::user::User,
+    navidrome_status: shared::system::NavidromeStatus,
+    navidrome_proxy_header_configured: bool,
+) -> Result<models::user::User, String> {
+    if navidrome_proxy_header_configured && user.navidrome_token.is_none() {
+        models::user::User::update_navidrome_token_in(
+            db,
+            &user.id,
+            None,
+            navidrome_status.as_str(),
+        )
+        .await?;
+        return models::user::User::find_by_id_in(db, &user.id)
+            .await?
+            .ok_or_else(|| "User not found".to_string());
+    }
+    Ok(user)
+}
+
+/// Inserts a new passwordless user row for proxy-header login, recovering cleanly if a
+/// concurrent first-time login wins the `UNIQUE` / case-insensitive username trigger race.
+#[cfg(feature = "server")]
+async fn insert_or_fetch_proxy_user_in(
+    db: &sqlx::SqlitePool,
+    username: &str,
+    navidrome_status: shared::system::NavidromeStatus,
+    navidrome_proxy_header_configured: bool,
+) -> Result<LoginOutcome, String> {
+    use models::user::{NameMatch, User};
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let inserted = sqlx::query_as::<_, User>(
+        "INSERT INTO users (id, username, password_hash, navidrome_status, changelog_seen, role) \
+         VALUES (?, ?, '', ?, ?, 'user') RETURNING *",
+    )
+    .bind(&id)
+    .bind(username)
+    .bind(navidrome_status.as_str())
+    .bind(shared::changelog::running_version().to_string())
+    .fetch_one(db)
+    .await;
+
+    match inserted {
+        Ok(user) => {
+            crate::core::folders::ensure_user_folder_in(db, &user).await;
+            Ok(LoginOutcome::SignedIn(user))
+        }
+        Err(sqlx::Error::Database(e))
+            if e.is_unique_violation() || e.message() == "username taken" =>
+        {
+            match User::find_by_name_in(db, username).await? {
+                NameMatch::One(existing) => {
+                    let updated = sync_proxy_user_navidrome_status(
+                        db,
+                        *existing,
+                        navidrome_status,
+                        navidrome_proxy_header_configured,
+                    )
+                    .await?;
+                    Ok(LoginOutcome::SignedIn(updated))
+                }
+                NameMatch::Several => Ok(LoginOutcome::Refused(several_accounts(username))),
+                NameMatch::None => Err(e.to_string()),
+            }
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Resolves or provisions a Soulbeet account for a proxy-verified `username`, honoring
+/// `RegistrationMode` and never auto-granting admin privileges to newly created users.
+#[cfg(feature = "server")]
+pub(crate) async fn apply_proxy_auth_login(
+    db: &sqlx::SqlitePool,
+    username: &str,
+    mode: RegistrationMode,
+    navidrome_status: shared::system::NavidromeStatus,
+    navidrome_proxy_header_configured: bool,
+) -> Result<LoginOutcome, String> {
+    use models::user::{NameMatch, User};
+    use shared::system::NavidromeStatus;
+
+    match User::find_by_name_in(db, username).await? {
+        NameMatch::Several => Ok(LoginOutcome::Refused(several_accounts(username))),
+        NameMatch::One(user) => {
+            let updated = sync_proxy_user_navidrome_status(
+                db,
+                *user,
+                navidrome_status,
+                navidrome_proxy_header_configured,
+            )
+            .await?;
+            Ok(LoginOutcome::SignedIn(updated))
+        }
+        NameMatch::None => {
+            let can_provision = match mode {
+                RegistrationMode::Open => true,
+                RegistrationMode::Navidrome => navidrome_status == NavidromeStatus::Connected,
+                RegistrationMode::Admin => false,
+            };
+            if !can_provision {
+                return Ok(LoginOutcome::Refused(format!(
+                    "There is no Soulbeet account named '{username}'. An admin creates accounts in Settings > Users."
+                )));
+            }
+            insert_or_fetch_proxy_user_in(
+                db,
+                username,
+                navidrome_status,
+                navidrome_proxy_header_configured,
+            )
+            .await
+        }
+    }
+}
+
+/// Authenticates a user from a trusted reverse proxy header (such as `Remote-User` or
+/// `X-Authentik-Username`) when both `TRUST_PROXY_AUTH_HEADER` and `TRUST_PROXY_AUTH_CIDRS`
+/// are configured and the TCP peer IP matches the CIDR allowlist.
+#[post(
+    "/api/auth/proxy-login",
+    cookies: Cookies,
+    headers: HeaderMap,
+    uri: Uri,
+    peer: OptionalPeerAddr
+)]
+pub async fn proxy_login() -> Result<AuthResponse, ServerFnError> {
+    use crate::db::DB;
+    use shared::system::NavidromeStatus;
+
+    let username = match extract_trusted_proxy_user(CONFIG.proxy_auth(), peer.0, &headers) {
+        Ok(u) => u,
+        Err(ProxyAuthRejection::Disabled) => {
+            return Err(unauthorized_error(
+                "Proxy header authentication is not enabled on this server",
+            ));
+        }
+        Err(ProxyAuthRejection::MissingPeerAddr) => {
+            tracing::warn!("Rejected proxy-login: peer socket address unavailable");
+            return Err(unauthorized_error(
+                "Proxy header authentication failed: untrusted connection",
+            ));
+        }
+        Err(ProxyAuthRejection::UntrustedPeer(ip)) => {
+            tracing::warn!(
+                "Rejected proxy-login from untrusted peer IP {ip} (not in TRUST_PROXY_AUTH_CIDRS)"
+            );
+            return Err(unauthorized_error(
+                "Proxy header authentication failed: untrusted peer",
+            ));
+        }
+        Err(ProxyAuthRejection::MissingHeader)
+        | Err(ProxyAuthRejection::AmbiguousHeader)
+        | Err(ProxyAuthRejection::InvalidUsername) => {
+            return Err(unauthorized_error(
+                "Proxy header authentication failed: missing or invalid user header",
+            ));
+        }
+    };
+
+    let session = SessionCookie::for_login_request(&headers, &uri)?;
+    let rename_allowed = CONFIG.navidrome_url().is_none();
+    let navidrome_proxy_header_configured = CONFIG.navidrome_proxy_user_header().is_some();
+
+    let navidrome_status = match try_navidrome_proxy_auth(&username).await {
+        NavidromeAuthResult::Success => NavidromeStatus::Connected,
+        NavidromeAuthResult::AuthFailed => NavidromeStatus::InvalidCredentials,
+        NavidromeAuthResult::Unreachable => NavidromeStatus::Offline,
+        NavidromeAuthResult::NotConfigured => NavidromeStatus::Unknown,
+    };
+
+    let user = match apply_proxy_auth_login(
+        &DB,
+        &username,
+        CONFIG.registration(),
+        navidrome_status,
+        navidrome_proxy_header_configured,
+    )
+    .await
+    .map_err(server_error)?
+    {
+        LoginOutcome::SignedIn(user) => user,
+        LoginOutcome::Refused(msg) => return Err(refusal_error(msg)),
+    };
+
+    if navidrome_status == NavidromeStatus::InvalidCredentials {
+        crate::services::evict_navidrome_client(&user.id).await;
+    }
+
+    issue_session_cookie(&cookies, &session, &user)?;
+
+    let effective_status =
+        if navidrome_proxy_header_configured && user.navidrome_token.is_none() {
+            navidrome_status
+        } else if navidrome_status == NavidromeStatus::Connected {
+            NavidromeStatus::Connected
+        } else {
+            NavidromeStatus::from(user.navidrome_status)
+        };
+
+    Ok(AuthResponse {
+        password_change_required: crate::security::password_change_required(&user.id),
+        username: user.username,
+        user_id: user.id,
+        navidrome_status: effective_status,
+        role: user.role,
+        rename_allowed,
+    })
 }
 
 /// Who is signed in, also for a session that may only choose a new
@@ -2605,5 +2963,368 @@ mod tests {
             SessionCookie::for_login_request_with_proxy(&h, &path_only(), Some(&pin), false)
                 .unwrap_err();
         assert_eq!(code(&untrusted), REFUSAL_CODE);
+    }
+
+    #[test]
+    fn proxy_auth_rejects_spoofed_headers_when_disabled_missing_peer_or_untrusted_ip() {
+        use crate::config::{IpCidr, ProxyAuthConfig};
+        use std::net::SocketAddr;
+
+        let cfg = ProxyAuthConfig {
+            header: "Remote-User".to_string(),
+            trusted_cidrs: vec![
+                IpCidr::parse("127.0.0.1/32").unwrap(),
+                IpCidr::parse("172.18.0.0/16").unwrap(),
+            ],
+        };
+        let spoofed_headers = headers(&[
+            ("Remote-User", "admin"),
+            // Spoofed X-Forwarded-For must NEVER bypass TCP ConnectInfo peer CIDR check.
+            ("X-Forwarded-For", "127.0.0.1"),
+        ]);
+
+        // Disabled (e.g., TRUST_PROXY_AUTH_CIDRS unset) -> always rejected even from localhost.
+        let local_peer: SocketAddr = "127.0.0.1:41234".parse().unwrap();
+        assert_eq!(
+            extract_trusted_proxy_user(None, Some(local_peer), &spoofed_headers),
+            Err(ProxyAuthRejection::Disabled)
+        );
+
+        // Missing ConnectInfo peer address -> always rejected (fail closed).
+        assert_eq!(
+            extract_trusted_proxy_user(Some(&cfg), None, &spoofed_headers),
+            Err(ProxyAuthRejection::MissingPeerAddr)
+        );
+
+        // Untrusted peer IP -> always rejected despite spoofed X-Forwarded-For.
+        let attacker: SocketAddr = "203.0.113.99:55555".parse().unwrap();
+        assert_eq!(
+            extract_trusted_proxy_user(Some(&cfg), Some(attacker), &spoofed_headers),
+            Err(ProxyAuthRejection::UntrustedPeer(attacker.ip()))
+        );
+
+        // Duplicate Remote-User headers from a trusted peer -> rejected as ambiguous.
+        let mut dup_headers = HeaderMap::new();
+        dup_headers.append(
+            HeaderName::from_static("remote-user"),
+            HeaderValue::from_static("alice"),
+        );
+        dup_headers.append(
+            HeaderName::from_static("remote-user"),
+            HeaderValue::from_static("admin"),
+        );
+        assert_eq!(
+            extract_trusted_proxy_user(Some(&cfg), Some(local_peer), &dup_headers),
+            Err(ProxyAuthRejection::AmbiguousHeader)
+        );
+
+        // Missing or invalid username values -> rejected.
+        assert_eq!(
+            extract_trusted_proxy_user(Some(&cfg), Some(local_peer), &HeaderMap::new()),
+            Err(ProxyAuthRejection::MissingHeader)
+        );
+        assert_eq!(
+            extract_trusted_proxy_user(
+                Some(&cfg),
+                Some(local_peer),
+                &headers(&[("Remote-User", " alice ")])
+            ),
+            Err(ProxyAuthRejection::InvalidUsername)
+        );
+        assert_eq!(
+            extract_trusted_proxy_user(
+                Some(&cfg),
+                Some(local_peer),
+                &headers(&[("Remote-User", "")])
+            ),
+            Err(ProxyAuthRejection::InvalidUsername)
+        );
+
+        // Trusted peer IP (including IPv4-mapped IPv6 on dual-stack socket) succeeds.
+        assert_eq!(
+            extract_trusted_proxy_user(
+                Some(&cfg),
+                Some(local_peer),
+                &headers(&[("Remote-User", "alice")])
+            ),
+            Ok("alice".to_string())
+        );
+        let mapped_peer: SocketAddr = "[::ffff:172.18.0.10]:44321".parse().unwrap();
+        assert_eq!(
+            extract_trusted_proxy_user(
+                Some(&cfg),
+                Some(mapped_peer),
+                &headers(&[("remote-user", "bob")])
+            ),
+            Ok("bob".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_proxy_auth_login_honors_registration_modes_and_creates_passwordless_users() {
+        use crate::auth::Role;
+        use shared::system::NavidromeStatus;
+
+        let db = test_db::migrated().await;
+
+        // Admin mode refuses unknown accounts.
+        let refused = apply_proxy_auth_login(
+            &db,
+            "alice",
+            RegistrationMode::Admin,
+            NavidromeStatus::Connected,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(refused, LoginOutcome::Refused(_)));
+
+        // Navidrome mode refuses provisioning when Navidrome did not verify the user.
+        let refused_unverified = apply_proxy_auth_login(
+            &db,
+            "alice",
+            RegistrationMode::Navidrome,
+            NavidromeStatus::Unknown,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(refused_unverified, LoginOutcome::Refused(_)));
+
+        // Navidrome mode provisions a passwordless plain user when Navidrome verified via proxy header.
+        let created = apply_proxy_auth_login(
+            &db,
+            "alice",
+            RegistrationMode::Navidrome,
+            NavidromeStatus::Connected,
+            true,
+        )
+        .await
+        .unwrap();
+        let LoginOutcome::SignedIn(user) = created else {
+            panic!("expected SignedIn");
+        };
+        assert_eq!(user.username, "alice");
+        assert_eq!(user.role, Role::User);
+        assert!(!user.has_password());
+        assert_eq!(user.navidrome_status, NavidromeStatus::Connected.as_str());
+
+        // Existing user signs in cleanly even in Admin mode.
+        let signed_in = apply_proxy_auth_login(
+            &db,
+            "ALICE",
+            RegistrationMode::Admin,
+            NavidromeStatus::Connected,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(signed_in, LoginOutcome::SignedIn(u) if u.id == user.id));
+    }
+
+    #[tokio::test]
+    async fn apply_proxy_auth_login_persists_current_navidrome_status_without_stale_connected() {
+        use shared::system::NavidromeStatus;
+
+        let db = test_db::migrated().await;
+
+        // First sign-in succeeds and marks the passwordless user as connected.
+        let created = signed_in(
+            apply_proxy_auth_login(
+                &db,
+                "alice",
+                RegistrationMode::Open,
+                NavidromeStatus::Connected,
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(created.navidrome_status, NavidromeStatus::Connected.as_str());
+
+        // Subsequent sign-in while Navidrome is offline updates SQLite to offline (never stale connected).
+        let offline = signed_in(
+            apply_proxy_auth_login(
+                &db,
+                "alice",
+                RegistrationMode::Admin,
+                NavidromeStatus::Offline,
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(offline.navidrome_status, NavidromeStatus::Offline.as_str());
+        assert_eq!(
+            row(&db, "alice").await.unwrap().navidrome_status,
+            NavidromeStatus::Offline.as_str()
+        );
+
+        // Subsequent sign-in when Navidrome rejects credentials updates SQLite to invalid_credentials.
+        let invalid = signed_in(
+            apply_proxy_auth_login(
+                &db,
+                "alice",
+                RegistrationMode::Admin,
+                NavidromeStatus::InvalidCredentials,
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(
+            invalid.navidrome_status,
+            NavidromeStatus::InvalidCredentials.as_str()
+        );
+        assert_eq!(
+            row(&db, "alice").await.unwrap().navidrome_status,
+            NavidromeStatus::InvalidCredentials.as_str()
+        );
+
+        // Recovery back to connected persists connected again.
+        let recovered = signed_in(
+            apply_proxy_auth_login(
+                &db,
+                "alice",
+                RegistrationMode::Admin,
+                NavidromeStatus::Connected,
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(
+            recovered.navidrome_status,
+            NavidromeStatus::Connected.as_str()
+        );
+        assert_eq!(
+            row(&db, "alice").await.unwrap().navidrome_status,
+            NavidromeStatus::Connected.as_str()
+        );
+
+        // A user with a stored Navidrome password token keeps their token untouched.
+        let bob = linked_bob(&db, "pw").await;
+        let bob_login = signed_in(
+            apply_proxy_auth_login(
+                &db,
+                "bob",
+                RegistrationMode::Admin,
+                NavidromeStatus::Offline,
+                true,
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(bob_login.id, bob.id);
+        assert_eq!(bob_login.navidrome_token.as_deref(), Some("enc-old"));
+        assert_eq!(bob_login.navidrome_status, "connected");
+    }
+
+    #[tokio::test]
+    async fn apply_proxy_auth_login_recovers_cleanly_from_concurrent_unique_insert_race() {
+        use shared::system::NavidromeStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = test_db::migrated_file(dir.path()).await;
+
+        // Direct deterministic test of the UNIQUE / username-taken trigger recovery path
+        // (both exact-case and case-insensitive conflict).
+        let first = signed_in(
+            insert_or_fetch_proxy_user_in(&db, "racer", NavidromeStatus::Connected, true)
+                .await
+                .unwrap(),
+        );
+        let second = signed_in(
+            insert_or_fetch_proxy_user_in(&db, "racer", NavidromeStatus::Offline, true)
+                .await
+                .unwrap(),
+        );
+        let third = signed_in(
+            insert_or_fetch_proxy_user_in(&db, "RACER", NavidromeStatus::InvalidCredentials, true)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(first.id, second.id);
+        assert_eq!(first.id, third.id);
+        assert_eq!(
+            third.navidrome_status,
+            NavidromeStatus::InvalidCredentials.as_str()
+        );
+
+        // Concurrent first-time logins for the same username all sign into the single created row.
+        let before = user_count(&db).await;
+        let (r1, r2, r3, r4) = tokio::join!(
+            apply_proxy_auth_login(&db, "burst", RegistrationMode::Open, NavidromeStatus::Connected, true),
+            apply_proxy_auth_login(&db, "burst", RegistrationMode::Open, NavidromeStatus::Connected, true),
+            apply_proxy_auth_login(&db, "burst", RegistrationMode::Open, NavidromeStatus::Connected, true),
+            apply_proxy_auth_login(&db, "burst", RegistrationMode::Open, NavidromeStatus::Connected, true),
+        );
+        let users: Vec<User> = [r1, r2, r3, r4]
+            .into_iter()
+            .map(|res| signed_in(res.unwrap()))
+            .collect();
+        assert_eq!(user_count(&db).await, before + 1);
+        for u in &users {
+            assert_eq!(u.id, users[0].id);
+            assert_eq!(u.username, "burst");
+        }
+    }
+
+    #[test]
+    fn login_options_defaults_proxy_auth_enabled_to_false_on_deserialization() {
+        let legacy: LoginOptions = serde_json::from_str(r#"{"sso_provider":"Pocket ID"}"#).unwrap();
+        assert_eq!(legacy.sso_provider.as_deref(), Some("Pocket ID"));
+        assert!(!legacy.proxy_auth_enabled);
+
+        let with_proxy: LoginOptions =
+            serde_json::from_str(r#"{"sso_provider":null,"proxy_auth_enabled":true}"#).unwrap();
+        assert!(with_proxy.proxy_auth_enabled);
+
+        // When proxy auth is disabled, `proxy_auth_enabled` is omitted on the wire.
+        let disabled_json = serde_json::to_string(&LoginOptions {
+            sso_provider: None,
+            proxy_auth_enabled: false,
+        })
+        .unwrap();
+        assert_eq!(disabled_json, r#"{"sso_provider":null}"#);
+
+        let enabled_json = serde_json::to_string(&LoginOptions {
+            sso_provider: None,
+            proxy_auth_enabled: true,
+        })
+        .unwrap();
+        assert_eq!(
+            enabled_json,
+            r#"{"sso_provider":null,"proxy_auth_enabled":true}"#
+        );
+    }
+
+    #[test]
+    fn build_navidrome_client_for_user_prefers_password_and_falls_back_to_proxy_header() {
+        let with_pw = build_navidrome_client_for_user(
+            "http://127.0.0.1:4533",
+            "alice",
+            Some("secret"),
+            Some("Remote-User"),
+        )
+        .unwrap();
+        assert!(!with_pw.is_proxy_auth());
+
+        let with_proxy = build_navidrome_client_for_user(
+            "http://127.0.0.1:4533",
+            "alice",
+            None,
+            Some("Remote-User"),
+        )
+        .unwrap();
+        assert!(with_proxy.is_proxy_auth());
+        assert_eq!(
+            with_proxy.proxy_auth_header(),
+            Some(("Remote-User", "alice"))
+        );
+
+        assert!(
+            build_navidrome_client_for_user("http://127.0.0.1:4533", "alice", None, None).is_err()
+        );
     }
 }
