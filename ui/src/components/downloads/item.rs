@@ -8,7 +8,8 @@ use super::diagnostics::JobDiagnosticsPanel;
 use super::picker::{ChoicesLoader, MatchPicker};
 use super::MatchPickerFailure as Failure;
 use crate::{
-    IconChevronDown, IconChevronUp, IconDisc3, IconLoader, IconX, LossyChip, RowAction,
+    Chevron, IconChevronDown, IconChevronUp, IconDisc3, IconLoader, IconX, LossyChip, RowAction,
+    RowActionVariant,
 };
 
 /// How a row's state is shown: badge text, tooltip, semantic state hook, and styling classes.
@@ -26,15 +27,15 @@ pub(crate) fn badge(state: &DownloadState) -> Badge {
         DownloadState::Queued => (
             "Queued".to_string(),
             "queued",
-            "border-beet-border-subtle opacity-85",
+            "border-beet-border-subtle",
             "bg-beet-surface-high text-beet-text-tertiary border border-beet-border-subtle",
             "Queued",
         ),
         DownloadState::InProgress => (
             "Downloading".to_string(),
             "downloading",
-            "border-beet-accent-solid/35",
-            "bg-beet-accent-surface text-beet-accent-text border border-beet-accent-solid/30",
+            "border-beet-leaf-solid/35",
+            "bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
             "Downloading",
         ),
         DownloadState::Completed => (
@@ -47,15 +48,15 @@ pub(crate) fn badge(state: &DownloadState) -> Badge {
         DownloadState::ImportQueued(n) => (
             waiting_text(*n),
             "waiting",
-            "border-beet-border-default",
-            "bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
+            "border-beet-accent-solid/30",
+            "bg-beet-accent-surface text-beet-accent-text border border-beet-accent-solid/25",
             "Waiting",
         ),
         DownloadState::Importing => (
             "Organizing and tagging into your library".to_string(),
             "organizing",
-            "border-beet-leaf-solid/30",
-            "bg-beet-leaf-surface text-beet-leaf-text border border-beet-leaf-solid/25",
+            "border-beet-accent-solid/35",
+            "bg-beet-accent-surface text-beet-accent-text border border-beet-accent-solid/30",
             "Organizing",
         ),
         DownloadState::Imported => (
@@ -341,15 +342,88 @@ impl AlbumBatchSummary {
         }
     }
 
+    pub(crate) fn is_active(&self) -> bool {
+        self.downloading > 0 || self.queued > 0 || self.organizing > 0
+    }
+
     pub(crate) fn progress_bar_class(&self) -> &'static str {
         if self.needing_match > 0 {
             "bg-beet-gold"
         } else if self.failed > 0 {
             "bg-beet-crimson-solid"
-        } else if self.in_library == self.total || self.organizing > 0 {
+        } else if self.downloading > 0 || self.in_library == self.total {
             "bg-beet-leaf-solid"
-        } else {
+        } else if self.organizing > 0 {
             "bg-beet-accent-solid"
+        } else {
+            "bg-beet-leaf-solid/60"
+        }
+    }
+}
+
+fn queue_status_text(file: &DownloadProgress) -> Option<String> {
+    if file.state != DownloadState::Queued {
+        return None;
+    }
+    if file.queued_at_source {
+        match file.queue_position {
+            Some(pos) if pos > 0 => Some(format!("Queued #{pos} at source")),
+            _ => Some("Queued at source".to_string()),
+        }
+    } else {
+        file.queue_position
+            .filter(|&pos| pos > 0)
+            .map(|pos| format!("Queued #{pos}"))
+    }
+}
+
+#[component]
+fn DiscardControl(
+    item: String,
+    mut busy: Signal<bool>,
+    mut confirming: Signal<bool>,
+    mut picker_notice: Signal<Option<String>>,
+    on_discard: DiscardHandler,
+) -> Element {
+    rsx! {
+        div { class: "flex items-center gap-2 ml-auto",
+            if confirming() {
+                RowAction {
+                    busy: busy(),
+                    variant: RowActionVariant::Danger,
+                    onclick: move |_| {
+                        if busy() {
+                            return;
+                        }
+                        busy.set(true);
+                        confirming.set(false);
+                        picker_notice.set(None);
+                        let item = item.clone();
+                        spawn(async move {
+                            if let Err(failure) = on_discard.call((item, false)).await {
+                                busy.set(false);
+                                if let Failure::InPicker(message) = failure {
+                                    picker_notice.set(Some(message));
+                                }
+                            }
+                        });
+                    },
+                    "Confirm delete"
+                }
+                RowAction {
+                    busy: busy(),
+                    variant: RowActionVariant::Secondary,
+                    onclick: move |_| confirming.set(false),
+                    "Cancel"
+                }
+            } else {
+                RowAction {
+                    busy: busy(),
+                    variant: RowActionVariant::Danger,
+                    onclick: move |_| confirming.set(true),
+                    "Discard"
+                }
+            }
         }
     }
 }
@@ -376,11 +450,12 @@ fn TechnicalDetailsSection(
     }
 
     rsx! {
-        details { class: "mt-2 rounded-[8px] bg-beet-surface-low/80 border border-beet-border-subtle px-2.5 py-1.5 text-[11px]",
-            summary { class: "cursor-pointer select-none font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors",
-                "Technical details"
+        details { class: "group/tech pt-0.5 text-[12px]",
+            summary { class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid rounded-[6px]",
+                Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
+                span { "Technical details" }
             }
-            div { class: "mt-2 space-y-1.5 text-beet-text-tertiary",
+            div { class: "mt-2 rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[11px] text-beet-text-tertiary",
                 if let Some(name) = backend_name {
                     div { class: "flex flex-wrap items-center gap-1.5",
                         span { class: "text-beet-text-disabled", "Service:" }
@@ -394,19 +469,19 @@ fn TechnicalDetailsSection(
                     }
                 }
                 if !remote_path.is_empty() {
-                    div { class: "tabular-nums-mono break-all text-[10px]",
+                    div { class: "tabular-nums-mono break-all text-[11px]",
                         span { class: "text-beet-text-disabled", "File: " }
                         "{remote_path}"
                     }
                 }
                 if let Some(kept) = kept_path {
-                    div { class: "tabular-nums-mono break-all text-[10px]",
+                    div { class: "tabular-nums-mono break-all text-[11px]",
                         "Kept in {kept}"
                     }
                 }
                 if let Some(tail) = import_output {
                     div { class: "pt-1 space-y-1",
-                        div { class: "text-[10px] font-medium text-beet-text-secondary",
+                        div { class: "text-[11px] font-medium text-beet-text-secondary",
                             "Importer output"
                         }
                         pre { class: "p-2.5 rounded-[8px] bg-beet-sunken border border-beet-border-subtle max-h-48 overflow-y-auto studio-scrollbar text-[10px] tabular-nums-mono text-beet-text-secondary whitespace-pre-wrap break-all",
@@ -458,15 +533,22 @@ pub fn DownloadAlbumCard(
         .or_else(|| rows.iter().find(|r| shows_retry(r)))
         .cloned();
 
-    let state_fingerprint: Vec<(String, DownloadState)> = rows
+    // Key retry/discard state resets on the representative retry row so unrelated
+    // sibling track transitions do not dismiss a Discard confirmation mid-click.
+    let retry_fingerprint = shared_retry_row
+        .as_ref()
+        .map(|r| (r.item.clone(), r.state.clone()));
+    use_effect(use_reactive(&retry_fingerprint, move |_| {
+        busy.set(false);
+        picker_notice.set(None);
+        confirm_row_discard.set(false);
+    }));
+    let cancel_fingerprint: Vec<(String, DownloadState)> = rows
         .iter()
         .map(|r| (r.item.clone(), r.state.clone()))
         .collect();
-    use_effect(use_reactive(&state_fingerprint, move |_| {
-        busy.set(false);
-        picker_notice.set(None);
+    use_effect(use_reactive(&cancel_fingerprint, move |_| {
         cancel_refusal.set(None);
-        confirm_row_discard.set(false);
     }));
 
     let shared_item = shared_retry_row.as_ref().map(|r| r.item.clone());
@@ -487,23 +569,6 @@ pub fn DownloadAlbumCard(
                 }
             }
         });
-    });
-    let discard_from_picker = on_discard.map(|handler| {
-        Callback::new(move |item: String| {
-            if busy() {
-                return;
-            }
-            busy.set(true);
-            picker_notice.set(None);
-            spawn(async move {
-                if let Err(failure) = handler.call((item, true)).await {
-                    busy.set(false);
-                    if let Failure::InPicker(message) = failure {
-                        picker_notice.set(Some(message));
-                    }
-                }
-            });
-        })
     });
 
     // Shared album-level note (first skip/failure/notable import note)
@@ -540,6 +605,7 @@ pub fn DownloadAlbumCard(
     let has_attention = summary.needing_match > 0 || summary.failed > 0;
     let progress_fill = summary.progress_bar_class();
     let is_expanded = expanded();
+    let is_active = summary.is_active();
     let total = summary.total;
     let pct = summary.aggregate_percent;
     let summary_text = summary.summary_text();
@@ -555,195 +621,173 @@ pub fn DownloadAlbumCard(
             "data-testid": "download-album-card",
             "data-batch-id": "{batch_id}",
             "data-state": "{data_state}",
-            class: "bg-beet-surface border {border_class} rounded-[12px] p-3.5 transition-colors hover:border-beet-border-default space-y-2",
+            class: "bg-beet-surface border {border_class} rounded-[12px] p-4 transition-colors hover:border-beet-border-default overflow-hidden",
 
-            // Album header
-            div { class: "flex justify-between items-start gap-2",
-                div { class: "flex items-start gap-2.5 min-w-0 flex-1",
-                    div { class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-accent-text shrink-0 mt-0.5",
-                        IconDisc3 { size: 16 }
-                    }
-                    div { class: "min-w-0 flex-1",
-                        div {
-                            class: "text-[13px] font-semibold text-beet-text-primary truncate leading-snug",
-                            title: "{label}",
-                            "{label}"
+            div { class: "space-y-2.5",
+                // Album header
+                div { class: "flex justify-between items-start gap-3",
+                    div { class: "flex items-start gap-2.5 min-w-0 flex-1",
+                        div { class: "w-9 h-9 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center text-beet-accent-text shrink-0",
+                            IconDisc3 { size: 17 }
                         }
-                        div { class: "text-[11px] text-beet-text-secondary mt-0.5 leading-snug",
-                            "{summary_text}"
-                        }
-                    }
-                }
-                div { class: "flex items-center gap-1.5 shrink-0",
-                    if let Some(meta) = lossy_meta {
-                        LossyChip { meta }
-                    }
-                    span {
-                        class: "text-[10px] font-semibold {badge_class} px-2 py-0.5 rounded-full cursor-help",
-                        "data-state": "{data_state}",
-                        title: "{status_text}",
-                        "{badge_text}"
-                    }
-                    if has_cancellable {
-                        {
-                            let to_cancel = cancellable_rows.clone();
-                            rsx! {
-                                button {
-                                    r#type: "button",
-                                    class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:bg-beet-crimson-surface hover:text-beet-crimson-text transition-colors cursor-pointer",
-                                    title: "Cancel album downloads",
-                                    aria_label: "Cancel album downloads",
-                                    onclick: move |evt: Event<MouseData>| {
-                                        evt.stop_propagation();
-                                        let items = to_cancel.clone();
-                                        spawn(async move {
-                                            for row in items {
-                                                if let Err(err) = on_cancel.call(row).await {
-                                                    cancel_refusal.set(Some(err));
-                                                }
-                                            }
-                                        });
-                                    },
-                                    IconX { size: 13 }
-                                }
+                        div { class: "min-w-0 flex-1",
+                            div {
+                                class: "text-[14px] font-semibold text-beet-text-primary truncate leading-snug",
+                                title: "{label}",
+                                "{label}"
+                            }
+                            div { class: "text-[12px] text-beet-text-secondary mt-0.5 leading-snug",
+                                "{summary_text}"
                             }
                         }
                     }
-                }
-            }
-
-            // Aggregate progress bar + size/speed
-            div { class: "space-y-1",
-                div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                    span {
-                        if summary.downloading > 0 && summary.active_speed > 0.0 {
-                            "{format_size(summary.active_speed as u64)}/s · {total} tracks"
-                        } else if summary.total_bytes > 0 {
-                            "{format_size(summary.total_bytes)} · {total} tracks"
-                        } else {
-                            "{total} tracks"
+                    div { class: "flex items-center gap-2 shrink-0",
+                        if let Some(meta) = lossy_meta {
+                            LossyChip { meta }
                         }
-                    }
-                    span { "{pct}%" }
-                }
-                div { class: "h-1.5 w-full bg-beet-surface-high rounded-full overflow-hidden",
-                    div {
-                        class: "h-full {progress_fill} rounded-full transition-all duration-300",
-                        style: "width: {pct}%",
-                    }
-                }
-            }
-
-            if let Some(ahead) = summary.waiting_ahead {
-                div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono",
-                    "{waiting_text(ahead)}"
-                }
-            }
-
-            if summary.organizing > 0 && summary.waiting_ahead.is_none() {
-                div { class: "flex items-center gap-2 text-[11px] text-beet-leaf-text",
-                    IconLoader { size: 12, class: "animate-spin".to_string() }
-                    span { "Organizing and tagging album..." }
-                }
-            }
-
-            if let Some((note_class, msg)) = active_note {
-                div { class: "text-[12px] {note_class} break-words leading-snug", "{msg}" }
-            }
-
-            if all_navidrome_listed {
-                div { class: "text-[11px] text-beet-leaf-text tabular-nums-mono", "In Navidrome" }
-            } else if any_navidrome_waiting {
-                div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono", "Waiting for Navidrome" }
-            }
-
-            // Single shared Match Picker & recovery actions for the album batch
-            if let Some(ref retry_row) = shared_retry_row {
-                {
-                    let album_item_for_discard = retry_row.item.clone();
-                    let picker_batch_label = retry_row
-                        .batch_label
-                        .clone()
-                        .or_else(|| Some(label.clone()));
-                    rsx! {
-                        div { class: "pt-1 flex flex-wrap items-center gap-2",
-                            RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
-                            RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
-                            if let Some(handler) = on_discard {
-                                if confirm_row_discard() {
+                        span {
+                            class: "text-[11px] font-semibold {badge_class} px-2.5 py-0.5 rounded-full cursor-help",
+                            "data-state": "{data_state}",
+                            title: "{status_text}",
+                            "{badge_text}"
+                        }
+                        if has_cancellable {
+                            {
+                                let to_cancel = cancellable_rows.clone();
+                                rsx! {
                                     button {
                                         r#type: "button",
-                                        disabled: busy(),
-                                        class: "text-xs font-semibold px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/40 text-beet-crimson-text hover:bg-beet-crimson-text/20 transition-colors cursor-pointer disabled:opacity-50",
-                                        onclick: move |_| {
-                                            if busy() {
-                                                return;
-                                            }
-                                            busy.set(true);
-                                            confirm_row_discard.set(false);
-                                            let item = album_item_for_discard.clone();
+                                        class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid transition-colors cursor-pointer shrink-0",
+                                        title: "Cancel album downloads",
+                                        aria_label: "Cancel album downloads",
+                                        onclick: move |evt: Event<MouseData>| {
+                                            evt.stop_propagation();
+                                            let items = to_cancel.clone();
                                             spawn(async move {
-                                                if let Err(failure) = handler.call((item, false)).await {
-                                                    busy.set(false);
-                                                    if let Failure::InPicker(message) = failure {
-                                                        picker_notice.set(Some(message));
+                                                for row in items {
+                                                    if let Err(err) = on_cancel.call(row).await {
+                                                        cancel_refusal.set(Some(err));
                                                     }
                                                 }
                                             });
                                         },
-                                        "Confirm delete"
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        disabled: busy(),
-                                        class: "text-xs font-medium px-2 py-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50",
-                                        onclick: move |_| confirm_row_discard.set(false),
-                                        "Cancel"
-                                    }
-                                } else {
-                                    button {
-                                        r#type: "button",
-                                        disabled: busy(),
-                                        class: "text-xs font-medium px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-text/15 transition-colors cursor-pointer disabled:opacity-50",
-                                        onclick: move |_| confirm_row_discard.set(true),
-                                        "Discard"
+                                        IconX { size: 15 }
                                     }
                                 }
                             }
                         }
-                        for retry_item in std::iter::once(retry_row.item.clone()) {
-                            MatchPicker {
-                                key: "{retry_item}",
-                                item: retry_item,
-                                busy: busy(),
-                                on_load: on_load_choices,
-                                on_choose: import,
-                                notice: picker_notice,
-                                batch_label: picker_batch_label.clone(),
-                                on_discard: discard_from_picker,
+                    }
+                }
+
+                // Aggregate progress bar (active batches only) or clean terminal metadata
+                if is_active {
+                    div { class: "space-y-1.5",
+                        div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                            span {
+                                if summary.downloading > 0 && summary.active_speed > 0.0 {
+                                    "{format_size(summary.active_speed as u64)}/s · {total} tracks"
+                                } else if summary.total_bytes > 0 {
+                                    "{format_size(summary.total_bytes)} · {total} tracks"
+                                } else {
+                                    "{total} tracks"
+                                }
+                            }
+                            span { "{pct}%" }
+                        }
+                        div { class: "h-1.5 w-full bg-beet-surface-high rounded-full overflow-hidden",
+                            div {
+                                class: "h-full {progress_fill} rounded-full transition-all duration-300",
+                                style: "width: {pct}%",
+                            }
+                        }
+                    }
+                } else if summary.total_bytes > 0 {
+                    div { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                        "{format_size(summary.total_bytes)} · {total} tracks"
+                    }
+                }
+
+                if let Some(ahead) = summary.waiting_ahead {
+                    div { class: "text-[12px] text-beet-accent-text tabular-nums-mono",
+                        "{waiting_text(ahead)}"
+                    }
+                }
+
+                if summary.organizing > 0 && summary.waiting_ahead.is_none() {
+                    div { class: "flex items-center gap-2 text-[12px] text-beet-accent-text",
+                        IconLoader { size: 13 }
+                        span { "Organizing and tagging album..." }
+                    }
+                }
+
+                if let Some((note_class, msg)) = active_note {
+                    div { class: "text-[13px] {note_class} break-words leading-snug", "{msg}" }
+                }
+
+                if all_navidrome_listed {
+                    div { class: "text-[11px] text-beet-leaf-text tabular-nums-mono", "In Navidrome" }
+                } else if any_navidrome_waiting {
+                    div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono", "Waiting for Navidrome" }
+                }
+
+                // Single shared Match Picker & recovery actions for the album batch
+                if let Some(ref retry_row) = shared_retry_row {
+                    {
+                        let album_item_for_discard = retry_row.item.clone();
+                        let picker_batch_label = retry_row
+                            .batch_label
+                            .clone()
+                            .or_else(|| Some(label.clone()));
+                        rsx! {
+                            div { class: "space-y-2",
+                                for retry_item in std::iter::once(retry_row.item.clone()) {
+                                    MatchPicker {
+                                        key: "{retry_item}",
+                                        item: retry_item,
+                                        busy: busy(),
+                                        on_load: on_load_choices,
+                                        on_choose: import,
+                                        notice: picker_notice,
+                                        batch_label: picker_batch_label.clone(),
+                                        on_discard: None,
+                                    }
+                                }
+                                div { class: "flex flex-wrap items-center gap-2",
+                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
+                                    RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
+                                    if let Some(handler) = on_discard {
+                                        DiscardControl {
+                                            item: album_item_for_discard,
+                                            busy,
+                                            confirming: confirm_row_discard,
+                                            picker_notice,
+                                            on_discard: handler,
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+
+                TechnicalDetailsSection {
+                    backend_name: rep_backend_name,
+                    source: rep_source,
+                    remote_path: String::new(),
+                    kept_path: rep_kept,
+                    import_output: rep_output,
+                    job_id: rep_job_id,
+                    failed: has_attention,
+                }
             }
 
-            TechnicalDetailsSection {
-                backend_name: rep_backend_name,
-                source: rep_source,
-                remote_path: String::new(),
-                kept_path: rep_kept,
-                import_output: rep_output,
-                job_id: rep_job_id,
-                failed: has_attention,
-            }
-
-            // Expand / collapse track list
-            div { class: "pt-1 border-t border-beet-border-subtle",
+            // Expand / collapse track list footer strip
+            div { class: "-mx-4 -mb-4 mt-3 border-t border-beet-border-subtle/70",
                 button {
                     r#type: "button",
                     "data-testid": "album-tracks-toggle",
                     aria_expanded: "{is_expanded}",
-                    class: "w-full flex items-center justify-between gap-2 py-1 text-[11px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                    class: "w-full h-10 px-4 hover:bg-beet-surface-high/40 text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary flex items-center justify-between gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid cursor-pointer",
                     onclick: move |_| expanded.toggle(),
                     span {
                         if is_expanded {
@@ -753,24 +797,25 @@ pub fn DownloadAlbumCard(
                         }
                     }
                     if is_expanded {
-                        IconChevronUp { size: 14 }
+                        IconChevronUp { size: 15 }
                     } else {
-                        IconChevronDown { size: 14 }
+                        IconChevronDown { size: 15 }
                     }
                 }
-            }
 
-            if is_expanded {
-                div { class: "pt-1 space-y-2",
-                    for file in rows.iter() {
-                        DownloadItem {
-                            key: "{file.item}",
-                            file: file.clone(),
-                            on_cancel,
-                            on_import,
-                            on_load_choices,
-                            on_discard,
-                            suppress_shared_import_actions: shared_retry_row.is_some(),
+                if is_expanded {
+                    div { class: "px-4 pb-2 bg-beet-surface-low/35",
+                        for file in rows.iter() {
+                            DownloadItem {
+                                key: "{file.item}",
+                                file: file.clone(),
+                                on_cancel,
+                                on_import,
+                                on_load_choices,
+                                on_discard,
+                                suppress_shared_import_actions: shared_retry_row.is_some(),
+                                nested: true,
+                            }
                         }
                     }
                 }
@@ -787,6 +832,7 @@ pub fn DownloadItem(
     on_load_choices: ChoicesLoader,
     #[props(default)] on_discard: Option<DiscardHandler>,
     #[props(default)] suppress_shared_import_actions: bool,
+    #[props(default)] nested: bool,
 ) -> Element {
     // Set while an import request is in flight, and kept after an accepted one
     // until the row changes state, so a second click cannot race the first.
@@ -820,23 +866,6 @@ pub fn DownloadItem(
             }
         });
     });
-    let discard_from_picker = on_discard.map(|handler| {
-        Callback::new(move |item: String| {
-            if busy() {
-                return;
-            }
-            busy.set(true);
-            picker_notice.set(None);
-            spawn(async move {
-                if let Err(failure) = handler.call((item, true)).await {
-                    busy.set(false);
-                    if let Failure::InPicker(message) = failure {
-                        picker_notice.set(Some(message));
-                    }
-                }
-            });
-        })
-    });
     let row_item_for_discard = file.item.clone();
 
     let state = &file.state;
@@ -852,7 +881,15 @@ pub fn DownloadItem(
         text: badge_text,
     } = row_badge(&file);
 
-    let percent = file.percent as i32;
+    let percent = file.percent.round().clamp(0.0, 100.0) as i32;
+    let show_active_progress = matches!(
+        state,
+        DownloadState::InProgress
+            | DownloadState::Importing
+            | DownloadState::Completed
+            | DownloadState::ImportQueued(_)
+    );
+    let queue_status = queue_status_text(&file);
 
     // Clean up filename for display (extract file name and optional parent folder)
     let filename_str = file.item.replace('\\', "/");
@@ -869,7 +906,7 @@ pub fn DownloadItem(
         .last()
         .cloned()
         .unwrap_or_else(|| "Unknown".to_string());
-    let parent_folder = if normal_parts.len() >= 2 {
+    let parent_folder = if !nested && normal_parts.len() >= 2 {
         Some(normal_parts[normal_parts.len() - 2].clone())
     } else {
         None
@@ -877,37 +914,47 @@ pub fn DownloadItem(
 
     let show_import_actions = shows_retry(&file) && !suppress_shared_import_actions;
     let kept_path = (file.retryable).then(|| file.local_path.clone()).flatten();
-    let import_output = note
-        .as_ref()
-        .and_then(|_| file.import_output.clone());
+    let import_output = note.as_ref().and_then(|_| file.import_output.clone());
     let show_technical_details = kept_path.is_some()
         || import_output.is_some()
         || backend_meta.is_some()
         || file.job_id.is_some();
 
+    let root_class = if nested {
+        "group py-2.5 border-t border-beet-border-subtle/60 space-y-1.5".to_string()
+    } else {
+        format!(
+            "bg-beet-surface border {border_class} rounded-[12px] p-4 transition-colors group hover:border-beet-border-default space-y-2.5"
+        )
+    };
+
     rsx! {
       div {
         "data-state": "{data_state}",
-        class: "bg-beet-surface border {border_class} rounded-[12px] p-3.5 transition-colors group hover:border-beet-border-default",
-        div { class: "flex justify-between items-start gap-2 mb-2",
+        class: "{root_class}",
+        div { class: "flex justify-between items-start gap-2.5",
           div { class: "min-w-0 flex-1",
             div {
-              class: "text-[13px] font-medium text-beet-text-primary truncate leading-snug",
+              class: if nested {
+                  "text-[13px] font-medium text-beet-text-primary truncate leading-snug"
+              } else {
+                  "text-[14px] font-medium text-beet-text-primary truncate leading-snug"
+              },
               title: "{file.item}",
               "{display_name}"
             }
             if let Some(folder) = parent_folder {
-              div { class: "text-[11px] text-beet-text-tertiary truncate mt-0.5",
+              div { class: "text-[12px] text-beet-text-tertiary truncate mt-0.5",
                 "{folder}"
               }
             }
           }
-          div { class: "flex items-center gap-1.5 shrink-0",
+          div { class: "flex items-center gap-2 shrink-0",
             if let Some(meta) = backend_meta {
               LossyChip { meta }
             }
             span {
-              class: "text-[10px] font-semibold {badge_class} px-2 py-0.5 rounded-full cursor-help",
+              class: "text-[11px] font-semibold {badge_class} px-2.5 py-0.5 rounded-full cursor-help",
               "data-state": "{data_state}",
               title: "{status_text}",
               "{badge_text}"
@@ -917,7 +964,7 @@ pub fn DownloadItem(
               rsx! {
                 button {
                   r#type: "button",
-                  class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-beet-crimson-surface hover:text-beet-crimson-text transition-[opacity,color,background-color] cursor-pointer",
+                  class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid transition-colors cursor-pointer shrink-0",
                   title: "Cancel download",
                   aria_label: "Cancel download",
                   onclick: move |evt: Event<MouseData>| {
@@ -927,112 +974,101 @@ pub fn DownloadItem(
                           cancel_refusal.set(on_cancel.call(file).await.err());
                       });
                   },
-                  IconX { size: 13 }
+                  IconX { size: 15 }
                 }
               }}
             }
           }
         }
-        div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary mb-1.5",
-          span { class: "shrink-0",
-            if matches!(state, DownloadState::InProgress) && file.speed > 0.0 {
-              "{format_size(file.speed as u64)}/s"
-            } else {
-              "{format_size(file.size)}"
-            }
-          }
-          span { class: "shrink-0", "{percent}%" }
-        }
-        // Progress Bar
-        if matches!(state, DownloadState::InProgress | DownloadState::Importing) {
+
+        // Progress readout + bar ONLY for active transferring / organizing states
+        if show_active_progress {
           {
-            let fill_class = if matches!(state, DownloadState::Importing) {
-                "bg-beet-leaf-solid"
-            } else {
-                "bg-beet-accent-solid"
+            let fill_class = match state {
+                DownloadState::Importing | DownloadState::ImportQueued(_) => "bg-beet-accent-solid",
+                _ => "bg-beet-leaf-solid",
             };
             rsx! {
-              div { class: "h-1 w-full bg-beet-surface-high rounded-full overflow-hidden",
-                div {
-                  class: "h-full {fill_class} rounded-full transition-all duration-300",
-                  style: "width: {percent}%",
+              div { class: "space-y-1.5",
+                div { class: "flex items-center justify-between gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                  span { class: "shrink-0",
+                    if matches!(state, DownloadState::InProgress) && file.speed > 0.0 {
+                      "{format_size(file.speed as u64)}/s"
+                    } else if file.size > 0 {
+                      "{format_size(file.size)}"
+                    }
+                  }
+                  span { class: "shrink-0", "{percent}%" }
+                }
+                div { class: "h-1.5 w-full bg-beet-surface-high rounded-full overflow-hidden",
+                  div {
+                    class: "h-full {fill_class} rounded-full transition-all duration-300",
+                    style: "width: {percent}%",
+                  }
                 }
               }
             }
           }
         } else if matches!(state, DownloadState::Queued) {
-          div { class: "h-1 w-full bg-beet-surface-high rounded-full overflow-hidden" }
-        }
-        if let DownloadState::ImportQueued(n) = state {
-          div { class: "text-[11px] text-beet-text-secondary tabular-nums-mono mt-2", "{waiting_text(*n)}" }
-        }
-        // The only element holding the reason: e2e matches it by text.
-        if let Some((note_class, note)) = note {
-          div { class: "text-[12px] {note_class} mt-1.5 break-words leading-snug", "{note}" }
-        }
-        if let Some((index_class, index)) = index_line(&file) {
-          div { class: "text-[11px] {index_class} tabular-nums-mono mt-1.5 break-words", "{index}" }
-        }
-        if show_import_actions {
-          div { class: "mt-2.5 flex flex-wrap items-center gap-2",
-            RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
-            RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
-            if let Some(handler) = on_discard {
-              if confirm_row_discard() {
-                button {
-                  r#type: "button",
-                  disabled: busy(),
-                  class: "text-xs font-semibold px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/40 text-beet-crimson-text hover:bg-beet-crimson-text/20 transition-colors cursor-pointer disabled:opacity-50",
-                  onclick: move |_| {
-                      if busy() {
-                          return;
-                      }
-                      busy.set(true);
-                      confirm_row_discard.set(false);
-                      let item = row_item_for_discard.clone();
-                      spawn(async move {
-                          if let Err(failure) = handler.call((item, false)).await {
-                              busy.set(false);
-                              if let Failure::InPicker(message) = failure {
-                                  picker_notice.set(Some(message));
-                              }
-                          }
-                      });
-                  },
-                  "Confirm delete"
+          if file.size > 0 || queue_status.is_some() {
+            div { class: "flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums-mono text-[11px] text-beet-text-tertiary",
+              if file.size > 0 {
+                span { "{format_size(file.size)}" }
+              }
+              if let Some(status) = queue_status {
+                if file.size > 0 {
+                  span { "·" }
                 }
-                button {
-                  r#type: "button",
-                  disabled: busy(),
-                  class: "text-xs font-medium px-2 py-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50",
-                  onclick: move |_| confirm_row_discard.set(false),
-                  "Cancel"
-                }
-              } else {
-                button {
-                  r#type: "button",
-                  disabled: busy(),
-                  class: "text-xs font-medium px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-text/15 transition-colors cursor-pointer disabled:opacity-50",
-                  onclick: move |_| confirm_row_discard.set(true),
-                  "Discard"
-                }
+                span { class: "text-beet-text-secondary", "{status}" }
               }
             }
           }
-          MatchPicker {
-            item: file.item.clone(),
-            busy: busy(),
-            on_load: on_load_choices,
-            on_choose: import,
-            notice: picker_notice,
-            batch_label: file.batch_label.clone(),
-            on_discard: discard_from_picker,
+        } else if file.size > 0 {
+          div { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+            "{format_size(file.size)}"
           }
         }
+
+        if let DownloadState::ImportQueued(n) = state {
+          div { class: "text-[12px] text-beet-accent-text tabular-nums-mono", "{waiting_text(*n)}" }
+        }
         if matches!(state, DownloadState::Importing) {
-          div { class: "flex items-center gap-2 text-[11px] text-beet-leaf-text mt-2",
-            IconLoader { size: 12, class: "animate-spin".to_string() }
+          div { class: "flex items-center gap-2 text-[12px] text-beet-accent-text",
+            IconLoader { size: 13 }
             span { "Organizing and tagging..." }
+          }
+        }
+        // The only element holding the reason: e2e matches it by text.
+        if let Some((note_class, note)) = note {
+          div { class: "text-[13px] {note_class} break-words leading-snug", "{note}" }
+        }
+        if let Some((index_class, index)) = index_line(&file) {
+          div { class: "text-[11px] {index_class} tabular-nums-mono break-words", "{index}" }
+        }
+        if show_import_actions {
+          div { class: "space-y-2",
+            MatchPicker {
+              item: file.item.clone(),
+              busy: busy(),
+              on_load: on_load_choices,
+              on_choose: import,
+              notice: picker_notice,
+              batch_label: file.batch_label.clone(),
+              on_discard: None,
+            }
+            div { class: "flex flex-wrap items-center gap-2",
+              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::Auto), "Retry import" }
+              RowAction { busy: busy(), onclick: move |_| import.call(ImportChoice::AsIs), "Import as-is" }
+              if let Some(handler) = on_discard {
+                DiscardControl {
+                  item: row_item_for_discard,
+                  busy,
+                  confirming: confirm_row_discard,
+                  picker_notice,
+                  on_discard: handler,
+                }
+              }
+            }
           }
         }
         if show_technical_details {
@@ -1365,5 +1401,34 @@ mod tests {
         assert_eq!(summary.already_in_library, 2);
         assert_eq!(summary.badge().data_state, "already-in-library");
         assert_eq!(summary.badge().text, "In Library");
+    }
+
+    #[test]
+    fn progress_bar_and_percent_only_render_for_active_transfers() {
+        let mut active = row(DownloadState::InProgress, None);
+        active.percent = 42.6;
+        let active_html = render(active);
+        assert!(active_html.contains("43%"), "{active_html}");
+        assert!(active_html.contains("width: 43%"), "{active_html}");
+
+        let mut queued = row(DownloadState::Queued, None);
+        queued.queued_at_source = true;
+        queued.queue_position = Some(3);
+        let queued_html = render(queued);
+        assert!(queued_html.contains("Queued #3 at source"), "{queued_html}");
+        assert!(!queued_html.contains('%'), "{queued_html}");
+
+        for state in [
+            DownloadState::Imported,
+            DownloadState::ImportSkipped,
+            DownloadState::Failed("peer offline".into()),
+            DownloadState::Cancelled,
+        ] {
+            let mut terminal = row(state, None);
+            terminal.percent = 100.0;
+            let html = render(terminal);
+            assert!(!html.contains("100%"), "{html}");
+            assert!(!html.contains("width: 100%"), "{html}");
+        }
     }
 }

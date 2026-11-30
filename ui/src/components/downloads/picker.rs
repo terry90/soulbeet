@@ -5,7 +5,10 @@ use dioxus::prelude::*;
 use shared::download::{AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoices, MatchKind};
 
 use super::MatchPickerFailure;
-use crate::{use_open_handler, Choice, ChoiceList, Disclosure, RowAction, TextInput};
+use crate::{
+    use_open_handler, Choice, ChoiceList, Disclosure, DisclosureLook, RowAction, RowActionVariant,
+    TextInput,
+};
 
 /// Resolves to the matches of the row's item, or to where the failure to
 /// load them shows.
@@ -226,8 +229,8 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
     let item_for_discard = props.item.clone();
 
     rsx! {
-        div { class: "mt-2",
-            Disclosure { label, on_open: load,
+        div { class: "mt-2.5",
+            Disclosure { label, on_open: load, look: DisclosureLook::Prominent,
                 if let Some(choices) = found() {
                     {
                         let keys: Vec<(String, String)> = choices
@@ -248,7 +251,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                         let busy = props.busy;
                         let is_album = choices.kind == MatchKind::Album;
                         rsx! {
-                            div { class: "mt-2 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-2.5",
+                            div { class: "mt-2.5 rounded-[12px] bg-beet-surface-low border border-beet-border-default p-3.5 space-y-3",
                                 if list.is_empty() {
                                     p { class: "text-[12px] text-beet-text-tertiary", "No automatic matches found." }
                                 } else {
@@ -265,7 +268,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                     }
                                 }
                                 TextInput {
-                                    class: "text-[13px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled tabular-nums-mono",
+                                    class: "tabular-nums-mono",
                                     placeholder: id_label,
                                     aria_label: id_label,
                                     value: typed(),
@@ -283,11 +286,12 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                         }
                                     },
                                 }
-                                div { class: "flex flex-wrap items-center justify-between gap-2",
+                                div { class: "flex flex-wrap items-center justify-between gap-2.5",
                                     div { class: "flex flex-wrap items-center gap-2",
                                         RowAction {
                                             busy,
                                             disabled: choice.is_none(),
+                                            variant: RowActionVariant::Primary,
                                             onclick: move |_| {
                                                 if !busy {
                                                     if let Some(choice) = choice.clone() {
@@ -300,6 +304,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                         if is_album {
                                             RowAction {
                                                 busy,
+                                                variant: RowActionVariant::Secondary,
                                                 onclick: move |_| {
                                                     if !busy {
                                                         on_choose.call(ImportChoice::AsSingletons);
@@ -311,7 +316,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "text-[11px] font-medium text-beet-accent-text hover:underline cursor-pointer",
+                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[10px] border border-beet-accent/30 bg-beet-accent-surface/60 text-beet-accent-text text-[12px] font-medium hover:bg-beet-accent-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer",
                                         onclick: move |_| {
                                             let next = !*tag_form_open.peek();
                                             tag_form_open.set(next);
@@ -371,8 +376,8 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                             }
                                         };
                                         rsx! {
-                                            div { class: "pt-2.5 border-t border-beet-border-subtle space-y-2",
-                                                p { class: "text-[11px] text-beet-text-secondary leading-relaxed",
+                                            div { class: "pt-3 border-t border-beet-border-subtle space-y-2.5",
+                                                p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
                                                     if is_album {
                                                         if choices.missing_tags {
                                                             "One or more files lack embedded tags. Enter album details below; missing track titles and numbers will be inferred from filenames."
@@ -388,7 +393,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 if is_album {
                                                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                                                         TextInput {
-                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                             placeholder: "Artist / Album Artist (required)",
                                                             aria_label: "Artist / Album Artist",
                                                             value: tag_artist(),
@@ -396,7 +400,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                         TextInput {
-                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                             placeholder: "Album title (required)",
                                                             aria_label: "Album title",
                                                             value: tag_album(),
@@ -405,7 +408,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                         }
                                                     }
                                                     TextInput {
-                                                        class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                         placeholder: "Year (optional)",
                                                         aria_label: "Year",
                                                         value: tag_year(),
@@ -415,7 +417,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 } else {
                                                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                                                         TextInput {
-                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                             placeholder: "Artist (required)",
                                                             aria_label: "Artist",
                                                             value: tag_artist(),
@@ -423,7 +424,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                         TextInput {
-                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                             placeholder: "Title (required)",
                                                             aria_label: "Title",
                                                             value: tag_title(),
@@ -433,7 +433,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                     }
                                                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                                                         TextInput {
-                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                             placeholder: "Album (optional)",
                                                             aria_label: "Album",
                                                             value: tag_album(),
@@ -441,7 +440,6 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                             on_enter: move |_| submit_tags(),
                                                         }
                                                         TextInput {
-                                                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                                             placeholder: "Year (optional)",
                                                             aria_label: "Year",
                                                             value: tag_year(),
@@ -453,6 +451,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 RowAction {
                                                     busy: props.busy,
                                                     disabled: !can_stamp,
+                                                    variant: RowActionVariant::Primary,
                                                     onclick: move |_| submit_tags(),
                                                     "Tag & Import As-Is"
                                                 }
@@ -461,16 +460,16 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                     }
                                 }
                                 if let Some(discard_cb) = on_discard {
-                                    div { class: "pt-2.5 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2",
-                                        span { class: "text-[11px] text-beet-text-tertiary",
+                                    div { class: "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2.5",
+                                        span { class: "text-[12px] text-beet-text-tertiary",
                                             "Or remove this skipped download and free disk space."
                                         }
                                         if confirm_discard() {
-                                            div { class: "flex items-center gap-1.5",
+                                            div { class: "flex flex-wrap items-center gap-2",
                                                 button {
                                                     r#type: "button",
                                                     disabled: busy,
-                                                    class: "text-[11px] font-semibold px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/40 text-beet-crimson-text hover:bg-beet-crimson-text/20 transition-colors cursor-pointer disabled:opacity-50",
+                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-semibold bg-beet-crimson-surface border border-beet-crimson-text/45 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer disabled:opacity-50",
                                                     onclick: move |_| {
                                                         if !busy {
                                                             confirm_discard.set(false);
@@ -482,7 +481,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     disabled: busy,
-                                                    class: "text-[11px] font-medium px-2 py-1 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-50",
+                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-surface-high/80 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer disabled:opacity-50",
                                                     onclick: move |_| confirm_discard.set(false),
                                                     "Cancel"
                                                 }
@@ -491,7 +490,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                             button {
                                                 r#type: "button",
                                                 disabled: busy,
-                                                class: "text-[11px] font-medium px-2.5 py-1 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-text/15 transition-colors cursor-pointer disabled:opacity-50",
+                                                class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer disabled:opacity-50",
                                                 onclick: move |_| confirm_discard.set(true),
                                                 "Discard & delete files"
                                             }

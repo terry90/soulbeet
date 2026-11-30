@@ -14,6 +14,13 @@ where
     use_callback(move |()| Box::pin(load()) as Pin<Box<dyn Future<Output = bool>>>)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisclosureLook {
+    #[default]
+    Subtle,
+    Prominent,
+}
+
 #[derive(Props, Clone, PartialEq)]
 pub struct DisclosureProps {
     /// Noun phrase; the toggle reads "Show {label}" / "Hide {label}".
@@ -23,12 +30,14 @@ pub struct DisclosureProps {
     /// until it finishes, and the body opens only if it says so.
     #[props(default)]
     pub on_open: Option<OpenHandler>,
+    #[props(default)]
+    pub look: DisclosureLook,
     #[props(default, into)]
     pub class: String,
     pub children: Element,
 }
 
-/// A text toggle that shows its children only while open.
+/// A disclosure toggle that shows its children only while open.
 #[component]
 pub fn Disclosure(props: DisclosureProps) -> Element {
     let mut open = use_signal(|| false);
@@ -54,10 +63,19 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
     };
 
     let label = &props.label;
+    let button_class = match props.look {
+        DisclosureLook::Subtle => {
+            "inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-[8px] text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high/70 border border-transparent hover:border-beet-border-subtle cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:cursor-wait"
+        }
+        DisclosureLook::Prominent => {
+            "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3.5 rounded-[10px] text-[13px] font-semibold bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text hover:brightness-110 cursor-pointer transition-[filter,background-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:cursor-wait"
+        }
+    };
     rsx! {
         div { class: "{props.class}",
             button {
-                class: "text-xs font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer underline decoration-dotted underline-offset-4 transition-colors disabled:cursor-wait",
+                r#type: "button",
+                class: "{button_class}",
                 aria_expanded: open(),
                 aria_busy: loading(),
                 disabled: loading(),
