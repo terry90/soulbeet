@@ -121,6 +121,27 @@ fn StudioShellContent() -> Element {
         });
     });
 
+    // Shell-scoped contextual mixes refresh so navigating away from Settings after toggling
+    // Discovery or Seasonal Mixes never cancels the in-flight fetch.
+    use_effect(move || {
+        let tick = (studio.contextual_mixes_refresh_tick)();
+        if tick == 0 {
+            return;
+        }
+        let gen = studio.next_contextual_mixes_gen();
+        let live_location = *studio.live_weather_location.peek();
+        spawn(async move {
+            let (res, perm_denied) =
+                crate::web_player::fetch_contextual_mixes_with_context(&auth, live_location).await;
+            if perm_denied {
+                studio.set_live_weather_location(false);
+            }
+            if let Ok(mixes) = res {
+                studio.apply_contextual_mixes_if_current(gen, mixes);
+            }
+        });
+    });
+
     // Contexts expected by existing Search & Settings views
     let search_reset = use_signal(|| 0);
     let search_prefill = use_signal(|| None::<(String, String)>);

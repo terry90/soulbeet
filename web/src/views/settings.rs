@@ -103,6 +103,7 @@ pub fn SettingsPage() -> Element {
     let mut active_tab = use_signal(SettingsTab::default);
     let mut tab_elements = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None]));
     let auth = crate::auth::use_auth();
+    let mut studio = crate::web_player::use_studio();
     let nav = use_navigator();
     let SettingsTabRequest(mut requested_tab) = use_context();
     let SsoLinkNotice(sso_notice) = use_context();
@@ -171,6 +172,10 @@ pub fn SettingsPage() -> Element {
                         FolderManager {
                             on_import_started: move |_| {
                                 nav.push(crate::Route::ActivityPage {});
+                            },
+                            on_discovery_settings_changed: move |_| {
+                                studio.refresh_playlists();
+                                studio.refresh_contextual_mixes();
                             },
                         }
                         DeletionChecksPanel {}

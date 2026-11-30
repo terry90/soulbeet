@@ -1053,10 +1053,12 @@ pub async fn generate_discovery_playlist_internal(
 
     // Pre-register any calendar-active seasonal packs that need tracks in DISCOVERY_PROGRESS so
     // the progress bar reflects remaining seasonal work even if rolling profiles are skipped.
-    if let Ok((_, seasonal_work)) =
-        collect_seasonal_work(user_id, folder_id, chrono::Utc::now()).await
-    {
-        register_seasonal_progress_profiles(user_id, &seasonal_work).await;
+    if settings.discovery_seasonal_enabled {
+        if let Ok((_, seasonal_work)) =
+            collect_seasonal_work(user_id, folder_id, chrono::Utc::now()).await
+        {
+            register_seasonal_progress_profiles(user_id, &seasonal_work).await;
+        }
     }
 
     let mut total_downloads = 0u32;
@@ -1648,7 +1650,12 @@ pub async fn generate_discovery_playlist_internal(
 
     // Also build/top-up any calendar-active seasonal packs (e.g. Winter Holiday / Christmas)
     // as part of the same discovery run before scanning and reconciling playlists.
-    if importer_issue.is_none() {
+    // Re-read discovery_seasonal_enabled in case the user toggled it off mid-run.
+    let seasonal_still_enabled = UserSettings::get(user_id)
+        .await
+        .map(|s| s.discovery_seasonal_enabled)
+        .unwrap_or(settings.discovery_seasonal_enabled);
+    if importer_issue.is_none() && seasonal_still_enabled {
         match generate_seasonal_packs_unlocked(user_id, &settings, &folder, &backend, &searched)
             .await
         {
@@ -1670,6 +1677,16 @@ pub async fn generate_discovery_playlist_internal(
                     user_id,
                     crate::core::logged(&f)
                 );
+            }
+        }
+    } else if !seasonal_still_enabled {
+        // Transition any seasonal entries pre-registered before a mid-run toggle to Skipped.
+        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        if let Some(p) = map.get_mut(user_id) {
+            for pp in &mut p.profiles {
+                if pp.phase == shared::navidrome::ProfilePhase::Waiting {
+                    pp.phase = shared::navidrome::ProfilePhase::Skipped;
+                }
             }
         }
     }
@@ -1783,6 +1800,9 @@ pub async fn generate_seasonal_packs_for_user(user_id: &str) -> Result<u32, Fail
         .map_err(|e| run_database_failure(Stage::Input, e))?;
     if !settings.discovery_enabled {
         return Err(discovery_disabled());
+    }
+    if !settings.discovery_seasonal_enabled {
+        return Err(crate::core::discovery::seasonal_disabled());
     }
     let folder = Folder::get_for_user(user_id)
         .await
@@ -2626,40 +2646,6 @@ pub async fn reconcile_discovery_playlists(user_id: &str) -> Result<(), String> 
     )
     .await?;
 
-    // Also reconcile active seasonal packs as Navidrome smart playlists (`Discovery/Seasonal/<slug>/`)
-    // and clean up expired seasonal playlists.
-    if let Ok(settings) = UserSettings::get_in(&crate::db::DB, user_id).await {
-        if settings.discovery_enabled {
-            if let Ok(Some(folder)) = Folder::get_for_user_in(&crate::db::DB, user_id).await {
-                if let Ok(navi) = crate::services::navidrome_client_for_user(user_id).await {
-                    if let Ok(Some(discovery)) = crate::core::discovery::discovery_place_in(
-                        &crate::db::DB,
-                        &navi,
-                        music_path,
-                        &folder,
-                    )
-                    .await
-                    {
-                        if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
-                            &crate::db::DB,
-                            &navi,
-                            user_id,
-                            &discovery,
-                            chrono::Utc::now(),
-                        )
-                        .await
-                        {
-                            warn!(
-                                "Failed to reconcile seasonal playlists for user {}: {}",
-                                user_id, e
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     Ok(())
 }
 
@@ -2680,9 +2666,38 @@ async fn reconcile_in(
     let _reconciling = lock(&discovery_key(&user_id)).await;
     let settings = UserSettings::get_in(db, &user_id).await?;
     if !settings.discovery_enabled {
+        // Even with Discovery off, retry cleanup of any disabled/empty seasonal Navidrome
+        // smart playlists (zero Navidrome calls when none are stored).
+        if crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, &user_id)
+            .await
+            .unwrap_or(false)
+        {
+            if let Ok(navi) = navidrome.navidrome_of(user).await {
+                if let Err(e) =
+                    crate::core::contextual::cleanup_stale_seasonal_playlists_in(db, &navi, &user_id)
+                        .await
+                {
+                    warn!(
+                        "Failed to clean up stale seasonal playlists for user {}: {}",
+                        user_id, e
+                    );
+                }
+            }
+        }
         return Ok(());
     }
     let Some(folder) = Folder::get_for_user_in(db, &user_id).await? else {
+        if crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, &user_id)
+            .await
+            .unwrap_or(false)
+        {
+            if let Ok(navi) = navidrome.navidrome_of(user).await {
+                let _ = crate::core::contextual::cleanup_stale_seasonal_playlists_in(
+                    db, &navi, &user_id,
+                )
+                .await;
+            }
+        }
         return Ok(());
     };
 
@@ -2702,6 +2717,15 @@ async fn reconcile_in(
         .await
         .map_err(|f| crate::core::logged(&f))?;
     let Some(discovery) = discovery else {
+        if crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, &user_id)
+            .await
+            .unwrap_or(false)
+        {
+            let _ = crate::core::contextual::cleanup_stale_seasonal_playlists_in(
+                db, &navi, &user_id,
+            )
+            .await;
+        }
         info!(
             "Playlist reconciliation skipped: no Navidrome library Soulbeet knows holds {}",
             folder.discovery_path()
@@ -4379,5 +4403,73 @@ mod tests {
                 .await
                 .unwrap();
         assert!(degraded.contains(&seen_key("Guns N Roses", "Sweet Child O Mine")));
+    }
+
+    #[tokio::test]
+    async fn reconcile_cleans_up_disabled_seasonal_playlist_even_when_discovery_is_off() {
+        use super::reconcile_in;
+        use crate::auth::UserId;
+        use crate::core::folder_of;
+        use crate::db::test_db;
+        use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+        use crate::test_navidrome::{NavidromeFor, NavidromeStub};
+
+        let db = test_db::migrated().await;
+        folder_of(&db, "alice").await;
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(false),
+                discovery_seasonal_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // With no stored seasonal playlist ids, reconcile makes zero Navidrome calls.
+        let idle_navi = NavidromeStub::start();
+        reconcile_in(
+            &db,
+            &NavidromeFor(Ok(idle_navi.client())),
+            None,
+            &UserId::new("alice"),
+        )
+        .await
+        .unwrap();
+        assert!(idle_navi.asked().is_empty());
+
+        // With a lingering seasonal playlist id (e.g. from a prior Navidrome outage), reconcile
+        // retries deletion even while discovery_enabled is false.
+        crate::models::contextual::ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "winter_holiday",
+            Some("sp-retry-1"),
+            Some("2027-01-05"),
+        )
+        .await
+        .unwrap();
+
+        let navi = NavidromeStub::start();
+        reconcile_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            None,
+            &UserId::new("alice"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(navi.asked(), ["/auth/login", "/api/playlist/sp-retry-1"]);
+        let state = crate::models::contextual::ContextualMixStateRow::get_in(
+            &db,
+            "alice",
+            "winter_holiday",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(state.navidrome_playlist_id, None);
     }
 }

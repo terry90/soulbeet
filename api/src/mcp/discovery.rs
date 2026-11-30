@@ -36,7 +36,7 @@ pub(crate) const GET_DISCOVERY: ToolSpec = ToolSpec {
     title: "Discovery status",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Shows this user's discovery: whether it is on, its folder, each profile's track count, lifetime and Navidrome playlist, the promote threshold, the current run or one that ended in the last 5 minutes, the last recommendation run, and the pending tracks (at most 150, soonest to expire first) with when each expires; the automation removes an expired track at its next round. A run that ended in error has its failure in run.failure. last_run is the newest recommendation run, also the automatic one every 6 hours: its state (no_listening_data means nothing played or starred in Navidrome yet and every listening history answered: tell the user to play or star music in Navidrome), the sources it used and those that failed. Track ids stay valid; only pending tracks can be kept or removed. Takes no arguments. Failure codes: {common}.")
+        format!("Shows this user's discovery: whether it is on, whether seasonal mixes are on (seasonal_enabled), its folder, each profile's track count, lifetime and Navidrome playlist, the promote threshold, the current run or one that ended in the last 5 minutes, the last recommendation run, and the pending tracks (at most 150, soonest to expire first) with when each expires; the automation removes an expired track at its next round. A run that ended in error has its failure in run.failure. last_run is the newest recommendation run, also the automatic one every 6 hours: its state (no_listening_data means nothing played or starred in Navidrome yet and every listening history answered: tell the user to play or star music in Navidrome), the sources it used and those that failed. Track ids stay valid; only pending tracks can be kept or removed. Takes no arguments. Failure codes: {common}.")
     },
     input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#,
     read_only: true,
@@ -161,6 +161,7 @@ fn overview_fields(o: &Overview) -> Map<String, Value> {
     let folder = (o.folder.as_ref()).map(|f| json!({"folder_id": f.id, "name": f.name}));
     let Value::Object(mut fields) = json!({
         "enabled": s.discovery_enabled,
+        "seasonal_enabled": s.discovery_seasonal_enabled,
         "folder": folder,
         "promote_threshold": s.discovery_promote_threshold,
         "last_generated_at": s.discovery_last_generated_at.as_deref().map(time::text),

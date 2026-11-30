@@ -50,6 +50,7 @@ pub(crate) fn settings_fields(s: &UserSettings) -> Map<String, Value> {
         "listenbrainz": {"username": s.listenbrainz_username, "token_saved": saved(&s.listenbrainz_token)},
         "discovery": {
             "enabled": s.discovery_enabled,
+            "seasonal_enabled": s.discovery_seasonal_enabled,
             "profiles": profiles,
             "track_count": s.parse_track_counts(),
             "lifetime_days": s.parse_lifetime_days(),
@@ -170,6 +171,7 @@ const UPDATE_SETTINGS_ARGS: &[&str] = &[
     "auto_delete",
     "accept_shares",
     "discovery_enabled",
+    "discovery_seasonal_enabled",
     "discovery_profiles",
     "discovery_track_counts",
     "discovery_lifetime_days",
@@ -183,10 +185,10 @@ pub(crate) const UPDATE_SETTINGS: ToolSpec = ToolSpec {
     title: "Change settings",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Changes this user's Soulbeet settings: auto-delete of 1-star songs at the rating sync (it can only be turned off here: the user turns it on in Soulbeet's Settings, since it deletes the files of songs rated 1 star), accept_shares (whether other household users can share tracks into this user's library), and discovery (on or off, the profiles, per profile track count 1 to 50, lifetime 1 to 90 days and playlist name, all three profiles named in each map). The promote threshold is changed only by the user, in Soulbeet's Settings, whether or not deletion is switched on for this app: the rating sync moves pending tracks rated at or above the threshold into the library, and a promote can replace and delete an earlier library copy outside this app's daily limit. Turning discovery off or dropping a profile deletes that profile's discovery playlist in Navidrome; it deletes no music. Only the settings given change. Returns the settings afterwards as get_settings shows them; credentials are never shown. Failure codes: {common}, permission_not_granted (auto_delete: true or discovery_promote_threshold), already_running.")
+        format!("Changes this user's Soulbeet settings: auto-delete of 1-star songs at the rating sync (it can only be turned off here: the user turns it on in Soulbeet's Settings, since it deletes the files of songs rated 1 star), accept_shares (whether other household users can share tracks into this user's library), and discovery (on or off, seasonal mixes on or off via discovery_seasonal_enabled, the profiles, per profile track count 1 to 50, lifetime 1 to 90 days and playlist name, all three profiles named in each map). The promote threshold is changed only by the user, in Soulbeet's Settings, whether or not deletion is switched on for this app: the rating sync moves pending tracks rated at or above the threshold into the library, and a promote can replace and delete an earlier library copy outside this app's daily limit. Turning discovery off, turning seasonal mixes off, or dropping a profile deletes the corresponding discovery playlist in Navidrome; it deletes no music. Only the settings given change. Returns the settings afterwards as get_settings shows them; credentials are never shown. Failure codes: {common}, permission_not_granted (auto_delete: true or discovery_promote_threshold), already_running.")
     },
     input_schema: concat!(
-        r#"{"type": "object", "additionalProperties": false, "properties": {"auto_delete": {"type": "boolean"}, "accept_shares": {"type": "boolean"}, "discovery_enabled": {"type": "boolean"}, "discovery_profiles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["Conservative", "Balanced", "Adventurous"]}}, "discovery_track_counts": {"type": "object", "additionalProperties": false, "properties": {"Conservative": {"type": "integer", "minimum": 1, "maximum": 50}, "Balanced": {"type": "integer", "minimum": 1, "maximum": 50}, "Adventurous": {"type": "integer", "minimum": 1, "maximum": 50}}}, "discovery_lifetime_days": {"type": "object", "additionalProperties": false, "properties": {"Conservative": {"type": "integer", "minimum": 1, "maximum": 90}, "Balanced": {"type": "integer", "minimum": 1, "maximum": 90}, "Adventurous": {"type": "integer", "minimum": 1, "maximum": 90}}}, "discovery_playlist_names": {"type": "object", "additionalProperties": false, "properties": {"Conservative": {"type": "string"}, "Balanced": {"type": "string"}, "Adventurous": {"type": "string"}}}, "discovery_promote_threshold": {"type": "integer", "minimum": 1, "maximum": 5}, "#,
+        r#"{"type": "object", "additionalProperties": false, "properties": {"auto_delete": {"type": "boolean"}, "accept_shares": {"type": "boolean"}, "discovery_enabled": {"type": "boolean"}, "discovery_seasonal_enabled": {"type": "boolean"}, "discovery_profiles": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["Conservative", "Balanced", "Adventurous"]}}, "discovery_track_counts": {"type": "object", "additionalProperties": false, "properties": {"Conservative": {"type": "integer", "minimum": 1, "maximum": 50}, "Balanced": {"type": "integer", "minimum": 1, "maximum": 50}, "Adventurous": {"type": "integer", "minimum": 1, "maximum": 50}}}, "discovery_lifetime_days": {"type": "object", "additionalProperties": false, "properties": {"Conservative": {"type": "integer", "minimum": 1, "maximum": 90}, "Balanced": {"type": "integer", "minimum": 1, "maximum": 90}, "Adventurous": {"type": "integer", "minimum": 1, "maximum": 90}}}, "discovery_playlist_names": {"type": "object", "additionalProperties": false, "properties": {"Conservative": {"type": "string"}, "Balanced": {"type": "string"}, "Adventurous": {"type": "string"}}}, "discovery_promote_threshold": {"type": "integer", "minimum": 1, "maximum": 5}, "#,
         request_key_schema!(),
         "}}"
     ),
@@ -250,6 +252,7 @@ fn read_changes(args: &Args) -> Result<Changes, ToolError> {
         auto_delete_enabled: auto_delete,
         accept_shares: args.opt_bool("accept_shares")?,
         discovery_enabled: args.opt_bool("discovery_enabled")?,
+        discovery_seasonal_enabled: args.opt_bool("discovery_seasonal_enabled")?,
         discovery_profiles: args
             .opt_choices("discovery_profiles", profiles)?
             .map(|profiles| profiles.join(",")),
@@ -308,9 +311,10 @@ async fn update_settings(
         Err(e) => return failed(e),
     };
     let call = args.as_value();
-    let (db, navidrome, ctx) = (
+    let (db, navidrome, music_path, ctx) = (
         state.db.clone(),
         state.navidrome.clone(),
+        state.navidrome_music_path.clone(),
         caller.ctx.clone(),
     );
     let work = async move {
@@ -321,7 +325,15 @@ async fn update_settings(
             let facts = field_facts("discovery_promote_threshold");
             return refusal(&args, promote_threshold_refused(), facts);
         }
-        let saved = match settings::update_in(&db, &*navidrome, &ctx, changes.update).await {
+        let saved = match settings::update_in(
+            &db,
+            &*navidrome,
+            music_path.as_deref(),
+            &ctx,
+            changes.update,
+        )
+        .await
+        {
             Ok(saved) => saved,
             Err(not_saved) => {
                 let facts = match not_saved.setting {
@@ -376,7 +388,7 @@ mod tests {
                 "auto_delete_enabled": false,
                 "accept_shares": true,
                 "listenbrainz": {"username": "alice_lb", "token_saved": true},
-                "discovery": {"enabled": false, "profiles": ["Conservative", "Balanced", "Adventurous"],
+                "discovery": {"enabled": false, "seasonal_enabled": true, "profiles": ["Conservative", "Balanced", "Adventurous"],
                     "track_count": {"Conservative": 10, "Balanced": 10, "Adventurous": 10},
                     "lifetime_days": {"Conservative": 7, "Balanced": 7, "Adventurous": 7},
                     "playlist_names": {"Conservative": "Comfort Zone", "Balanced": "Fresh Picks", "Adventurous": "Deep Cuts"},
@@ -617,11 +629,12 @@ mod tests {
             app,
             &token,
             "update_settings",
-            json!({"discovery_enabled": true, "accept_shares": false}),
+            json!({"discovery_enabled": true, "discovery_seasonal_enabled": false, "accept_shares": false}),
         )
         .await
         .to_string();
         assert!(text.contains(r#"\"enabled\":true"#), "{text}");
+        assert!(text.contains(r#"\"seasonal_enabled\":false"#), "{text}");
         assert!(text.contains(r#"\"accept_shares\":false"#), "{text}");
         assert!(
             !text.contains("3f2b9c1e8d7a6b5c4d3e2f1a0b9c8d7e")

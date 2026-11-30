@@ -61,6 +61,7 @@ pub struct UserSettings {
     pub listenbrainz_username: Option<String>,
     pub listenbrainz_token: Option<String>,
     pub discovery_enabled: bool,
+    pub discovery_seasonal_enabled: bool,
     pub discovery_track_count: String,
     pub discovery_lifetime_days: String,
     pub discovery_profiles: String,
@@ -89,6 +90,8 @@ pub struct UpdateUserSettings {
     pub listenbrainz_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_seasonal_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_track_count: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +140,7 @@ impl UserSettings {
             listenbrainz_username: None,
             listenbrainz_token: None,
             discovery_enabled: false,
+            discovery_seasonal_enabled: true,
             discovery_track_count: r#"{"Conservative":10,"Balanced":10,"Adventurous":10}"#.to_string(),
             discovery_lifetime_days: r#"{"Conservative":7,"Balanced":7,"Adventurous":7}"#.to_string(),
             discovery_profiles: "Conservative,Balanced,Adventurous".to_string(),
@@ -193,6 +197,7 @@ impl UserSettings {
             listenbrainz_username,
             listenbrainz_token,
             discovery_enabled,
+            discovery_seasonal_enabled,
             discovery_track_count,
             discovery_lifetime_days,
             discovery_profiles,

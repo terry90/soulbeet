@@ -2216,9 +2216,13 @@ pub(crate) async fn list_calendar_active_seasonal_defs_in(
     now: chrono::DateTime<Utc>,
 ) -> Result<(UserCultureProfile, Vec<(ContextualMixDefinition, Option<ContextualMixStateRow>)>), String>
 {
+    let settings = UserSettings::get_in(db, user_id).await?;
     let culture = UserCultureProfileRow::get_in(db, user_id)
         .await?
         .unwrap_or_default();
+    if !settings.discovery_seasonal_enabled {
+        return Ok((culture, Vec::new()));
+    }
     let defs = ContextualMixDefinitionRow::list_visible_for_user_in(db, user_id).await?;
     let states = ContextualMixStateRow::list_for_user_in(db, user_id).await?;
     let state_by_slug: HashMap<String, ContextualMixStateRow> =
@@ -2317,6 +2321,9 @@ pub(crate) async fn list_active_contextual_mixes_in(
         Vec::new();
 
     for def in &defs {
+        if def.kind == ContextualMixKind::Seasonal && !settings.discovery_seasonal_enabled {
+            continue;
+        }
         let state = state_by_slug.get(def.slug.as_str()).copied();
         let enabled_override = state.and_then(|s| s.enabled_override).map(|v| v != 0);
         if enabled_override == Some(false) {
@@ -2490,6 +2497,12 @@ pub(crate) async fn steer_seasonal_pack_in(
             ),
         ));
     }
+    let settings = UserSettings::get_in(db, &ctx.user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    if !settings.discovery_seasonal_enabled {
+        return Err(crate::core::discovery::seasonal_disabled());
+    }
     let culture = get_culture_profile_in(db, &ctx.user_id).await?;
     let base_local = def.effective_base_local_ratio(&culture).unwrap_or(0.0);
     let effective_ratio = steering.effective_ratio(base_local);
@@ -2555,6 +2568,7 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
     discovery_place: &NavidromePlace,
     now: chrono::DateTime<Utc>,
 ) -> Result<Vec<String>, String> {
+    let settings = UserSettings::get_in(db, user_id).await?;
     let culture = UserCultureProfileRow::get_in(db, user_id)
         .await?
         .unwrap_or_default();
@@ -2574,7 +2588,8 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
         let state = state_by_slug.get(def.slug.as_str()).copied();
         let enabled_override = state.and_then(|s| s.enabled_override).map(|v| v != 0);
         let explicitly_enabled = enabled_override == Some(true) || !def.built_in;
-        let active = enabled_override != Some(false)
+        let active = settings.discovery_seasonal_enabled
+            && enabled_override != Some(false)
             && def.is_active_at(
                 now.month(),
                 now.day(),
@@ -2689,10 +2704,9 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
             }
             reconciled_slugs.push(def.slug.clone());
         } else if let Some(st) = state {
-            // Never keep an empty seasonal smart playlist in Navidrome: clean up whenever 0
-            // pending staged tracks remain under Discovery/Seasonal/<slug>/ (whether active,
-            // disabled before expires_at, or expired).
-            if !has_pending {
+            // Never keep an empty seasonal smart playlist in Navidrome, and always remove
+            // seasonal smart playlists when the user has turned Seasonal Mixes off.
+            if !has_pending || !settings.discovery_seasonal_enabled {
                 if let Some(ref pl_id) = st.navidrome_playlist_id {
                     let gone = match navi.delete_smart_playlist(pl_id).await {
                         Ok(()) => true,
@@ -2734,47 +2748,185 @@ pub(crate) async fn reconcile_seasonal_playlists_in(
     }
 
     // Clean up orphaned states from retired/deleted seasonal mixes (e.g. retired built-ins like
-    // `diwali`) once no pending tracks remain for that slug, so Navidrome playlists are never
-    // left orphaned.
+    // `diwali`): delete their Navidrome smart playlist whenever Seasonal Mixes are off or no
+    // pending tracks remain, and drop the state row itself once no pending tracks remain.
+    cleanup_orphaned_seasonal_states_in(
+        db,
+        navi,
+        user_id,
+        &defs,
+        &states,
+        &pending,
+        settings.discovery_seasonal_enabled,
+    )
+    .await;
+
+    Ok(reconciled_slugs)
+}
+
+async fn delete_seasonal_smart_playlist(
+    navi: &NavidromeClient,
+    slug: &str,
+    pl_id: &str,
+    user_id: &str,
+) -> bool {
+    match navi.delete_smart_playlist(pl_id).await {
+        Ok(()) => true,
+        Err(soulbeet::NavidromeError::Http { status: 404, .. }) => true,
+        Err(e) => match navi.get_native_playlist(pl_id).await {
+            Ok(None) => true,
+            _ => {
+                warn!(
+                    "Could not clean up seasonal Navidrome playlist '{}' ({}) for user {}: {}",
+                    slug, pl_id, user_id, e
+                );
+                false
+            }
+        },
+    }
+}
+
+async fn cleanup_orphaned_seasonal_states_in(
+    db: &SqlitePool,
+    navi: &NavidromeClient,
+    user_id: &str,
+    defs: &[ContextualMixDefinition],
+    states: &[ContextualMixStateRow],
+    pending: &[DiscoveryTrack],
+    seasonal_enabled: bool,
+) {
     let known_slugs: HashSet<&str> = defs.iter().map(|d| d.slug.as_str()).collect();
-    for st in &states {
+    for st in states {
         if known_slugs.contains(st.slug.as_str()) {
             continue;
         }
         let has_pending = pending
             .iter()
             .any(|t| t.pack_slug.as_deref() == Some(st.slug.as_str()));
-        if has_pending {
+        if !has_pending {
+            let cleaned = match st.navidrome_playlist_id.as_deref() {
+                Some(pl_id) => delete_seasonal_smart_playlist(navi, &st.slug, pl_id, user_id).await,
+                None => true,
+            };
+            if cleaned {
+                if let Err(e) = ContextualMixStateRow::delete_in(db, user_id, &st.slug).await {
+                    warn!(
+                        "Failed to delete retired contextual_mix_states row '{}' for user {}: {}",
+                        st.slug, user_id, e
+                    );
+                }
+            }
+        } else if !seasonal_enabled {
+            // Seasonal Mixes are off: remove any lingering Navidrome smart playlist immediately,
+            // while keeping the row (and expires_at) until pending tracks expire or are reviewed.
+            if let Some(pl_id) = st.navidrome_playlist_id.as_deref() {
+                if delete_seasonal_smart_playlist(navi, &st.slug, pl_id, user_id).await {
+                    if let Err(e) = ContextualMixStateRow::upsert_playlist_id_in(
+                        db,
+                        user_id,
+                        &st.slug,
+                        None,
+                        st.expires_at.as_deref(),
+                    )
+                    .await
+                    {
+                        warn!(
+                            "Failed to clear retired seasonal playlist id for '{}' (user {}): {}",
+                            st.slug, user_id, e
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Returns `true` if `user_id` currently has any stored Navidrome smart playlist IDs for a
+/// seasonal (known or orphaned) contextual mix. Used to avoid unnecessary Navidrome logins when
+/// nothing needs cleanup.
+pub(crate) async fn has_stored_seasonal_playlist_ids_in(
+    db: &SqlitePool,
+    user_id: &str,
+) -> Result<bool, String> {
+    let defs = ContextualMixDefinitionRow::list_visible_for_user_in(db, user_id).await?;
+    let states = ContextualMixStateRow::list_for_user_in(db, user_id).await?;
+    let moment_slugs: HashSet<&str> = defs
+        .iter()
+        .filter(|d| d.kind == ContextualMixKind::Moment)
+        .map(|d| d.slug.as_str())
+        .collect();
+    Ok(states
+        .iter()
+        .any(|st| st.navidrome_playlist_id.is_some() && !moment_slugs.contains(st.slug.as_str())))
+}
+
+/// Cleans up stale seasonal Navidrome smart playlists without needing a `NavidromePlace`:
+/// - Deletes every seasonal smart playlist (known or orphaned) when `discovery_seasonal_enabled`
+///   is `false`, even if pending tracks still exist on disk.
+/// - Deletes empty seasonal smart playlists (`!has_pending`) even when `discovery_enabled` is
+///   `false` so expired/emptied seasonal packs never linger in Navidrome.
+/// - Never touches `ContextualMixKind::Moment` playlists.
+pub(crate) async fn cleanup_stale_seasonal_playlists_in(
+    db: &SqlitePool,
+    navi: &NavidromeClient,
+    user_id: &str,
+) -> Result<(), String> {
+    let settings = UserSettings::get_in(db, user_id).await?;
+    let defs = ContextualMixDefinitionRow::list_visible_for_user_in(db, user_id).await?;
+    let states = ContextualMixStateRow::list_for_user_in(db, user_id).await?;
+    let pending = DiscoveryTrackRow::pending_for_user_in(db, user_id).await?;
+    let state_by_slug: HashMap<&str, &ContextualMixStateRow> =
+        states.iter().map(|s| (s.slug.as_str(), s)).collect();
+
+    for def in &defs {
+        if def.kind != ContextualMixKind::Seasonal {
             continue;
         }
-        let cleaned = match st.navidrome_playlist_id.as_deref() {
-            Some(pl_id) => match navi.delete_smart_playlist(pl_id).await {
-                Ok(()) => true,
-                Err(soulbeet::NavidromeError::Http { status: 404, .. }) => true,
-                Err(e) => match navi.get_native_playlist(pl_id).await {
-                    Ok(None) => true,
-                    _ => {
-                        warn!(
-                            "Could not clean up retired seasonal playlist '{}' ({}) for user {}: {}",
-                            st.slug, pl_id, user_id, e
-                        );
-                        false
-                    }
-                },
-            },
-            None => true,
+        let Some(st) = state_by_slug.get(def.slug.as_str()).copied() else {
+            continue;
         };
-        if cleaned {
-            if let Err(e) = ContextualMixStateRow::delete_in(db, user_id, &st.slug).await {
+        let Some(pl_id) = st.navidrome_playlist_id.as_deref() else {
+            continue;
+        };
+        let has_pending = pending
+            .iter()
+            .any(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()));
+        if (!settings.discovery_seasonal_enabled || !has_pending)
+            && delete_seasonal_smart_playlist(navi, &def.slug, pl_id, user_id).await
+        {
+            info!(
+                "Cleaned up seasonal Navidrome playlist '{}' ({}) for user {}",
+                def.slug, pl_id, user_id
+            );
+            if let Err(e) = ContextualMixStateRow::upsert_playlist_id_in(
+                db,
+                user_id,
+                &def.slug,
+                None,
+                st.expires_at.as_deref(),
+            )
+            .await
+            {
                 warn!(
-                    "Failed to delete retired contextual_mix_states row '{}' for user {}: {}",
-                    st.slug, user_id, e
+                    "Failed to clear seasonal playlist id for '{}' (user {}): {}",
+                    def.slug, user_id, e
                 );
             }
         }
     }
 
-    Ok(reconciled_slugs)
+    cleanup_orphaned_seasonal_states_in(
+        db,
+        navi,
+        user_id,
+        &defs,
+        &states,
+        &pending,
+        settings.discovery_seasonal_enabled,
+    )
+    .await;
+
+    Ok(())
 }
 
 /// Resolves a playable blended playlist for any contextual mix slug:
@@ -2859,6 +3011,15 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
             ));
         }
     };
+
+    if def.kind == ContextualMixKind::Seasonal {
+        let settings = UserSettings::get_in(db, &ctx.user_id)
+            .await
+            .map_err(|e| database_failure(Stage::Playlist, e))?;
+        if !settings.discovery_seasonal_enabled {
+            return Err(crate::core::discovery::seasonal_disabled());
+        }
+    }
 
     let culture = get_culture_profile_in(db, &ctx.user_id).await?;
     let mut state = ContextualMixStateRow::get_in(db, &ctx.user_id, &def.slug)
@@ -6362,5 +6523,197 @@ mod tests {
         assert_eq!(playlist.tracks.len(), 1);
         assert_eq!(playlist.tracks[0].song_id, "nd-daft-1");
         assert!(playlist.tracks[0].owned);
+    }
+
+    #[tokio::test]
+    async fn disabling_seasonal_mixes_hides_and_skips_seasonal_packs_while_keeping_moments_and_rolling()
+    {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let dec = Utc.with_ymd_and_hms(2026, 12, 15, 19, 0, 0).unwrap();
+
+        // Seed a pending seasonal track and an existing Navidrome smart playlist id.
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, \
+                 exclude_from_core_taste, culture_bucket, pack_slug) \
+             VALUES ('dt-seas-off-1', 'nd-seas-off-1', 'Snowfall', 'Nordic Act', 'Winter', \
+                     '/music/alice/Discovery/Seasonal/winter_holiday/01.flac', ?, \
+                     'Seasonal:winter_holiday', 'Pending', 1, 'local', 'winter_holiday')",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "winter_holiday",
+            Some("sp-winter-off"),
+            Some("2027-01-05"),
+        )
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        let native_songs = serde_json::json!([
+            {
+                "id": "nd-seas-off-1",
+                "path": "alice/Discovery/Seasonal/winter_holiday/01.flac",
+                "title": "Snowfall",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-12-10T10:00:00Z",
+                "createdAt": "2026-12-10T10:00:00Z",
+                "artist": "Nordic Act",
+                "album": "Winter",
+                "albumArtist": "Nordic Act",
+                "genre": "Holiday",
+                "genres": [{"id": "g-hol", "name": "Holiday"}],
+                "playCount": 1,
+                "rating": 0,
+                "starred": false,
+                "duration": 210.0,
+                "suffix": "flac"
+            }
+        ]);
+        stub.answer("/api/song", &[&native_songs.to_string()]);
+        stub.header("/api/song", "X-Total-Count", "1");
+
+        // While enabled (default), winter_holiday is active and surfaced.
+        let (_, active_before) = list_calendar_active_seasonal_defs_in(&db, "alice", dec)
+            .await
+            .unwrap();
+        assert!(active_before.iter().any(|(d, _)| d.slug == "winter_holiday"));
+
+        let mixes_before = list_active_contextual_mixes_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            dec,
+            Some(19),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(mixes_before
+            .iter()
+            .any(|m| m.kind == ContextualMixKind::Seasonal && m.slug == "winter_holiday"));
+
+        // Disable Seasonal Mixes via user_settings.
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            crate::models::user_settings::UpdateUserSettings {
+                discovery_seasonal_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Calendar-active seasonal defs list is empty (blocks generation and ASAP check).
+        let (_, active_after) = list_calendar_active_seasonal_defs_in(&db, "alice", dec)
+            .await
+            .unwrap();
+        assert!(active_after.is_empty());
+
+        // 2. Active contextual mixes omit seasonal packs, while still serving Moment and Rolling mixes.
+        let mixes_after = list_active_contextual_mixes_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            dec,
+            Some(19),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!mixes_after
+            .iter()
+            .any(|m| m.kind == ContextualMixKind::Seasonal));
+        assert!(mixes_after
+            .iter()
+            .any(|m| m.kind == ContextualMixKind::Moment));
+        assert!(mixes_after
+            .iter()
+            .any(|m| m.kind == ContextualMixKind::Rolling));
+
+        // 3. Direct playlist resolve and steering for seasonal slugs return seasonal_disabled.
+        let resolve_err = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "winter_holiday",
+            false,
+            dec,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(resolve_err.message, "Seasonal mixes are disabled");
+
+        let steer_err = steer_seasonal_pack_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "winter_holiday",
+            CultureSteering::MoreLocal,
+            dec,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(steer_err.message, "Seasonal mixes are disabled");
+
+        // 4. Reconcile cleans up lingering seasonal smart playlists even when pending tracks remain.
+        let place = NavidromePlace {
+            library_id: 1,
+            path: "alice/Discovery".to_string(),
+        };
+        stub.answer_when("/api/playlist/sp-winter-off", "", 200, r#"{}"#);
+        let reconciled = reconcile_seasonal_playlists_in(&db, &stub.client(), "alice", &place, dec)
+            .await
+            .unwrap();
+        assert!(reconciled.is_empty());
+        let state = ContextualMixStateRow::get_in(&db, "alice", "winter_holiday")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.navidrome_playlist_id, None);
+
+        // 5. Re-enabling brings the seasonal mix right back in active contextual mixes.
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            crate::models::user_settings::UpdateUserSettings {
+                discovery_seasonal_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mixes_reenabled = list_active_contextual_mixes_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            dec,
+            Some(19),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(mixes_reenabled
+            .iter()
+            .any(|m| m.kind == ContextualMixKind::Seasonal && m.slug == "winter_holiday"));
     }
 }

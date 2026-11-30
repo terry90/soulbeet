@@ -246,7 +246,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
 
     // Only surface non-empty active seasonal mixes; fail gracefully to empty if Navidrome is
     // unlinked, unreachable, or slow so bootstrap stays fast.
-    let active_seasonal_packs = if navidrome.is_some() {
+    let active_seasonal_packs = if navidrome.is_some() && settings.discovery_seasonal_enabled {
         let mixes_fut = crate::core::contextual::list_active_contextual_mixes_in(
             &crate::db::DB,
             &ServerNavidrome,

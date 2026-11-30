@@ -21,15 +21,29 @@ use crate::{friendly_error, IconLibrary, SelectOption, StudioSelect};
 
 const FOCUS_RING: &str = "focus:border-beet-leaf-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
 
-fn save_toggle_with_feedback<T, F>(
+fn save_toggle_with_feedback<F>(
+    on: Signal<bool>,
+    error: Signal<String>,
+    saved_notice: Signal<String>,
+    busy: Signal<bool>,
+    settings_ctx: Option<crate::Settings>,
+    save: impl FnOnce(bool) -> F + 'static,
+) where
+    F: Future<Output = Result<UserSettings, ServerFnError>> + 'static,
+{
+    save_toggle_with_callback(on, error, saved_notice, busy, settings_ctx, None, save);
+}
+
+fn save_toggle_with_callback<F>(
     on: Signal<bool>,
     error: Signal<String>,
     mut saved_notice: Signal<String>,
     mut busy: Signal<bool>,
+    settings_ctx: Option<crate::Settings>,
+    on_saved: Option<EventHandler<()>>,
     save: impl FnOnce(bool) -> F + 'static,
 ) where
-    T: 'static,
-    F: Future<Output = Result<T, ServerFnError>> + 'static,
+    F: Future<Output = Result<UserSettings, ServerFnError>> + 'static,
 {
     if *busy.peek() {
         return;
@@ -37,9 +51,19 @@ fn save_toggle_with_feedback<T, F>(
     busy.set(true);
     saved_notice.set(String::new());
     spawn(async move {
-        let ok = save_switch(on, error, save).await;
+        let ok = save_switch(on, error, move |val| async move {
+            let res = save(val).await;
+            if let (Ok(ref s), Some(mut ctx)) = (&res, settings_ctx) {
+                ctx.set(s.clone());
+            }
+            res
+        })
+        .await;
         if ok {
             saved_notice.set("Saved".to_string());
+            if let Some(cb) = on_saved {
+                cb.call(());
+            }
         }
         busy.set(false);
     });
@@ -106,8 +130,10 @@ fn lossy_label(choice: LossyFallback) -> &'static str {
 #[component]
 pub fn FolderManager(
     #[props(default)] on_import_started: Option<EventHandler<LibraryImportBatch>>,
+    #[props(default)] on_discovery_settings_changed: Option<EventHandler<()>>,
 ) -> Element {
     let auth = use_auth();
+    let settings_ctx = try_use_context::<crate::Settings>();
 
     // Single personal library folder state
     let mut folder = use_signal(|| None::<Folder>);
@@ -150,6 +176,8 @@ pub fn FolderManager(
     // Discovery settings state
     let mut discovery_enabled = use_signal(|| false);
     let discovery_enabled_busy = use_signal(|| false);
+    let mut discovery_seasonal_enabled = use_signal(|| true);
+    let discovery_seasonal_enabled_busy = use_signal(|| false);
     let mut discovery_profiles = use_signal(|| "Conservative,Balanced,Adventurous".to_string());
     let pl_name_safe = use_signal(|| "Comfort Zone".to_string());
     let pl_name_mix = use_signal(|| "Fresh Picks".to_string());
@@ -204,6 +232,7 @@ pub fn FolderManager(
             deezer_recommendations.set(s.deezer_recommendations);
             show_lossy(s);
             discovery_enabled.set(s.discovery_enabled);
+            discovery_seasonal_enabled.set(s.discovery_seasonal_enabled);
             show_threshold(s);
             show_lb_username(s);
             show_lb_token(s);
@@ -450,14 +479,48 @@ pub fn FolderManager(
                                     on_class: "bg-beet-leaf-solid",
                                     aria_label: "Enable Discovery",
                                     disabled: discovery_enabled_busy(),
-                                    onclick: move |_| save_toggle_with_feedback(
+                                    onclick: move |_| save_toggle_with_callback(
                                         discovery_enabled,
                                         discovery_error,
                                         discovery_saved,
                                         discovery_enabled_busy,
+                                        settings_ctx,
+                                        on_discovery_settings_changed,
                                         move |on| {
                                             auth.call(api::update_user_settings(api::UpdateUserSettings {
                                                 discovery_enabled: Some(on),
+                                                ..Default::default()
+                                            }))
+                                        },
+                                    ),
+                                }
+                            }
+
+                            // Enable/disable seasonal mixes toggle
+                            div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
+                                div { class: "space-y-1",
+                                    p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                        "Enable Seasonal Mixes"
+                                    }
+                                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                        "Show seasonal mixes in the sidebar, Home, and Discover, and generate seasonal playlists during Discovery runs."
+                                    }
+                                }
+                                Toggle {
+                                    on: discovery_seasonal_enabled(),
+                                    on_class: "bg-beet-leaf-solid",
+                                    aria_label: "Enable Seasonal Mixes",
+                                    disabled: discovery_seasonal_enabled_busy(),
+                                    onclick: move |_| save_toggle_with_callback(
+                                        discovery_seasonal_enabled,
+                                        discovery_error,
+                                        discovery_saved,
+                                        discovery_seasonal_enabled_busy,
+                                        settings_ctx,
+                                        on_discovery_settings_changed,
+                                        move |on| {
+                                            auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                                discovery_seasonal_enabled: Some(on),
                                                 ..Default::default()
                                             }))
                                         },
@@ -714,6 +777,7 @@ pub fn FolderManager(
                                             discovery_error,
                                             discovery_saved,
                                             deezer_recommendations_busy,
+                                            settings_ctx,
                                             move |on| {
                                                 auth.call(api::update_user_settings(api::UpdateUserSettings {
                                                     deezer_recommendations: Some(on),
@@ -830,6 +894,7 @@ pub fn FolderManager(
                                             behavior_error,
                                             behavior_saved,
                                             external_rating_sync_busy,
+                                            settings_ctx,
                                             move |on| {
                                                 auth.call(api::update_user_settings(api::UpdateUserSettings {
                                                     external_rating_sync_enabled: Some(on),
@@ -897,6 +962,7 @@ pub fn FolderManager(
                                             behavior_error,
                                             behavior_saved,
                                             auto_delete_busy,
+                                            settings_ctx,
                                             move |on| {
                                                 auth.call(api::update_user_settings(api::UpdateUserSettings {
                                                     auto_delete_enabled: Some(on),
