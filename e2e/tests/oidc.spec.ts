@@ -75,7 +75,7 @@ async function passwordSignInHere(page: Page, user: { username: string; password
 
 async function openAccountSettings(page: Page): Promise<void> {
   await openSettings(page);
-  await page.getByRole('button', { name: 'Users' }).click();
+  await page.getByRole('tab', { name: 'Users', exact: true }).click();
 }
 
 test('creates an account on first sign-in and keeps it when the username changes', async ({

@@ -195,7 +195,7 @@ export async function openSettings(page: Page): Promise<void> {
  * open, its "Save Configuration" button holds "Config" too.
  */
 export async function openConfigTab(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Config', exact: true }).click();
+  await page.getByRole('tab', { name: 'Config', exact: true }).click();
 }
 
 /**
@@ -203,7 +203,7 @@ export async function openConfigTab(page: Page): Promise<void> {
  * open, its "Import Existing Library" button holds "Library" too.
  */
 export async function openLibraryTab(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library', exact: true }).click();
 }
 
 export type SearchFilterType = 'ALL' | 'ALBUM' | 'TRACK' | 'ARTIST';

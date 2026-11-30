@@ -54,7 +54,7 @@ test('creates another user account', async ({ context, page }) => {
   await loginViaApi(context, admin);
   await page.reload();
   await openSettings(page);
-  await page.getByRole('button', { name: 'Users' }).click();
+  await page.getByRole('tab', { name: 'Users', exact: true }).click();
 
   const name = `made-in-ui-${Date.now()}`;
   await page.getByPlaceholder('Username', { exact: true }).fill(name);
@@ -66,14 +66,14 @@ test('creates another user account', async ({ context, page }) => {
 });
 
 test('a non-admin sees only their own account', async ({ page }) => {
-  await page.getByRole('button', { name: 'Users' }).click();
+  await page.getByRole('tab', { name: 'Users', exact: true }).click();
 
   await expect(page.getByText('Your Account')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Create User' })).toHaveCount(0);
 });
 
 test('a new password takes the current one', async ({ context, page }) => {
-  await page.getByRole('button', { name: 'Users' }).click();
+  await page.getByRole('tab', { name: 'Users', exact: true }).click();
 
   // A session left open is not enough to give the account a new password.
   const change = page.getByRole('button', { name: 'Change Password' });

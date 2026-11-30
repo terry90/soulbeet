@@ -37,9 +37,9 @@ function heading(page: Page, name: string): Locator {
   return page.getByRole('heading', { name, exact: true });
 }
 
-/** The switch next to the backend's name: the one button of the line they share. */
+/** The switch next to the backend's name: the one switch of the line they share. */
 function backendSwitch(page: Page, name: string): Locator {
-  return heading(page, name).locator('xpath=..').getByRole('button');
+  return heading(page, name).locator('xpath=..').getByRole('switch');
 }
 
 /** The backend's whole block: its name, switch, help lines and, while on, its status. */
@@ -53,11 +53,8 @@ async function openConnections(page: Page, name: string): Promise<void> {
   await expect(heading(page, name)).toBeVisible();
 }
 
-const ON = /\bbg-beet-leaf-solid\b/;
-const OFF = /\bbg-beet-surface-highest\b/;
-
 async function isOn(toggle: Locator): Promise<boolean> {
-  return ON.test((await toggle.getAttribute('class')) ?? '');
+  return await toggle.isChecked();
 }
 
 /**
@@ -74,10 +71,10 @@ async function saved(page: Page, name: string, click: () => Promise<void>): Prom
 }
 
 /** Reloads Settings > Config, which reads the switches from the server, and checks `name`'s. */
-async function storedAs(page: Page, name: string, state: RegExp): Promise<void> {
+async function storedAs(page: Page, name: string, on: boolean): Promise<void> {
   await page.reload();
   await openConfigTab(page);
-  await expect(backendSwitch(page, name)).toHaveClass(state);
+  await expect(backendSwitch(page, name)).toBeChecked({ checked: on });
 }
 
 /**
@@ -93,7 +90,7 @@ export async function enableBackend(page: Page, name: string): Promise<void> {
       page.getByRole('button', { name: `Turn on ${name}`, exact: true }).click(),
     );
   }
-  await storedAs(page, name, ON);
+  await storedAs(page, name, true);
   await expect(backendBlock(page, name).getByText('Online', { exact: true })).toBeVisible({
     timeout: 30_000,
   });
@@ -106,6 +103,6 @@ export async function disableBackend(page: Page, name: string): Promise<void> {
   if (await isOn(toggle)) {
     await saved(page, name, () => toggle.click());
   }
-  await storedAs(page, name, OFF);
+  await storedAs(page, name, false);
   await expect(backendBlock(page, name).getByText('Online', { exact: true })).toHaveCount(0);
 }
