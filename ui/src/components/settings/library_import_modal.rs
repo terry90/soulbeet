@@ -1,12 +1,20 @@
-//! Modal for 1-click scanning and importing an existing music library into beets.
+//! Modal for scanning and importing an existing music library.
 
 use dioxus::prelude::*;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
 
 use crate::{
-    friendly_error, use_auth, IconCheck, IconDisc3, IconInfo, IconLibrary, IconLoader, IconMusic,
-    IconRefreshCw, Modal, TextInput,
+    friendly_error, use_auth, IconCheck, IconChevronDown, IconChevronUp, IconDisc3, IconInfo,
+    IconLibrary, IconLoader, IconMusic, IconRefreshCw, Modal, TextInput,
 };
+
+fn folder_display_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
 
 fn pluralize(count: u64, singular: &str, plural: &str) -> String {
     if count == 1 {
@@ -43,6 +51,14 @@ fn is_mode_disabled_for_external(in_place: Option<bool>, mode: LibraryImportMode
     matches!(in_place, Some(false)) && mode != LibraryImportMode::TagAndOrganize
 }
 
+fn is_mode_recommended(in_place: Option<bool>, mode: LibraryImportMode) -> bool {
+    match in_place {
+        Some(true) => mode == LibraryImportMode::TagInPlace,
+        Some(false) => mode == LibraryImportMode::TagAndOrganize,
+        None => false,
+    }
+}
+
 /// Modal dialog for scanning unimported files in the user's library (or an external
 /// approved music folder) and starting a persistent background library import batch.
 #[component]
@@ -63,7 +79,7 @@ pub fn LibraryImportModal(
     let mut use_custom_source = use_signal(|| false);
     let mut custom_source_path = use_signal(String::new);
     let mut scanned_source = use_signal(|| None::<String>);
-    let mut selected_mode = use_signal(|| LibraryImportMode::TagAndOrganize);
+    let mut selected_mode = use_signal(|| LibraryImportMode::TagInPlace);
     let mut show_sample = use_signal(|| false);
 
     let run_scan = use_callback(move |source_path: Option<String>| {
@@ -87,6 +103,7 @@ pub fn LibraryImportModal(
                     preview.set(Some(scan_preview));
                 }
                 Err(e) => {
+                    scanned_source.set(None);
                     preview.set(None);
                     error.set(Some(friendly_error(&e)));
                 }
@@ -107,7 +124,7 @@ pub fn LibraryImportModal(
             use_custom_source.set(false);
             custom_source_path.set(String::new());
             scanned_source.set(None);
-            selected_mode.set(LibraryImportMode::TagAndOrganize);
+            selected_mode.set(LibraryImportMode::TagInPlace);
             show_sample.set(false);
             error.set(None);
             started_batch.set(None);
@@ -132,6 +149,7 @@ pub fn LibraryImportModal(
     };
 
     let current_preview = preview.read().clone();
+    let in_place = current_preview.as_ref().map(|p| p.in_place);
     let total_units = current_preview.as_ref().map(|p| p.total_units).unwrap_or(0);
     let custom_mode = use_custom_source();
     let custom_path_val = custom_source_path();
@@ -211,7 +229,7 @@ pub fn LibraryImportModal(
             div { class: "flex items-center justify-end gap-2",
                 button {
                     r#type: "button",
-                    class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    class: "h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
                     onclick: move |_| close_modal(),
                     "Done"
                 }
@@ -223,14 +241,14 @@ pub fn LibraryImportModal(
                 button {
                     r#type: "button",
                     disabled: starting(),
-                    class: "h-9 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
+                    class: "h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
                     onclick: move |_| close_modal(),
                     "Cancel"
                 }
                 button {
                     r#type: "button",
                     disabled: !can_start,
-                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] bg-beet-accent-solid text-beet-text-primary text-[13px] font-semibold hover:brightness-110 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                    class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
                     onclick: handle_start,
                     if starting() {
                         IconLoader { size: 14 }
@@ -244,24 +262,21 @@ pub fn LibraryImportModal(
         }
     };
 
-    let mode_options = [
-        (
-            LibraryImportMode::TagAndOrganize,
-            "Tag & Organize",
-            true,
-            "Autotags with MusicBrainz/beets, fetches artwork, and organizes into Artist/Album/Track. Uncertain albums wait in the Activity Match Picker.",
-        ),
+    let mode_options: [(LibraryImportMode, &str, &str); 3] = [
         (
             LibraryImportMode::TagInPlace,
             "Tag In-Place",
-            false,
-            "Autotags files where they sit without moving or renaming them. Safe for hardlinks and keeps existing Navidrome ratings and playlists intact.",
+            "Update metadata tags without moving files. Keeps Navidrome play counts and ratings intact.",
+        ),
+        (
+            LibraryImportMode::TagAndOrganize,
+            "Tag & Organize",
+            "Update metadata tags and organize files into Artist / Album / Track folders.",
         ),
         (
             LibraryImportMode::RegisterAsIs,
             "Register As-Is",
-            false,
-            "Fast index into beets without modifying tags, artwork, or file paths.",
+            "Index files with their current tags and paths without modifying anything on disk.",
         ),
     ];
 
@@ -269,13 +284,12 @@ pub fn LibraryImportModal(
         Modal {
             on_close: move |_| close_modal(),
             header: rsx! {
-                div { class: "space-y-0.5",
-                    h2 { class: "text-[16px] font-semibold text-beet-text-primary flex items-center gap-2",
-                        IconLibrary { size: 16, class: "text-beet-accent-text".to_string() }
-                        span { "Import Existing Library" }
+                div { class: "space-y-1",
+                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
+                        "Import Existing Library"
                     }
-                    p { class: "text-[12px] text-beet-text-tertiary",
-                        "Scan your music folder for unindexed albums and tracks and register them in beets."
+                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                        "Scan your music folder for unindexed albums and tracks."
                     }
                 }
             },
@@ -283,118 +297,155 @@ pub fn LibraryImportModal(
 
             div { class: "space-y-4",
                 if let Some(err) = error() {
-                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
-                        "{err}"
+                    div {
+                        role: "alert",
+                        class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3 text-[13px] text-beet-crimson-text space-y-2",
+                        p { class: "break-words leading-[1.4]", "{err}" }
+                        if current_preview.is_none() && !scanning() {
+                            button {
+                                r#type: "button",
+                                disabled: starting() || (custom_mode && custom_path_empty),
+                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                onclick: move |_| trigger_rescan(),
+                                IconRefreshCw { size: 14 }
+                                span { "Retry scan" }
+                            }
+                        }
                     }
                 }
 
                 if let Some(batch) = started_batch.read().clone() {
                     div { class: "rounded-[12px] bg-beet-leaf-surface/60 border border-beet-leaf-solid/35 p-4 space-y-2",
-                        div { class: "flex items-center gap-2 text-beet-leaf-text font-semibold text-[14px]",
+                        div { class: "flex items-center gap-2 text-beet-leaf-text font-semibold text-[15px]",
                             IconCheck { size: 16 }
                             span { "Library import started" }
                         }
-                        p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
-                            "Queued {pluralize(batch.total_units, \"item\", \"items\")} ({pluralize(batch.total_files, \"file\", \"files\")}). Open the Activity page to monitor live progress and resolve any albums that need a Match Picker decision."
+                        p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
+                            "Queued {pluralize(batch.total_units, \"item\", \"items\")} ({pluralize(batch.total_files, \"file\", \"files\")}). Track live progress and confirm any manual matches in Activity."
                         }
                     }
                 } else {
-                    // 1. Scan Preview Summary
+                    // 1. Scan Preview Summary (single clean surface, zero box-in-box)
                     if scanning() {
-                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
+                        div {
+                            role: "status",
+                            aria_live: "polite",
+                            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center justify-center gap-2 text-[13px] text-beet-text-secondary",
                             IconLoader { size: 15, class: "text-beet-accent-text".to_string() }
                             span { "Scanning library folder for unindexed music..." }
                         }
                     } else if let Some(ref scan) = current_preview {
-                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-3",
+                        div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 space-y-3",
                             div { class: "space-y-1",
                                 div { class: "flex items-center justify-between gap-2",
-                                    span { class: "text-[11px] font-medium uppercase tracking-wider text-beet-text-tertiary",
+                                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-beet-text-tertiary",
                                         "Target Library"
                                     }
                                     if !scan.in_place {
-                                        span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[10px] font-semibold uppercase tracking-wider",
-                                            "External source"
+                                        span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
+                                            "External"
                                         }
                                     }
                                 }
-                                p { class: "text-[12px] tabular-nums-mono text-beet-text-primary break-all",
+                                p { class: "text-[15px] font-medium leading-[1.45] text-beet-text-primary truncate",
+                                    "{folder_display_name(&scan.target_path)}"
+                                }
+                                p {
+                                    class: "tabular-nums-mono text-[12px] text-beet-text-tertiary truncate",
+                                    title: "{scan.target_path}",
                                     "{scan.target_path}"
                                 }
                                 if !scan.in_place {
-                                    p { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary break-all",
+                                    p {
+                                        class: "tabular-nums-mono text-[12px] text-beet-text-tertiary truncate",
+                                        title: "{scan.source_path}",
                                         "Source: {scan.source_path}"
                                     }
                                 }
                             }
 
-                            if scan.total_units == 0 {
-                                div { class: "rounded-[10px] bg-beet-leaf-surface/50 border border-beet-leaf-solid/30 px-3.5 py-2.5 text-[12px] text-beet-leaf-text flex items-start gap-2",
-                                    IconCheck { size: 15, class: "mt-0.5 shrink-0".to_string() }
-                                    div { class: "space-y-0.5",
-                                        p { class: "font-semibold", "Everything is already indexed!" }
-                                        p { class: "text-[11px] text-beet-text-secondary",
-                                            if scan.already_indexed_files > 0 {
-                                                "{pluralize(scan.already_indexed_files, \"file\", \"files\")} already registered in beets."
-                                            } else {
-                                                "No audio files were found in this folder."
+                            div { class: "pt-3 border-t border-beet-border-subtle",
+                                if scan.total_units == 0 {
+                                    if scan.already_indexed_files > 0 {
+                                        div { class: "flex items-start gap-2 text-[13px] text-beet-leaf-text",
+                                            IconCheck { size: 15, class: "mt-0.5 shrink-0".to_string() }
+                                            div { class: "space-y-1",
+                                                p { class: "font-medium", "Everything is already indexed" }
+                                                p { class: "text-[13px] text-beet-text-secondary",
+                                                    "{pluralize(scan.already_indexed_files, \"file\", \"files\")} already indexed in your library."
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        div { class: "flex items-start gap-2 text-[13px] text-beet-text-secondary",
+                                            IconInfo { size: 15, class: "mt-0.5 shrink-0 text-beet-text-tertiary".to_string() }
+                                            div { class: "space-y-1",
+                                                p { class: "font-medium text-beet-text-primary", "No audio files found" }
+                                                p { class: "text-[13px] text-beet-text-tertiary",
+                                                    "Add audio files to this folder, or choose another folder below."
+                                                }
                                             }
                                         }
                                     }
-                                }
-                            } else {
-                                p { class: "text-[13px] text-beet-text-primary leading-relaxed",
-                                    "{preview_summary_text(scan)}"
-                                }
-
-                                if !scan.sample_units.is_empty() {
-                                    div { class: "pt-1",
-                                        button {
-                                            r#type: "button",
-                                            class: "text-[12px] font-medium text-beet-accent-text hover:underline cursor-pointer",
-                                            onclick: move |_| {
-                                                let next = !*show_sample.peek();
-                                                show_sample.set(next);
-                                            },
-                                            if show_sample() {
-                                                "Hide discovered sample ({scan.sample_units.len()})"
-                                            } else {
-                                                "Show discovered sample ({scan.sample_units.len()})"
-                                            }
+                                } else {
+                                    div { class: "space-y-2",
+                                        p { class: "text-[13px] text-beet-text-primary leading-[1.4]",
+                                            "{preview_summary_text(scan)}"
                                         }
 
-                                        if show_sample() {
-                                            div { class: "mt-2 space-y-1.5 max-h-48 overflow-y-auto studio-scrollbar pr-1",
-                                                for unit in scan.sample_units.iter() {
-                                                    div {
-                                                        key: "scan-unit-{unit.source_path}",
-                                                        class: "flex items-center justify-between gap-2 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                                                        div { class: "flex items-center gap-2 min-w-0",
-                                                            if unit.is_album_dir {
-                                                                span { class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text text-[10px] font-semibold uppercase shrink-0",
-                                                                    IconDisc3 { size: 11 }
-                                                                    "Album"
-                                                                }
-                                                            } else {
-                                                                span { class: "inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold uppercase shrink-0",
-                                                                    IconMusic { size: 11 }
-                                                                    "Track"
-                                                                }
-                                                            }
-                                                            span {
-                                                                class: "text-[12px] text-beet-text-primary truncate",
-                                                                title: "{unit.source_path}",
-                                                                "{unit.display_name}"
-                                                            }
-                                                        }
-                                                        span { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary shrink-0",
-                                                            "{pluralize(unit.file_count, \"file\", \"files\")}"
-                                                        }
+                                        if !scan.sample_units.is_empty() {
+                                            div {
+                                                button {
+                                                    r#type: "button",
+                                                    aria_expanded: show_sample(),
+                                                    class: "inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                                    onclick: move |_| {
+                                                        let next = !*show_sample.peek();
+                                                        show_sample.set(next);
+                                                    },
+                                                    if show_sample() {
+                                                        IconChevronUp { size: 14 }
+                                                        span { "Hide sample ({scan.sample_units.len()})" }
+                                                    } else {
+                                                        IconChevronDown { size: 14 }
+                                                        span { "Show sample ({scan.sample_units.len()})" }
                                                     }
                                                 }
-                                                if scan.total_units as usize > scan.sample_units.len() {
-                                                    p { class: "text-[11px] text-beet-text-tertiary pt-1",
-                                                        "Showing first {scan.sample_units.len()} of {scan.total_units} discovered items."
+
+                                                if show_sample() {
+                                                    div { class: "mt-2 rounded-[8px] bg-beet-surface border border-beet-border-subtle divide-y divide-beet-border-subtle max-h-48 overflow-y-auto studio-scrollbar",
+                                                        for unit in scan.sample_units.iter() {
+                                                            div {
+                                                                key: "scan-unit-{unit.source_path}",
+                                                                class: "flex items-center justify-between gap-2 px-3 py-2",
+                                                                div { class: "flex items-center gap-2 min-w-0",
+                                                                    if unit.is_album_dir {
+                                                                        span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                                                            IconDisc3 { size: 11 }
+                                                                            "Album"
+                                                                        }
+                                                                    } else {
+                                                                        span { class: "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                                                            IconMusic { size: 11 }
+                                                                            "Track"
+                                                                        }
+                                                                    }
+                                                                    span {
+                                                                        class: "text-[13px] text-beet-text-primary truncate",
+                                                                        title: "{unit.source_path}",
+                                                                        "{unit.display_name}"
+                                                                    }
+                                                                }
+                                                                span { class: "tabular-nums-mono text-[12px] text-beet-text-tertiary shrink-0",
+                                                                    "{pluralize(unit.file_count, \"file\", \"files\")}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if scan.total_units as usize > scan.sample_units.len() {
+                                                        p { class: "text-[12px] text-beet-text-tertiary mt-2",
+                                                            "Showing first {scan.sample_units.len()} of {scan.total_units} discovered items."
+                                                        }
                                                     }
                                                 }
                                             }
@@ -406,32 +457,55 @@ pub fn LibraryImportModal(
                     }
 
                     // 2. Optional external source folder disclosure
-                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-2.5",
+                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle",
                         button {
                             r#type: "button",
-                            class: "w-full flex items-center justify-between gap-2 text-left text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                            disabled: starting(),
+                            aria_expanded: custom_mode,
+                            class: if custom_mode {
+                                "w-full min-h-[44px] px-4 py-3 rounded-t-[11px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid"
+                            } else {
+                                "w-full min-h-[44px] px-4 py-3 rounded-[11px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid"
+                            },
                             onclick: move |_| {
+                                if *starting.peek() {
+                                    return;
+                                }
                                 let next = !*use_custom_source.peek();
                                 use_custom_source.set(next);
                                 if !next {
                                     custom_source_path.set(String::new());
+                                    selected_mode.set(LibraryImportMode::TagInPlace);
                                     run_scan.call(None);
                                 }
                             },
-                            span { "Import from a different folder" }
-                            span { class: "text-[11px] text-beet-text-tertiary",
-                                if use_custom_source() { "Use personal library" } else { "Configure" }
+                            span {
+                                if custom_mode {
+                                    "Use personal library folder"
+                                } else {
+                                    "Import from another folder"
+                                }
+                            }
+                            if custom_mode {
+                                IconChevronUp { size: 15, class: "text-beet-text-tertiary".to_string() }
+                            } else {
+                                IconChevronDown { size: 15, class: "text-beet-text-tertiary".to_string() }
                             }
                         }
 
                         if custom_mode {
-                            div { class: "space-y-2 pt-1 border-t border-beet-border-subtle",
-                                div { class: "flex items-center gap-2",
-                                    div { class: "flex-1",
+                            div { class: "space-y-2 p-4 pt-3 border-t border-beet-border-subtle",
+                                label {
+                                    r#for: "library-import-source-path",
+                                    class: "block tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-beet-text-tertiary",
+                                    "Source folder path"
+                                }
+                                div { class: "flex flex-col sm:flex-row gap-2",
+                                    div { class: "flex-1 min-w-0",
                                         TextInput {
+                                            id: "library-import-source-path",
                                             value: custom_path_val.clone(),
                                             placeholder: "/music/old-collection",
-                                            aria_label: "Source folder path",
                                             class: "tabular-nums-mono text-[13px]",
                                             oninput: move |v: String| custom_source_path.set(v),
                                             on_enter: move |_| trigger_rescan(),
@@ -440,14 +514,14 @@ pub fn LibraryImportModal(
                                     button {
                                         r#type: "button",
                                         disabled: scanning() || starting() || custom_path_empty,
-                                        class: "inline-flex items-center gap-1.5 h-10 px-3.5 rounded-[10px] bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0",
+                                        class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
                                         onclick: move |_| trigger_rescan(),
-                                        IconRefreshCw { size: 13 }
+                                        IconRefreshCw { size: 14 }
                                         span { "Rescan" }
                                     }
                                 }
                                 if !scanning() && source_mismatch {
-                                    p { class: "text-[11px] text-beet-gold leading-relaxed",
+                                    p { class: "text-[12px] text-beet-gold leading-[1.4]",
                                         if custom_path_empty {
                                             "Enter a folder path and click Rescan to preview this folder before importing."
                                         } else {
@@ -455,7 +529,7 @@ pub fn LibraryImportModal(
                                         }
                                     }
                                 }
-                                p { class: "text-[11px] text-beet-text-tertiary leading-relaxed",
+                                p { class: "text-[12px] text-beet-text-tertiary leading-[1.4]",
                                     "The source folder must be inside an admin-approved music root."
                                 }
                             }
@@ -464,21 +538,29 @@ pub fn LibraryImportModal(
 
                     // 3. Mode Radio Cards
                     div { class: "space-y-2",
-                        p { class: "text-[12px] font-medium text-beet-text-secondary",
+                        p { class: "text-[13px] font-medium text-beet-text-secondary",
                             "Import Mode"
                         }
+                        if in_place == Some(false) {
+                            div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-3 text-[13px] text-beet-text-secondary flex items-start gap-2 leading-[1.4]",
+                                IconInfo { size: 15, class: "mt-0.5 shrink-0 text-beet-accent-text".to_string() }
+                                span {
+                                    "External folders always copy and organize files into your personal library while leaving the source folder untouched."
+                                }
+                            }
+                        }
                         div { class: "space-y-2", role: "radiogroup", aria_label: "Library import mode",
-                            for (mode, title, recommended, desc) in mode_options {
+                            for (mode, title, desc) in mode_options {
                                 {
-                                    let in_place = current_preview.as_ref().map(|p| p.in_place);
                                     let is_external_disabled = is_mode_disabled_for_external(in_place, mode);
                                     let is_selected = selected_mode() == mode;
+                                    let recommended = is_mode_recommended(in_place, mode);
                                     let card_cls = if is_external_disabled {
                                         "bg-beet-surface-low border-beet-border-subtle opacity-55 cursor-not-allowed"
                                     } else if is_selected {
                                         "bg-beet-accent-surface/50 border-beet-accent/50 cursor-pointer"
                                     } else {
-                                        "bg-beet-surface hover:bg-beet-surface-high border-beet-border-subtle cursor-pointer"
+                                        "bg-beet-surface-low hover:bg-beet-surface border-beet-border-subtle cursor-pointer"
                                     };
                                     let input_disabled = starting() || is_external_disabled;
                                     let input_cursor = if input_disabled {
@@ -489,8 +571,7 @@ pub fn LibraryImportModal(
                                     rsx! {
                                         label {
                                             key: "import-mode-{mode.as_str()}",
-                                            aria_disabled: is_external_disabled,
-                                            class: "block rounded-[10px] border p-3.5 transition-colors {card_cls}",
+                                            class: "block rounded-[12px] border p-4 transition-colors focus-within:ring-2 focus-within:ring-beet-leaf-solid {card_cls}",
                                             div { class: "flex items-start gap-3",
                                                 input {
                                                     r#type: "radio",
@@ -498,7 +579,7 @@ pub fn LibraryImportModal(
                                                     value: mode.as_str(),
                                                     checked: is_selected,
                                                     disabled: input_disabled,
-                                                    class: "mt-0.5 accent-beet-accent-solid shrink-0 {input_cursor}",
+                                                    class: "mt-1 accent-beet-leaf-solid shrink-0 {input_cursor}",
                                                     onchange: move |_| {
                                                         if !is_external_disabled {
                                                             selected_mode.set(mode);
@@ -507,38 +588,24 @@ pub fn LibraryImportModal(
                                                 }
                                                 div { class: "min-w-0 flex-1 space-y-1",
                                                     div { class: "flex flex-wrap items-center gap-2",
-                                                        span { class: "text-[13px] font-semibold text-beet-text-primary",
+                                                        span { class: "text-[15px] font-medium leading-[1.45] text-beet-text-primary",
                                                             "{title}"
                                                         }
                                                         if recommended {
-                                                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold",
+                                                            span { class: "px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text tabular-nums-mono text-[11px] font-semibold",
                                                                 "Recommended"
                                                             }
                                                         }
                                                     }
-                                                    p { class: "text-[12px] text-beet-text-secondary leading-relaxed",
+                                                    p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
                                                         "{desc}"
                                                     }
-                                                    if is_external_disabled {
-                                                        p { class: "text-[11px] text-beet-text-tertiary italic leading-relaxed",
-                                                            "Only available when importing files already inside your personal library folder."
-                                                        }
-                                                    }
 
-                                                    if mode == LibraryImportMode::TagAndOrganize && is_selected {
-                                                        if let Some(true) = in_place {
-                                                            div { class: "mt-2 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-3 py-2 text-[11px] text-beet-gold flex items-start gap-2 leading-relaxed",
-                                                                IconInfo { size: 13, class: "mt-0.5 shrink-0".to_string() }
-                                                                span {
-                                                                    "Organizing in-place moves files into Artist/Album/Track folders inside your library; Navidrome may reset play counts or ratings for moved files. Choose Tag In-Place if you want to keep existing paths."
-                                                                }
-                                                            }
-                                                        } else if let Some(false) = in_place {
-                                                            div { class: "mt-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3 py-2 text-[11px] text-beet-text-secondary flex items-start gap-2 leading-relaxed",
-                                                                IconInfo { size: 13, class: "mt-0.5 shrink-0 text-beet-accent-text".to_string() }
-                                                                span {
-                                                                    "Copies files into your personal library while leaving the source folder untouched."
-                                                                }
+                                                    if mode == LibraryImportMode::TagAndOrganize && is_selected && in_place == Some(true) {
+                                                        div { class: "mt-2 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 p-3 text-[12px] text-beet-gold flex items-start gap-2 leading-[1.4]",
+                                                            IconInfo { size: 14, class: "mt-0.5 shrink-0".to_string() }
+                                                            span {
+                                                                "Moving files into Artist / Album / Track folders may reset Navidrome play counts or ratings for moved tracks. Choose Tag In-Place to keep existing paths."
                                                             }
                                                         }
                                                     }
@@ -603,6 +670,43 @@ mod tests {
         ] {
             assert!(!is_mode_disabled_for_external(Some(true), mode));
             assert!(!is_mode_disabled_for_external(None, mode));
+        }
+    }
+
+    #[test]
+    fn recommended_mode_matches_source_location() {
+        assert!(is_mode_recommended(
+            Some(true),
+            LibraryImportMode::TagInPlace
+        ));
+        assert!(!is_mode_recommended(
+            Some(true),
+            LibraryImportMode::TagAndOrganize
+        ));
+        assert!(!is_mode_recommended(
+            Some(true),
+            LibraryImportMode::RegisterAsIs
+        ));
+
+        assert!(is_mode_recommended(
+            Some(false),
+            LibraryImportMode::TagAndOrganize
+        ));
+        assert!(!is_mode_recommended(
+            Some(false),
+            LibraryImportMode::TagInPlace
+        ));
+        assert!(!is_mode_recommended(
+            Some(false),
+            LibraryImportMode::RegisterAsIs
+        ));
+
+        for mode in [
+            LibraryImportMode::TagAndOrganize,
+            LibraryImportMode::TagInPlace,
+            LibraryImportMode::RegisterAsIs,
+        ] {
+            assert!(!is_mode_recommended(None, mode));
         }
     }
 }

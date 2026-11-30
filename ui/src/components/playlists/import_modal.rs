@@ -4,12 +4,12 @@ use api::models::folder::Folder;
 use dioxus::prelude::*;
 use shared::playlist_import::{
     CommitPlaylistImportRequest, CommitPlaylistImportResponse, CommitPlaylistImportTrack,
-    ImportMatchStatus, PlaylistImportPreview, PlaylistImportTarget,
+    ImportMatchStatus, ImportPreviewTrack, PlaylistImportPreview, PlaylistImportTarget,
 };
 
 use crate::{
-    friendly_error, use_auth, IconActivity, IconCheck, IconInfo, IconListPlus, IconLoader, Modal,
-    TextInput,
+    friendly_error, use_auth, IconActivity, IconCheck, IconChevronRight, IconInfo, IconListPlus,
+    IconLoader, Modal, TextInput,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +17,44 @@ enum ImportStep {
     UrlInput,
     Preview(PlaylistImportPreview),
     Done(CommitPlaylistImportResponse),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PreviewSummaryCounts {
+    in_library: usize,
+    to_download: usize,
+    fuzzy_included: usize,
+}
+
+fn compute_preview_counts(
+    tracks: &[ImportPreviewTrack],
+    selected: &HashSet<usize>,
+) -> PreviewSummaryCounts {
+    let mut in_library = 0;
+    let mut to_download = 0;
+    let mut fuzzy_included = 0;
+    for track in tracks {
+        if !selected.contains(&track.index) {
+            continue;
+        }
+        match track.match_status {
+            ImportMatchStatus::InLibrary => in_library += 1,
+            ImportMatchStatus::Fuzzy => {
+                to_download += 1;
+                fuzzy_included += 1;
+            }
+            ImportMatchStatus::Missing => to_download += 1,
+        }
+    }
+    PreviewSummaryCounts {
+        in_library,
+        to_download,
+        fuzzy_included,
+    }
+}
+
+fn can_close_modal(busy: bool) -> bool {
+    !busy
 }
 
 fn format_duration(secs: u32) -> String {
@@ -62,6 +100,13 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
         }
         folder_loading.set(false);
     });
+
+    let on_close = props.on_close;
+    let close_modal = move || {
+        if can_close_modal(*busy.peek()) {
+            on_close.call(());
+        }
+    };
 
     let run_preview = use_callback(move |()| {
         let raw = url_input.read().trim().to_string();
@@ -167,6 +212,9 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
         ImportStep::Done(_) => "Playlist import started".to_string(),
     };
 
+    let primary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
+    let secondary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
+
     let footer = match &current {
         ImportStep::UrlInput => {
             let can_preview = !url_input.read().trim().is_empty() && !busy();
@@ -174,14 +222,15 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                 div { class: "flex items-center justify-end gap-2",
                     button {
                         r#type: "button",
-                        class: "h-9 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
-                        onclick: move |_| props.on_close.call(()),
+                        disabled: busy(),
+                        class: "{secondary_btn_cls}",
+                        onclick: move |_| close_modal(),
                         "Cancel"
                     }
                     button {
                         r#type: "button",
                         disabled: !can_preview,
-                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] bg-beet-accent-solid text-white text-[13px] font-semibold transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                        class: "{primary_btn_cls}",
                         onclick: move |_| run_preview.call(()),
                         if busy() {
                             IconLoader { size: 14 }
@@ -204,17 +253,19 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                     button {
                         r#type: "button",
                         disabled: busy(),
-                        class: "h-9 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                        class: "{secondary_btn_cls}",
                         onclick: move |_| {
-                            error.set(None);
-                            step.set(ImportStep::UrlInput);
+                            if can_close_modal(*busy.peek()) {
+                                error.set(None);
+                                step.set(ImportStep::UrlInput);
+                            }
                         },
                         "Back"
                     }
                     button {
                         r#type: "button",
                         disabled: !can_import,
-                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold transition-opacity cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                        class: "{primary_btn_cls}",
                         onclick: move |_| run_commit.call(()),
                         if busy() {
                             IconLoader { size: 14 }
@@ -229,22 +280,27 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
         }
         ImportStep::Done(_) => {
             let on_view = props.on_view_activity;
+            let done_cls = if on_view.is_some() {
+                secondary_btn_cls
+            } else {
+                primary_btn_cls
+            };
             rsx! {
                 div { class: "flex items-center justify-end gap-2",
+                    button {
+                        r#type: "button",
+                        class: "{done_cls}",
+                        onclick: move |_| close_modal(),
+                        "Done"
+                    }
                     if let Some(on_view) = on_view {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[13px] font-medium cursor-pointer",
+                            class: "{primary_btn_cls}",
                             onclick: move |_| on_view.call(()),
                             IconActivity { size: 14 }
                             span { "View Activity" }
                         }
-                    }
-                    button {
-                        r#type: "button",
-                        class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer",
-                        onclick: move |_| props.on_close.call(()),
-                        "Done"
                     }
                 }
             }
@@ -253,20 +309,58 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
     rsx! {
         Modal {
-            on_close: props.on_close,
+            on_close: move |_| close_modal(),
             header: rsx! {
-                div { class: "space-y-0.5",
-                    h2 { class: "text-[16px] font-semibold text-beet-text-primary",
+                div { class: "space-y-1",
+                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
                         "Import Playlist"
                     }
-                    p { class: "text-[12px] text-beet-text-tertiary", "{header_subtitle}" }
+                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary", "{header_subtitle}" }
                 }
             },
             footer: Some(footer),
 
             div { class: "space-y-4",
+                if matches!(current, ImportStep::UrlInput | ImportStep::Preview(_)) {
+                    {
+                        let on_review = matches!(current, ImportStep::Preview(_));
+                        let step1_cls = if on_review {
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-beet-leaf-surface/60 border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium"
+                        } else {
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[11px] font-semibold"
+                        };
+                        let step2_cls = if on_review {
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text text-[11px] font-semibold"
+                        } else {
+                            "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary text-[11px] font-medium"
+                        };
+                        rsx! {
+                            nav {
+                                aria_label: "Playlist import steps",
+                                class: "flex flex-wrap items-center gap-1.5",
+                                span {
+                                    aria_current: if !on_review { Some("step") } else { None },
+                                    class: "{step1_cls}",
+                                    if on_review {
+                                        IconCheck { size: 12 }
+                                    }
+                                    "1. Playlist link"
+                                }
+                                IconChevronRight { size: 13, class: "text-beet-text-disabled".to_string() }
+                                span {
+                                    aria_current: if on_review { Some("step") } else { None },
+                                    class: "{step2_cls}",
+                                    "2. Review tracks"
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if let Some(err) = error() {
-                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
+                    div {
+                        role: "alert",
+                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
                         "{err}"
                     }
                 }
@@ -274,13 +368,15 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                 match current {
                     ImportStep::UrlInput => rsx! {
                         div { class: "space-y-3",
-                            label { class: "block text-[12px] font-medium text-beet-text-secondary",
+                            label {
+                                r#for: "playlist-import-url",
+                                class: "block text-[12px] font-medium text-beet-text-secondary",
                                 "Playlist URL"
                             }
                             TextInput {
+                                id: "playlist-import-url",
                                 class: "text-[13px] rounded-[10px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                 placeholder: "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz playlist link",
-                                aria_label: "Playlist URL",
                                 value: url_input(),
                                 oninput: move |val: String| {
                                     url_input.set(val);
@@ -306,21 +402,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                     },
                     ImportStep::Preview(preview) => {
                         let chosen = selected_indices.read();
-                        let in_lib_count = preview
-                            .tracks
-                            .iter()
-                            .filter(|t| chosen.contains(&t.index) && t.match_status == ImportMatchStatus::InLibrary)
-                            .count();
-                        let fuzzy_count = preview
-                            .tracks
-                            .iter()
-                            .filter(|t| chosen.contains(&t.index) && t.match_status == ImportMatchStatus::Fuzzy)
-                            .count();
-                        let to_download_count = preview
-                            .tracks
-                            .iter()
-                            .filter(|t| chosen.contains(&t.index) && t.match_status != ImportMatchStatus::InLibrary)
-                            .count();
+                        let counts = compute_preview_counts(&preview.tracks, &chosen);
                         let total_tracks = preview.tracks.len();
                         let all_selected = chosen.len() == total_tracks && total_tracks > 0;
                         let all_indices: Vec<usize> = preview.tracks.iter().map(|t| t.index).collect();
@@ -329,39 +411,57 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                         rsx! {
                             div { class: "space-y-4",
                                 // Playlist name
-                                div { class: "space-y-1",
-                                    label { class: "block text-[11px] font-medium uppercase tracking-wider text-beet-text-tertiary",
+                                div { class: "space-y-1.5",
+                                    label {
+                                        r#for: "playlist-import-name",
+                                        class: "block text-[11px] font-medium uppercase tracking-wider text-beet-text-tertiary",
                                         "Playlist Name"
                                     }
                                     TextInput {
-                                        class: "text-[13px] rounded-[8px] text-beet-text-primary",
+                                        id: "playlist-import-name",
+                                        class: "text-[13px] rounded-[10px] text-beet-text-primary",
                                         placeholder: "My Playlist",
-                                        aria_label: "Playlist Name",
                                         value: playlist_name(),
                                         oninput: move |v: String| playlist_name.set(v),
                                     }
                                 }
                                 if let Some(err) = folder_error() {
-                                    p { class: "text-[12px] text-beet-crimson-text break-words",
+                                    div {
+                                        role: "alert",
+                                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text break-words",
                                         "Could not load library folder: {err}"
                                     }
                                 } else if !folder_loading() && configured_folder.is_none() {
-                                    p { class: "text-[12px] text-beet-crimson-text",
+                                    div {
+                                        role: "alert",
+                                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text",
                                         "No music library folder configured. Set one in Settings > Library before importing."
                                     }
                                 }
 
-                                // Summary pills
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
-                                        "{in_lib_count} already in library"
+                                // Non-overlapping summary strip
+                                div { class: "space-y-2",
+                                    div { class: "flex flex-wrap items-center gap-2",
+                                        span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[11px] font-medium tabular-nums-mono",
+                                            "{counts.in_library} already in library"
+                                        }
+                                        span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text text-[11px] font-medium tabular-nums-mono",
+                                            "{counts.to_download} to download"
+                                        }
                                     }
-                                    span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text text-[11px] font-medium tabular-nums-mono",
-                                        "{to_download_count} to download"
-                                    }
-                                    if fuzzy_count > 0 {
-                                        span { class: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-beet-gold/15 border border-beet-gold/30 text-beet-gold text-[11px] font-medium tabular-nums-mono",
-                                            "{fuzzy_count} fuzzy match"
+                                    if counts.fuzzy_included > 0 {
+                                        {
+                                            let fuzzy_note = if counts.fuzzy_included == 1 {
+                                                "1 fuzzy match included in download".to_string()
+                                            } else {
+                                                format!("{} fuzzy matches included in download", counts.fuzzy_included)
+                                            };
+                                            rsx! {
+                                                p { class: "text-[11px] text-beet-gold flex items-center gap-1.5",
+                                                    IconInfo { size: 13, class: "shrink-0".to_string() }
+                                                    span { "{fuzzy_note}" }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -375,13 +475,14 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 }
 
                                 // Selection controls
-                                div { class: "flex items-center justify-between text-[12px] text-beet-text-tertiary border-b border-beet-border-subtle pb-2",
+                                div { class: "flex items-center justify-between gap-2 text-[12px] text-beet-text-tertiary border-b border-beet-border-subtle pb-2",
                                     span { class: "tabular-nums-mono",
                                         "{chosen.len()} of {total_tracks} selected"
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "text-beet-accent-text hover:underline cursor-pointer",
+                                        disabled: busy() || total_tracks == 0,
+                                        class: "inline-flex items-center justify-center min-h-[32px] h-8 px-3 rounded-[8px] border border-beet-border-default bg-beet-surface-high/60 hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
                                         onclick: move |_| {
                                             if all_selected {
                                                 selected_indices.write().clear();
@@ -394,7 +495,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 }
 
                                 // Scrollable track checklist
-                                div { class: "max-h-72 overflow-y-auto studio-scrollbar space-y-1.5 pr-1",
+                                div { class: "max-h-[340px] overflow-y-auto studio-scrollbar space-y-1.5 pr-1",
                                     for track in preview.tracks.iter() {
                                         {
                                             let idx = track.index;
@@ -405,7 +506,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                                     "In Library",
                                                 ),
                                                 ImportMatchStatus::Fuzzy => (
-                                                    "bg-beet-gold/15 border-beet-gold/30 text-beet-gold",
+                                                    "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
                                                     "Fuzzy",
                                                 ),
                                                 ImportMatchStatus::Missing => (
@@ -416,10 +517,11 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                             rsx! {
                                                 label {
                                                     key: "imp-track-{idx}",
-                                                    class: "flex items-center gap-2.5 p-2 rounded-[8px] bg-beet-surface/70 hover:bg-beet-surface border border-beet-border-subtle/70 cursor-pointer",
+                                                    class: "flex items-center gap-2.5 p-2.5 rounded-[8px] bg-beet-surface/70 hover:bg-beet-surface border border-beet-border-subtle/70 transition-colors cursor-pointer focus-within:ring-2 focus-within:ring-beet-leaf-solid",
                                                     input {
                                                         r#type: "checkbox",
-                                                        class: "rounded accent-beet-accent shrink-0 cursor-pointer",
+                                                        disabled: busy(),
+                                                        class: "w-4 h-4 rounded accent-beet-leaf-solid shrink-0 cursor-pointer disabled:cursor-not-allowed",
                                                         checked,
                                                         onchange: move |_| {
                                                             let mut set = selected_indices.write();
@@ -497,7 +599,9 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 }
                             }
                             if resp.refused > 0 {
-                                p { class: "text-[12px] text-beet-crimson-text leading-relaxed",
+                                p {
+                                    role: "alert",
+                                    class: "text-[12px] text-beet-crimson-text leading-relaxed",
                                     "Some tracks could not be queued (for example, because you reached the active download limit or a library lookup failed). Wait for active jobs to finish and try again to add the rest."
                                 }
                             }
@@ -511,5 +615,63 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(index: usize, match_status: ImportMatchStatus) -> ImportPreviewTrack {
+        ImportPreviewTrack {
+            index,
+            artist: format!("Artist {index}"),
+            title: format!("Track {index}"),
+            album: None,
+            duration_s: Some(210),
+            recording_mbid: None,
+            match_status,
+            matched_song_id: None,
+            matched_label: None,
+        }
+    }
+
+    #[test]
+    fn preview_summary_counts_are_non_overlapping_with_separate_fuzzy_subset() {
+        let tracks = vec![
+            sample_track(0, ImportMatchStatus::InLibrary),
+            sample_track(1, ImportMatchStatus::InLibrary),
+            sample_track(2, ImportMatchStatus::Fuzzy),
+            sample_track(3, ImportMatchStatus::Fuzzy),
+            sample_track(4, ImportMatchStatus::Missing),
+            sample_track(5, ImportMatchStatus::Missing),
+        ];
+
+        // Select a mix: 2 in library, 1 fuzzy, 2 missing (5 selected total).
+        let selected: HashSet<usize> = [0, 1, 2, 4, 5].into_iter().collect();
+        let counts = compute_preview_counts(&tracks, &selected);
+
+        assert_eq!(counts.in_library, 2);
+        assert_eq!(counts.to_download, 3);
+        assert_eq!(counts.fuzzy_included, 1);
+        assert_eq!(counts.in_library + counts.to_download, selected.len());
+        assert!(counts.fuzzy_included <= counts.to_download);
+
+        // Deselecting all tracks zeroes every bucket.
+        let empty = HashSet::new();
+        assert_eq!(
+            compute_preview_counts(&tracks, &empty),
+            PreviewSummaryCounts {
+                in_library: 0,
+                to_download: 0,
+                fuzzy_included: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn busy_guard_blocks_closing_until_idle() {
+        assert!(!can_close_modal(true));
+        assert!(can_close_modal(false));
     }
 }
