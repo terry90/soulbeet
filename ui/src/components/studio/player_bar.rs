@@ -470,6 +470,18 @@ fn MobileProgressLine(has_track: bool) -> Element {
     }
 }
 
+/// Connection state of the Soulbeet Connect multi-device WebSocket hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectHubStatus {
+    /// Initial handshake or first reconnect attempt is in flight.
+    #[default]
+    Connecting,
+    /// Handshake confirmed and live device events are flowing.
+    Connected,
+    /// Repeated handshake attempts failed without establishing a live socket.
+    Unavailable,
+}
+
 /// Persistent 84px studio bottom player bar shared across Web and Desktop.
 /// On mobile phones (`< sm`), renders a Spotify-style mini-player bar with a thin top progress
 /// line, full-width readable title/artist, 44x44px quick controls, and an expandable full-screen
@@ -479,6 +491,7 @@ pub fn StudioPlayerBar(
     active_drawer_tab: Option<DrawerTab>,
     on_toggle_drawer: EventHandler<DrawerTab>,
     #[props(default)] connect_devices: Vec<ConnectDevice>,
+    #[props(default)] connect_status: ConnectHubStatus,
     #[props(default)] local_device_id: String,
     #[props(default)] acquiring_in_flight: bool,
     on_keep: EventHandler<PlayerTrack>,
@@ -495,10 +508,11 @@ pub fn StudioPlayerBar(
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
     #[props(default)] on_album_click: Option<EventHandler<String>>,
     #[props(default)] initial_mobile_sheet_open: bool,
+    #[props(default)] initial_connect_open: bool,
 ) -> Element {
     let player = use_player();
     let state = player.snapshot();
-    let mut connect_open = use_signal(|| false);
+    let mut connect_open = use_signal(move || initial_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
     let mut failed_art = use_signal(|| None::<String>);
 
@@ -1071,8 +1085,14 @@ pub fn StudioPlayerBar(
                         r#type: "button",
                         aria_expanded: if connect_open() { "true" } else { "false" },
                         aria_label: "Connect devices",
-                        title: "Soulbeet Connect devices",
-                        class: if connect_open() || other_device_count > 0 {
+                        title: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            "Soulbeet Connect offline (retrying)"
+                        } else {
+                            "Soulbeet Connect devices"
+                        },
+                        class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            "relative w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
+                        } else if connect_open() || other_device_count > 0 {
                             "relative w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors"
                         } else {
                             "relative w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
@@ -1087,6 +1107,8 @@ pub fn StudioPlayerBar(
                         IconLaptop { size: 16 }
                         if other_device_count > 0 {
                             span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
+                        } else if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-gold" }
                         }
                     }
 
@@ -1110,14 +1132,31 @@ pub fn StudioPlayerBar(
                                 span { class: "text-[12px] font-semibold text-beet-text-primary",
                                     "Soulbeet Connect"
                                 }
-                                span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-leaf-text",
-                                    "{connect_devices.len()} ONLINE"
+                                if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                                    span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-gold",
+                                        "OFFLINE"
+                                    }
+                                } else {
+                                    span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-leaf-text",
+                                        "{connect_devices.len()} ONLINE"
+                                    }
                                 }
                             }
 
                             if connect_devices.is_empty() {
-                                p { class: "text-[12px] text-beet-text-tertiary py-2",
-                                    "Connecting to multi-device hub…"
+                                if connect_status == ConnectHubStatus::Unavailable {
+                                    div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-2.5 py-2 space-y-1",
+                                        p { class: "text-[12px] font-medium text-beet-gold",
+                                            "Can't reach the Connect hub (retrying...)"
+                                        }
+                                        p { class: "text-[11px] leading-relaxed text-beet-text-secondary",
+                                            "If Soulbeet is behind a reverse proxy, enable WebSocket support and forward Host / X-Forwarded-Host (or set PUBLIC_URL)."
+                                        }
+                                    }
+                                } else {
+                                    p { class: "text-[12px] text-beet-text-tertiary py-2",
+                                        "Connecting to multi-device hub…"
+                                    }
                                 }
                             } else {
                                 div { class: "space-y-1",
@@ -1800,5 +1839,55 @@ mod tests {
             dialog_start > footer_end,
             "Now Playing dialog must be rendered outside <footer> stacking context: {html}"
         );
+    }
+
+    fn render_connect_popup(status: ConnectHubStatus) -> String {
+        #[derive(Clone, PartialEq)]
+        struct Harness {
+            status: ConnectHubStatus,
+        }
+        let mut dom = VirtualDom::new_with_props(
+            |h: Harness| {
+                let state = use_signal(crate::PlayerState::default);
+                let pos = use_signal(|| 0.0f64);
+                let dur = use_signal(|| 0.0f64);
+                let dispatcher = Callback::new(|_| {});
+                use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+
+                rsx! {
+                    StudioPlayerBar {
+                        active_drawer_tab: None,
+                        on_toggle_drawer: |_| {},
+                        connect_status: h.status,
+                        on_keep: |_| {},
+                        on_drop: |_| {},
+                        on_star: |_| {},
+                        on_rate: |_| {},
+                        on_start_radio: |_| {},
+                        initial_connect_open: true,
+                    }
+                }
+            },
+            Harness { status },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn connect_popup_shows_connecting_state_initially() {
+        let html = render_connect_popup(ConnectHubStatus::Connecting);
+        assert!(html.contains("0 ONLINE"), "{html}");
+        assert!(html.contains("Connecting to multi-device hub"), "{html}");
+        assert!(!html.contains("OFFLINE"), "{html}");
+    }
+
+    #[test]
+    fn connect_popup_shows_reverse_proxy_hint_when_unavailable() {
+        let html = render_connect_popup(ConnectHubStatus::Unavailable);
+        assert!(html.contains("OFFLINE"), "{html}");
+        assert!(html.contains("reach the Connect hub (retrying...)"), "{html}");
+        assert!(html.contains("enable WebSocket support"), "{html}");
+        assert!(html.contains("PUBLIC_URL"), "{html}");
     }
 }

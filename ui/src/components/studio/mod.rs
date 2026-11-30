@@ -28,7 +28,7 @@ pub use lyrics::{
     find_active_lyric_line, normalize_track_lyrics, parse_lrc_lines, LyricsPanel,
     NormalizedLyricLine,
 };
-pub use player_bar::StudioPlayerBar;
+pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareModal, ShareModalTarget};
 pub use shell::{

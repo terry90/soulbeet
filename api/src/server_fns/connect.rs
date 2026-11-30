@@ -91,7 +91,12 @@ pub async fn connect_ws(
         .map(DevicePlatform::parse)
         .unwrap_or(DevicePlatform::Web);
 
-    Ok(options.on_upgrade(move |mut socket| async move {
+    let user_for_upgrade = user.clone();
+    Ok(options
+        .on_failed_upgrade(move |err| {
+            warn!("Connect WS upgrade failed for user {user_for_upgrade}: {err}");
+        })
+        .on_upgrade(move |mut socket| async move {
         let mut registered: Option<RegisteredDevice> = if let Some(dev_id) = query_device_id {
             let (conn_id, canonical_id, initial_list, rx) = CONNECT_HUB
                 .register(&user, dev_id, initial_name.clone(), initial_platform)

@@ -44,6 +44,26 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 
 The `OIDC_*` variables for single sign-on are listed in [sso.md](sso.md#settings).
 
+## Reverse proxy and WebSockets
+<a id="reverse-proxy-and-websockets"></a>
+
+Soulbeet uses two WebSocket endpoints for live features:
+
+- `/api/ws/connect`: Soulbeet Connect multi-device presence and playback handoff
+- `/api/downloads/updates`: real-time download progress and Acquire & Play updates
+
+When Soulbeet runs behind HTTPS through a reverse proxy, normal HTTP pages and API calls can work while WebSockets fail (leaving Soulbeet Connect stuck offline and live download rows frozen). Make sure your proxy satisfies both requirements below:
+
+1. **Enable WebSocket upgrade headers (`Upgrade` and `Connection`)**:
+   - **Synology DSM Reverse Proxy**: Control Panel > Login Portal > Advanced > Reverse Proxy > edit your Soulbeet rule > **Custom Header** > **Create** > **WebSocket** > Save.
+   - **Nginx Proxy Manager**: Edit the proxy host and toggle **WebSockets Support** on.
+   - **nginx**: Set `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, and `proxy_set_header Connection $connection_upgrade;` (with a `map $http_upgrade $connection_upgrade` block) on the Soulbeet `location` block (see [mcp.md](mcp.md) for a full nginx config).
+   - **Caddy / Traefik**: WebSocket upgrades work out of the box.
+
+2. **Preserve the public host for WebSocket origin checks**:
+   - Forward `Host` or `X-Forwarded-Host` with your public domain (for example `soulbeet.example.com`), or set `PUBLIC_URL=https://soulbeet.example.com` on the `soulbeet` container.
+   - If WebSockets still fail to connect, run `docker logs soulbeet` and look for `WebSocket upgrade rejected` (missing proxy `Upgrade`/`Connection` headers) or `Refused a Connect socket` / `Refused a download updates socket` (host mismatch or missing `PUBLIC_URL`).
+
 ## Signing in
 
 For an account linked to Navidrome, Navidrome decides: if it rejects your credentials, the sign-in is refused. Only while Navidrome cannot be reached (or `NAVIDROME_URL` is not set) does Soulbeet check the password stored in its own database, which follows your Navidrome password after each successful Navidrome login. Accounts not linked to Navidrome sign in with their Soulbeet password. A Navidrome login only takes over an existing Soulbeet account that is already linked to Navidrome or whose Soulbeet password is the same.

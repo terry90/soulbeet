@@ -77,7 +77,7 @@ More screenshots (`home`, `discover`, `search`, `album`, `dashboard`, `downloads
 
 | Category | Guide | What it covers |
 | :--- | :--- | :--- |
-| **Setup & Ops** | [Configuration](docs/configuration.md) | Environment variables, `compose.yaml` defaults, single-folder libraries, and web UI settings |
+| **Setup & Ops** | [Configuration](docs/configuration.md) | Environment variables, `compose.yaml` defaults, reverse proxy & WebSockets, single-folder libraries, and web UI settings |
 | **Setup & Ops** | [Health Check](docs/health-check.md) | `/healthz` endpoint for Docker Compose and Kubernetes probes |
 | **Setup & Ops** | [Single Sign-On](docs/sso.md) | OpenID Connect login with Pocket ID, Authelia, Authentik, or Keycloak |
 | **Setup & Ops** | [Upgrading](docs/upgrading.md) | Upgrade notes, legacy folder migration, and breaking changes |

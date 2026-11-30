@@ -41,6 +41,8 @@ pub mod security;
 pub mod services;
 #[cfg(feature = "server")]
 pub mod transfer_registry;
+#[cfg(feature = "server")]
+pub mod ws_diagnostics;
 
 pub mod server_fns;
 #[cfg(all(test, feature = "server"))]

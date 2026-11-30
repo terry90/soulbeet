@@ -429,6 +429,7 @@ fn DesktopShell() -> Element {
                     studio.open_album_by_name(album);
                 })),
                 connect_devices,
+                connect_status: (studio.connect_status)(),
                 local_device_id: cfg.device_id.clone(),
                 acquiring_in_flight: sync_st.syncing,
                 on_keep: move |track| studio.keep_track(player, track),

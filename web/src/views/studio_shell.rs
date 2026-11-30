@@ -397,6 +397,7 @@ fn StudioShellContent() -> Element {
                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                 on_album_click: move |album| studio.navigate_to_album(nav, album),
                 connect_devices: (studio.connect_devices)(),
+                connect_status: (studio.connect_status)(),
                 local_device_id: (studio.local_device_id)(),
                 acquiring_in_flight,
                 on_keep: move |track| studio.keep_track(auth, player, track),
