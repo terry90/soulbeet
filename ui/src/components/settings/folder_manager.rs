@@ -464,38 +464,6 @@ pub fn FolderManager(
                             "Automatically download new tracks based on what you play and star in Navidrome, plus your ListenBrainz listens when a username is saved."
                         }
                         div { class: "space-y-4",
-                            // Enable/disable toggle
-                            div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                                div { class: "space-y-1",
-                                    p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
-                                        "Enable Discovery"
-                                    }
-                                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                                        "Periodically generate playlists of new tracks inside your music library folder."
-                                    }
-                                }
-                                Toggle {
-                                    on: discovery_enabled(),
-                                    on_class: "bg-beet-leaf-solid",
-                                    aria_label: "Enable Discovery",
-                                    disabled: discovery_enabled_busy(),
-                                    onclick: move |_| save_toggle_with_callback(
-                                        discovery_enabled,
-                                        discovery_error,
-                                        discovery_saved,
-                                        discovery_enabled_busy,
-                                        settings_ctx,
-                                        on_discovery_settings_changed,
-                                        move |on| {
-                                            auth.call(api::update_user_settings(api::UpdateUserSettings {
-                                                discovery_enabled: Some(on),
-                                                ..Default::default()
-                                            }))
-                                        },
-                                    ),
-                                }
-                            }
-
                             // Enable/disable seasonal mixes toggle
                             div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
                                 div { class: "space-y-1",
@@ -521,6 +489,38 @@ pub fn FolderManager(
                                         move |on| {
                                             auth.call(api::update_user_settings(api::UpdateUserSettings {
                                                 discovery_seasonal_enabled: Some(on),
+                                                ..Default::default()
+                                            }))
+                                        },
+                                    ),
+                                }
+                            }
+
+                            // Enable/disable discovery toggle (directly above Discovery Playlists config)
+                            div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
+                                div { class: "space-y-1",
+                                    p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                        "Enable Discovery"
+                                    }
+                                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                        "Periodically generate playlists of new tracks inside your music library folder."
+                                    }
+                                }
+                                Toggle {
+                                    on: discovery_enabled(),
+                                    on_class: "bg-beet-leaf-solid",
+                                    aria_label: "Enable Discovery",
+                                    disabled: discovery_enabled_busy(),
+                                    onclick: move |_| save_toggle_with_callback(
+                                        discovery_enabled,
+                                        discovery_error,
+                                        discovery_saved,
+                                        discovery_enabled_busy,
+                                        settings_ctx,
+                                        on_discovery_settings_changed,
+                                        move |on| {
+                                            auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                                discovery_enabled: Some(on),
                                                 ..Default::default()
                                             }))
                                         },
