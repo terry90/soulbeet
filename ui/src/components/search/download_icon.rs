@@ -34,7 +34,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
             div { class: "relative flex flex-wrap items-center justify-end gap-1.5 shrink-0 max-w-full",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:brightness-110 transition-all cursor-pointer max-w-[180px] sm:max-w-[240px]",
+                    class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:brightness-110 transition-all cursor-pointer max-w-[180px] sm:max-w-[240px]",
                     aria_label: "Download",
                     title: "{msg}",
                     onclick: move |evt: MouseEvent| {
@@ -63,7 +63,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
                 if let Some(pick) = on_pick_source {
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-surface-high hover:bg-beet-accent-surface border border-beet-border-default hover:border-beet-accent/40 text-[11px] font-medium text-beet-text-primary hover:text-beet-accent-text transition-colors cursor-pointer shrink-0",
+                        class: "inline-flex items-center gap-1 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-surface-high hover:bg-beet-accent-surface border border-beet-border-default hover:border-beet-accent/40 text-[11px] font-medium text-beet-text-primary hover:text-beet-accent-text transition-colors cursor-pointer shrink-0",
                         title: "Pick a source manually",
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
@@ -79,7 +79,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
             div { class: "relative shrink-0",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text cursor-default",
+                    class: "inline-flex items-center gap-1 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text cursor-default",
                     aria_label: "Download",
                     disabled: true,
                     title: "Queued for download",
@@ -103,7 +103,7 @@ pub fn DownloadIcon(props: DownloadIconProps) -> Element {
             div { class: "relative shrink-0",
                 button {
                     r#type: "button",
-                    class: "p-2 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/dl disabled:cursor-not-allowed",
+                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/dl disabled:cursor-not-allowed",
                     aria_label: "Download",
                     disabled: !is_interactive,
                     onclick: move |evt: MouseEvent| {

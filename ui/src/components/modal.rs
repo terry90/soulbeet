@@ -88,7 +88,8 @@ pub fn Modal(props: Props) -> Element {
             div { class: "flex items-center justify-between px-5 py-4 border-b border-beet-border-subtle bg-beet-sunken/40",
               div { id: "{id}-title", class: "flex-1 min-w-0", {props.header} }
               button {
-                class: "w-8 h-8 rounded-[8px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors ml-3 cursor-pointer",
+                r#type: "button",
+                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] shrink-0 rounded-[8px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors ml-3 cursor-pointer",
                 aria_label: "Close",
                 onclick: move |_| props.on_close.call(()),
                 IconX { size: 18 }

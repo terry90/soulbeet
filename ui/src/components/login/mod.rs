@@ -3,7 +3,10 @@ use std::pin::Pin;
 
 use dioxus::prelude::*;
 
-use crate::{submitted_text, Autofill, FieldKind, FieldLook, IconLoader, Logo, TextInput};
+use crate::{
+    submitted_text, Autofill, FieldKind, FieldLook, IconEye, IconEyeOff, IconLoader, Logo,
+    TextInput,
+};
 
 type LoginCallback = Callback<(String, String), Pin<Box<dyn Future<Output = Result<(), String>>>>>;
 type ProxyLoginCallback = Callback<(), Pin<Box<dyn Future<Output = Result<(), String>>>>>;
@@ -35,6 +38,7 @@ pub fn Login(props: Props) -> Element {
     let mut error = use_signal(|| "".to_string());
     let mut is_submitting = use_signal(|| false);
     let mut proxy_submitting = use_signal(|| false);
+    let mut show_password = use_signal(|| false);
     let proxy_busy = props.proxy_attempting || *proxy_submitting.read();
     // A failed password or proxy button attempt replaces the initial error.
     let shown_error = if error().is_empty() {
@@ -83,7 +87,7 @@ pub fn Login(props: Props) -> Element {
     let has_sso = props.sso_provider.is_some();
 
     rsx! {
-      div { class: "flex flex-col items-center justify-center min-h-screen px-4 py-8 bg-beet-canvas text-beet-text-primary font-display",
+      div { class: "flex flex-col items-center justify-center min-h-dvh px-4 py-8 bg-beet-canvas text-beet-text-primary font-display",
         div { class: "w-full max-w-[400px] bg-beet-surface-low border border-beet-border-subtle rounded-[16px] p-7",
           // Brand lockup
           div { class: "flex flex-col items-center text-center mb-7",
@@ -121,6 +125,7 @@ pub fn Login(props: Props) -> Element {
                   name: USERNAME,
                   autofill: Autofill::Username,
                   placeholder: "Enter username",
+                  class: "min-h-[44px]",
                 }
               }
               div {
@@ -129,13 +134,29 @@ pub fn Login(props: Props) -> Element {
                   r#for: "login-password",
                   "Password"
                 }
-                TextInput {
-                  look: FieldLook::Login,
-                  id: "login-password",
-                  name: PASSWORD,
-                  autofill: Autofill::CurrentPassword,
-                  placeholder: "Enter password",
-                  kind: FieldKind::Password,
+                div { class: "relative",
+                  TextInput {
+                    look: FieldLook::Login,
+                    id: "login-password",
+                    name: PASSWORD,
+                    autofill: Autofill::CurrentPassword,
+                    placeholder: "Enter password",
+                    kind: if show_password() { FieldKind::Text } else { FieldKind::Password },
+                    class: "min-h-[44px] pr-12",
+                  }
+                  button {
+                    r#type: "button",
+                    aria_label: "Show password",
+                    aria_pressed: if show_password() { "true" } else { "false" },
+                    title: if show_password() { "Hide password" } else { "Show password" },
+                    class: "absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                    onclick: move |_| show_password.toggle(),
+                    if show_password() {
+                      IconEyeOff { size: 18 }
+                    } else {
+                      IconEye { size: 18 }
+                    }
+                  }
                 }
               }
             }
@@ -467,5 +488,34 @@ mod tests {
         let both_html = render_proxy(true, false, Some("Authelia"));
         assert!(both_html.contains("Sign in with reverse proxy"));
         assert!(both_html.contains("Sign in with Authelia"));
+    }
+
+    #[test]
+    fn password_visibility_toggle_preserves_uncontrolled_input_and_flips_type() {
+        let mut dom = VirtualDom::new(|| {
+            let login: LoginCallback = Callback::new(|_| {
+                Box::pin(async { Ok(()) }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            });
+            rsx! {
+              Login { login, sso_provider: None, sso_error: None, return_to: None }
+            }
+        });
+        let clicks = crate::listeners(&mut dom, "click");
+        assert_eq!(clicks.len(), 1);
+
+        let before = dioxus_ssr::render(&dom);
+        assert!(before.contains("aria-label=\"Show password\""), "{before}");
+        assert!(before.contains("aria-pressed=\"false\""), "{before}");
+        let pw_before = tag(&before, "id=\"login-password\"");
+        assert!(pw_before.contains("type=\"password\""), "{pw_before}");
+        assert!(!before.contains("value="), "{before}");
+
+        crate::click(&mut dom, clicks[0]);
+        let after = dioxus_ssr::render(&dom);
+        assert!(after.contains("aria-label=\"Show password\""), "{after}");
+        assert!(after.contains("aria-pressed=\"true\""), "{after}");
+        let pw_after = tag(&after, "id=\"login-password\"");
+        assert!(pw_after.contains("type=\"text\""), "{pw_after}");
+        assert!(!after.contains("value="), "{after}");
     }
 }

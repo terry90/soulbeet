@@ -7,10 +7,11 @@ use shared::recommendation::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag, format_mix_subtitle, format_mix_title, friendly_error,
-    mix_sleeve_theme, render_mix_sleeve_art, use_player, IconChevronLeft, IconListPlus, IconLoader,
-    IconPlay, IconRefreshCw, IconShuffle, PlayerTrack, TrackRow, TrackRowState,
+    mix_sleeve_theme, render_mix_sleeve_art, use_player, IconListPlus, IconLoader,
+    IconMoreHorizontal, IconPlay, IconRefreshCw, IconShuffle, PlayerTrack, TrackRow, TrackRowState,
 };
 
+use super::detail_views::DetailBackPill;
 use crate::auth::use_auth;
 use crate::web_player::use_studio;
 use crate::Route;
@@ -31,6 +32,7 @@ pub fn MixDetailPage(slug: String) -> Element {
     let mut loading = use_signal(|| true);
     let mut refreshing = use_signal(|| false);
     let mut steering_busy = use_signal(|| false);
+    let mut mix_menu_open = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut req_id = use_signal(|| 0u64);
     let mut reload_tick = use_signal(|| 0u64);
@@ -40,6 +42,7 @@ pub fn MixDetailPage(slug: String) -> Element {
         let _tick = reload_tick();
         let next_req = req_id.peek().wrapping_add(1);
         req_id.set(next_req);
+        mix_menu_open.set(false);
         playlist.set(None);
         error.set(None);
         refreshing.set(false);
@@ -118,14 +121,9 @@ pub fn MixDetailPage(slug: String) -> Element {
         div { class: "space-y-6",
             // Back bar
             div { class: "flex items-center justify-between gap-2",
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                    onclick: move |_| {
-                        nav.push(Route::DiscoverPage {});
-                    },
-                    IconChevronLeft { size: 14 }
-                    span { "Discover" }
+                DetailBackPill {
+                    fallback_route: Some(Route::DiscoverPage {}),
+                    fallback_label: Some("Discover"),
                 }
             }
 
@@ -135,14 +133,14 @@ pub fn MixDetailPage(slug: String) -> Element {
                     span { "Loading mix tracklist..." }
                 }
             } else if let Some(err) = error() {
-                div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
                         "Could not load mix"
                     }
                     p { class: "text-[13px] text-beet-text-secondary", "{err}" }
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer",
+                        class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer",
                         onclick: move |_| {
                             error.set(None);
                             loading.set(true);
@@ -196,20 +194,19 @@ pub fn MixDetailPage(slug: String) -> Element {
                     rsx! {
                         // Mix Header Card: full-bleed procedural graphic backdrop without redundant square badge
                         section {
-                            class: "relative overflow-hidden rounded-[16px] border p-5 sm:p-7",
+                            class: "relative rounded-[16px] border p-5 sm:p-7",
                             style: "background:{theme.background};border-color:{theme.border};",
                             div {
-                                class: "absolute inset-0 pointer-events-none",
+                                class: "absolute inset-0 overflow-hidden rounded-[16px] pointer-events-none",
                                 aria_hidden: "true",
                                 {render_mix_sleeve_art(&summary.slug, &format!("mix-hdr-{}", summary.slug))}
-                            }
-                            div {
-                                class: "absolute inset-0 pointer-events-none",
-                                aria_hidden: "true",
-                                style: "background:linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 84%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 54%, transparent) 58%, color-mix(in srgb, var(--beet-canvas) 10%, transparent) 100%);",
+                                div {
+                                    class: "absolute inset-0",
+                                    style: "background:linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 84%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 54%, transparent) 58%, color-mix(in srgb, var(--beet-canvas) 10%, transparent) 100%);",
+                                }
                             }
 
-                            div { class: "relative z-10 flex-1 min-w-0 space-y-3",
+                            div { class: "relative flex-1 min-w-0 space-y-3",
                                 span {
                                     class: "inline-flex items-center px-2.5 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
                                     style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
@@ -239,55 +236,123 @@ pub fn MixDetailPage(slug: String) -> Element {
                                     }
                                 }
 
-                                // Primary & secondary actions
-                                div { class: "flex flex-wrap items-center gap-2.5 pt-1",
-                                    button {
-                                        r#type: "button",
-                                        disabled: tracks.is_empty(),
-                                        class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
-                                        onclick: move |_| {
-                                            if !tracks_for_play.is_empty() {
-                                                player.play_queue(tracks_for_play.clone(), 0);
+                                // Primary & secondary actions (mobile collapses Refresh/Save into overflow menu for a calm 1-row bar)
+                                {
+                                    let save_title_menu = save_title.clone();
+                                    let save_ids_menu = save_ids.clone();
+                                    let mut handle_refresh_menu = handle_refresh;
+                                    rsx! {
+                                        div { class: "flex flex-wrap items-center gap-2.5 pt-1",
+                                            button {
+                                                r#type: "button",
+                                                disabled: tracks.is_empty(),
+                                                class: "inline-flex items-center justify-center gap-2 min-h-[40px] py-2 px-5 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
+                                                onclick: move |_| {
+                                                    if !tracks_for_play.is_empty() {
+                                                        player.play_queue(tracks_for_play.clone(), 0);
+                                                    }
+                                                },
+                                                IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
+                                                span { "Play" }
                                             }
-                                        },
-                                        IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
-                                        span { "Play" }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        disabled: tracks.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            if !tracks_for_shuffle.is_empty() {
-                                                if !player.snapshot().shuffle {
-                                                    player.toggle_shuffle();
+                                            button {
+                                                r#type: "button",
+                                                disabled: tracks.is_empty(),
+                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                onclick: move |_| {
+                                                    if !tracks_for_shuffle.is_empty() {
+                                                        if !player.snapshot().shuffle {
+                                                            player.toggle_shuffle();
+                                                        }
+                                                        player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                    }
+                                                },
+                                                IconShuffle { size: 14 }
+                                                span { "Shuffle" }
+                                            }
+                                            button {
+                                                r#type: "button",
+                                                disabled: refreshing(),
+                                                class: "hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                onclick: handle_refresh,
+                                                IconRefreshCw {
+                                                    size: 14,
+                                                    class: if refreshing() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                                 }
-                                                player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                span { if refreshing() { "Refreshing..." } else { "Refresh Mix" } }
                                             }
-                                        },
-                                        IconShuffle { size: 14 }
-                                        span { "Shuffle" }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        disabled: refreshing(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                        onclick: handle_refresh,
-                                        IconRefreshCw {
-                                            size: 14,
-                                            class: if refreshing() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                            button {
+                                                r#type: "button",
+                                                disabled: save_ids.is_empty(),
+                                                class: "hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                onclick: move |_| {
+                                                    studio.open_create_playlist(save_title.clone(), save_ids.clone());
+                                                },
+                                                IconListPlus { size: 14 }
+                                                span { "Save as Playlist" }
+                                            }
+                                            div {
+                                                class: "relative sm:hidden",
+                                                onkeydown: move |evt: KeyboardEvent| {
+                                                    if matches!(evt.key(), Key::Escape) && mix_menu_open() {
+                                                        evt.prevent_default();
+                                                        mix_menu_open.set(false);
+                                                    }
+                                                },
+                                                button {
+                                                    r#type: "button",
+                                                    aria_label: "More mix actions",
+                                                    aria_haspopup: "menu",
+                                                    aria_expanded: if mix_menu_open() { "true" } else { "false" },
+                                                    title: "More actions",
+                                                    class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest flex items-center justify-center transition-colors cursor-pointer",
+                                                    onclick: move |_| {
+                                                        let next = !*mix_menu_open.peek();
+                                                        mix_menu_open.set(next);
+                                                    },
+                                                    IconMoreHorizontal { size: 18 }
+                                                }
+                                                if mix_menu_open() {
+                                                    div {
+                                                        class: "fixed inset-0 z-40",
+                                                        aria_hidden: "true",
+                                                        onclick: move |_| mix_menu_open.set(false),
+                                                    }
+                                                    div {
+                                                        role: "menu",
+                                                        aria_label: "Mix actions",
+                                                        class: "absolute right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-1",
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: refreshing(),
+                                                            class: "w-full min-h-[38px] px-3 py-2 rounded-[8px] text-left text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest flex items-center gap-2.5 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                            onclick: move |evt| {
+                                                                mix_menu_open.set(false);
+                                                                handle_refresh_menu(evt);
+                                                            },
+                                                            IconRefreshCw {
+                                                                size: 14,
+                                                                class: if refreshing() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                                            }
+                                                            span { if refreshing() { "Refreshing..." } else { "Refresh Mix" } }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: save_ids_menu.is_empty(),
+                                                            class: "w-full min-h-[38px] px-3 py-2 rounded-[8px] text-left text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest flex items-center gap-2.5 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                            onclick: move |_| {
+                                                                mix_menu_open.set(false);
+                                                                studio.open_create_playlist(save_title_menu.clone(), save_ids_menu.clone());
+                                                            },
+                                                            IconListPlus { size: 14 }
+                                                            span { "Save as Playlist" }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                        span { if refreshing() { "Refreshing..." } else { "Refresh Mix" } }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        disabled: save_ids.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            studio.open_create_playlist(save_title.clone(), save_ids.clone());
-                                        },
-                                        IconListPlus { size: 14 }
-                                        span { "Save as Playlist" }
                                     }
                                 }
 
@@ -296,7 +361,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                     div {
                                         role: "group",
                                         aria_label: "Culture mix steering",
-                                        class: "inline-flex flex-wrap items-center gap-1 p-1 rounded-full bg-beet-sunken/80 border border-beet-border-subtle mt-1",
+                                        class: "flex sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-full bg-beet-sunken/80 border border-beet-border-subtle mt-1",
                                         for (opt, label) in steering_opts {
                                             {
                                                 let active = cur_steering == opt;
@@ -312,7 +377,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                         r#type: "button",
                                                         disabled: steering_busy(),
                                                         aria_pressed: if active { "true" } else { "false" },
-                                                        class: "h-7 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none {cls}",
+                                                        class: "flex-1 sm:flex-initial inline-flex items-center justify-center whitespace-nowrap min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] sm:text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none {cls}",
                                                         onclick: move |_| {
                                                             if steering_busy() {
                                                                 return;
@@ -371,7 +436,7 @@ pub fn MixDetailPage(slug: String) -> Element {
 
                         // Tracklist
                         if tracks.is_empty() {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
+                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "No ready tracks in this mix yet. Try Refresh Mix or generate Discovery tracks."
                             }
                         } else {

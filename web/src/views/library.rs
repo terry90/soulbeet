@@ -234,12 +234,50 @@ enum LibraryTab {
     Stats,
 }
 
+impl LibraryTab {
+    const ALL: [Self; 7] = [
+        Self::Playlists,
+        Self::Tracks,
+        Self::Albums,
+        Self::Artists,
+        Self::Starred,
+        Self::Discovery,
+        Self::Stats,
+    ];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Playlists => "playlists",
+            Self::Tracks => "tracks",
+            Self::Albums => "albums",
+            Self::Artists => "artists",
+            Self::Starred => "starred",
+            Self::Discovery => "discovery",
+            Self::Stats => "stats",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Playlists => 0,
+            Self::Tracks => 1,
+            Self::Albums => 2,
+            Self::Artists => 3,
+            Self::Starred => 4,
+            Self::Discovery => 5,
+            Self::Stats => 6,
+        }
+    }
+}
+
 #[component]
 pub fn LibraryPage() -> Element {
     let auth = use_auth();
     let player = use_player();
     let mut studio = use_studio();
     let navigator = use_navigator();
+    let mut tab_elements =
+        use_hook(|| CopyValue::new([const { None::<std::rc::Rc<MountedData>> }; 7]));
 
     let mut active_tab = use_signal(|| LibraryTab::Playlists);
     let mut import_modal_open = use_signal(|| false);
@@ -869,78 +907,114 @@ pub fn LibraryPage() -> Element {
         div { class: "space-y-6",
             // Category Tabs
             div { class: "flex flex-wrap items-center justify-between gap-3",
-                div { class: "flex flex-wrap items-center gap-2",
-                    for (tab, label, badge) in [
-                        (
-                            LibraryTab::Playlists,
-                            "Playlists",
-                            (!playlists.is_empty()).then(|| playlists.len().to_string()),
-                        ),
-                        (
-                            LibraryTab::Tracks,
-                            "Tracks",
-                            tracks_badge_text(tracks_unfiltered_total(), tracks_total()),
-                        ),
-                        (
-                            LibraryTab::Albums,
-                            "Albums",
-                            albums_badge_text(albums.len(), albums_has_more()),
-                        ),
-                        (
-                            LibraryTab::Artists,
-                            "Artists",
-                            (!artists.is_empty()).then(|| artists.len().to_string()),
-                        ),
-                        (
-                            LibraryTab::Starred,
-                            "Starred",
-                            (!starred.is_empty()).then(|| starred.len().to_string()),
-                        ),
-                        (
-                            LibraryTab::Discovery,
-                            "Discovery",
-                            (!triage.is_empty()).then(|| triage.len().to_string()),
-                        ),
-                        (LibraryTab::Stats, "Stats", None),
-                    ] {
-                        {
-                            let active = active_tab() == tab;
-                            let cls = if active {
-                                "bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text"
-                            } else {
-                                "bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary"
-                            };
-                            rsx! {
-                                button {
-                                    key: "{label}",
-                                    r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full border text-[13px] font-medium transition-colors cursor-pointer {cls}",
-                                    onclick: move |_| {
-                                        active_tab.set(tab);
-                                    },
-                                    span { "{label}" }
-                                    if let Some(count) = badge {
-                                        span { class: "tabular-nums-mono text-[11px] opacity-75",
-                                            "{count}"
+                div { class: "relative w-full min-w-0 sm:w-auto",
+                    div {
+                        role: "tablist",
+                        aria_label: "Library sections",
+                        "data-scrollable-tabs": "true",
+                        class: "flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap py-1 pr-8 sm:pr-0",
+                        for (tab, label, badge) in [
+                            (
+                                LibraryTab::Playlists,
+                                "Playlists",
+                                (!playlists.is_empty()).then(|| playlists.len().to_string()),
+                            ),
+                            (
+                                LibraryTab::Tracks,
+                                "Tracks",
+                                tracks_badge_text(tracks_unfiltered_total(), tracks_total()),
+                            ),
+                            (
+                                LibraryTab::Albums,
+                                "Albums",
+                                albums_badge_text(albums.len(), albums_has_more()),
+                            ),
+                            (
+                                LibraryTab::Artists,
+                                "Artists",
+                                (!artists.is_empty()).then(|| artists.len().to_string()),
+                            ),
+                            (
+                                LibraryTab::Starred,
+                                "Starred",
+                                (!starred.is_empty()).then(|| starred.len().to_string()),
+                            ),
+                            (
+                                LibraryTab::Discovery,
+                                "Discovery",
+                                (!triage.is_empty()).then(|| triage.len().to_string()),
+                            ),
+                            (LibraryTab::Stats, "Stats", None),
+                        ] {
+                            {
+                                let active = active_tab() == tab;
+                                let tab_id = tab.id();
+                                let tab_idx = tab.index();
+                                let cls = if active {
+                                    "bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text"
+                                } else {
+                                    "bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary"
+                                };
+                                rsx! {
+                                    button {
+                                        key: "{label}",
+                                        id: "library-tab-{tab_id}",
+                                        r#type: "button",
+                                        role: "tab",
+                                        tabindex: if active { "0" } else { "-1" },
+                                        aria_selected: if active { "true" } else { "false" },
+                                        aria_controls: active.then(|| format!("library-panel-{tab_id}")),
+                                        class: "inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] py-1.5 px-3 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer {cls}",
+                                        onmounted: move |evt| {
+                                            tab_elements.write()[tab_idx] = Some(evt.data());
+                                        },
+                                        onclick: move |_| {
+                                            active_tab.set(tab);
+                                        },
+                                        onkeydown: move |evt: KeyboardEvent| {
+                                            let next_idx = match evt.key() {
+                                                Key::ArrowRight => (tab_idx + 1) % LibraryTab::ALL.len(),
+                                                Key::ArrowLeft => (tab_idx + LibraryTab::ALL.len() - 1) % LibraryTab::ALL.len(),
+                                                Key::Home => 0,
+                                                Key::End => LibraryTab::ALL.len() - 1,
+                                                _ => return,
+                                            };
+                                            evt.prevent_default();
+                                            active_tab.set(LibraryTab::ALL[next_idx]);
+                                            if let Some(el) = tab_elements.read()[next_idx].clone() {
+                                                spawn(async move {
+                                                    let _ = el.set_focus(true).await;
+                                                });
+                                            }
+                                        },
+                                        span { "{label}" }
+                                        if let Some(count) = badge {
+                                            span { class: "tabular-nums-mono text-[11px] opacity-75",
+                                                "{count}"
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                    div {
+                        class: "pointer-events-none sm:hidden absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-beet-canvas via-beet-canvas/80 to-transparent",
+                        aria_hidden: "true",
+                    }
                 }
                 if active_tab() == LibraryTab::Playlists {
-                    div { class: "flex items-center gap-2",
+                    div { class: "flex flex-wrap items-center gap-2",
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
+                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
                             onclick: move |_| studio.open_create_playlist("", Vec::new()),
                             IconPlus { size: 15 }
                             span { "New Playlist" }
                         }
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-accent-surface hover:bg-beet-accent/25 border border-beet-accent/40 text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
+                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface hover:bg-beet-accent/25 border border-beet-accent/40 text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
                             onclick: move |_| import_modal_open.set(true),
                             IconListPlus { size: 15 }
                             span { "Import Playlist" }
@@ -949,8 +1023,14 @@ pub fn LibraryPage() -> Element {
                 }
             }
 
-            {
-                match active_tab() {
+            div {
+                id: format!("library-panel-{}", active_tab().id()),
+                role: "tabpanel",
+                aria_labelledby: format!("library-tab-{}", active_tab().id()),
+                tabindex: "0",
+                class: "focus:outline-none",
+                {
+                    match active_tab() {
                     LibraryTab::Playlists => rsx! {
                         if playlists.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
@@ -1065,47 +1145,56 @@ pub fn LibraryPage() -> Element {
                     },
                     LibraryTab::Albums => rsx! {
                         div { class: "space-y-4",
-                            div { class: "flex flex-wrap items-center justify-between gap-2",
-                                div { class: "flex flex-wrap items-center gap-1.5",
-                                    for sort in AlbumListSort::ALL {
-                                        {
-                                            let active = album_sort() == sort;
-                                            let cls = if active {
-                                                "bg-beet-surface-highest border-beet-border-default text-beet-text-primary font-semibold"
-                                            } else {
-                                                "bg-beet-surface border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary font-medium"
-                                            };
-                                            rsx! {
-                                                button {
-                                                    key: "alb-sort-{sort.as_subsonic_type()}",
-                                                    r#type: "button",
-                                                    disabled: offline_only,
-                                                    class: "h-8 px-3 rounded-full border text-[12px] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer {cls}",
-                                                    onclick: move |_| {
-                                                        if album_sort() != sort {
-                                                            album_sort.set(sort);
-                                                        } else if albums_error().is_some() {
-                                                            if let Some(info) = studio.navidrome_info() {
-                                                                loaded_albums_key.set(Some((
-                                                                    info.base_url.clone(),
-                                                                    info.username.clone(),
-                                                                    sort,
-                                                                )));
+                            div { class: "flex items-center justify-between gap-2",
+                                div { class: "relative flex-1 min-w-0",
+                                    div {
+                                        class: "flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap py-0.5 pr-8 sm:pr-0",
+                                        for sort in AlbumListSort::ALL {
+                                            {
+                                                let active = album_sort() == sort;
+                                                let cls = if active {
+                                                    "bg-beet-surface-highest border-beet-border-default text-beet-text-primary font-semibold"
+                                                } else {
+                                                    "bg-beet-surface border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary font-medium"
+                                                };
+                                                rsx! {
+                                                    button {
+                                                        key: "alb-sort-{sort.as_subsonic_type()}",
+                                                        r#type: "button",
+                                                        disabled: offline_only,
+                                                        class: "inline-flex items-center justify-center whitespace-nowrap shrink-0 min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer {cls}",
+                                                        onclick: move |_| {
+                                                            if album_sort() != sort {
+                                                                album_sort.set(sort);
+                                                            } else if albums_error().is_some() {
+                                                                if let Some(info) = studio.navidrome_info() {
+                                                                    loaded_albums_key.set(Some((
+                                                                        info.base_url.clone(),
+                                                                        info.username.clone(),
+                                                                        sort,
+                                                                    )));
+                                                                }
+                                                                load_albums_page.call((sort, false));
                                                             }
-                                                            load_albums_page.call((sort, false));
-                                                        }
-                                                    },
-                                                    "{sort.label()}"
+                                                        },
+                                                        "{sort.label()}"
+                                                    }
                                                 }
                                             }
                                         }
+                                    }
+                                    div {
+                                        class: "pointer-events-none sm:hidden absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-beet-canvas via-beet-canvas/80 to-transparent",
+                                        aria_hidden: "true",
                                     }
                                 }
                                 if has_navidrome {
                                     button {
                                         r#type: "button",
+                                        aria_label: "Refresh albums",
+                                        title: "Refresh albums",
                                         disabled: albums_loading() || albums_loading_more() || offline_only,
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1.5 min-w-[36px] min-h-[36px] py-1.5 px-2.5 sm:px-3 shrink-0 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if let Some(info) = studio.navidrome_info() {
                                                 loaded_albums_key.set(Some((
@@ -1117,10 +1206,10 @@ pub fn LibraryPage() -> Element {
                                             load_albums_page.call((album_sort(), false));
                                         },
                                         IconRefreshCw {
-                                            size: 12,
+                                            size: 13,
                                             class: if albums_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
                                         }
-                                        span { "Refresh" }
+                                        span { class: "hidden sm:inline", "Refresh" }
                                     }
                                 }
                             }
@@ -1138,7 +1227,7 @@ pub fn LibraryPage() -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: albums_loading() || offline_only,
-                                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if let Some(info) = studio.navidrome_info() {
                                                 loaded_albums_key.set(Some((
@@ -1191,7 +1280,7 @@ pub fn LibraryPage() -> Element {
                                                             r#type: "button",
                                                             aria_label: format!("Play {}", alb.name),
                                                             title: format!("Play {}", alb.name),
-                                                            class: "absolute bottom-2 right-2 w-9 h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 play_album_now.call((aid_play.clone(), name_play.clone()));
@@ -1218,7 +1307,7 @@ pub fn LibraryPage() -> Element {
                                         button {
                                             r#type: "button",
                                             disabled: albums_loading_more() || offline_only,
-                                            class: "inline-flex items-center gap-1.5 h-9 px-5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[13px] font-medium text-beet-text-primary disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[13px] font-medium text-beet-text-primary disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                             onclick: move |_| load_albums_page.call((album_sort(), true)),
                                             if albums_loading_more() {
                                                 IconLoader { size: 14 }
@@ -1243,7 +1332,7 @@ pub fn LibraryPage() -> Element {
                                 p { class: "text-[13px] text-beet-text-secondary", "Could not load artists: {err}" }
                                 button {
                                     r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary cursor-pointer",
+                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary cursor-pointer",
                                     onclick: move |_| load_artists.call(()),
                                     IconRefreshCw { size: 13 }
                                     span { "Retry" }
@@ -1332,7 +1421,7 @@ pub fn LibraryPage() -> Element {
                                                 disabled: offline_only || !has_navidrome,
                                                 placeholder: "Filter tracks by title, artist, or album...",
                                                 aria_label: "Filter tracks by title, artist, or album",
-                                                class: "w-full h-9 pl-9 pr-8 rounded-full bg-beet-surface border border-beet-border-subtle focus:border-beet-accent/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition-colors",
+                                                class: "w-full min-h-[40px] py-1.5 pl-9 pr-11 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-accent/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition-colors",
                                                 oninput: move |evt| {
                                                     let val = evt.value();
                                                     tracks_query_input.set(val.clone());
@@ -1372,7 +1461,7 @@ pub fn LibraryPage() -> Element {
                                                     r#type: "button",
                                                     aria_label: "Clear track filter",
                                                     title: "Clear filter",
-                                                    class: "absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                    class: "absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                                                     onclick: move |_| {
                                                         let gen = tracks_debounce_gen.peek().wrapping_add(1);
                                                         tracks_debounce_gen.set(gen);
@@ -1385,13 +1474,13 @@ pub fn LibraryPage() -> Element {
                                         }
 
                                         // Sort dropdown + direction toggle
-                                        div { class: "flex items-center gap-1.5",
+                                        div { class: "flex items-center gap-2 shrink-0",
                                             StudioSelect {
                                                 value: current_sort.as_navidrome_sort().to_string(),
                                                 options: sort_options,
                                                 aria_label: "Sort library tracks".to_string(),
                                                 disabled: offline_only || !has_navidrome,
-                                                class: "w-44".to_string(),
+                                                class: "w-44 sm:w-48 shrink-0".to_string(),
                                                 on_change: move |val: String| {
                                                     if let Some(next_sort) = LibrarySongSort::from_navidrome_sort(&val) {
                                                         tracks_sort.set(next_sort);
@@ -1404,7 +1493,7 @@ pub fn LibraryPage() -> Element {
                                                 disabled: offline_only || !has_navidrome,
                                                 aria_label: if is_asc { "Sort ascending, click to switch to descending" } else { "Sort descending, click to switch to ascending" },
                                                 title: if is_asc { "Ascending (click to reverse)" } else { "Descending (click to reverse)" },
-                                                class: "inline-flex items-center gap-1 h-9 px-3 rounded-[9px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                class: "inline-flex items-center justify-center gap-1 min-h-[40px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                 onclick: move |_| {
                                                     let next = !*tracks_ascending.peek();
                                                     tracks_ascending.set(next);
@@ -1425,7 +1514,7 @@ pub fn LibraryPage() -> Element {
                                                 r#type: "button",
                                                 disabled: library_tracks.is_empty() || offline_only || queue_busy,
                                                 title: "{play_all_title}",
-                                                class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
+                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
                                                 onclick: move |_| play_or_shuffle_tracks.call(false),
                                                 if play_all_busy {
                                                     IconLoader { size: 14 }
@@ -1439,7 +1528,7 @@ pub fn LibraryPage() -> Element {
                                                 r#type: "button",
                                                 disabled: library_tracks.is_empty() || offline_only || queue_busy,
                                                 title: "{shuffle_title}",
-                                                class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                 onclick: move |_| play_or_shuffle_tracks.call(true),
                                                 if shuffle_busy {
                                                     IconLoader { size: 14 }
@@ -1455,7 +1544,7 @@ pub fn LibraryPage() -> Element {
                                                     disabled: tracks_loading() || tracks_loading_more() || offline_only,
                                                     aria_label: "Refresh tracks",
                                                     title: "Refresh tracks",
-                                                    class: "inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                    class: "inline-flex items-center justify-center gap-1.5 min-w-[40px] min-h-[40px] py-1.5 px-3 rounded-full bg-beet-surface border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                     onclick: move |_| load_tracks_page.call(false),
                                                     IconRefreshCw {
                                                         size: 13,
@@ -1498,7 +1587,7 @@ pub fn LibraryPage() -> Element {
                                         for i in 0..8 {
                                             div {
                                                 key: "trk-skel-{i}",
-                                                class: "h-14 rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
+                                                class: "h-14 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
                                                 div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
                                                 div { class: "flex-1 min-w-0 space-y-2",
                                                     div { class: "h-3 w-48 max-w-[60%] rounded bg-beet-surface-high" }
@@ -1514,7 +1603,7 @@ pub fn LibraryPage() -> Element {
                                         button {
                                             r#type: "button",
                                             disabled: tracks_loading() || offline_only,
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                             onclick: move |_| load_tracks_page.call(false),
                                             IconRefreshCw { size: 13 }
                                             span { "Retry" }
@@ -1528,7 +1617,7 @@ pub fn LibraryPage() -> Element {
                                         if is_filtered {
                                             button {
                                                 r#type: "button",
-                                                class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                                                 onclick: move |_| {
                                                     let gen = tracks_debounce_gen.peek().wrapping_add(1);
                                                     tracks_debounce_gen.set(gen);
@@ -1650,7 +1739,7 @@ pub fn LibraryPage() -> Element {
                                                 button {
                                                     r#type: "button",
                                                     disabled: tracks_loading_more() || tracks_loading() || offline_only,
-                                                    class: "inline-flex items-center gap-1.5 h-9 px-5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[13px] font-medium text-beet-text-primary disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[13px] font-medium text-beet-text-primary disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                     onclick: move |_| load_tracks_page.call(true),
                                                     if tracks_loading_more() {
                                                         IconLoader { size: 14 }
@@ -1800,6 +1889,7 @@ pub fn LibraryPage() -> Element {
                         LibraryStatsPanel {}
                     },
                 }
+                }
             }
 
             if import_modal_open() {
@@ -1875,7 +1965,7 @@ fn PlaylistGridCard(
                             "{playlist.song_count} {track_word}"
                         }
                         if let Some(tag) = category.badge_label() {
-                            span { class: "px-1.5 py-0.5 rounded border tabular-nums-mono text-[9px] font-semibold tracking-wider {tag_cls}",
+                            span { class: "px-1.5 py-0.5 rounded border tabular-nums-mono text-[10px] font-semibold tracking-wider {tag_cls}",
                                 "{tag}"
                             }
                         }
@@ -1886,7 +1976,7 @@ fn PlaylistGridCard(
                 r#type: "button",
                 aria_label: format!("Play {}", playlist.name),
                 title: format!("Play {}", playlist.name),
-                class: "w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                class: "hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     on_play.call((pid_play.clone(), name_play.clone()));
@@ -1997,7 +2087,7 @@ fn LibraryStatsPanel() -> Element {
                 button {
                     r#type: "button",
                     disabled: refreshing(),
-                    class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                    class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                     onclick: move |_| fetch_stats.call(()),
                     IconRefreshCw {
                         size: 13,

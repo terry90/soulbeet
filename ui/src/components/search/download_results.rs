@@ -759,7 +759,7 @@ fn AlbumResultItem(props: AlbumResultItemProps) -> Element {
                 div { class: "flex items-center justify-between gap-2 mt-3 mb-2 pt-2.5 border-t border-beet-border-subtle",
                     button {
                         r#type: "button",
-                        class: "tabular-nums-mono uppercase text-[10px] whitespace-nowrap tracking-wider font-semibold px-3 py-1.5 border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer rounded-[8px]",
+                        class: "inline-flex items-center min-h-[36px] py-1.5 px-3 tabular-nums-mono uppercase text-[10px] whitespace-nowrap tracking-wider font-semibold border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer rounded-[8px]",
                         onclick: move |_| props.on_album_select_all.call(album.clone()),
                         "Select All"
                     }
@@ -1041,7 +1041,7 @@ pub fn DownloadResults(props: Props) -> Element {
             div { class: "relative flex items-center justify-center min-h-[40px]",
                 button {
                     r#type: "button",
-                    class: "absolute left-0 top-1/2 -translate-y-1/2 p-2 rounded-full hover:bg-beet-surface-high text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                    class: "absolute left-0 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] w-[40px] h-[40px] inline-flex items-center justify-center rounded-full hover:bg-beet-surface-high text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                     aria_label: "Back",
                     onclick: move |_| props.on_back.call(()),
                     svg {
@@ -1075,7 +1075,7 @@ pub fn DownloadResults(props: Props) -> Element {
                         rsx! {
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {all_cls}",
+                                class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {all_cls}",
                                 onclick: move |_| active_backend_filter.set(None),
                                 "All Sources ({results.len()})"
                             }
@@ -1094,7 +1094,7 @@ pub fn DownloadResults(props: Props) -> Element {
                                 button {
                                     key: "backend-filter-{bid}",
                                     r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {pill_cls}",
+                                    class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {pill_cls}",
                                     onclick: move |_| active_backend_filter.set(Some(bid_click.clone())),
                                     if *state == BackendPollState::Searching {
                                         span {
@@ -1118,7 +1118,7 @@ pub fn DownloadResults(props: Props) -> Element {
             // Sort selector pills
             if !results.is_empty() {
                 div {
-                    class: "flex flex-wrap items-center gap-1.5",
+                    class: "flex flex-wrap items-center gap-2",
                     role: "group",
                     aria_label: "Sort sources",
                     span { class: "text-[11px] tabular-nums-mono uppercase tracking-wider text-beet-text-tertiary mr-1",
@@ -1137,7 +1137,7 @@ pub fn DownloadResults(props: Props) -> Element {
                                     key: "sort-{mode.label()}",
                                     r#type: "button",
                                     aria_pressed: if is_active { "true" } else { "false" },
-                                    class: "inline-flex items-center h-7 px-2.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer {pill_cls}",
+                                    class: "inline-flex items-center min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {pill_cls}",
                                     onclick: move |_| active_sort.set(mode),
                                     "{mode.label()}"
                                 }
@@ -1216,7 +1216,7 @@ pub fn DownloadResults(props: Props) -> Element {
                 }
                 button {
                     r#type: "button",
-                    class: "pointer-events-auto inline-flex items-center justify-center gap-2 h-12 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] shadow-lg hover:brightness-105 transition-[color,background-color,border-color,filter] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
+                    class: "pointer-events-auto inline-flex items-center justify-center gap-2 min-h-[44px] h-12 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] shadow-lg hover:brightness-105 transition-[color,background-color,border-color,filter] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
                     aria_label: "Start download",
                     disabled: selected_count == 0 || !has_folder() || *is_downloading.read(),
                     onclick: handle_download,

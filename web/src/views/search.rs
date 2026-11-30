@@ -1417,7 +1417,7 @@ pub fn SearchPage() -> Element {
                             trigger_immediate_search(search.peek().clone());
                         },
                         div {
-                            class: "relative flex items-center gap-2 rounded-[14px] bg-beet-surface border border-beet-border-default focus-within:border-beet-accent/60 focus-within:bg-beet-surface-high px-3.5 min-h-[50px] transition-colors",
+                            class: "relative flex items-center gap-2 rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-accent/60 focus-within:bg-beet-surface-high px-3.5 min-h-[50px] transition-colors",
 
                             // Leading search / spinner icon
                             div { class: "text-beet-text-tertiary shrink-0 flex items-center",
@@ -1462,7 +1462,7 @@ pub fn SearchPage() -> Element {
                                     r#type: "button",
                                     aria_label: "Clear search",
                                     title: "Clear search",
-                                    class: "p-1.5 rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
+                                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
                                     onclick: move |evt| {
                                         evt.stop_propagation();
                                         clear_all_state();
@@ -1476,7 +1476,7 @@ pub fn SearchPage() -> Element {
                                 r#type: "submit",
                                 aria_label: "Search",
                                 title: "Search",
-                                class: "inline-flex items-center justify-center h-8 px-3 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0",
+                                class: "inline-flex items-center justify-center min-h-[36px] h-[36px] px-3.5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0",
                                 "Search"
                             }
                         }
@@ -1503,7 +1503,7 @@ pub fn SearchPage() -> Element {
                                         button {
                                             key: "filter-{label}",
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {cls}",
+                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                             onclick: move |_| {
                                                 filter_tab.set(tab);
                                                 if active_detail.peek().is_some() {
@@ -1524,7 +1524,7 @@ pub fn SearchPage() -> Element {
                     }
 
                     if !offline_only && has_searched() && !has_folder {
-                        div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
+                        div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
                             span { "Configure a music download folder in Settings to enable direct folder downloads." }
                             Link {
                                 to: Route::SettingsPage {},
@@ -1541,18 +1541,18 @@ pub fn SearchPage() -> Element {
                 }
 
                 if !search_error().is_empty() {
-                    p { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
+                    p { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
                         "{search_error}"
                     }
                 }
                 if !download_error().is_empty() {
-                    p { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
+                    p { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
                         "{download_error}"
                     }
                 }
                 if let Some(err_notice) = auto_download_error.read().clone() {
                     div {
-                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-beet-crimson-text",
+                        class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/35 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px] text-beet-crimson-text",
                         div { class: "min-w-0 flex-1 space-y-0.5",
                             p { class: "font-semibold leading-snug",
                                 "Auto-download failed for {err_notice.item_label}"
@@ -1564,7 +1564,7 @@ pub fn SearchPage() -> Element {
                         div { class: "flex items-center gap-2 shrink-0",
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer",
+                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer",
                                 onclick: move |_| {
                                     let q = err_notice.query.clone();
                                     auto_download_error.set(None);
@@ -1576,7 +1576,7 @@ pub fn SearchPage() -> Element {
                             button {
                                 r#type: "button",
                                 aria_label: "Dismiss download error",
-                                class: "w-7 h-7 rounded-full inline-flex items-center justify-center text-beet-crimson-text/80 hover:text-beet-crimson-text hover:bg-beet-surface-high/40 transition-colors cursor-pointer",
+                                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center text-beet-crimson-text/80 hover:text-beet-crimson-text hover:bg-beet-surface-high/40 transition-colors cursor-pointer",
                                 onclick: move |_| auto_download_error.set(None),
                                 IconX { size: 14 }
                             }
@@ -1592,7 +1592,7 @@ pub fn SearchPage() -> Element {
                                     div { class: "flex items-center justify-between gap-2",
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                             onclick: move |_| active_detail.set(None),
                                             IconChevronLeft { size: 14 }
                                             span { "Back to results" }
@@ -1661,7 +1661,7 @@ pub fn SearchPage() -> Element {
                                                                 button {
                                                                     key: "other-artist-{other.id}",
                                                                     r#type: "button",
-                                                                    class: "h-7 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-accent/40 text-[12px] text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                                                    class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-accent/40 text-[12px] text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                                                     onclick: move |_| open_catalog_artist(oid.clone(), oname.clone()),
                                                                     "{chip_label}"
                                                                 }
@@ -1886,7 +1886,7 @@ pub fn SearchPage() -> Element {
                                     div { class: "flex items-center justify-between gap-2",
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                             onclick: move |_| {
                                                 if let Some((ref aid, ref aname)) = return_target {
                                                     open_catalog_artist(aid.clone(), aname.clone());
@@ -1954,7 +1954,7 @@ pub fn SearchPage() -> Element {
                                                     AlbumCoverArt {
                                                         key: "detail-alb-cover-{alb.id}",
                                                         cover_url: alb.cover_url.clone(),
-                                                        size_class: "w-24 h-24 rounded-[10px]".to_string(),
+                                                        size_class: "w-24 h-24 rounded-[8px]".to_string(),
                                                         icon_size: 28,
                                                     }
                                                     div { class: "flex-grow min-w-0 space-y-1",
@@ -1978,7 +1978,7 @@ pub fn SearchPage() -> Element {
                                                     div { class: "flex flex-wrap items-center gap-1.5 shrink-0",
                                                         button {
                                                             r#type: "button",
-                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[12px] font-medium text-beet-accent-text transition-colors cursor-pointer",
+                                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[12px] font-medium text-beet-accent-text transition-colors cursor-pointer",
                                                             aria_label: "Switch album edition",
                                                             title: "Browse pressings and switch edition",
                                                             onclick: move |evt: MouseEvent| {
@@ -1996,7 +1996,7 @@ pub fn SearchPage() -> Element {
                                                         }
                                                         button {
                                                             r#type: "button",
-                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                                             aria_label: "Search sources",
                                                             title: "Pick source manually",
                                                             onclick: move |evt: MouseEvent| {
@@ -2073,7 +2073,7 @@ pub fn SearchPage() -> Element {
                                                                                 "{track.title}"
                                                                             }
                                                                             if let Some(ref variant) = track.variant_label {
-                                                                                span { class: "shrink-0 px-1.5 py-0.5 rounded-[4px] bg-beet-surface-highest border border-beet-border-subtle tabular-nums-mono text-[9px] text-beet-text-secondary",
+                                                                                span { class: "shrink-0 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-highest border border-beet-border-subtle tabular-nums-mono text-[10px] text-beet-text-secondary",
                                                                                     "{variant}"
                                                                                 }
                                                                             }
@@ -2107,7 +2107,7 @@ pub fn SearchPage() -> Element {
                                                                             }
                                                                             button {
                                                                                 r#type: "button",
-                                                                                class: "p-1.5 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
+                                                                                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                                                                                 aria_label: "Search sources",
                                                                                 title: "Pick source manually",
                                                                                 onclick: move |evt: MouseEvent| {
@@ -2192,7 +2192,7 @@ pub fn SearchPage() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         aria_label: format!("Play {}", format_mix_title(mix)),
-                                                        class: "w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
+                                                        class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
                                                         onclick: move |evt: MouseEvent| {
                                                             evt.stop_propagation();
                                                             studio.play_contextual_mix(auth, player, slug_play.clone());
@@ -2359,7 +2359,7 @@ pub fn SearchPage() -> Element {
                                                                 key: "srch-alb-{alb.id}",
                                                                 role: "button",
                                                                 tabindex: "0",
-                                                                class: "group p-2.5 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer space-y-2",
+                                                                class: "group p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer space-y-2",
                                                                 onclick: move |_| {
                                                                     nav.push(Route::AlbumDetailPage { id: aid_open.clone() });
                                                                 },
@@ -2379,7 +2379,7 @@ pub fn SearchPage() -> Element {
                                                                     button {
                                                                         r#type: "button",
                                                                         aria_label: format!("Play {}", alb.name),
-                                                                        class: "absolute bottom-2 right-2 w-9 h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                                        class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                                         onclick: move |evt: MouseEvent| {
                                                                             evt.stop_propagation();
                                                                             play_local_album(aid_play.clone());
@@ -2559,7 +2559,7 @@ pub fn SearchPage() -> Element {
 
                                     // Subtle fallback notice when MusicBrainz served fallback results
                                     if res.fallback_used {
-                                        div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2 flex items-center gap-2 text-[12px] text-beet-text-secondary",
+                                        div { class: "rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2 flex items-center gap-2 text-[12px] text-beet-text-secondary",
                                             IconSparkles { size: 14, class: "text-beet-accent-text".to_string() }
                                             span { "Showing deeper catalog results from MusicBrainz" }
                                         }
@@ -2821,7 +2821,7 @@ pub fn SearchPage() -> Element {
                                             span { "Didn't find a niche release?" }
                                             button {
                                                 r#type: "button",
-                                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-accent/40 text-beet-text-secondary hover:text-beet-text-primary font-medium transition-colors cursor-pointer",
+                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-accent/40 text-beet-text-secondary hover:text-beet-text-primary font-medium transition-colors cursor-pointer",
                                                 onclick: {
                                                     let q = trimmed_query.clone();
                                                     move |_| {
@@ -2838,7 +2838,7 @@ pub fn SearchPage() -> Element {
                             }
                         }
                     } else if !trimmed_query.is_empty() {
-                        div { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
+                        div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
                             p { class: "text-[13px] text-beet-text-secondary",
                                 "No catalog results found for “{trimmed_query}”."
                             }
@@ -2891,11 +2891,11 @@ pub fn SearchPage() -> Element {
                             button {
                                 r#type: "button",
                                 aria_label: "Dismiss error notice",
-                                class: "absolute top-2.5 right-2.5 text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer p-1 rounded-[6px]",
+                                class: "absolute top-1.5 right-1.5 min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest/60 transition-colors cursor-pointer",
                                 onclick: move |_| auto_download_error.set(None),
                                 IconX { size: 15 }
                             }
-                            div { class: "pr-6 space-y-1.5",
+                            div { class: "pr-11 space-y-1.5",
                                 div { class: "text-[13px] font-semibold text-beet-crimson-text leading-snug",
                                     "Could not auto-download {err_notice.item_label}"
                                 }
@@ -2923,11 +2923,11 @@ pub fn SearchPage() -> Element {
                             button {
                                 r#type: "button",
                                 aria_label: "Dismiss notice",
-                                class: "absolute top-2.5 right-2.5 text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer p-1 rounded-[6px]",
+                                class: "absolute top-1.5 right-1.5 min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest/60 transition-colors cursor-pointer",
                                 onclick: move |_| queued_notice.set(None),
                                 IconX { size: 15 }
                             }
-                            div { class: "flex items-start gap-2.5 pr-6",
+                            div { class: "flex items-start gap-2.5 pr-11",
                                 span { class: "mt-0.5 inline-flex items-center justify-center w-5 h-5 rounded-full bg-beet-leaf-surface border border-beet-leaf/30 text-beet-leaf-text shrink-0",
                                     IconCheck { size: 12 }
                                 }
@@ -3198,7 +3198,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                         "{track.title}"
                     }
                     if let Some(ref variant) = track.variant_label {
-                        span { class: "shrink-0 px-1.5 py-0.5 rounded-[5px] bg-beet-surface-highest border border-beet-border-subtle tabular-nums-mono text-[10px] font-medium text-beet-text-secondary",
+                        span { class: "shrink-0 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-highest border border-beet-border-subtle tabular-nums-mono text-[10px] font-medium text-beet-text-secondary",
                             "{variant}"
                         }
                     }
@@ -3263,14 +3263,21 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                     }
                 }
 
-                div { class: "relative",
+                div {
+                    class: "relative",
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if matches!(evt.key(), Key::Escape) && menu_open() {
+                            evt.prevent_default();
+                            menu_open.set(false);
+                        }
+                    },
                     button {
                         r#type: "button",
                         aria_haspopup: "menu",
                         aria_expanded: if menu_open() { "true" } else { "false" },
                         aria_label: format!("More options for {}", track.title),
                         title: "More options",
-                        class: "w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             menu_open.toggle();
@@ -3283,11 +3290,12 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                             let menu_pos = if props.open_upward {
                                 "bottom-full mb-1"
                             } else {
-                                "top-9"
+                                "top-full mt-1"
                             };
                             rsx! {
                                 div {
                                     class: "fixed inset-0 z-40",
+                                    aria_hidden: "true",
                                     onclick: move |evt: MouseEvent| {
                                         evt.stop_propagation();
                                         menu_open.set(false);
@@ -3295,13 +3303,13 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                                 }
                                 div {
                                     role: "menu",
-                                    class: "absolute right-0 {menu_pos} z-50 w-56 rounded-[11px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                    class: "absolute right-0 {menu_pos} z-50 w-56 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                                     onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
                                     button {
                                         r#type: "button",
                                         role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
                                         onclick: move |_| {
                                             menu_open.set(false);
                                             props.on_search_sources.call(());
@@ -3314,7 +3322,7 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                                         button {
                                             r#type: "button",
                                             role: "menuitem",
-                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
                                             onclick: move |_| {
                                                 menu_open.set(false);
                                                 props.on_download.call(());
@@ -3360,7 +3368,11 @@ struct AcquireActionPillProps {
 
 #[component]
 fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
-    let h_cls = if props.compact { "h-7 px-2" } else { "h-8 px-2.5" };
+    let h_cls = if props.compact {
+        "min-h-[36px] py-1.5 px-2.5"
+    } else {
+        "min-h-[36px] py-1.5 px-3"
+    };
     match &props.stage {
         Some(stage) if stage.is_in_flight() => rsx! {
             span {
@@ -3549,7 +3561,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                     if let Some(on_editions) = props.on_editions {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[11px] font-medium text-beet-accent-text transition-colors cursor-pointer",
+                            class: "inline-flex items-center justify-center gap-1 min-h-[36px] py-1.5 px-2.5 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-[11px] font-medium text-beet-accent-text transition-colors cursor-pointer",
                             aria_label: "Choose album edition",
                             title: "Browse pressings and switch edition",
                             onclick: move |evt: MouseEvent| {
@@ -3563,7 +3575,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
 
                     button {
                         r#type: "button",
-                        class: "p-2 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
+                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                         aria_label: "Search sources",
                         title: "Pick source manually",
                         onclick: move |evt: MouseEvent| {
@@ -3642,7 +3654,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                         "{track.title}"
                                                     }
                                                     if let Some(ref variant) = track.variant_label {
-                                                        span { class: "shrink-0 px-1.5 py-0.5 rounded-[4px] bg-beet-surface-highest border border-beet-border-subtle tabular-nums-mono text-[9px] text-beet-text-secondary",
+                                                        span { class: "shrink-0 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-highest border border-beet-border-subtle tabular-nums-mono text-[10px] text-beet-text-secondary",
                                                             "{variant}"
                                                         }
                                                     }
@@ -3666,7 +3678,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                                                     }
                                                     button {
                                                         r#type: "button",
-                                                        class: "p-1.5 rounded-full hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
+                                                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center hover:bg-beet-surface-highest transition-colors cursor-pointer group/src",
                                                         aria_label: "Search sources",
                                                         title: "Pick source manually",
                                                         onclick: move |evt: MouseEvent| {
@@ -3754,7 +3766,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                     r#type: "button",
                     aria_label: "Close edition picker",
                     title: "Close",
-                    class: "w-8 h-8 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                     onclick: move |_| props.on_close.call(()),
                     IconX { size: 16 }
                 }
@@ -3768,7 +3780,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                         span { "Loading official audio editions..." }
                     }
                 } else if let Some(ref err) = props.error {
-                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-3 text-[13px] text-beet-crimson-text",
+                    div { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-3 text-[13px] text-beet-crimson-text",
                         "{err}"
                     }
                 } else if props.editions.is_empty() {

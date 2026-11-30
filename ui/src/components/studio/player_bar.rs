@@ -586,7 +586,7 @@ pub fn StudioPlayerBar(
                                 }
                                 if track.is_discovery {
                                     span {
-                                        class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[9px] font-semibold shrink-0",
+                                        class: "hidden min-[380px]:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold shrink-0",
                                         title: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
                                         aria_label: DISCOVERY_PREVIEW_BADGE_TOOLTIP,
                                         IconSparkles { size: 9 }
@@ -616,7 +616,7 @@ pub fn StudioPlayerBar(
                 }
 
                 // Quick mobile curation + 44x44px Play/Pause
-                div { class: "flex items-center gap-1 shrink-0",
+                div { class: "flex items-center gap-[8px] shrink-0",
                     if let Some(track) = current.clone() {
                         {
                             let t_keep = track.clone();
@@ -700,7 +700,7 @@ pub fn StudioPlayerBar(
                         r#type: "button",
                         title: AUTOPLAY_BLOCKED_RESUME_TOOLTIP,
                         aria_label: AUTOPLAY_BLOCKED_RESUME_LABEL,
-                        class: "inline-flex items-center gap-1.5 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shadow-sm hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] whitespace-nowrap",
+                        class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shadow-sm hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] whitespace-nowrap",
                         onclick: move |_| player.toggle_play_pause(),
                         IconPlay { size: 12, filled: true }
                         span { "{AUTOPLAY_BLOCKED_RESUME_LABEL}" }
@@ -718,9 +718,9 @@ pub fn StudioPlayerBar(
                     aria_label: "Toggle shuffle",
                     title: "Shuffle",
                     class: if state.shuffle {
-                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
+                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
                     } else {
-                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
+                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
                     },
                     onclick: move |_| player.toggle_shuffle(),
                     IconShuffle { size: 15 }
@@ -738,9 +738,9 @@ pub fn StudioPlayerBar(
                     aria_label: "{state.repeat.aria_label()}",
                     title: "{state.repeat.aria_label()}",
                     class: if state.repeat != RepeatMode::Off {
-                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
+                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface shrink-0 cursor-pointer transition-colors"
                     } else {
-                        "w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
+                        "min-w-[36px] min-h-[36px] w-9 h-9 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary shrink-0 cursor-pointer transition-colors"
                     },
                     onclick: move |_| player.cycle_repeat(),
                     if state.repeat == RepeatMode::One {
@@ -972,7 +972,7 @@ pub fn StudioPlayerBar(
                         aria_label: "Previous track",
                         title: "Previous (Shift+←)",
                         disabled: !has_track,
-                        class: "w-9 h-9 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.previous(),
                         IconSkipBack { size: 16 }
                     }
@@ -982,7 +982,7 @@ pub fn StudioPlayerBar(
                         aria_label: if is_playing { "Pause" } else { "Play" },
                         title: "Play / Pause (Space)",
                         disabled: !has_track && state.queue.is_empty(),
-                        class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
+                        class: "min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                         onclick: move |_| player.toggle_play_pause(),
                         if state.status.is_busy() {
                             IconLoader { size: 17 }
@@ -998,7 +998,7 @@ pub fn StudioPlayerBar(
                         aria_label: "Next track",
                         title: "Next (Shift+→)",
                         disabled: !has_track,
-                        class: "w-9 h-9 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                        class: "min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] w-9 h-9 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| player.next(),
                         IconSkipForward { size: 16 }
                     }

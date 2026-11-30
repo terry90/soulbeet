@@ -100,7 +100,7 @@ pub fn StudioRightDrawer(
                                     r#type: "button",
                                     role: "tab",
                                     aria_selected: if selected { "true" } else { "false" },
-                                    class: "flex-1 h-7 px-2 rounded-[7px] border inline-flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer {cls}",
+                                    class: "flex-1 min-h-[36px] sm:min-h-[32px] py-1 px-2 rounded-[8px] border inline-flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                     onclick: move |_| on_select_tab.call(t),
                                     match t {
                                         DrawerTab::Queue => rsx! { IconListMusic { size: 13 } },
@@ -118,9 +118,9 @@ pub fn StudioRightDrawer(
                     r#type: "button",
                     aria_label: "Close drawer",
                     title: "Close drawer",
-                    class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer shrink-0",
+                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer shrink-0",
                     onclick: move |_| on_close.call(()),
-                    IconX { size: 15 }
+                    IconX { size: 16 }
                 }
             }
 
@@ -229,7 +229,7 @@ fn QueueTabBody(
                     if let Some(save_cb) = on_save_queue_as_playlist {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1 text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-leaf-text hover:underline cursor-pointer transition-colors",
+                            class: "inline-flex items-center gap-1 min-h-[32px] px-2 rounded-[6px] hover:bg-beet-surface-high text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-leaf-text hover:underline cursor-pointer transition-colors",
                             onclick: move |_| save_cb.call(()),
                             IconListPlus { size: 12 }
                             span { "Save" }
@@ -237,7 +237,7 @@ fn QueueTabBody(
                     }
                     button {
                         r#type: "button",
-                        class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
+                        class: "inline-flex items-center min-h-[32px] px-2 rounded-[6px] hover:bg-beet-surface-high text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
                         onclick: move |_| player.clear_queue(),
                         "Clear"
                     }
@@ -404,13 +404,13 @@ fn QueueRowItem(
             }
 
             if can_reorder {
-                div { class: "flex items-center gap-0.5 shrink-0 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity",
+                div { class: "flex items-center gap-1 shrink-0 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-within:opacity-100 transition-opacity",
                     if idx > 0 {
                         button {
                             r#type: "button",
                             aria_label: format!("Move {} up", item.title),
                             title: "Move up",
-                            class: "w-5 h-5 rounded inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
+                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                             onclick: move |_| player.move_queue_item(idx, idx - 1),
                             IconChevronUp { size: 12 }
                         }
@@ -420,7 +420,7 @@ fn QueueRowItem(
                             r#type: "button",
                             aria_label: format!("Move {} down", item.title),
                             title: "Move down",
-                            class: "w-5 h-5 rounded inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
+                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                             onclick: move |_| player.move_queue_item(idx, idx + 1),
                             IconChevronDown { size: 12 }
                         }
@@ -436,7 +436,7 @@ fn QueueRowItem(
                 r#type: "button",
                 aria_label: format!("Remove {} from queue", item.title),
                 title: "Remove from queue",
-                class: "w-6 h-6 rounded inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text opacity-75 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer transition-opacity shrink-0",
+                class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-surface-high opacity-75 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-visible:opacity-100 cursor-pointer transition-opacity shrink-0",
                 onclick: move |_| player.remove_from_queue(idx),
                 IconX { size: 13 }
             }
@@ -557,7 +557,7 @@ fn InspectorTabBody(
                 div { class: "flex flex-wrap gap-2",
                     button {
                         r#type: "button",
-                        class: "flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium cursor-pointer transition-colors",
+                        class: "flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| on_start_radio.call(track_radio.clone()),
                         IconRadio { size: 13 }
                         span { "Track Radio" }
@@ -566,7 +566,7 @@ fn InspectorTabBody(
                         if let Some(share_cb) = on_share {
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer transition-colors",
+                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer transition-colors",
                                 onclick: move |_| share_cb.call(track_share.clone()),
                                 IconShare2 { size: 13 }
                                 span { "Share" }
@@ -576,14 +576,16 @@ fn InspectorTabBody(
                     if track.is_discovery {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1 h-8 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
+                            class: "inline-flex items-center justify-center gap-1 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
                             onclick: move |_| on_keep.call(track_keep.clone()),
                             IconCheck { size: 13 }
                             span { "Keep" }
                         }
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold cursor-pointer transition-colors",
+                            aria_label: "Drop discovery track",
+                            title: "Drop from discovery",
+                            class: "inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] py-1.5 px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold cursor-pointer transition-colors",
                             onclick: move |_| on_drop.call(track_drop.clone()),
                             IconThumbsDown { size: 13 }
                         }
@@ -662,7 +664,7 @@ fn InspectorTabBody(
                     button {
                         r#type: "button",
                         disabled: guard_loading || track.id.is_empty(),
-                        class: "text-[11px] tabular-nums-mono text-beet-accent-text hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
+                        class: "inline-flex items-center min-h-[36px] py-1.5 px-2 rounded-[6px] hover:bg-beet-surface-high text-[11px] tabular-nums-mono text-beet-accent-text hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                         onclick: move |_| on_refresh_guard.call(song_id_refresh.clone()),
                         if guard_loading { "Checking…" } else { "Audit" }
                     }
@@ -725,7 +727,7 @@ fn InspectorTabBody(
                 if !track.is_discovery && !track.id.is_empty() {
                     button {
                         r#type: "button",
-                        class: "w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
+                        class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
                         IconTrash2 { size: 13 }
                         span { "Remove / Guard Preview…" }

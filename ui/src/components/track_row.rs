@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
 
@@ -141,6 +143,19 @@ pub fn format_discovery_badge(days_remaining: Option<u32>) -> String {
     }
 }
 
+/// Minimum vertical viewport clearance below the trigger button before flipping
+/// the row overflow menu upward.
+const OVERFLOW_MENU_FLIP_CLEARANCE_PX: f64 = 320.0;
+
+/// Returns `true` when space below `trigger_bottom` in a viewport of height
+/// `viewport_height` is smaller than [`OVERFLOW_MENU_FLIP_CLEARANCE_PX`].
+pub fn should_flip_menu_upward(trigger_bottom: f64, viewport_height: f64) -> bool {
+    trigger_bottom.is_finite()
+        && viewport_height.is_finite()
+        && viewport_height > 0.0
+        && (viewport_height - trigger_bottom) < OVERFLOW_MENU_FLIP_CLEARANCE_PX
+}
+
 /// Unified Refined Midnight Studio track row supporting Owned, Pending Discovery,
 /// Unowned Catalog (with `seam-light` acquisition sweep & manual source choice),
 /// and Offline Unavailable states.
@@ -172,10 +187,20 @@ pub fn TrackRow(
     #[props(default)] on_move_up: Option<EventHandler<()>>,
     #[props(default)] on_move_down: Option<EventHandler<()>>,
     #[props(default)] on_remove_from_playlist: Option<EventHandler<()>>,
+    #[props(default)] open_upward: bool,
     #[props(default)] class: String,
 ) -> Element {
     let mut failed_art_url = use_signal(|| None::<String>);
     let mut menu_open = use_signal(|| false);
+    let mut trigger_el = use_signal(|| None::<Rc<MountedData>>);
+    let mut flip_upward = use_signal(|| false);
+    let mut flip_gen = use_signal(|| 0u64);
+    let mut close_menu = move || {
+        let next = flip_gen.peek().wrapping_add(1);
+        flip_gen.set(next);
+        menu_open.set(false);
+        flip_upward.set(false);
+    };
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
     let is_acquiring = matches!(
@@ -446,7 +471,7 @@ pub fn TrackRow(
                         ..
                     } = &state
                     {
-                        span { class: "sm:hidden inline-flex items-center px-1.5 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[9px] font-semibold shrink-0",
+                        span { class: "sm:hidden inline-flex items-center px-1.5 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[10px] font-semibold shrink-0",
                             "{format_discovery_badge(*days_remaining)}"
                         }
                         if let Some(reason) = reason_label.as_deref().filter(|r| !r.trim().is_empty()) {
@@ -493,9 +518,9 @@ pub fn TrackRow(
                                     },
                                     title: if is_starred { "Remove from favorites" } else { "Favorite track" },
                                     class: if is_starred {
-                                        "w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
+                                        "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface transition-colors duration-150 cursor-pointer"
                                     } else {
-                                        "w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer"
+                                        "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer"
                                     },
                                     onclick: move |evt| {
                                         evt.stop_propagation();
@@ -508,18 +533,18 @@ pub fn TrackRow(
                     }
                     TrackRowState::PendingDiscovery { .. } => {
                         rsx! {
-                            div { class: "flex items-center gap-1.5",
+                            div { class: "flex items-center gap-[8px]",
                                 if let Some(keep_cb) = on_keep {
                                     button {
                                         r#type: "button",
                                         aria_label: format!("Keep {title} in library"),
                                         title: "Keep in permanent library",
-                                        class: "inline-flex items-center gap-1 h-7 sm:h-8 px-2 sm:px-2.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] sm:text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] py-1.5 px-2.5 sm:min-h-[32px] sm:py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] sm:text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
                                         onclick: move |evt| {
                                             evt.stop_propagation();
                                             keep_cb.call(());
                                         },
-                                        IconCheck { size: 13 }
+                                        IconCheck { size: 14 }
                                         span { class: "hidden sm:inline", "Keep" }
                                     }
                                 }
@@ -528,12 +553,12 @@ pub fn TrackRow(
                                         r#type: "button",
                                         aria_label: format!("Drop {title} from discovery"),
                                         title: "Drop from discovery",
-                                        class: "inline-flex items-center justify-center gap-1 w-7 h-7 sm:w-auto sm:h-8 sm:px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:w-auto sm:min-w-[32px] sm:min-h-[32px] sm:h-[32px] sm:px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
                                         onclick: move |evt| {
                                             evt.stop_propagation();
                                             drop_cb.call(());
                                         },
-                                        IconX { size: 13 }
+                                        IconX { size: 14 }
                                         span { class: "hidden sm:inline", "Drop" }
                                     }
                                 }
@@ -545,7 +570,7 @@ pub fn TrackRow(
                             Some(stage) if stage.is_in_flight() => {
                                 let label = stage.badge_label();
                                 rsx! {
-                                    span { class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                                    span { class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                         IconLoader { size: 13 }
                                         "{label}"
                                     }
@@ -561,7 +586,7 @@ pub fn TrackRow(
                                             r#type: "button",
                                             title: "{tip}",
                                             aria_label: format!("Pick source for {title}"),
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 tabular-nums-mono text-[11px] font-semibold tracking-wider transition-[filter] duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold hover:brightness-110 tabular-nums-mono text-[11px] font-semibold tracking-wider transition-[filter] duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 pick_cb.call(());
@@ -572,7 +597,7 @@ pub fn TrackRow(
                                     } else {
                                         span {
                                             title: "{tip}",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-gold-surface border border-beet-gold/40 text-beet-gold tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                             IconSlidersHorizontal { size: 13 }
                                             "PICK SOURCE"
                                         }
@@ -589,7 +614,7 @@ pub fn TrackRow(
                                             r#type: "button",
                                             title: "{tip}",
                                             aria_label: format!("Retry acquiring {title}"),
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
@@ -600,7 +625,7 @@ pub fn TrackRow(
                                     } else {
                                         span {
                                             title: "{tip}",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text tabular-nums-mono text-[11px] font-semibold tracking-wider",
                                             "FAILED"
                                         }
                                     }
@@ -613,7 +638,7 @@ pub fn TrackRow(
                                             r#type: "button",
                                             aria_label: format!("Acquire and play {title}"),
                                             title: "Acquire and play",
-                                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-surface hover:border-beet-accent/40 hover:text-beet-accent-text text-[12px] font-medium transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
@@ -646,22 +671,59 @@ pub fn TrackRow(
 
                 // Unified `...` overflow menu when row actions exist; standalone Info button otherwise
                 if has_overflow_menu {
-                    div { class: "relative",
+                    div {
+                        class: "relative",
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::Escape && menu_open() {
+                                evt.prevent_default();
+                                close_menu();
+                            }
+                        },
                         button {
                             r#type: "button",
                             aria_haspopup: "menu",
                             aria_expanded: if menu_open() { "true" } else { "false" },
                             aria_label: format!("More actions for {title}"),
                             title: "More actions",
-                            class: "w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
+                            class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
+                            onmounted: move |evt| {
+                                trigger_el.set(Some(evt.data()));
+                            },
                             onclick: move |evt: MouseEvent| {
                                 evt.stop_propagation();
-                                menu_open.toggle();
-                            },
-                            onkeydown: move |evt: KeyboardEvent| {
-                                if evt.key() == Key::Escape && menu_open() {
-                                    evt.prevent_default();
-                                    menu_open.set(false);
+                                let will_open = !*menu_open.peek();
+                                if will_open {
+                                    let gen = flip_gen.peek().wrapping_add(1);
+                                    flip_gen.set(gen);
+                                    flip_upward.set(false);
+                                    menu_open.set(true);
+                                    if !open_upward {
+                                        if let Some(el) = trigger_el.read().clone() {
+                                            spawn(async move {
+                                                let rect_bottom = el
+                                                    .get_client_rect()
+                                                    .await
+                                                    .ok()
+                                                    .map(|r| r.origin.y + r.size.height);
+                                                let viewport_h =
+                                                    document::eval("return window.innerHeight;")
+                                                        .await
+                                                        .ok()
+                                                        .and_then(|v| v.as_f64());
+                                                if *flip_gen.peek() == gen && *menu_open.peek() {
+                                                    if let (Some(bottom), Some(vh)) =
+                                                        (rect_bottom, viewport_h)
+                                                    {
+                                                        flip_upward.set(should_flip_menu_upward(
+                                                            bottom, vh,
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    close_menu();
                                 }
                             },
                             IconMoreHorizontal { size: 16 }
@@ -670,177 +732,187 @@ pub fn TrackRow(
                         if menu_open() {
                             div {
                                 class: "fixed inset-0 z-40",
+                                aria_hidden: "true",
                                 onclick: move |evt: MouseEvent| {
                                     evt.stop_propagation();
-                                    menu_open.set(false);
+                                    close_menu();
                                 },
                             }
-                            div {
-                                role: "menu",
-                                aria_label: format!("Actions for {title}"),
-                                class: "absolute right-0 top-9 z-50 w-56 rounded-[11px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                                onclick: move |evt: MouseEvent| evt.stop_propagation(),
+                            {
+                                let menu_pos = if open_upward || flip_upward() {
+                                    "bottom-full mb-1"
+                                } else {
+                                    "top-full mt-1"
+                                };
+                                rsx! {
+                                    div {
+                                        role: "menu",
+                                        aria_label: format!("Actions for {title}"),
+                                        class: "absolute right-0 {menu_pos} z-50 w-56 max-h-[70vh] overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                        onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
-                                if let Some(rate_cb) = on_rate {
-                                    div { class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
-                                        span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                            "Rate"
+                                        if let Some(rate_cb) = on_rate {
+                                            div { class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
+                                                span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                                    "Rate"
+                                                }
+                                                StarStrip {
+                                                    rating: current_rating,
+                                                    size: StarStripSize::Compact,
+                                                    on_rate: move |next| {
+                                                        rate_cb.call(next);
+                                                        close_menu();
+                                                    },
+                                                    aria_label: format!("Rate {title}"),
+                                                }
+                                            }
                                         }
-                                        StarStrip {
-                                            rating: current_rating,
-                                            size: StarStripSize::Compact,
-                                            on_rate: move |next| {
-                                                rate_cb.call(next);
-                                                menu_open.set(false);
-                                            },
-                                            aria_label: format!("Rate {title}"),
+
+                                        if let Some(play_next_cb) = on_play_next {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    play_next_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Play Next" }
+                                            }
                                         }
-                                    }
-                                }
 
-                                if let Some(play_next_cb) = on_play_next {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            play_next_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Play Next" }
-                                    }
-                                }
-
-                                if let Some(add_q_cb) = on_add_to_queue {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            add_q_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconListMusic { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Add to Queue" }
-                                    }
-                                }
-
-                                if let Some(add_pl_cb) = on_add_to_playlist {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            add_pl_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconListPlus { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Add to playlist..." }
-                                    }
-                                }
-
-                                if matches!(state, TrackRowState::Owned { .. }) {
-                                    if let Some(share_cb) = on_share {
-                                        button {
-                                            r#type: "button",
-                                            role: "menuitem",
-                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                            onclick: move |_| {
-                                                share_cb.call(());
-                                                menu_open.set(false);
-                                            },
-                                            IconShare2 { size: 14, class: "text-beet-leaf-text".to_string() }
-                                            span { "Share with user..." }
+                                        if let Some(add_q_cb) = on_add_to_queue {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    add_q_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconListMusic { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Add to Queue" }
+                                            }
                                         }
-                                    }
-                                }
 
-                                if let Some(artist_cb) = on_artist_click {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            artist_cb.call(artist_for_menu.clone());
-                                            menu_open.set(false);
-                                        },
-                                        IconUser { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Go to Artist" }
-                                    }
-                                }
+                                        if let Some(add_pl_cb) = on_add_to_playlist {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    add_pl_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconListPlus { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Add to playlist..." }
+                                            }
+                                        }
 
-                                if let (Some(album_cb), Some(alb)) = (on_album_click, album_for_menu) {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            album_cb.call(alb.clone());
-                                            menu_open.set(false);
-                                        },
-                                        IconDisc3 { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Go to Album" }
-                                    }
-                                }
+                                        if matches!(state, TrackRowState::Owned { .. }) {
+                                            if let Some(share_cb) = on_share {
+                                                button {
+                                                    r#type: "button",
+                                                    role: "menuitem",
+                                                    class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                    onclick: move |_| {
+                                                        share_cb.call(());
+                                                        close_menu();
+                                                    },
+                                                    IconShare2 { size: 14, class: "text-beet-leaf-text".to_string() }
+                                                    span { "Share with user..." }
+                                                }
+                                            }
+                                        }
 
-                                if let Some(inspect_cb) = on_inspect {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            inspect_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconInfo { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Track Inspector" }
-                                    }
-                                }
+                                        if let Some(artist_cb) = on_artist_click {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    artist_cb.call(artist_for_menu.clone());
+                                                    close_menu();
+                                                },
+                                                IconUser { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Go to Artist" }
+                                            }
+                                        }
 
-                                if on_move_up.is_some() || on_move_down.is_some() || on_remove_from_playlist.is_some() {
-                                    div { class: "my-1 border-t border-beet-border-subtle" }
-                                }
+                                        if let (Some(album_cb), Some(alb)) = (on_album_click, album_for_menu) {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    album_cb.call(alb.clone());
+                                                    close_menu();
+                                                },
+                                                IconDisc3 { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Go to Album" }
+                                            }
+                                        }
 
-                                if let Some(up_cb) = on_move_up {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            up_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconChevronUp { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Move Up" }
-                                    }
-                                }
+                                        if let Some(inspect_cb) = on_inspect {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    inspect_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconInfo { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Track Inspector" }
+                                            }
+                                        }
 
-                                if let Some(down_cb) = on_move_down {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            down_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconChevronDown { size: 14, class: "text-beet-text-secondary".to_string() }
-                                        span { "Move Down" }
-                                    }
-                                }
+                                        if on_move_up.is_some() || on_move_down.is_some() || on_remove_from_playlist.is_some() {
+                                            div { class: "my-1 border-t border-beet-border-subtle" }
+                                        }
 
-                                if let Some(rm_cb) = on_remove_from_playlist {
-                                    button {
-                                        r#type: "button",
-                                        role: "menuitem",
-                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
-                                        onclick: move |_| {
-                                            rm_cb.call(());
-                                            menu_open.set(false);
-                                        },
-                                        IconTrash2 { size: 14 }
-                                        span { "Remove from playlist" }
+                                        if let Some(up_cb) = on_move_up {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    up_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconChevronUp { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Move Up" }
+                                            }
+                                        }
+
+                                        if let Some(down_cb) = on_move_down {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    down_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconChevronDown { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                span { "Move Down" }
+                                            }
+                                        }
+
+                                        if let Some(rm_cb) = on_remove_from_playlist {
+                                            button {
+                                                r#type: "button",
+                                                role: "menuitem",
+                                                class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    rm_cb.call(());
+                                                    close_menu();
+                                                },
+                                                IconTrash2 { size: 14 }
+                                                span { "Remove from playlist" }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -851,7 +923,7 @@ pub fn TrackRow(
                         r#type: "button",
                         aria_label: format!("Inspect {title}"),
                         title: "Track inspector",
-                        class: "w-8 h-8 rounded-lg inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
+                        class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
                         onclick: move |evt| {
                             evt.stop_propagation();
                             inspect_cb.call(());
@@ -1137,5 +1209,34 @@ mod tests {
             !disc_html.contains("aria-label=\"More actions for Discovery Song\""),
             "{disc_html}"
         );
+    }
+
+    #[test]
+    fn overflow_menu_flips_upward_when_near_viewport_bottom_or_forced() {
+        assert!(should_flip_menu_upward(620.0, 800.0));
+        assert!(!should_flip_menu_upward(400.0, 800.0));
+        assert!(!should_flip_menu_upward(f64::NAN, 800.0));
+        assert!(!should_flip_menu_upward(620.0, 0.0));
+
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TrackRow {
+                    title: "Bottom Track".to_string(),
+                    artist: "Artist".to_string(),
+                    on_play_next: |_| {},
+                    open_upward: true,
+                }
+            }
+        });
+        let clicks = crate::listeners(&mut dom, "click");
+        let trigger = *clicks.last().expect("overflow trigger click listener");
+        crate::click(&mut dom, trigger);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("role=\"menu\""), "{html}");
+        assert!(html.contains("bottom-full mb-1"), "{html}");
+        assert!(html.contains("max-h-[70vh] overflow-y-auto"), "{html}");
+        assert!(html.contains("rounded-[12px]"), "{html}");
+        assert!(html.contains("rounded-[8px]"), "{html}");
+        assert!(html.contains("min-h-[38px]"), "{html}");
     }
 }
