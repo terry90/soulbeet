@@ -3,7 +3,9 @@
 
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
+use lofty::probe::Probe;
 use lofty::tag::{ItemKey, Tag, TagExt};
+use std::io::Seek;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -53,6 +55,9 @@ pub enum TagError {
     /// partial file before it lands.
     #[error("{path} has more than one link, so its tags are not written")]
     Linked { path: String },
+    /// Refuses to follow a symbolic link when writing tags.
+    #[error("{path} is a symbolic link, so its tags are not written")]
+    Symlink { path: String },
     #[error("could not read {path}: {source}")]
     Stat {
         path: String,
@@ -147,17 +152,28 @@ pub fn read_tags(path: &Path) -> Result<ExistingTags, TagError> {
 }
 
 /// Replaces every tag of the file at `path` with `tags`: Vorbis comments for FLAC and Ogg Opus,
-/// ID3v2.4 for MP3. The MusicBrainz ids go in only on a close match. A file with more than one
-/// link is refused, so a part that already landed is never rewritten.
+/// ID3v2.4 for MP3. The MusicBrainz ids go in only on a close match. Symbolic links and files
+/// with more than one link are refused, and writes go through a synced sibling temp file and
+/// atomic rename for crash safety and zero in-place TOCTOU.
 pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
     let shown = || path.display().to_string();
-    let links = std::fs::metadata(path)
-        .map_err(|source| TagError::Stat {
+    let meta = std::fs::symlink_metadata(path).map_err(|source| TagError::Stat {
+        path: shown(),
+        source,
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(TagError::Symlink { path: shown() });
+    }
+    if !meta.is_file() {
+        return Err(TagError::Stat {
             path: shown(),
-            source,
-        })?
-        .nlink();
-    if links > 1 {
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path is not a regular file",
+            ),
+        });
+    }
+    if meta.nlink() > 1 {
         return Err(TagError::Linked { path: shown() });
     }
     let read = |source| TagError::Read {
@@ -168,41 +184,87 @@ pub fn write_tags(path: &Path, tags: &WantedTags) -> Result<(), TagError> {
         path: shown(),
         source,
     };
-    let file = lofty::read_from_path(path).map_err(read)?;
-    let options = WriteOptions::default();
-    for old in file.tags() {
-        old.tag_type()
-            .remove_from_path(path, options)
-            .map_err(write)?;
-    }
-    let mut tag = Tag::new(file.primary_tag_type());
-    let ids = tags.musicbrainz.as_ref().filter(|m| m.close_match());
-    let texts = [
-        (ItemKey::TrackTitle, Some(tags.title.clone())),
-        (ItemKey::TrackArtist, Some(tags.artist.clone())),
-        (ItemKey::AlbumTitle, Some(tags.album.clone())),
-        (ItemKey::AlbumArtist, Some(tags.album_artist.clone())),
-        (ItemKey::TrackNumber, tags.track_no.map(|n| n.to_string())),
-        (ItemKey::TrackTotal, tags.track_total.map(|n| n.to_string())),
-        (ItemKey::DiscNumber, tags.disc_no.map(|n| n.to_string())),
-        (ItemKey::DiscTotal, tags.disc_total.map(|n| n.to_string())),
-        (ItemKey::RecordingDate, tags.date.clone()),
-        (
-            ItemKey::MusicBrainzRecordingId,
-            ids.map(|m| m.recording.clone()),
-        ),
-        (
-            ItemKey::MusicBrainzReleaseId,
-            ids.map(|m| m.release.clone()),
-        ),
-        (ItemKey::Comment, tags.comment.clone()),
-    ];
-    for (key, text) in texts {
-        if let Some(text) = text.filter(|t| !t.is_empty()) {
-            tag.insert_text(key, text);
+    let stat = |source| TagError::Stat {
+        path: shown(),
+        source,
+    };
+
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let tmp = parent.join(format!(".soulbeet-tag-{}.tmp", uuid::Uuid::new_v4()));
+
+    let res = (|| -> Result<(), TagError> {
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(stat)?;
+        {
+            let mut src = std::fs::File::open(path).map_err(stat)?;
+            std::io::copy(&mut src, &mut tmp_file).map_err(stat)?;
         }
+
+        let file = Probe::open(&tmp)
+            .map_err(read)?
+            .guess_file_type()
+            .map_err(|source| TagError::Read {
+                path: shown(),
+                source: source.into(),
+            })?
+            .read()
+            .map_err(read)?;
+        let options = WriteOptions::default();
+        for old in file.tags() {
+            tmp_file.rewind().map_err(stat)?;
+            old.tag_type()
+                .remove_from(&mut tmp_file, options)
+                .map_err(write)?;
+        }
+        let mut tag = Tag::new(file.primary_tag_type());
+        let ids = tags.musicbrainz.as_ref().filter(|m| m.close_match());
+        let texts = [
+            (ItemKey::TrackTitle, Some(tags.title.clone())),
+            (ItemKey::TrackArtist, Some(tags.artist.clone())),
+            (ItemKey::AlbumTitle, Some(tags.album.clone())),
+            (ItemKey::AlbumArtist, Some(tags.album_artist.clone())),
+            (ItemKey::TrackNumber, tags.track_no.map(|n| n.to_string())),
+            (ItemKey::TrackTotal, tags.track_total.map(|n| n.to_string())),
+            (ItemKey::DiscNumber, tags.disc_no.map(|n| n.to_string())),
+            (ItemKey::DiscTotal, tags.disc_total.map(|n| n.to_string())),
+            (ItemKey::RecordingDate, tags.date.clone()),
+            (
+                ItemKey::MusicBrainzRecordingId,
+                ids.map(|m| m.recording.clone()),
+            ),
+            (
+                ItemKey::MusicBrainzReleaseId,
+                ids.map(|m| m.release.clone()),
+            ),
+            (ItemKey::Comment, tags.comment.clone()),
+        ];
+        for (key, text) in texts {
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                tag.insert_text(key, text);
+            }
+        }
+        tmp_file.rewind().map_err(stat)?;
+        tag.save_to(&mut tmp_file, options).map_err(write)?;
+
+        let _ = tmp_file.set_permissions(meta.permissions());
+        tmp_file.sync_all().map_err(stat)?;
+        drop(tmp_file);
+
+        std::fs::rename(&tmp, path).map_err(stat)?;
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    tag.save_to_path(path, options).map_err(write)
+    res
 }
 
 #[cfg(test)]
@@ -514,5 +576,58 @@ mod tests {
             assert_eq!(read.disc_no, Some(2), "{name}");
             assert_eq!(read.disc_total, Some(3), "{name}");
         }
+    }
+
+    #[test]
+    fn write_tags_refuses_symlink_without_touching_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.flac");
+        let link = dir.path().join("sym.flac");
+        std::fs::write(&target, flac_of_silence(1)).unwrap();
+        let before = std::fs::read(&target).unwrap();
+        let ino_before = std::fs::symlink_metadata(&target).unwrap().ino();
+        symlink(&target, &link).unwrap();
+
+        let err = write_tags(&link, &wanted()).unwrap_err();
+        assert!(matches!(err, TagError::Symlink { .. }), "{err}");
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+        assert_eq!(std::fs::symlink_metadata(&target).unwrap().ino(), ino_before);
+    }
+
+    #[test]
+    fn write_tags_writes_atomically_via_sibling_temp_preserving_permissions_and_cleaning_up() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.flac");
+        std::fs::write(&path, flac_of_silence(2)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let ino_before = std::fs::symlink_metadata(&path).unwrap().ino();
+
+        write_tags(&path, &wanted()).unwrap();
+
+        let meta_after = std::fs::symlink_metadata(&path).unwrap();
+        assert_ne!(
+            meta_after.ino(),
+            ino_before,
+            "atomic sibling temp rename must replace inode instead of mutating in place"
+        );
+        assert_eq!(meta_after.permissions().mode() & 0o777, 0o640);
+        let (_, tag) = read_back(&path);
+        assert_eq!(text(&tag, ItemKey::TrackTitle), Some("Wake Up"));
+
+        // Verify no leftover .soulbeet-tag-*.tmp files after success or failure.
+        let bad = dir.path().join("bad.flac");
+        std::fs::write(&bad, b"not audio").unwrap();
+        let _ = write_tags(&bad, &wanted()).unwrap_err();
+        assert_eq!(std::fs::read(&bad).unwrap(), b"not audio");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".soulbeet-tag-"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

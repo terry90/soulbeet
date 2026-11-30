@@ -1501,6 +1501,22 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
             ),
         )
         .route(
+            "/api/shares/check",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                assert_eq!(params.get("song_id").map(String::as_str), Some("trk-legacy"));
+                Json(json!({
+                    "recipients": [{
+                        "user_id": "u-bob",
+                        "username": "bob"
+                    }],
+                    "shareable_track_count": 0,
+                    "unshareable_track_count": 1,
+                    "blocked_reason": "legacy_folder",
+                    "blocked_message": "Legacy folder must be migrated first."
+                }))
+            }),
+        )
+        .route(
             "/api/shares/history",
             get(|Query(params): Query<HashMap<String, String>>| async move {
                 assert_eq!(params.get("direction").map(String::as_str), Some("outgoing"));
@@ -1569,6 +1585,19 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
     assert_eq!(recipients[0].username, "bob");
     assert_eq!(recipients[0].owned_track_count, Some(1));
     assert_eq!(recipients[0].total_track_count, Some(1));
+
+    let check = handle
+        .check_share_target(Some("trk-legacy".into()), None)
+        .await
+        .unwrap();
+    assert_eq!(check.shareable_track_count, 0);
+    assert_eq!(check.unshareable_track_count, 1);
+    assert_eq!(check.blocked_reason.as_deref(), Some("legacy_folder"));
+    assert_eq!(
+        check.blocked_message.as_deref(),
+        Some("Legacy folder must be migrated first.")
+    );
+    assert_eq!(check.recipients.len(), 1);
 
     let shared = handle
         .share_tracks(FfiShareTracksRequest {

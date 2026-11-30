@@ -14,7 +14,7 @@ pub mod transfers;
 
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
-    ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
+    ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
 };
 pub use crate::transfers::{
     TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState, TransfersClient,
@@ -711,6 +711,19 @@ impl SoulbeetCore {
             ));
         }
         self.share.list_share_recipients(song_id, album_id).await
+    }
+
+    pub async fn check_share_target(
+        &self,
+        song_id: Option<&str>,
+        album_id: Option<&str>,
+    ) -> CoreResult<ShareTargetCheck> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "share target check disabled in offline_only mode".into(),
+            ));
+        }
+        self.share.check_share_target(song_id, album_id).await
     }
 
     pub async fn share_tracks(

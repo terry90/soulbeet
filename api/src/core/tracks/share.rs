@@ -10,15 +10,16 @@ use serde::{Deserialize, Serialize};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage};
 use shared::recommendation::normalize_for_matching;
 use soulbeet::navidrome::models::NativeSong;
-use soulbeet::{ImportMode, ImportOutcome, ImportedItem, SkipReason};
+use soulbeet::{ImportMode, ImportOutcome, ImportedItem, RegisterDuplicates, SkipReason};
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
 use super::link::{link_or_copy_file, predict_link_mode, share_sidecars};
 use super::migrate_legacy::partition_paths_for_registration;
 use super::{
-    find_sidecars, trigger_and_wait_scan, wait_for_idle_scan, ScanWaitOutcome, TrackSelection,
-    ALBUM_MAX_TRACKS, IDLE_SCAN_WAIT_MAX, SCAN_WAIT_MAX, SONGS_PER_CALL,
+    find_sidecars, is_inside_discovery, is_under_discovery_root, trigger_and_wait_scan,
+    wait_for_idle_scan, ScanWaitOutcome, TrackSelection, ALBUM_MAX_TRACKS, IDLE_SCAN_WAIT_MAX,
+    SCAN_WAIT_MAX, SONGS_PER_CALL,
 };
 use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
@@ -28,10 +29,117 @@ use crate::folder_policy::{canonical_folder_path, PolicyFolder, PolicyRows};
 use crate::import_queue::ImportQueue;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::folder::Folder;
+use crate::models::legacy_folder::LegacyFolder;
 use crate::models::track_share::{LinkMode, NewTrackShare, ShareOrigin, TrackShareRow};
 use crate::models::user::User;
 use crate::models::user_settings::UserSettings;
 use crate::services::NavidromeLookupError;
+
+/// Why a source track or album cannot be shared (or why some tracks in an album will be skipped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareBlockReason {
+    LegacyFolder,
+    PendingDiscovery,
+    OtherUsersLibrary,
+    OutsideLibrary,
+    FileUnavailable,
+    NotAudio,
+    NotFound,
+}
+
+impl ShareBlockReason {
+    /// Deterministic priority so multi-track albums with mixed block reasons report a consistent
+    /// dominant reason even under concurrent fetching.
+    fn priority(self) -> u8 {
+        match self {
+            Self::LegacyFolder => 1,
+            Self::PendingDiscovery => 2,
+            Self::OtherUsersLibrary => 3,
+            Self::OutsideLibrary => 4,
+            Self::FileUnavailable => 5,
+            Self::NotAudio => 6,
+            Self::NotFound => 7,
+        }
+    }
+
+    /// Clear user-facing explanation that never leaks another user's username or filesystem paths.
+    pub fn user_message(self, is_album: bool, partial: bool) -> String {
+        match (self, is_album, partial) {
+            (Self::LegacyFolder, _, true) => {
+                "Some tracks in this album are still in a legacy shared folder and will be skipped until an administrator migrates them."
+            }
+            (Self::LegacyFolder, true, false) => {
+                "This album is in a legacy shared folder and cannot be shared until an administrator migrates it to your personal library."
+            }
+            (Self::LegacyFolder, false, false) => {
+                "This track is in a legacy shared folder and cannot be shared until an administrator migrates it to your personal library."
+            }
+            (Self::PendingDiscovery, _, true) => {
+                "Some tracks in this album are still in Discovery and will be skipped until promoted to your library."
+            }
+            (Self::PendingDiscovery, _, false) => {
+                "Discovery tracks must be promoted to your personal library before sharing."
+            }
+            (Self::OtherUsersLibrary, _, true) => {
+                "Some tracks in this album belong to another user's library and will be skipped."
+            }
+            (Self::OtherUsersLibrary, true, false) => {
+                "This album belongs to another user's library and cannot be shared from your account."
+            }
+            (Self::OtherUsersLibrary, false, false) => {
+                "This track belongs to another user's library and cannot be shared from your account."
+            }
+            (Self::OutsideLibrary, _, true) => {
+                "Some tracks in this album are outside your personal library folder and will be skipped."
+            }
+            (Self::OutsideLibrary, true, false) => {
+                "This album is outside your personal library folder and cannot be shared."
+            }
+            (Self::OutsideLibrary, false, false) => {
+                "This track is outside your personal library folder and cannot be shared."
+            }
+            (Self::FileUnavailable, _, true) => {
+                "Some tracks in this album could not be located on disk and will be skipped."
+            }
+            (Self::FileUnavailable, true, false) => {
+                "The audio files for this album are currently unavailable on disk and cannot be shared."
+            }
+            (Self::FileUnavailable, false, false) => {
+                "The audio file for this track is currently unavailable on disk and cannot be shared."
+            }
+            (Self::NotAudio, _, true) => {
+                "Some items in this album are not supported audio files and will be skipped."
+            }
+            (Self::NotAudio, _, false) => {
+                "This file is not a supported audio track and cannot be shared."
+            }
+            (Self::NotFound, true, false) => {
+                "This album could not be found in your Navidrome library."
+            }
+            (Self::NotFound, _, true) => {
+                "Some tracks in this album could not be found in your Navidrome library and will be skipped."
+            }
+            (Self::NotFound, false, false) => {
+                "This track could not be found in your Navidrome library."
+            }
+        }
+        .to_string()
+    }
+}
+
+/// Pre-check result for sharing a track or album: eligible recipients (with duplicate
+/// counts when at least one track is shareable) plus source shareability counts and reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareTargetCheck {
+    pub recipients: Vec<ShareRecipient>,
+    pub shareable_track_count: usize,
+    pub unshareable_track_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<ShareBlockReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_message: Option<String>,
+}
 
 /// Public recipient summary safe to return to non-admin users.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +216,15 @@ pub async fn list_recipients_with_status(
     list_recipients_for_target(&guard, ctx, selection).await
 }
 
+/// Evaluates source-track shareability and recipient ownership for `selection`.
+pub async fn check_share_target_with_status(
+    ctx: &UserCtx,
+    selection: Option<TrackSelection>,
+) -> Result<ShareTargetCheck, Failure> {
+    let guard = Guard::live();
+    check_share_target_in(&guard, ctx, selection).await
+}
+
 async fn recipient_candidates_in(
     db: &SqlitePool,
     ctx: &UserCtx,
@@ -153,15 +270,202 @@ pub(crate) async fn list_recipients_in(
         .collect())
 }
 
-struct OwnershipTrack {
+struct SourceShareContext {
+    policy_folders: Vec<PolicyFolder>,
+    pending_song_ids: HashSet<String>,
+    pending_paths: HashSet<PathBuf>,
+    unmigrated_legacy_roots: Vec<PathBuf>,
+}
+
+impl SourceShareContext {
+    async fn load(db: &SqlitePool, user_id: &str) -> Result<Self, Failure> {
+        let rows = PolicyRows::load_in(db)
+            .await
+            .map_err(|e| database_failure(Stage::Share, e))?;
+        let (policy_folders, _) = rows.inputs();
+
+        let pending_discovery = DiscoveryTrackRow::pending_for_user_in(db, user_id)
+            .await
+            .map_err(|e| database_failure(Stage::Share, e))?;
+        let pending_song_ids = pending_discovery
+            .iter()
+            .filter_map(|t| t.song_id.clone())
+            .collect();
+        let pending_paths = pending_discovery
+            .iter()
+            .filter_map(|t| std::fs::canonicalize(&t.path).ok())
+            .collect();
+
+        let legacy_raw = LegacyFolder::unmigrated_paths_for_user_in(db, user_id)
+            .await
+            .map_err(|e| database_failure(Stage::Share, e))?;
+        let mut unmigrated_legacy_roots = Vec::new();
+        for raw in legacy_raw {
+            let p = canonical_folder_path(Path::new(&raw)).unwrap_or_else(|_| PathBuf::from(raw));
+            if !unmigrated_legacy_roots.contains(&p) {
+                unmigrated_legacy_roots.push(p);
+            }
+        }
+
+        Ok(Self {
+            policy_folders,
+            pending_song_ids,
+            pending_paths,
+            unmigrated_legacy_roots,
+        })
+    }
+
+    fn is_inside_unmigrated_legacy(&self, file: &Path) -> bool {
+        self.unmigrated_legacy_roots
+            .iter()
+            .any(|root| file != root && file.starts_with(root))
+    }
+}
+
+struct TrackBlock {
+    reason: ShareBlockReason,
+    failure: Failure,
+}
+
+/// Shared classifier validating whether `song` (already fetched for `sender`) is shareable
+/// from `sender`'s personal library, or returning the exact [`ShareBlockReason`] and
+/// non-leaking [`Failure`] explaining why it is blocked.
+async fn classify_source_song(
+    guard: &Guard<'_>,
+    src_ctx: &SourceShareContext,
+    sender: &UserId,
     song: NativeSong,
-    rel_path: PathBuf,
+) -> Result<CheckedTrack, (NativeSong, TrackBlock)> {
+    if src_ctx.pending_song_ids.contains(&song.id) {
+        let reason = ShareBlockReason::PendingDiscovery;
+        return Err((
+            song,
+            TrackBlock {
+                reason,
+                failure: Failure::new(
+                    FailureCode::InvalidInput,
+                    Stage::Share,
+                    RetryAdvice::NeedsUser,
+                    reason.user_message(false, false),
+                ),
+            },
+        ));
+    }
+
+    let legacy_refs: Vec<&Path> = src_ctx
+        .unmigrated_legacy_roots
+        .iter()
+        .map(PathBuf::as_path)
+        .collect();
+    let (source_file, _) = match paths::local_file_learning_in_roots(
+        guard.db,
+        &song,
+        guard.music_path,
+        sender,
+        &legacy_refs,
+    )
+    .await
+    {
+        Ok(found) => found,
+        Err(fail) => {
+            let reason = if fail.code == FailureCode::DeleteNotATrack {
+                ShareBlockReason::NotAudio
+            } else {
+                ShareBlockReason::FileUnavailable
+            };
+            return Err((song, TrackBlock { reason, failure: fail }));
+        }
+    };
+
+    if src_ctx.pending_paths.contains(&source_file)
+        || is_inside_discovery(&source_file, &src_ctx.policy_folders)
+    {
+        let reason = ShareBlockReason::PendingDiscovery;
+        return Err((
+            song,
+            TrackBlock {
+                reason,
+                failure: Failure::new(
+                    FailureCode::InvalidInput,
+                    Stage::Share,
+                    RetryAdvice::NeedsUser,
+                    reason.user_message(false, false),
+                ),
+            },
+        ));
+    }
+
+    let source_root = match rules::owning_folders(&source_file, &src_ctx.policy_folders, sender) {
+        Ok(root) => root.to_path_buf(),
+        Err(fail) => {
+            let reason = if src_ctx.is_inside_unmigrated_legacy(&source_file) {
+                ShareBlockReason::LegacyFolder
+            } else if rules::deepest_registered_folder(
+                &source_file,
+                &src_ctx.policy_folders,
+                sender,
+            )
+            .is_ok_and(|(folder, _)| folder.user_id != sender.to_string())
+                || fail.message.contains("another user")
+            {
+                ShareBlockReason::OtherUsersLibrary
+            } else {
+                ShareBlockReason::OutsideLibrary
+            };
+            let retry = match reason {
+                ShareBlockReason::LegacyFolder => RetryAdvice::NeedsUser,
+                _ => RetryAdvice::NotRetryable,
+            };
+            let failure = Failure::new(
+                FailureCode::DeleteOutsideLibrary,
+                Stage::Share,
+                retry,
+                reason.user_message(false, false),
+            );
+            return Err((song, TrackBlock { reason, failure }));
+        }
+    };
+
+    if let Err(fail) = rules::audio_file(&source_file) {
+        return Err((
+            song,
+            TrackBlock {
+                reason: ShareBlockReason::NotAudio,
+                failure: fail,
+            },
+        ));
+    }
+
+    let rel_path = match source_file.strip_prefix(&source_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_path_buf(),
+        _ => {
+            let reason = ShareBlockReason::OutsideLibrary;
+            return Err((
+                song,
+                TrackBlock {
+                    reason,
+                    failure: Failure::new(
+                        FailureCode::ShareFailed,
+                        Stage::Share,
+                        RetryAdvice::NotRetryable,
+                        "Could not compute track relative path inside your library folder",
+                    ),
+                },
+            ));
+        }
+    };
+
+    Ok(CheckedTrack {
+        song,
+        source_root,
+        source_file,
+        rel_path,
+    })
 }
 
 struct RecipientCheckCtx {
     user_id: String,
     target_root: PathBuf,
-    discovery_root: PathBuf,
     pending_song_ids: HashSet<String>,
     pending_paths: HashSet<PathBuf>,
     navidrome_unavailable: AtomicBool,
@@ -177,11 +481,9 @@ impl RecipientCheckCtx {
             .iter()
             .filter_map(|t| std::fs::canonicalize(&t.path).ok())
             .collect();
-        let discovery_root = target_root.join("Discovery");
         Ok(Self {
             user_id: user_id.to_string(),
             target_root,
-            discovery_root,
             pending_song_ids,
             pending_paths,
             navidrome_unavailable: AtomicBool::new(false),
@@ -199,6 +501,20 @@ pub(crate) async fn list_recipients_for_target(
     ctx: &UserCtx,
     selection: Option<TrackSelection>,
 ) -> Result<Vec<ShareRecipient>, Failure> {
+    check_share_target_in(guard, ctx, selection)
+        .await
+        .map(|check| check.recipients)
+}
+
+/// Evaluates source-track shareability BEFORE short-circuiting on empty recipients
+/// and checks recipient duplicate counts ONLY for shareable tracks (skipping
+/// `check_recipient_duplicate` completely when `shareable_track_count == 0` to
+/// prevent cross-user probing).
+pub(crate) async fn check_share_target_in(
+    guard: &Guard<'_>,
+    ctx: &UserCtx,
+    selection: Option<TrackSelection>,
+) -> Result<ShareTargetCheck, Failure> {
     let candidates = recipient_candidates_in(guard.db, ctx).await?;
     let mut recipients: Vec<ShareRecipient> = candidates
         .iter()
@@ -211,15 +527,19 @@ pub(crate) async fn list_recipients_for_target(
         .collect();
 
     let Some(selection) = selection else {
-        return Ok(recipients);
+        return Ok(ShareTargetCheck {
+            recipients,
+            shareable_track_count: 0,
+            unshareable_track_count: 0,
+            blocked_reason: None,
+            blocked_message: None,
+        });
     };
-    if recipients.is_empty() {
-        return Ok(recipients);
-    }
 
     let sender = UserId::new(&ctx.user_id);
+    let is_album = matches!(selection, TrackSelection::Album(_));
 
-    // 1. Resolve song IDs for the selection.
+    // 1. Resolve song IDs for the selection BEFORE short-circuiting on empty recipients.
     let song_ids: Vec<String> = match selection {
         TrackSelection::Songs(ids) => {
             let mut dedup = Vec::with_capacity(ids.len());
@@ -231,7 +551,13 @@ pub(crate) async fn list_recipients_for_target(
                 }
             }
             if dedup.is_empty() {
-                return Ok(recipients);
+                return Ok(ShareTargetCheck {
+                    recipients,
+                    shareable_track_count: 0,
+                    unshareable_track_count: 0,
+                    blocked_reason: None,
+                    blocked_message: None,
+                });
             }
             if dedup.len() > SONGS_PER_CALL {
                 return Err(Failure::new(
@@ -246,7 +572,13 @@ pub(crate) async fn list_recipients_for_target(
         TrackSelection::Album(album_id) => {
             let trimmed = album_id.trim();
             if trimmed.is_empty() {
-                return Ok(recipients);
+                return Ok(ShareTargetCheck {
+                    recipients,
+                    shareable_track_count: 0,
+                    unshareable_track_count: 0,
+                    blocked_reason: None,
+                    blocked_message: None,
+                });
             }
             let Some(album) = guard
                 .listeners
@@ -254,10 +586,24 @@ pub(crate) async fn list_recipients_for_target(
                 .await
                 .map_err(|e| e.failure(Stage::Share, e.to_string()))?
             else {
-                return Ok(recipients);
+                let reason = ShareBlockReason::NotFound;
+                return Ok(ShareTargetCheck {
+                    recipients,
+                    shareable_track_count: 0,
+                    unshareable_track_count: 0,
+                    blocked_reason: Some(reason),
+                    blocked_message: Some(reason.user_message(true, false)),
+                });
             };
             if album.song.is_empty() {
-                return Ok(recipients);
+                let reason = ShareBlockReason::NotFound;
+                return Ok(ShareTargetCheck {
+                    recipients,
+                    shareable_track_count: 0,
+                    unshareable_track_count: 0,
+                    blocked_reason: Some(reason),
+                    blocked_message: Some(reason.user_message(true, false)),
+                });
             }
             if album.song.len() > ALBUM_MAX_TRACKS {
                 return Err(Failure::new(
@@ -278,27 +624,11 @@ pub(crate) async fn list_recipients_for_target(
         }
     };
 
-    // 2. Load sender's folder policy & pending discovery tracks so we only count shareable tracks.
-    let rows = PolicyRows::load_in(guard.db)
-        .await
-        .map_err(|e| database_failure(Stage::Share, e))?;
-    let (policy_folders, _) = rows.inputs();
+    // 2. Load sender's folder policy, pending discovery tracks, and unmigrated legacy folders.
+    let src_ctx = SourceShareContext::load(guard.db, &ctx.user_id).await?;
 
-    let pending_discovery = DiscoveryTrackRow::pending_for_user_in(guard.db, &ctx.user_id)
-        .await
-        .map_err(|e| database_failure(Stage::Share, e))?;
-    let pending_song_ids: HashSet<String> = pending_discovery
-        .iter()
-        .filter_map(|t| t.song_id.clone())
-        .collect();
-    let pending_paths: HashSet<PathBuf> = pending_discovery
-        .iter()
-        .filter_map(|t| std::fs::canonicalize(&t.path).ok())
-        .collect();
-
-    // 3. Fetch source NativeSongs concurrently and enforce the exact same
-    //    ownership / shareability rules as `share_tracks` so callers cannot
-    //    probe tracks they do not own or cannot share.
+    // 3. Fetch source NativeSongs concurrently and classify shareability with the exact
+    //    same rules as `share_tracks`.
     let fetched: Vec<Result<Option<NativeSong>, Failure>> = stream::iter(song_ids)
         .map(|sid| {
             let sender_ref = &sender;
@@ -314,45 +644,45 @@ pub(crate) async fn list_recipients_for_target(
         .collect()
         .await;
 
-    let mut tracks: Vec<OwnershipTrack> = Vec::with_capacity(fetched.len());
+    let mut tracks: Vec<CheckedTrack> = Vec::with_capacity(fetched.len());
+    let mut unshareable_track_count = 0usize;
+    let mut dominant_block: Option<ShareBlockReason> = None;
+    let mut record_block = |reason: ShareBlockReason| {
+        unshareable_track_count += 1;
+        dominant_block = match dominant_block {
+            Some(prev) if prev.priority() <= reason.priority() => Some(prev),
+            _ => Some(reason),
+        };
+    };
+
     for item in fetched {
         let Some(song) = item? else {
+            record_block(ShareBlockReason::NotFound);
             continue;
         };
-        if pending_song_ids.contains(&song.id) {
-            continue;
+        match classify_source_song(guard, &src_ctx, &sender, song).await {
+            Ok(checked) => tracks.push(checked),
+            Err((_, block)) => record_block(block.reason),
         }
-        let Ok((source_file, _)) =
-            paths::local_file_learning(guard.db, &song, guard.music_path, &sender).await
-        else {
-            continue;
-        };
-        if pending_paths.contains(&source_file) {
-            continue;
-        }
-        let Ok(source_root) = rules::owning_folders(&source_file, &policy_folders, &sender) else {
-            continue;
-        };
-        if rules::audio_file(&source_file).is_err() {
-            continue;
-        }
-        let Ok(rel_path) = source_file.strip_prefix(source_root) else {
-            continue;
-        };
-        if rel_path.as_os_str().is_empty() {
-            continue;
-        }
-        tracks.push(OwnershipTrack {
-            song,
-            rel_path: rel_path.to_path_buf(),
+    }
+
+    let shareable_track_count = tracks.len();
+    let partial = shareable_track_count > 0 && unshareable_track_count > 0;
+    let blocked_reason = dominant_block;
+    let blocked_message = blocked_reason.map(|r| r.user_message(is_album, partial));
+
+    // When zero tracks are shareable (or there are no eligible recipients), skip
+    // `check_recipient_duplicate` completely to prevent cross-user probing.
+    if shareable_track_count == 0 || recipients.is_empty() {
+        return Ok(ShareTargetCheck {
+            recipients,
+            shareable_track_count,
+            unshareable_track_count,
+            blocked_reason,
+            blocked_message,
         });
     }
 
-    if tracks.is_empty() {
-        return Ok(recipients);
-    }
-
-    let total_tracks = tracks.len();
     let mut valid_recipients: Vec<(usize, RecipientCheckCtx)> = Vec::new();
     for (idx, (u, folder)) in candidates.iter().enumerate() {
         if let Ok(root) = canonical_folder_path(Path::new(&folder.path)) {
@@ -362,9 +692,7 @@ pub(crate) async fn list_recipients_for_target(
     }
 
     // 4. Evaluate (recipient, track) ownership concurrently using the exact
-    //    duplicate predicate. Disk checks run first; per-recipient Navidrome
-    //    availability is cached on `RecipientCheckCtx` so unlinked users do not
-    //    repeat DB/client lookups on every album track.
+    //    duplicate predicate.
     let checks: Vec<(usize, usize)> = valid_recipients
         .iter()
         .enumerate()
@@ -375,7 +703,7 @@ pub(crate) async fn list_recipients_for_target(
         .map(|(vr_idx, t_idx)| {
             let (recip_idx, ref rctx) = valid_recipients[vr_idx];
             let track = &tracks[t_idx];
-            let policy_ref = &policy_folders;
+            let policy_ref = &src_ctx.policy_folders;
             async move {
                 let (exists, _) = check_recipient_duplicate(
                     guard,
@@ -383,6 +711,7 @@ pub(crate) async fn list_recipients_for_target(
                     policy_ref,
                     &track.song,
                     &track.rel_path,
+                    false,
                 )
                 .await;
                 (recip_idx, exists)
@@ -401,10 +730,16 @@ pub(crate) async fn list_recipients_for_target(
 
     for (recip_idx, _) in valid_recipients {
         recipients[recip_idx].owned_track_count = Some(owned_counts[recip_idx]);
-        recipients[recip_idx].total_track_count = Some(total_tracks);
+        recipients[recip_idx].total_track_count = Some(shareable_track_count);
     }
 
-    Ok(recipients)
+    Ok(ShareTargetCheck {
+        recipients,
+        shareable_track_count,
+        unshareable_track_count,
+        blocked_reason,
+        blocked_message,
+    })
 }
 
 /// Resolves usernames (case-insensitive) or user IDs to distinct Soulbeet user IDs.
@@ -477,6 +812,7 @@ struct CheckedRecipient {
 
 struct CheckedTrack {
     song: NativeSong,
+    source_root: PathBuf,
     source_file: PathBuf,
     rel_path: PathBuf,
 }
@@ -626,23 +962,9 @@ pub(crate) async fn share_tracks(
         }
     };
 
-    // 3. Load sender's folder policy & pending discovery tracks.
-    let rows = PolicyRows::load_in(guard.db)
-        .await
-        .map_err(|e| database_failure(Stage::Share, e))?;
-    let (policy_folders, _) = rows.inputs();
-
-    let pending_discovery = DiscoveryTrackRow::pending_for_user_in(guard.db, &ctx.user_id)
-        .await
-        .map_err(|e| database_failure(Stage::Share, e))?;
-    let pending_song_ids: HashSet<String> = pending_discovery
-        .iter()
-        .filter_map(|t| t.song_id.clone())
-        .collect();
-    let pending_paths: HashSet<PathBuf> = pending_discovery
-        .iter()
-        .filter_map(|t| std::fs::canonicalize(&t.path).ok())
-        .collect();
+    // 3. Load sender's folder policy, pending discovery tracks, and unmigrated legacy folders.
+    let src_ctx = SourceShareContext::load(guard.db, &ctx.user_id).await?;
+    let policy_folders = &src_ctx.policy_folders;
 
     let mut checked_tracks: Vec<CheckedTrack> = Vec::new();
     let mut entries: Vec<ShareResultEntry> = Vec::new();
@@ -677,36 +999,9 @@ pub(crate) async fn share_tracks(
             }
         };
 
-        if pending_song_ids.contains(&song.id) {
-            let fail = Failure::new(
-                FailureCode::InvalidInput,
-                Stage::Share,
-                RetryAdvice::NeedsUser,
-                "Pending discovery tracks must be promoted to your library before sharing",
-            );
-            for r in &recipients {
-                entries.push(failed_entry(
-                    &song.id,
-                    &song.title,
-                    &song.artist,
-                    &song.album,
-                    r,
-                    fail.clone(),
-                ));
-            }
-            continue;
-        }
-
-        let (source_file, _) = match paths::local_file_learning(
-            guard.db,
-            &song,
-            guard.music_path,
-            &sender,
-        )
-        .await
-        {
-            Ok(v) => v,
-            Err(fail) => {
+        match classify_source_song(guard, &src_ctx, &sender, song).await {
+            Ok(checked) => checked_tracks.push(checked),
+            Err((song, block)) => {
                 for r in &recipients {
                     entries.push(failed_entry(
                         &song.id,
@@ -714,92 +1009,11 @@ pub(crate) async fn share_tracks(
                         &song.artist,
                         &song.album,
                         r,
-                        fail.clone(),
+                        block.failure.clone(),
                     ));
                 }
-                continue;
             }
-        };
-
-        if pending_paths.contains(&source_file) {
-            let fail = Failure::new(
-                FailureCode::InvalidInput,
-                Stage::Share,
-                RetryAdvice::NeedsUser,
-                "Pending discovery tracks must be promoted to your library before sharing",
-            );
-            for r in &recipients {
-                entries.push(failed_entry(
-                    &song.id,
-                    &song.title,
-                    &song.artist,
-                    &song.album,
-                    r,
-                    fail.clone(),
-                ));
-            }
-            continue;
         }
-
-        let source_root = match rules::owning_folders(&source_file, &policy_folders, &sender) {
-            Ok(root) => root.to_path_buf(),
-            Err(fail) => {
-                for r in &recipients {
-                    entries.push(failed_entry(
-                        &song.id,
-                        &song.title,
-                        &song.artist,
-                        &song.album,
-                        r,
-                        fail.clone(),
-                    ));
-                }
-                continue;
-            }
-        };
-
-        if let Err(fail) = rules::audio_file(&source_file) {
-            for r in &recipients {
-                entries.push(failed_entry(
-                    &song.id,
-                    &song.title,
-                    &song.artist,
-                    &song.album,
-                    r,
-                    fail.clone(),
-                ));
-            }
-            continue;
-        }
-
-        let rel_path = match source_file.strip_prefix(&source_root) {
-            Ok(rel) if !rel.as_os_str().is_empty() => rel.to_path_buf(),
-            _ => {
-                let fail = Failure::new(
-                    FailureCode::ShareFailed,
-                    Stage::Share,
-                    RetryAdvice::NotRetryable,
-                    "Could not compute track relative path inside your library folder",
-                );
-                for r in &recipients {
-                    entries.push(failed_entry(
-                        &song.id,
-                        &song.title,
-                        &song.artist,
-                        &song.album,
-                        r,
-                        fail.clone(),
-                    ));
-                }
-                continue;
-            }
-        };
-
-        checked_tracks.push(CheckedTrack {
-            song,
-            source_file,
-            rel_path,
-        });
     }
 
     // 4. Plan (and execute if !dry_run) each (track, recipient) pair.
@@ -831,13 +1045,32 @@ pub(crate) async fn share_tracks(
             let target_file = r.target_root.join(&track.rel_path);
             let target_str = target_file.to_string_lossy().into_owned();
 
+            // Defense-in-depth: never share into a recipient's Discovery folder.
+            if is_under_discovery_root(&target_file, &r.target_root) {
+                entries.push(failed_entry(
+                    &track.song.id,
+                    &track.song.title,
+                    &track.song.artist,
+                    &track.song.album,
+                    r,
+                    Failure::new(
+                        FailureCode::InvalidInput,
+                        Stage::Share,
+                        RetryAdvice::NotRetryable,
+                        "Refusing to share track into a recipient's Discovery folder",
+                    ),
+                ));
+                continue;
+            }
+
             // Check duplicate on disk or in recipient's permanent Navidrome library.
             let (already_present, existing_song_id) = check_recipient_duplicate(
                 guard,
                 rctx,
-                &policy_folders,
+                policy_folders,
                 &track.song,
                 &track.rel_path,
+                true,
             )
             .await;
 
@@ -880,6 +1113,10 @@ pub(crate) async fn share_tracks(
 
             let src_clone = track.source_file.clone();
             let dst_clone = target_file.clone();
+            let folder_guards = queue
+                .folder_locks()
+                .read_pair(&track.source_root, &r.target_root)
+                .await;
             let link_res = tokio::task::spawn_blocking(move || -> std::io::Result<(LinkMode, Vec<String>)> {
                 let mode = link_or_copy_file(&src_clone, &dst_clone)?;
                 let sidecars = find_sidecars(&src_clone);
@@ -892,6 +1129,7 @@ pub(crate) async fn share_tracks(
             .await
             .map_err(|e| std::io::Error::other(e.to_string()))
             .and_then(|r| r);
+            drop(folder_guards);
 
             match link_res {
                 Ok((mode, warnings)) => {
@@ -977,7 +1215,12 @@ pub(crate) async fn share_tracks(
                     continue;
                 }
                 let result = queue
-                    .register_in_place_batch(&target_root, sources.clone(), mode)
+                    .register_in_place_batch(
+                        &target_root,
+                        sources.clone(),
+                        mode,
+                        RegisterDuplicates::KeepNoRemove,
+                    )
                     .await;
                 let batch_warning: Option<String> = match result.outcome {
                     ImportOutcome::Imported {
@@ -996,7 +1239,10 @@ pub(crate) async fn share_tracks(
                     ImportOutcome::Skipped(SkipReason::NothingToImport) => Some(
                         "Shared file, but beets registration found nothing to import".to_string(),
                     ),
-                    ImportOutcome::Skipped(_) => None,
+                    ImportOutcome::Skipped(reason) => Some(format!(
+                        "Shared file, but beets registration skipped: {}",
+                        ImportOutcome::Skipped(reason)
+                    )),
                     ImportOutcome::Refused { issue } => Some(format!(
                         "Shared file, but beets registration skipped: {issue}"
                     )),
@@ -1051,8 +1297,15 @@ pub(crate) async fn share_tracks(
         .to_string();
 
         // Learn recipient Navidrome library roots and record target song IDs in audit rows.
+        // Run opportunistically even on TimedOut or NoScanAccount because Navidrome's fsnotify
+        // watcher or a concurrent scan may already have indexed the hardlinked file.
         for rec in &linked {
-            let target_song_id = if outcome == ScanWaitOutcome::Completed {
+            let target_song_id = if matches!(
+                outcome,
+                ScanWaitOutcome::Completed
+                    | ScanWaitOutcome::TimedOut
+                    | ScanWaitOutcome::NoScanAccount
+            ) {
                 learn_recipient_song(guard, &rec.recipient_id, &rec.song, &rec.target_file).await
             } else {
                 None
@@ -1153,42 +1406,55 @@ fn item_for_song(song: &NativeSong, path: &Path) -> ImportedItem {
 
 /// Shared duplicate check used by both [`list_recipients_for_target`] and
 /// [`share_tracks`]: checks the recipient's target path on disk first (instant
-/// local stat), then falls back to Navidrome matching strictly inside the
-/// recipient's owned permanent library (excluding pending discovery tracks and
-/// nested folders owned by other users).
+/// local stat, verifying policy ownership), then falls back to Navidrome
+/// matching strictly inside the recipient's owned permanent library (excluding
+/// discovery tracks and nested folders owned by other users).
 async fn check_recipient_duplicate(
     guard: &Guard<'_>,
     rctx: &RecipientCheckCtx,
     policy_folders: &[PolicyFolder],
     song: &NativeSong,
     rel_path: &Path,
+    resolve_song_id: bool,
 ) -> (bool, Option<String>) {
     let target_file = rctx.target_root.join(rel_path);
-    if !target_file.starts_with(&rctx.discovery_root)
+    if !is_under_discovery_root(&target_file, &rctx.target_root)
         && tokio::fs::try_exists(&target_file).await.unwrap_or(false)
     {
-        let is_pending = tokio::fs::canonicalize(&target_file)
-            .await
-            .map(|c| rctx.pending_paths.contains(&c))
-            .unwrap_or(false);
-        if !is_pending {
-            return (true, None);
+        if let Ok(canon) = tokio::fs::canonicalize(&target_file).await {
+            let recipient = UserId::new(&rctx.user_id);
+            let owned_by_recipient = rules::owning_folders(&canon, policy_folders, &recipient)
+                .is_ok_and(|root| root == rctx.target_root);
+            if owned_by_recipient
+                && !is_under_discovery_root(&canon, &rctx.target_root)
+                && !rctx.pending_paths.contains(&canon)
+            {
+                let song_id = if resolve_song_id {
+                    find_recipient_duplicate(guard, rctx, policy_folders, song, Some(&canon)).await
+                } else {
+                    None
+                };
+                return (true, song_id);
+            }
         }
     }
-    let existing_song_id = find_recipient_duplicate(guard, rctx, policy_folders, song).await;
+    let existing_song_id =
+        find_recipient_duplicate(guard, rctx, policy_folders, song, None).await;
     (existing_song_id.is_some(), existing_song_id)
 }
 
 /// Checks if the recipient already has a matching permanent song in their
 /// Navidrome view owned strictly by `rctx.target_root` (by recording MBID or
-/// normalized artist + title). Excludes pending discovery tracks and caches
-/// permanent `NavidromeLookupError` states per recipient to avoid repeated DB
-/// lookups across album tracks.
+/// normalized artist + title, with conflicting non-empty recording MBIDs vetoing
+/// artist+title matches unless normalized albums also match). Excludes discovery
+/// tracks and caches permanent `NavidromeLookupError` states per recipient to
+/// avoid repeated DB lookups across album tracks.
 async fn find_recipient_duplicate(
     guard: &Guard<'_>,
     rctx: &RecipientCheckCtx,
     policy_folders: &[PolicyFolder],
     song: &NativeSong,
+    preferred_path: Option<&Path>,
 ) -> Option<String> {
     if rctx.navidrome_unavailable.load(Ordering::Relaxed) {
         return None;
@@ -1209,41 +1475,62 @@ async fn find_recipient_duplicate(
         }
         Err(_) => return None,
     };
-    let want_mbid = song.mbz_recording_id.as_deref().filter(|s| !s.is_empty());
+    let want_mbid = song
+        .mbz_recording_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let want_artist = normalize_for_matching(&song.artist);
     let want_title = normalize_for_matching(&song.title);
+    let want_album = normalize_for_matching(&song.album);
 
+    let mut fallback_id: Option<String> = None;
     for cand in candidates {
         if rctx.pending_song_ids.contains(&cand.id) {
             continue;
         }
-        let same_mbid = want_mbid.is_some()
-            && cand
-                .mbz_recording_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                == want_mbid;
+        let cand_mbid = cand
+            .mbz_recording_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let same_mbid = want_mbid.is_some() && cand_mbid == want_mbid;
+        let conflicting_mbid = matches!((want_mbid, cand_mbid), (Some(a), Some(b)) if a != b);
+        let same_album =
+            !want_album.is_empty() && normalize_for_matching(&cand.album) == want_album;
         let same_name = !want_artist.is_empty()
             && !want_title.is_empty()
             && normalize_for_matching(&cand.artist) == want_artist
-            && normalize_for_matching(&cand.title) == want_title;
-        if !same_mbid && !same_name {
+            && normalize_for_matching(&cand.title) == want_title
+            && (!conflicting_mbid || same_album);
+        if preferred_path.is_none() && !same_mbid && !same_name {
             continue;
         }
         if let Ok((local, _)) =
             paths::local_file_learning(guard.db, &cand, guard.music_path, &recipient).await
         {
-            if local.starts_with(&rctx.discovery_root) || rctx.pending_paths.contains(&local) {
+            if is_under_discovery_root(&local, &rctx.target_root)
+                || rctx.pending_paths.contains(&local)
+            {
                 continue;
             }
-            if rules::owning_folders(&local, policy_folders, &recipient)
+            if !rules::owning_folders(&local, policy_folders, &recipient)
                 .is_ok_and(|root| root == rctx.target_root)
             {
+                continue;
+            }
+            if preferred_path.is_some_and(|pref| local == pref) {
                 return Some(cand.id);
+            }
+            if (same_mbid || same_name) && fallback_id.is_none() {
+                if preferred_path.is_none() {
+                    return Some(cand.id);
+                }
+                fallback_id = Some(cand.id);
             }
         }
     }
-    None
+    fallback_id
 }
 
 /// Finds the recipient's newly scanned `NativeSong` matching `target_file` and
@@ -1826,5 +2113,514 @@ mod tests {
         assert_eq!(batches[1].0, bob_dir);
         assert_eq!(batches[1].1, vec![bob_dir.join("Solo/z.flac")]);
         assert_eq!(batches[1].2, ImportMode::Singleton);
+        assert_eq!(
+            effects.importer().register_batch_duplicates(),
+            vec![
+                RegisterDuplicates::KeepNoRemove,
+                RegisterDuplicates::KeepNoRemove,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn share_warns_when_beets_batch_registration_returns_skipped() {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::NavidromeFor;
+
+        let lib = Library::new().await;
+        let (acq, effects) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        effects.importer().script(soulbeet::ImportResult {
+            outcome: ImportOutcome::Skipped(SkipReason::AlreadyInLibrary { existing: vec![] }),
+            output_tail: String::new(),
+            tasks: soulbeet::TaskCount {
+                imported: 0,
+                total: 1,
+            },
+            choices: None,
+            user_action: None,
+            removals: vec![],
+            files: vec![],
+            imported_source_paths: vec![],
+            skipped_source_paths: vec![],
+        });
+
+        let report = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Songs(vec!["s1".into()]),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.shared_count, 1);
+        assert!(
+            report.entries[0]
+                .warnings
+                .iter()
+                .any(|w| w.contains("beets registration skipped")),
+            "expected warning on Skipped(AlreadyInLibrary), got {:?}",
+            report.entries[0].warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn share_and_list_recipients_block_non_pending_discovery_folder_files_case_insensitively()
+    {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::NavidromeFor;
+
+        let lib = Library::new().await;
+        // Lowercase `discovery/` folder with NO row in `discovery_tracks`.
+        lib.song("s-disc", "alice/discovery/Balanced/d.flac", b"disc-audio");
+        let (acq, _) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        // 1. list_recipients_for_target must not count it as shareable.
+        let recipients = list_recipients_for_target(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-disc".into()])),
+        )
+        .await
+        .unwrap();
+        assert!(recipients.iter().all(|r| r.total_track_count.is_none()));
+
+        // 2. share_tracks must fail the entry with InvalidInput and never write into Bob's Discovery/.
+        let report = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Songs(vec!["s-disc".into()]),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.shared_count, 0);
+        assert_eq!(report.failed_count, 1);
+        assert_eq!(
+            report.entries[0].failure.as_ref().unwrap().code,
+            FailureCode::InvalidInput
+        );
+        assert!(!lib.root.join("music/bob/discovery/Balanced/d.flac").exists());
+    }
+
+    #[tokio::test]
+    async fn find_recipient_duplicate_vetoes_conflicting_mbids_unless_albums_match() {
+        let db = test_db::migrated().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let alice_dir = tmp.path().join("alice");
+        let bob_dir = tmp.path().join("bob");
+        let carol_dir = tmp.path().join("carol");
+        insert_user_with_folder(&db, "alice", &alice_dir).await;
+        insert_user_with_folder(&db, "bob", &bob_dir).await;
+        insert_user_with_folder(&db, "carol", &carol_dir).await;
+
+        let alice_rel = "Artist/Studio Album/01 Song.flac";
+        let bob_rel = "Artist/Live Album/01 Song.flac";
+        let carol_rel = "Artist/Studio Album/01 Song.mp3";
+        write_audio(&alice_dir, alice_rel, b"alice-studio");
+        write_audio(&bob_dir, bob_rel, b"bob-live");
+        write_audio(&carol_dir, carol_rel, b"carol-studio-remaster");
+
+        let fake = FakeNavidrome::default();
+        fake.file(
+            make_native_song(
+                "s-alice",
+                "Song",
+                "Artist",
+                "Studio Album",
+                2,
+                &alice_dir,
+                alice_rel,
+                12,
+                Some("mbid-studio"),
+            ),
+            "alb-a",
+        );
+        // Bob has same artist+title, DIFFERENT recording MBID, DIFFERENT album -> NOT a duplicate!
+        fake.file(
+            make_native_song(
+                "s-bob-live",
+                "Song",
+                "Artist",
+                "Live Album",
+                3,
+                &bob_dir,
+                bob_rel,
+                8,
+                Some("mbid-live"),
+            ),
+            "alb-b",
+        );
+        // Carol has same artist+title, DIFFERENT recording MBID, SAME album -> IS a duplicate!
+        fake.file(
+            make_native_song(
+                "s-carol-same-alb",
+                "Song",
+                "Artist",
+                "Studio Album",
+                4,
+                &carol_dir,
+                carol_rel,
+                21,
+                Some("mbid-remaster"),
+            ),
+            "alb-c",
+        );
+        fake.sees("alice", "s-alice");
+        fake.sees("bob", "s-bob-live");
+        fake.sees("carol", "s-carol-same-alb");
+
+        let guard = Guard::new(&db, &fake, None);
+        let recipients = list_recipients_for_target(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-alice".into()])),
+        )
+        .await
+        .unwrap();
+
+        let bob = recipients.iter().find(|r| r.user_id == "bob").unwrap();
+        let carol = recipients.iter().find(|r| r.user_id == "carol").unwrap();
+        assert_eq!(
+            bob.owned_track_count,
+            Some(0),
+            "conflicting recording MBID on a different album must veto artist+title match"
+        );
+        assert_eq!(
+            carol.owned_track_count,
+            Some(1),
+            "conflicting recording MBID on the same normalized album should still match"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_hit_verifies_owning_folders_and_resolves_target_song_id_in_share_tracks() {
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::NavidromeFor;
+
+        let db = test_db::migrated().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let alice_dir = tmp.path().join("alice");
+        let parent_dir = tmp.path().join("music");
+        let bob_dir = parent_dir.join("bob");
+        insert_user_with_folder(&db, "alice", &alice_dir).await;
+        // `parent` owns `/music`, `bob` owns nested `/music/bob`.
+        insert_user_with_folder(&db, "parent", &parent_dir).await;
+        insert_user_with_folder(&db, "bob", &bob_dir).await;
+
+        // 1. Nested ownership check on disk hit: Alice has `bob/01.flac`, Bob has `/music/bob/01.flac`.
+        //    When checking `parent` (`/music`), `/music/bob/01.flac` exists on disk, but
+        //    `owning_folders` attributes it to `bob`, NOT `parent`.
+        let nested_rel = "bob/01.flac";
+        write_audio(&alice_dir, nested_rel, b"alice-nested");
+        write_audio(&bob_dir, "01.flac", b"bob-nested-audio");
+
+        // 2. Exact path preference on disk hit in `share_tracks`: Alice shares `Artist/Album/01.flac`
+        //    to Bob, who already has BOTH `Other/01.mp3` (earlier Navidrome candidate) AND the
+        //    exact disk hit `Artist/Album/01.flac`.
+        let shared_rel = "Artist/Album/01.flac";
+        let bob_other_rel = "Other/01.mp3";
+        write_audio(&alice_dir, shared_rel, b"alice-flac");
+        write_audio(&bob_dir, bob_other_rel, b"bob-mp3");
+        write_audio(&bob_dir, shared_rel, b"bob-exact-flac");
+
+        let fake = FakeNavidrome::default();
+        fake.file(
+            make_native_song(
+                "s-alice-nested",
+                "Nested",
+                "Artist",
+                "Album",
+                2,
+                &alice_dir,
+                nested_rel,
+                12,
+                Some("mbid-nested"),
+            ),
+            "alb-n",
+        );
+        fake.sees("alice", "s-alice-nested");
+
+        fake.file(
+            make_native_song(
+                "s-alice-exact",
+                "Exact",
+                "Artist",
+                "Album",
+                2,
+                &alice_dir,
+                shared_rel,
+                10,
+                Some("mbid-exact"),
+            ),
+            "alb-e",
+        );
+        // Insert `s-bob-other` before `s-bob-exact` so `songs_for_item` sees `Other/01.mp3` first.
+        fake.file(
+            make_native_song(
+                "s-bob-other",
+                "Exact",
+                "Artist",
+                "Other",
+                3,
+                &bob_dir,
+                bob_other_rel,
+                7,
+                Some("mbid-exact"),
+            ),
+            "alb-bo",
+        );
+        fake.file(
+            make_native_song(
+                "s-bob-exact",
+                "Exact",
+                "Artist",
+                "Album",
+                3,
+                &bob_dir,
+                shared_rel,
+                14,
+                Some("mbid-exact"),
+            ),
+            "alb-be",
+        );
+        fake.sees("alice", "s-alice-exact");
+        fake.sees("bob", "s-bob-other");
+        fake.sees("bob", "s-bob-exact");
+
+        let guard = Guard::new(&db, &fake, None);
+
+        // Verify `parent` is NOT counted as owning Bob's nested file via disk hit.
+        let recipients = list_recipients_for_target(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-alice-nested".into()])),
+        )
+        .await
+        .unwrap();
+        let parent = recipients.iter().find(|r| r.user_id == "parent").unwrap();
+        assert_eq!(
+            parent.owned_track_count,
+            Some(0),
+            "disk hit inside another user's nested folder must not count as parent's ownership"
+        );
+
+        // Verify `share_tracks` resolves `target_song_id` on disk hit preferring `canon` (`s-bob-exact`).
+        let (acq, _) = Acquire::for_test(db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let report = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Songs(vec!["s-alice-exact".into()]),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.already_in_library_count, 1);
+        assert_eq!(report.entries[0].status, ShareItemStatus::AlreadyInLibrary);
+        assert_eq!(
+            report.entries[0].target_song_id.as_deref(),
+            Some("s-bob-exact"),
+            "disk hit in share_tracks must resolve target_song_id preferring the exact path match"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_share_target_classifies_legacy_other_user_discovery_and_partial_albums() {
+        use crate::core::jobs::runner::Acquire;
+        use crate::test_navidrome::NavidromeFor;
+
+        let db = test_db::migrated().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let alice_dir = tmp.path().join("alice");
+        let bob_dir = tmp.path().join("bob");
+        let legacy_dir = tmp.path().join("common_legacy");
+        let outside_dir = tmp.path().join("stray_outside");
+        insert_user_with_folder(&db, "alice", &alice_dir).await;
+        insert_user_with_folder(&db, "bob", &bob_dir).await;
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        // Register unmigrated legacy folder for Alice (NOT in active `folders`).
+        sqlx::query(
+            "INSERT INTO legacy_folders (id, user_id, name, path, was_shared, target_folder_id) \
+             VALUES ('leg-1', 'alice', 'Common', ?, 1, 'f-alice')",
+        )
+        .bind(legacy_dir.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        write_audio(&alice_dir, "Artist/Alb/01.flac", b"alice-track-1");
+        write_audio(&alice_dir, "Discovery/Mix/02.flac", b"alice-disc-2");
+        write_audio(&bob_dir, "Artist/Alb/01.flac", b"alice-track-1");
+        write_audio(&bob_dir, "Secret/03.flac", b"bob-secret-3");
+        write_audio(&legacy_dir, "Band/Old/01.flac", b"legacy-track-1");
+        write_audio(&outside_dir, "X/01.flac", b"outside-1");
+
+        let fake = FakeNavidrome::default();
+        fake.file(
+            make_native_song("s-ok", "Track 1", "Artist", "Alb", 2, &alice_dir, "Artist/Alb/01.flac", 13, None),
+            "alb-mix",
+        );
+        fake.file(
+            make_native_song("s-disc", "Disc 2", "Artist", "Alb", 2, &alice_dir, "Discovery/Mix/02.flac", 12, None),
+            "alb-mix",
+        );
+        fake.file(
+            make_native_song("s-leg", "Legacy", "Band", "Old", 9, &legacy_dir, "Band/Old/01.flac", 14, None),
+            "alb-leg",
+        );
+        fake.file(
+            make_native_song("s-bob", "Secret", "BobArt", "Sec", 3, &bob_dir, "Secret/03.flac", 12, None),
+            "alb-bob",
+        );
+        fake.file(
+            make_native_song("s-out", "Out", "OutArt", "Out", 8, &outside_dir, "X/01.flac", 9, None),
+            "alb-out",
+        );
+        for sid in ["s-ok", "s-disc", "s-leg", "s-bob", "s-out"] {
+            fake.sees("alice", sid);
+        }
+        fake.sees("bob", "s-bob");
+
+        let guard = Guard::new(&db, &fake, None);
+
+        // 1. Legacy folder track -> LegacyFolder, shareable=0, skips duplicate checks
+        let leg_check = check_share_target_in(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-leg".into()])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(leg_check.shareable_track_count, 0);
+        assert_eq!(leg_check.unshareable_track_count, 1);
+        assert_eq!(leg_check.blocked_reason, Some(ShareBlockReason::LegacyFolder));
+        assert!(leg_check.blocked_message.as_deref().unwrap().contains("legacy shared folder"));
+        assert!(leg_check
+            .recipients
+            .iter()
+            .all(|r| r.owned_track_count.is_none() && r.total_track_count.is_none()));
+
+        // `share_tracks` reuses the same classifier and returns the clear legacy reason
+        let (acq, _) = Acquire::for_test(db.clone());
+        let navidrome = NavidromeFor(Err(|| crate::services::NavidromeLookupError::NotLinked));
+        let leg_share = share_tracks(
+            &guard,
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            ShareTracksRequest {
+                selection: TrackSelection::Songs(vec!["s-leg".into()]),
+                recipient_user_ids: vec!["bob".into()],
+                dry_run: false,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(leg_share.failed_count, 1);
+        assert!(leg_share.entries[0]
+            .failure
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("legacy shared folder"));
+
+        // 2. Another user's track -> OtherUsersLibrary, never leaks "bob" or path
+        let other_check = check_share_target_in(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-bob".into()])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(other_check.shareable_track_count, 0);
+        assert_eq!(other_check.blocked_reason, Some(ShareBlockReason::OtherUsersLibrary));
+        let msg = other_check.blocked_message.as_deref().unwrap();
+        assert!(!msg.contains("bob") && !msg.contains(bob_dir.to_str().unwrap()));
+
+        // 3. Outside library -> OutsideLibrary
+        let out_check = check_share_target_in(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-out".into()])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out_check.blocked_reason, Some(ShareBlockReason::OutsideLibrary));
+
+        // 4. Partial album (1 shareable + 1 discovery) -> runs duplicate checks for shareable track AND reports skipped track
+        let partial_check = check_share_target_in(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Album("alb-mix".into())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(partial_check.shareable_track_count, 1);
+        assert_eq!(partial_check.unshareable_track_count, 1);
+        assert_eq!(
+            partial_check.blocked_reason,
+            Some(ShareBlockReason::PendingDiscovery)
+        );
+        let bob = partial_check
+            .recipients
+            .iter()
+            .find(|r| r.user_id == "bob")
+            .unwrap();
+        assert_eq!(bob.owned_track_count, Some(1));
+        assert_eq!(bob.total_track_count, Some(1));
+
+        // 5. Validates shareability even when recipients list is empty!
+        UserSettings::upsert_in(
+            &db,
+            "bob",
+            crate::models::user_settings::UpdateUserSettings {
+                accept_shares: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let no_recips_check = check_share_target_in(
+            &guard,
+            &test_ctx("alice"),
+            Some(TrackSelection::Songs(vec!["s-leg".into()])),
+        )
+        .await
+        .unwrap();
+        assert!(no_recips_check.recipients.is_empty());
+        assert_eq!(no_recips_check.shareable_track_count, 0);
+        assert_eq!(
+            no_recips_check.blocked_reason,
+            Some(ShareBlockReason::LegacyFolder)
+        );
     }
 }

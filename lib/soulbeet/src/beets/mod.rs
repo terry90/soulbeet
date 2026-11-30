@@ -10,8 +10,8 @@ pub use runner::{run_beet, RunEnd, RunLimits, RunOutcome, RunSpec, Stream};
 use crate::audio::count_audio_files;
 use crate::{
     BeetsTrackInfo, DriverChoice, DuplicateRun, FailKind, ForgetOutcome, ImportMode, ImportOutcome,
-    ImportPlacement, ImportResult, MusicImporter, PruneOutcome, RegisterOutcome, Relocation,
-    TagEdits,
+    ImportPlacement, ImportResult, MusicImporter, PruneOutcome, RegisterDuplicates,
+    RegisterOutcome, Relocation, TagEdits,
 };
 use classify::{parse_run_log, Classifier, RunLogAction};
 use probe::{assess, fingerprint, run_probe, Fingerprint, ProbeFailure, ProbeReport};
@@ -190,12 +190,13 @@ impl BeetsImporter {
     }
 
     /// Registers a batch of existing `sources` inside `target`'s beets DB in a single run
-    /// (as-is, in-place without moving/copying/writing tags, duplicate skip, no plugins).
+    /// (as-is, in-place without moving/copying/writing tags, no plugins) using `duplicates`.
     async fn run_register_in_place_batch(
         &self,
         sources: &[&Path],
         target: &Path,
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
     ) -> ImportResult {
         if sources.is_empty() {
             return ImportResult::nothing_to_import();
@@ -235,12 +236,16 @@ impl BeetsImporter {
             }
         };
         let beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
+        let dup_arg = match duplicates {
+            RegisterDuplicates::Skip => "skip",
+            RegisterDuplicates::KeepNoRemove => "keep-no-remove",
+        };
         let mut args: Vec<OsString> = vec![
             "-P".into(),
             "-c".into(),
             IMPORT_PY.into(),
             report_file.0.clone().into(),
-            "skip".into(),
+            dup_arg.into(),
             "register".into(),
             "--".into(),
         ];
@@ -628,8 +633,12 @@ impl MusicImporter for BeetsImporter {
         sources: &[&Path],
         library: &Path,
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
     ) -> ImportResult {
-        with_own_action(self.run_register_in_place_batch(sources, library, mode).await)
+        with_own_action(
+            self.run_register_in_place_batch(sources, library, mode, duplicates)
+                .await,
+        )
     }
 
     async fn relocate(&self, library: &Path, item_ids: &[u64]) -> Relocation {
@@ -1720,6 +1729,31 @@ mod tests {
                 !beet_subargs.iter().any(|a| a == "-M" || a == "-p"),
                 "beet import must never receive -M or -p: {beet_subargs:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn register_in_place_batch_passes_skip_or_keep_no_remove_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let importer = driver_importer(d).await;
+        let src = d.join("src");
+        let target = d.join("lib");
+
+        for (policy, expected_dup) in [
+            (RegisterDuplicates::Skip, "skip"),
+            (RegisterDuplicates::KeepNoRemove, "keep-no-remove"),
+        ] {
+            stage(d, SKIPPED);
+            importer
+                .register_in_place_batch(&[&src], &target, ImportMode::Album, policy)
+                .await;
+            let args = driver_args_seen(d);
+            assert_eq!(
+                args[4], expected_dup,
+                "expected {expected_dup} for {policy:?}, got {args:?}"
+            );
+            assert_eq!(args[5], "register");
         }
     }
 }

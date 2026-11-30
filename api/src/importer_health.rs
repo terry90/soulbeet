@@ -130,6 +130,7 @@ mod tests {
             _: &[&Path],
             _: &Path,
             _: ImportMode,
+            _: soulbeet::RegisterDuplicates,
         ) -> ImportResult {
             unreachable!()
         }

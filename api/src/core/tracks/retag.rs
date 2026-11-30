@@ -15,17 +15,18 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use shared::download::MatchChoices;
-use shared::failure::{Failure, FailureCode, RetryAdvice, Service, Stage, UserAction, UserActionCode};
+use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
 use soulbeet::navidrome::models::NativeSong;
 use soulbeet::{
-    BeetsTrackInfo, DriverChoice, ImportMode, ImportOutcome, RegisterOutcome, SkipReason, TagEdits,
+    BeetsTrackInfo, DriverChoice, ImportMode, ImportOutcome, RegisterDuplicates, RegisterOutcome,
+    SkipReason, TagEdits,
 };
 use tracing::{info, warn};
 
 use super::{
-    can_trigger_scan, find_sidecars, transfer_sidecars, trigger_and_wait_scan, wait_for_idle_scan,
-    ScanWaitOutcome, TrackSelection, ALBUM_MAX_TRACKS, IDLE_SCAN_WAIT_MAX, SCAN_WAIT_MAX,
-    SONGS_PER_CALL,
+    can_trigger_scan, find_sidecars, is_inside_discovery, transfer_sidecars, trigger_and_wait_scan,
+    wait_for_idle_scan, ScanWaitOutcome, TrackSelection, ALBUM_MAX_TRACKS, IDLE_SCAN_WAIT_MAX,
+    SCAN_WAIT_MAX, SONGS_PER_CALL,
 };
 use crate::auth::UserCtx;
 use crate::core::database_failure;
@@ -328,15 +329,25 @@ async fn restore_album_group(
     };
 
     let res = queue
-        .register_in_place_batch(folder_root, sources, mode)
+        .register_in_place_batch(folder_root, sources, mode, RegisterDuplicates::KeepNoRemove)
         .await;
     match res.outcome {
-        ImportOutcome::Imported { .. } | ImportOutcome::Skipped(_) => {}
+        ImportOutcome::Imported { .. } => {}
         other => {
             warn!(
-                "Could not restore beets album entries for {} after failed rematch: {other}",
+                "Could not restore beets album entries for {} after failed rematch ({other}); falling back to per-file registration",
                 parent_dir.display()
             );
+            for track in group {
+                if let RegisterOutcome::Failed(e) =
+                    queue.register_in_place(folder_root, &track.file).await
+                {
+                    warn!(
+                        "Could not restore beets entry for {} after failed rematch: {e}",
+                        track.file.display()
+                    );
+                }
+            }
         }
     }
 }
@@ -508,6 +519,24 @@ pub(crate) async fn retag_tracks(
             }
         };
 
+        if pending_discovery
+            .iter()
+            .any(|t| std::fs::canonicalize(&t.path).is_ok_and(|staged| staged == file))
+            || is_inside_discovery(&file, &policy_folders)
+        {
+            entries[idx] = Some(RetagEntry::err(
+                song_id,
+                Failure::new(
+                    FailureCode::InvalidInput,
+                    Stage::Retag,
+                    RetryAdvice::NotRetryable,
+                    "Cannot re-tag a discovery track; promote it into your library first",
+                ),
+                None,
+            ));
+            continue;
+        }
+
         let folder_root = match rules::owning_folders(&file, &policy_folders, &user) {
             Ok(root) => root.to_path_buf(),
             Err(f) => {
@@ -667,27 +696,6 @@ pub(crate) async fn retag_tracks(
     match &req.mode {
         RetagMode::Direct(edits) => {
             for track in checked {
-                let cow_path = track.file.clone();
-                if let Err(e) = tokio::task::spawn_blocking(move || {
-                    super::cow::break_hardlink_if_shared(&cow_path)
-                })
-                .await
-                .map_err(|e| std::io::Error::other(e.to_string()))
-                .and_then(|r| r)
-                {
-                    entries[track.idx] = Some(RetagEntry::err(
-                        track.song.id,
-                        Failure::new(
-                            FailureCode::RetagFailed,
-                            Stage::Retag,
-                            RetryAdvice::SameSourceLater,
-                            format!("Could not isolate shared file before re-tagging: {e}"),
-                        )
-                        .with_cause(Service::Filesystem, None, e.to_string()),
-                        None,
-                    ));
-                    continue;
-                }
                 match queue
                     .modify_tags(&track.folder_root, &track.file, edits.clone())
                     .await
@@ -712,44 +720,18 @@ pub(crate) async fn retag_tracks(
             album_mode: true,
         } => {
             for (folder_root, parent_dir, group) in group_by_album_dir(checked) {
-                // Copy-on-Write: break any hardlinks across the album directory before
-                // beets writes tags in place so another user's shared copy is never mutated.
-                let mut isolated: Vec<CheckedTrack> = Vec::with_capacity(group.len());
-                for track in group {
-                    let cow_path = track.file.clone();
-                    if let Err(e) = tokio::task::spawn_blocking(move || {
-                        super::cow::break_hardlink_if_shared(&cow_path)
-                    })
-                    .await
-                    .map_err(|e| std::io::Error::other(e.to_string()))
-                    .and_then(|r| r)
-                    {
-                        entries[track.idx] = Some(RetagEntry::err(
-                            track.song.id,
-                            Failure::new(
-                                FailureCode::RetagFailed,
-                                Stage::Retag,
-                                RetryAdvice::SameSourceLater,
-                                format!("Could not isolate shared file before re-tagging: {e}"),
-                            )
-                            .with_cause(Service::Filesystem, None, e.to_string()),
-                            None,
-                        ));
-                        continue;
-                    }
-                    isolated.push(track);
-                }
-                if isolated.is_empty() {
+                if group.is_empty() {
                     continue;
                 }
 
                 // Forget existing beets items for this album group first so beets does not
                 // treat the directory as a duplicate of itself; restore via album batch
-                // registration if rematch skips or fails.
-                for track in &isolated {
+                // registration if rematch skips or fails. CoW hardlink isolation runs inside
+                // ImportQueue under the folder's write lock.
+                for track in &group {
                     let _ = queue.forget(&folder_root, &track.file).await;
                 }
-                let sources = album_rematch_sources(&folder_root, &parent_dir, &isolated);
+                let sources = album_rematch_sources(&folder_root, &parent_dir, &group);
                 let res = queue
                     .rematch_in_place(
                         &folder_root,
@@ -765,9 +747,9 @@ pub(crate) async fn retag_tracks(
                         info!(
                             "Re-matched album directory in place: {} ({} track(s))",
                             parent_dir.display(),
-                            isolated.len()
+                            group.len()
                         );
-                        for track in isolated {
+                        for track in group {
                             let info = queue
                                 .inspect_file(&folder_root, &track.file)
                                 .await
@@ -782,14 +764,14 @@ pub(crate) async fn retag_tracks(
                         }
                     }
                     ImportOutcome::Skipped(SkipReason::NoMatch { candidates }) => {
-                        restore_album_group(queue, &folder_root, &parent_dir, &isolated).await;
+                        restore_album_group(queue, &folder_root, &parent_dir, &group).await;
                         let msg = match candidates {
                             Some(n) => format!(
                                 "No close MusicBrainz match ({n} candidates); file tags unchanged"
                             ),
                             None => "No close MusicBrainz match; file tags unchanged".into(),
                         };
-                        for track in isolated {
+                        for track in group {
                             entries[track.idx] = Some(RetagEntry::err(
                                 track.song.id,
                                 Failure::new(
@@ -803,9 +785,9 @@ pub(crate) async fn retag_tracks(
                         }
                     }
                     other => {
-                        restore_album_group(queue, &folder_root, &parent_dir, &isolated).await;
+                        restore_album_group(queue, &folder_root, &parent_dir, &group).await;
                         let msg = format!("Could not re-match album: {other}");
-                        for track in isolated {
+                        for track in group {
                             entries[track.idx] = Some(RetagEntry::err(
                                 track.song.id,
                                 Failure::new(
@@ -826,27 +808,6 @@ pub(crate) async fn retag_tracks(
             album_mode: false,
         } => {
             for track in checked {
-                let cow_path = track.file.clone();
-                if let Err(e) = tokio::task::spawn_blocking(move || {
-                    super::cow::break_hardlink_if_shared(&cow_path)
-                })
-                .await
-                .map_err(|e| std::io::Error::other(e.to_string()))
-                .and_then(|r| r)
-                {
-                    entries[track.idx] = Some(RetagEntry::err(
-                        track.song.id,
-                        Failure::new(
-                            FailureCode::RetagFailed,
-                            Stage::Retag,
-                            RetryAdvice::SameSourceLater,
-                            format!("Could not isolate shared file before re-tagging: {e}"),
-                        )
-                        .with_cause(Service::Filesystem, None, e.to_string()),
-                        None,
-                    ));
-                    continue;
-                }
                 let _ = queue.forget(&track.folder_root, &track.file).await;
                 let res = queue
                     .rematch_in_place(
@@ -1086,10 +1047,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     type RematchCall = (PathBuf, Vec<PathBuf>, ImportMode, bool);
-    type RegisterBatchCall = (PathBuf, Vec<PathBuf>, ImportMode);
+    type RegisterBatchCall = (PathBuf, Vec<PathBuf>, ImportMode, RegisterDuplicates);
 
     struct RecordingImporter {
         results: Mutex<VecDeque<ImportResult>>,
+        batch_results: Mutex<VecDeque<ImportResult>>,
         rematches: Mutex<Vec<RematchCall>>,
         register_batches: Mutex<Vec<RegisterBatchCall>>,
         registers: Mutex<Vec<(PathBuf, PathBuf)>>,
@@ -1100,6 +1062,18 @@ mod tests {
         fn new(results: Vec<ImportResult>) -> Arc<Self> {
             Arc::new(Self {
                 results: Mutex::new(results.into()),
+                batch_results: Mutex::new(VecDeque::new()),
+                rematches: Mutex::new(Vec::new()),
+                register_batches: Mutex::new(Vec::new()),
+                registers: Mutex::new(Vec::new()),
+                forgets: Mutex::new(Vec::new()),
+            })
+        }
+
+        fn with_batch_results(results: Vec<ImportResult>, batch_results: Vec<ImportResult>) -> Arc<Self> {
+            Arc::new(Self {
+                results: Mutex::new(results.into()),
+                batch_results: Mutex::new(batch_results.into()),
                 rematches: Mutex::new(Vec::new()),
                 register_batches: Mutex::new(Vec::new()),
                 registers: Mutex::new(Vec::new()),
@@ -1163,13 +1137,19 @@ mod tests {
             sources: &[&Path],
             library: &Path,
             mode: ImportMode,
+            duplicates: RegisterDuplicates,
         ) -> ImportResult {
             self.register_batches.lock().unwrap().push((
                 library.to_path_buf(),
                 sources.iter().map(|p| p.to_path_buf()).collect(),
                 mode,
+                duplicates,
             ));
-            imported()
+            self.batch_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(imported)
         }
 
         async fn inspect_file(
@@ -1660,5 +1640,117 @@ mod tests {
             !sources.contains(&album_dir),
             "partial multi-disc selection must never pass Album directory, got {sources:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn album_rematch_restore_falls_back_to_per_file_register_when_batch_is_skipped() {
+        let lib = Library::new().await;
+        lib.song("s2", "alice/A/y.flac", b"audio2");
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/getScanStatus",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#],
+        );
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+
+        let skipped_batch = ImportResult {
+            outcome: ImportOutcome::Skipped(SkipReason::AlreadyInLibrary { existing: vec![] }),
+            ..no_match(0)
+        };
+        let importer = RecordingImporter::with_batch_results(vec![no_match(1)], vec![skipped_batch]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        let report = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Album("al1".into()),
+                mode: RetagMode::Rematch {
+                    choice: DriverChoice::Auto,
+                    album_mode: true,
+                },
+                dry_run: false,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.entries.len(), 2);
+        assert!(report.entries.iter().all(|e| e.outcome.is_err()));
+
+        let rollbacks = importer.register_batches.lock().unwrap();
+        assert_eq!(rollbacks.len(), 1);
+        assert_eq!(rollbacks[0].3, RegisterDuplicates::KeepNoRemove);
+
+        let fallback = importer.registers.lock().unwrap();
+        assert_eq!(
+            fallback.len(),
+            2,
+            "skipped album rollback must fall back to per-file register_in_place: {fallback:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retag_refuses_non_pending_discovery_folder_and_pending_path_match() {
+        let lib = Library::new().await;
+        // 1. Track inside lowercase `discovery/` folder with NO Pending DB row.
+        lib.song("s-disc", "alice/discovery/Balanced/d.flac", b"disc-audio");
+        // 2. Track with a Pending DB row matching ONLY by `path` (`song_id = NULL`).
+        lib.song("s-pend-path", "alice/A/staged.flac", b"staged-audio");
+        let staged_path = lib.root.join("music/alice/A/staged.flac");
+        let alice_folder_id: String =
+            sqlx::query_scalar("SELECT id FROM folders WHERE user_id = 'alice'")
+                .fetch_one(&lib.db)
+                .await
+                .unwrap();
+        lib.pending_track("dt-path", &alice_folder_id, "Balanced", &staged_path, None)
+            .await;
+
+        let navi = NavidromeStub::start();
+        let navidrome = NavidromeFor(Ok(navi.client()));
+        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+        let importer = RecordingImporter::new(vec![]);
+        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+            db: lib.db.clone(),
+            importer: importer.clone(),
+            listeners: lib.fake.clone(),
+        }));
+
+        let report = retag_tracks(
+            &guard,
+            &navidrome,
+            &queue,
+            &test_ctx("alice"),
+            &Origin::Ui,
+            RetagRequest {
+                selection: TrackSelection::Songs(vec!["s-disc".into(), "s-pend-path".into()]),
+                mode: RetagMode::Direct(TagEdits {
+                    title: Some("Edited".into()),
+                    ..Default::default()
+                }),
+                dry_run: true,
+                relocate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.entries.len(), 2);
+        for entry in &report.entries {
+            let err = entry
+                .outcome
+                .as_ref()
+                .expect_err("discovery track must be refused for retag");
+            assert_eq!(err.code, FailureCode::InvalidInput);
+        }
     }
 }

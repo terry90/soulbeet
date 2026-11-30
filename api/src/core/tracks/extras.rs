@@ -15,8 +15,8 @@ use soulbeet::navidrome::models::NativeSong;
 use tracing::info;
 
 use super::{
-    find_sidecars, trigger_and_wait_scan, ScanWaitOutcome, TrackSelection, ALBUM_MAX_TRACKS,
-    SCAN_WAIT_MAX, SONGS_PER_CALL,
+    find_sidecars, is_inside_discovery, trigger_and_wait_scan, ScanWaitOutcome, TrackSelection,
+    ALBUM_MAX_TRACKS, SCAN_WAIT_MAX, SONGS_PER_CALL,
 };
 use crate::auth::UserCtx;
 use crate::core::database_failure;
@@ -955,6 +955,7 @@ pub(crate) async fn fetch_artwork_and_lyrics(
         if pending_discovery
             .iter()
             .any(|t| std::fs::canonicalize(&t.path).is_ok_and(|staged| staged == file))
+            || is_inside_discovery(&file, &policy_folders)
         {
             entries[idx] = Some(ExtrasEntry {
                 song_id,
@@ -962,7 +963,7 @@ pub(crate) async fn fetch_artwork_and_lyrics(
                     FailureCode::InvalidInput,
                     Stage::Retag,
                     RetryAdvice::NotRetryable,
-                    "Cannot fetch artwork or lyrics for a pending discovery track; promote it into your library first",
+                    "Cannot fetch artwork or lyrics for a discovery track; promote it into your library first",
                 )),
             });
             continue;
@@ -1767,5 +1768,39 @@ mod tests {
             .expect("should pick exact title");
         assert!(!picked.synced);
         assert_eq!(picked.content, "Exact part 1 lyrics");
+    }
+
+    #[tokio::test]
+    async fn refuses_non_pending_file_inside_discovery_folder() {
+        let lib = Library::new().await;
+        lib.song("s-disc", "alice/discovery/Balanced/d.flac", b"disc-audio");
+        let (acq, _) = Acquire::for_test(lib.db.clone());
+        let navidrome = NavidromeFor(Err(|| NavidromeLookupError::NotLinked));
+        let fetcher = FakeFetcher::with_both();
+
+        let report = fetch_artwork_and_lyrics(
+            &lib.guard(),
+            &navidrome,
+            &acq.queue,
+            &test_ctx("alice"),
+            &fetcher,
+            ExtrasRequest {
+                selection: TrackSelection::Songs(vec!["s-disc".into()]),
+                artwork: true,
+                lyrics: true,
+                dry_run: false,
+                overwrite: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(fetcher.art_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fetcher.lyrics_calls.load(Ordering::SeqCst), 0);
+        let err = report.entries[0]
+            .outcome
+            .as_ref()
+            .expect_err("non-pending discovery file must be refused");
+        assert_eq!(err.code, FailureCode::InvalidInput);
     }
 }

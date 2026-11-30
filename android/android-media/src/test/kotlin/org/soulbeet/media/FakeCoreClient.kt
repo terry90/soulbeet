@@ -38,6 +38,7 @@ import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareHistoryPage
 import org.soulbeet.core.FfiShareRecipient
+import org.soulbeet.core.FfiShareTargetCheck
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksRequest
 import org.soulbeet.core.FfiShareTracksResponse
@@ -83,6 +84,7 @@ open class FakeCoreClient : CoreClient {
     val shareRequests: MutableList<FfiShareTracksRequest> = mutableListOf()
     var acceptSharesFlag: Boolean = true
     var listShareRecipientsHandler: (suspend (String?, String?) -> List<FfiShareRecipient>)? = null
+    var checkShareTargetHandler: (suspend (String?, String?) -> FfiShareTargetCheck)? = null
     var shareTracksHandler: (suspend (FfiShareTracksRequest) -> FfiShareTracksResponse)? = null
     var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
     var getAcceptSharesHandler: (suspend () -> Boolean)? = null
@@ -358,6 +360,18 @@ open class FakeCoreClient : CoreClient {
         albumId: String?,
     ): List<FfiShareRecipient> =
         listShareRecipientsHandler?.invoke(songId, albumId) ?: shareRecipients.toList()
+
+    override suspend fun checkShareTarget(
+        songId: String?,
+        albumId: String?,
+    ): FfiShareTargetCheck =
+        checkShareTargetHandler?.invoke(songId, albumId) ?: FfiShareTargetCheck(
+            recipients = listShareRecipients(songId, albumId),
+            shareableTrackCount = 1u,
+            unshareableTrackCount = 0u,
+            blockedReason = null,
+            blockedMessage = null,
+        )
 
     override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse {
         shareRequests.add(request)

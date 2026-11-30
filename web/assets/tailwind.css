@@ -2623,6 +2623,9 @@
       color: color-mix(in oklab, var(--color-beet-gold) 85%, transparent);
     }
   }
+  .text-beet-leaf {
+    color: var(--color-beet-leaf);
+  }
   .text-beet-leaf-glow {
     color: var(--color-beet-leaf-glow);
   }

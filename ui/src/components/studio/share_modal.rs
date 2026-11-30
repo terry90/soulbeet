@@ -141,6 +141,35 @@ fn format_recipient_batch_line(summary: &RecipientBatchSummary) -> String {
     }
 }
 
+/// Formats a Navidrome `scan_status` wire token into human-friendly copy and a text color class.
+pub fn format_scan_status(scan: &str) -> (&'static str, String) {
+    match scan.trim() {
+        "completed" => (
+            "text-beet-leaf-text",
+            "Navidrome library scan completed. Shared tracks are ready.".to_string(),
+        ),
+        "no_scan_account" => (
+            "text-beet-gold",
+            "Shared on disk. Navidrome will detect the new tracks on its next scan (no admin scan account configured)."
+                .to_string(),
+        ),
+        "timed_out" => (
+            "text-beet-gold",
+            "Navidrome scan is still running in the background. Tracks will appear shortly."
+                .to_string(),
+        ),
+        "failed" => (
+            "text-beet-crimson-text",
+            "Shared on disk, but the Navidrome scan failed. Run a manual scan in Navidrome."
+                .to_string(),
+        ),
+        other => (
+            "text-beet-text-tertiary",
+            format!("Navidrome scan status: {other}"),
+        ),
+    }
+}
+
 /// Modal dialog for sharing a track or album with other Soulbeet users.
 ///
 /// Callers should mount this with a `key` derived from `target` (e.g.
@@ -154,20 +183,21 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
         ShareModalTarget::Track { song_id, .. } => (Some(song_id.clone()), None),
         ShareModalTarget::Album { album_id, .. } => (None, Some(album_id.clone())),
     };
-    let mut recipients_res = use_resource(move || {
+    let mut check_res = use_resource(move || {
         let song_id = query_song_id.clone();
         let album_id = query_album_id.clone();
-        async move { auth.call(api::get_share_recipients(song_id, album_id)).await }
+        async move { auth.call(api::check_share_target(song_id, album_id)).await }
     });
     let mut selected_ids = use_signal(HashSet::<String>::new);
     let mut sharing = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut response = use_signal(|| None::<ShareTracksResponseDto>);
 
-    // Drop any selected IDs that are no longer shareable after recipients reload.
-    use_effect(move || match &*recipients_res.read() {
-        Some(Ok(recipients)) => {
-            let valid_ids: HashSet<String> = recipients
+    // Drop any selected IDs that are no longer shareable after pre-check reloads.
+    use_effect(move || match &*check_res.read() {
+        Some(Ok(check)) if check.shareable_track_count > 0 => {
+            let valid_ids: HashSet<String> = check
+                .recipients
                 .iter()
                 .filter(|r| !r.already_has_all())
                 .map(|r| r.user_id.clone())
@@ -177,7 +207,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 selected_ids.write().retain(|id| valid_ids.contains(id));
             }
         }
-        Some(Err(_)) if !selected_ids.peek().is_empty() => {
+        Some(Ok(_)) | Some(Err(_)) if !selected_ids.peek().is_empty() => {
             selected_ids.write().clear();
         }
         _ => {}
@@ -210,8 +240,13 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
         }
     };
 
-    let available_recipient_ids: Vec<String> = match &*recipients_res.read() {
-        Some(Ok(recipients)) => recipients
+    let target_blocked = matches!(
+        &*check_res.read(),
+        Some(Ok(check)) if check.shareable_track_count == 0
+    );
+    let available_recipient_ids: Vec<String> = match &*check_res.read() {
+        Some(Ok(check)) if check.shareable_track_count > 0 => check
+            .recipients
             .iter()
             .filter(|r| !r.already_has_all())
             .map(|r| r.user_id.clone())
@@ -225,11 +260,13 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
             .filter(|id| sel.contains(*id))
             .count()
     };
-    let can_share = selected_count > 0 && !sharing() && response.read().is_none();
+    let can_share =
+        !target_blocked && selected_count > 0 && !sharing() && response.read().is_none();
 
     let run_share = move |_| {
-        let current_available: Vec<String> = match &*recipients_res.peek() {
-            Some(Ok(recipients)) => recipients
+        let current_available: Vec<String> = match &*check_res.peek() {
+            Some(Ok(check)) if check.shareable_track_count > 0 => check
+                .recipients
                 .iter()
                 .filter(|r| !r.already_has_all())
                 .map(|r| r.user_id.clone())
@@ -279,6 +316,17 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                     class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| on_close.call(()),
                     "Done"
+                }
+            }
+        }
+    } else if target_blocked {
+        rsx! {
+            div { class: "flex items-center justify-end gap-2",
+                button {
+                    r#type: "button",
+                    class: "h-9 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
+                    onclick: move |_| on_close.call(()),
+                    "Close"
                 }
             }
         }
@@ -444,17 +492,22 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                         }
 
                         if let Some(scan) = resp.scan_status.as_deref() {
-                            p { class: "text-[11px] text-beet-text-tertiary tabular-nums-mono",
-                                "Navidrome scan: {scan}"
+                            {
+                                let (scan_cls, scan_text) = format_scan_status(scan);
+                                rsx! {
+                                    p { class: "text-[11px] leading-relaxed {scan_cls}",
+                                        "{scan_text}"
+                                    }
+                                }
                             }
                         }
                     }
                 } else {
-                    match &*recipients_res.read() {
+                    match &*check_res.read() {
                         None => rsx! {
                             div { class: "py-6 flex items-center justify-center gap-2 text-[13px] text-beet-text-tertiary",
                                 IconLoader { size: 15 }
-                                span { "Loading recipients..." }
+                                span { "Checking library and recipients..." }
                             }
                         },
                         Some(Err(e)) => rsx! {
@@ -463,12 +516,30 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                 button {
                                     r#type: "button",
                                     class: "h-7 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[11px] cursor-pointer",
-                                    onclick: move |_| recipients_res.restart(),
+                                    onclick: move |_| check_res.restart(),
                                     "Retry"
                                 }
                             }
                         },
-                        Some(Ok(recipients)) if recipients.is_empty() => rsx! {
+                        Some(Ok(check)) if check.shareable_track_count == 0 => {
+                            let blocked_title = if is_album {
+                                "Cannot share this album"
+                            } else {
+                                "Cannot share this track"
+                            };
+                            let blocked_detail = check
+                                .blocked_message
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("This item is not eligible for sharing from your personal library.");
+                            rsx! {
+                                div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 p-4 space-y-1.5 text-beet-gold",
+                                    p { class: "text-[13px] font-semibold", "{blocked_title}" }
+                                    p { class: "text-[12px] leading-relaxed", "{blocked_detail}" }
+                                }
+                            }
+                        }
+                        Some(Ok(check)) if check.recipients.is_empty() => rsx! {
                             div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
                                 p { class: "text-[13px] font-medium text-beet-text-primary",
                                     "No recipients available"
@@ -478,7 +549,8 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                 }
                             }
                         },
-                        Some(Ok(recipients)) => {
+                        Some(Ok(check)) => {
+                            let recipients = &check.recipients;
                             let shareable_ids: Vec<String> = recipients
                                 .iter()
                                 .filter(|r| !r.already_has_all())
@@ -487,8 +559,25 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             let all_selected = !shareable_ids.is_empty()
                                 && shareable_ids.iter().all(|id| selected_ids.read().contains(id));
                             let everyone_has_it = shareable_ids.is_empty();
+                            let partial_notice = if check.unshareable_track_count > 0 {
+                                let skipped = check.unshareable_track_count;
+                                let noun = if skipped == 1 { "track" } else { "tracks" };
+                                let detail = check
+                                    .blocked_message
+                                    .as_deref()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or("Some tracks cannot be shared and will be skipped.");
+                                Some(format!("{skipped} {noun} will be skipped. {detail}"))
+                            } else {
+                                None
+                            };
                             rsx! {
                                 div { class: "space-y-2.5",
+                                    if let Some(notice) = partial_notice {
+                                        div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 px-3 py-2 text-[12px] text-beet-gold leading-relaxed",
+                                            "{notice}"
+                                        }
+                                    }
                                     div { class: "flex items-center justify-between text-[12px]",
                                         span { class: "font-medium text-beet-text-secondary",
                                             "Share with"
@@ -675,5 +764,29 @@ mod tests {
             "bob: 2 tracks shared (hardlink, 0 B used), 1 already in library"
         );
         assert_eq!(format_recipient_batch_line(&sums[1]), "carol: 1 failed");
+    }
+
+    #[test]
+    fn formats_scan_status_into_human_friendly_copy() {
+        let (cls, msg) = format_scan_status("completed");
+        assert_eq!(cls, "text-beet-leaf-text");
+        assert!(msg.contains("completed"));
+
+        let (cls, msg) = format_scan_status("no_scan_account");
+        assert_eq!(cls, "text-beet-gold");
+        assert!(msg.contains("next scan"));
+        assert!(!msg.contains("no_scan_account"));
+
+        let (cls, msg) = format_scan_status("timed_out");
+        assert_eq!(cls, "text-beet-gold");
+        assert!(msg.contains("still running"));
+
+        let (cls, msg) = format_scan_status("failed");
+        assert_eq!(cls, "text-beet-crimson-text");
+        assert!(msg.contains("manual scan"));
+
+        let (cls, msg) = format_scan_status("custom_state");
+        assert_eq!(cls, "text-beet-text-tertiary");
+        assert_eq!(msg, "Navidrome scan status: custom_state");
     }
 }

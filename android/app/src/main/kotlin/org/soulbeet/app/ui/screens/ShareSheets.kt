@@ -49,7 +49,10 @@ import org.soulbeet.app.ShareHistoryUiState
 import org.soulbeet.app.ShareSheetUiState
 import org.soulbeet.app.ShareTarget
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.ShareScanStatusTone
 import org.soulbeet.app.data.alreadyHasAll
+import org.soulbeet.app.data.formatShareLinkMode
+import org.soulbeet.app.data.formatShareScanStatus
 import org.soulbeet.app.data.formatShareTimestamp
 import org.soulbeet.app.data.hasPartial
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -214,6 +217,54 @@ internal fun ShareBottomSheet(
                         }
                     }
 
+                    shareState.shareableTrackCount == 0 -> {
+                        val blockedTitle = when (shareState.target) {
+                            is ShareTarget.Album -> "Cannot share this album"
+                            is ShareTarget.Track -> "Cannot share this track"
+                        }
+                        val blockedDetail = shareState.blockedMessage
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "This item is not eligible for sharing from your personal library."
+                        Surface(
+                            color = colors.goldSurface,
+                            shape = SoulbeetShapes.md,
+                            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = blockedTitle,
+                                    style = type.body,
+                                    color = colors.gold,
+                                )
+                                Text(
+                                    text = blockedDetail,
+                                    style = type.bodySm,
+                                    color = colors.gold,
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderDefault),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Text(
+                                text = "Close",
+                                style = type.body,
+                                color = colors.textPrimary,
+                            )
+                        }
+                    }
+
                     shareState.recipients.isEmpty() -> {
                         Surface(
                             color = colors.surface,
@@ -249,6 +300,27 @@ internal fun ShareBottomSheet(
                         val allSelected = shareableRecipients.isNotEmpty() &&
                             shareableRecipients.all { it.userId in shareState.selectedRecipientIds }
                         val everyoneHasIt = shareableRecipients.isEmpty()
+
+                        if (shareState.unshareableTrackCount > 0) {
+                            val skipped = shareState.unshareableTrackCount
+                            val noun = if (skipped == 1) "track" else "tracks"
+                            val detail = shareState.blockedMessage
+                                ?.takeIf { it.isNotBlank() }
+                                ?: "Some tracks cannot be shared and will be skipped."
+                            Surface(
+                                color = colors.goldSurface,
+                                shape = SoulbeetShapes.md,
+                                border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "$skipped $noun will be skipped. $detail",
+                                    style = type.bodySm,
+                                    color = colors.gold,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
 
                         if (shareableRecipients.size > 1) {
                             Row(
@@ -629,11 +701,21 @@ private fun ShareResultContent(
                     )
                 }
             }
-            if (!result.scanStatus.isNullOrBlank()) {
+            val rawScanStatus = result.scanStatus?.takeIf { it.isNotBlank() }
+            if (rawScanStatus != null) {
+                val (scanText, scanTone) = remember(rawScanStatus) {
+                    formatShareScanStatus(rawScanStatus)
+                }
+                val scanColor = when (scanTone) {
+                    ShareScanStatusTone.SUCCESS -> colors.leafText
+                    ShareScanStatusTone.WARNING -> colors.gold
+                    ShareScanStatusTone.ERROR -> colors.crimsonText
+                    ShareScanStatusTone.NEUTRAL -> colors.textSecondary
+                }
                 Text(
-                    text = "Library scan: ${result.scanStatus}",
-                    style = type.monoXs,
-                    color = colors.textSecondary,
+                    text = scanText,
+                    style = type.bodySm,
+                    color = scanColor,
                 )
             }
         }
@@ -707,7 +789,9 @@ private fun ShareResultContent(
                                     if (summary.existingCount > 0) add("${summary.existingCount} already in library")
                                     if (summary.failedCount > 0) add("${summary.failedCount} failed")
                                 }
-                                summary.linkMode?.takeIf { it.isNotBlank() }?.let { add(it.lowercase(Locale.ROOT)) }
+                                summary.linkMode?.takeIf { it.isNotBlank() }?.let {
+                                    add(formatShareLinkMode(it))
+                                }
                             }
                             if (parts.isNotEmpty()) {
                                 Text(
@@ -981,8 +1065,14 @@ private fun ShareHistoryCard(
         migratedFg = colors.gold,
     )
     val timestampLabel = remember(entry.createdAt) { formatShareTimestamp(entry.createdAt) }
+    val isMigration = remember(entry.origin) {
+        val originLower = entry.origin.trim().lowercase(Locale.ROOT)
+        originLower == "migration" || originLower == "migrated"
+    }
     val subtitle = remember(entry.artist, entry.album) {
-        if (entry.album.isNotBlank()) "${entry.artist} · ${entry.album}" else entry.artist
+        listOf(entry.artist.trim(), entry.album.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString(" · ")
     }
 
     Surface(
@@ -1023,7 +1113,7 @@ private fun ShareHistoryCard(
                         border = BorderStroke(1.dp, colors.borderSubtle),
                     ) {
                         Text(
-                            text = entry.linkMode.lowercase(Locale.ROOT),
+                            text = formatShareLinkMode(entry.linkMode),
                             style = type.monoXs,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -1035,20 +1125,32 @@ private fun ShareHistoryCard(
             }
 
             Text(
-                text = entry.title,
+                text = entry.title.ifBlank { "Untitled track" },
                 style = type.body,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Text(
-                text = subtitle,
-                style = type.bodySm,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (subtitle.isNotEmpty()) {
+                Text(
+                    text = subtitle,
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (isMigration) {
+                Text(
+                    text = "Migrated from legacy folder",
+                    style = type.bodySm,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             if (timestampLabel.isNotBlank()) {
                 Text(

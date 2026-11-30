@@ -419,7 +419,9 @@ class HardlinkWriteGuard(BeetsPlugin):
     - Symlinks are always refused so tag writes can never follow a symlink out
       of the library or bypass copy-on-write isolation.
     - In all other import/rematch modes, any file with st_nlink > 1 is
-      atomically CoW-detached before beets opens it for writing.
+      atomically CoW-detached before beets opens it for writing (on `write`
+      and on `import_task_files` before ScrubPlugin / ReplayGainPlugin /
+      EmbedArtPlugin run).
     """
 
     register_mode = False
@@ -427,14 +429,9 @@ class HardlinkWriteGuard(BeetsPlugin):
     def __init__(self):
         super().__init__("soulbeet")
         self.register_listener("write", self.before_write)
+        self.register_listener("import_task_files", self.before_plugin_files)
 
-    def before_write(self, item, path=None, tags=None):
-        target = path if path is not None else getattr(item, "path", None)
-        if self.register_mode:
-            raise beets.ui.UserError(
-                "soulbeet: refusing file write during register mode for"
-                f" {path_text(target or b'')}"
-            )
+    def _ensure_private_regular_file(self, target):
         if target is None:
             return
         try:
@@ -448,6 +445,22 @@ class HardlinkWriteGuard(BeetsPlugin):
         if not stat.S_ISREG(st.st_mode) or st.st_nlink <= 1:
             return
         cow_break_hardlink(target, st)
+
+    def before_write(self, item, path=None, tags=None):
+        target = path if path is not None else getattr(item, "path", None)
+        if self.register_mode:
+            raise beets.ui.UserError(
+                "soulbeet: refusing file write during register mode for"
+                f" {path_text(target or b'')}"
+            )
+        self._ensure_private_regular_file(target)
+
+    def before_plugin_files(self, session, task):
+        if self.register_mode:
+            return
+        for item in task.imported_items():
+            target = getattr(item, "path", None)
+            self._ensure_private_regular_file(target)
 
 
 HardlinkWriteGuard()

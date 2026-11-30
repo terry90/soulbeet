@@ -20,7 +20,8 @@ use crate::core::tracks::migrate_legacy::{
 };
 #[cfg(feature = "server")]
 use crate::core::tracks::share::{
-    list_recipients_with_status, share_tracks, ShareTracksRequest,
+    check_share_target_with_status, list_recipients_with_status, share_tracks, ShareBlockReason,
+    ShareTracksRequest,
 };
 #[cfg(feature = "server")]
 use crate::core::tracks::TrackSelection;
@@ -65,6 +66,47 @@ impl ShareRecipientDto {
             (Some(owned), Some(total)) if owned > 0 && owned < total
         )
     }
+}
+
+/// Wire reason explaining why a track or album (or part of an album) cannot be shared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareBlockReasonDto {
+    LegacyFolder,
+    PendingDiscovery,
+    OtherUsersLibrary,
+    OutsideLibrary,
+    FileUnavailable,
+    NotAudio,
+    NotFound,
+}
+
+#[cfg(feature = "server")]
+impl From<ShareBlockReason> for ShareBlockReasonDto {
+    fn from(reason: ShareBlockReason) -> Self {
+        match reason {
+            ShareBlockReason::LegacyFolder => Self::LegacyFolder,
+            ShareBlockReason::PendingDiscovery => Self::PendingDiscovery,
+            ShareBlockReason::OtherUsersLibrary => Self::OtherUsersLibrary,
+            ShareBlockReason::OutsideLibrary => Self::OutsideLibrary,
+            ShareBlockReason::FileUnavailable => Self::FileUnavailable,
+            ShareBlockReason::NotAudio => Self::NotAudio,
+            ShareBlockReason::NotFound => Self::NotFound,
+        }
+    }
+}
+
+/// Response payload for `GET /api/shares/check`: eligible recipients plus source shareability
+/// counts and any blocking/partial-skip explanation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareTargetCheckDto {
+    pub recipients: Vec<ShareRecipientDto>,
+    pub shareable_track_count: usize,
+    pub unshareable_track_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<ShareBlockReasonDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_message: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +262,42 @@ pub async fn get_share_recipients(
             total_track_count: r.total_track_count,
         })
         .collect())
+}
+
+#[get("/api/shares/check?song_id&album_id", auth: AuthSession)]
+pub async fn check_share_target(
+    song_id: Option<String>,
+    album_id: Option<String>,
+) -> Result<ShareTargetCheckDto, ServerFnError> {
+    let trim_non_empty = |opt: Option<String>| {
+        opt.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+    };
+    let selection = trim_non_empty(album_id)
+        .map(TrackSelection::Album)
+        .or_else(|| trim_non_empty(song_id).map(|sid| TrackSelection::Songs(vec![sid])));
+
+    let checked = check_share_target_with_status(&auth.0, selection)
+        .await
+        .map_err(failure_error)?;
+    Ok(ShareTargetCheckDto {
+        recipients: checked
+            .recipients
+            .into_iter()
+            .map(|r| ShareRecipientDto {
+                user_id: r.user_id,
+                username: r.username,
+                owned_track_count: r.owned_track_count,
+                total_track_count: r.total_track_count,
+            })
+            .collect(),
+        shareable_track_count: checked.shareable_track_count,
+        unshareable_track_count: checked.unshareable_track_count,
+        blocked_reason: checked.blocked_reason.map(Into::into),
+        blocked_message: checked.blocked_message,
+    })
 }
 
 #[post("/api/shares", auth: AuthSession)]
@@ -398,7 +476,11 @@ pub async fn get_legacy_migration_statuses() -> Result<Vec<LegacyMigrationStatus
 pub async fn dismiss_legacy_folder(legacy_id: String) -> Result<(), ServerFnError> {
     LegacyFolder::dismiss(&legacy_id)
         .await
-        .map_err(server_error)
+        .map_err(server_error)?;
+    tokio::spawn(async {
+        let _ = crate::core::navidrome_libraries::sync_all_user_libraries().await;
+    });
+    Ok(())
 }
 
 #[cfg(all(test, feature = "server"))]
@@ -671,5 +753,55 @@ mod tests {
         assert_eq!(admin_page.entries.len(), 1);
         assert_eq!(admin_page.entries[0].source_path, "/music/bob/track2.flac");
         assert_eq!(admin_page.entries[0].target_path, "/music/alice/track2.flac");
+
+        // Admin who migrated a legacy folder for multiple users sees only their own migrated
+        // tracks once under All, and zero migration rows under Incoming or Outgoing.
+        for (recip, dst) in [
+            ("u-alice", "/music/alice/migrated.flac"),
+            ("u-bob", "/music/bob/migrated.flac"),
+        ] {
+            TrackShareRow::insert_in(
+                &pool,
+                &NewTrackShare {
+                    batch_id: "batch-mig",
+                    sender_user_id: "u-alice",
+                    recipient_user_id: recip,
+                    source_song_id: "s-mig",
+                    target_song_id: None,
+                    source_path: "/music/common/migrated.flac",
+                    target_path: dst,
+                    artist: "Legacy Artist",
+                    album: "Legacy Album",
+                    title: "Migrated Song",
+                    link_mode: LinkMode::Hardlink,
+                    origin: ShareOrigin::Migration,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let admin_all = share_history_page_in(&pool, &admin_alice, Some(ShareDirection::All), Some(50), Some(0))
+            .await
+            .unwrap();
+        let mig_rows: Vec<_> = admin_all
+            .entries
+            .iter()
+            .filter(|e| e.origin == ShareOrigin::Migration)
+            .collect();
+        assert_eq!(mig_rows.len(), 1);
+        assert_eq!(mig_rows[0].recipient_user_id, "u-alice");
+        assert_eq!(mig_rows[0].artist, "Legacy Artist");
+        assert_eq!(mig_rows[0].title, "Migrated Song");
+
+        let admin_in = share_history_page_in(&pool, &admin_alice, Some(ShareDirection::Incoming), Some(50), Some(0))
+            .await
+            .unwrap();
+        assert!(admin_in.entries.iter().all(|e| e.origin != ShareOrigin::Migration));
+
+        let admin_out = share_history_page_in(&pool, &admin_alice, Some(ShareDirection::Outgoing), Some(50), Some(0))
+            .await
+            .unwrap();
+        assert!(admin_out.entries.iter().all(|e| e.origin != ShareOrigin::Migration));
     }
 }

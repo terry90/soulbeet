@@ -5207,8 +5207,61 @@ async fn start_share_stub_server(state: Arc<ShareStubState>) -> String {
         )
     }
 
+    async fn handle_check(
+        State(st): State<Arc<ShareStubState>>,
+        headers: HeaderMap,
+        Query(params): Query<HashMap<String, String>>,
+    ) -> impl IntoResponse {
+        if !auth_ok(&st, &headers).await {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "message": "unauthorized" })),
+            );
+        }
+        if params.get("song_id").map(String::as_str) == Some("s-legacy") {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "recipients": [
+                        { "user_id": "u-bob", "username": "bob" },
+                        { "user_id": "u-carol", "username": "carol" }
+                    ],
+                    "shareable_track_count": 0,
+                    "unshareable_track_count": 1,
+                    "blocked_reason": "legacy_folder",
+                    "blocked_message": "This track is in a legacy shared folder."
+                })),
+            );
+        }
+        if params.get("album_id").map(String::as_str) == Some("alb-partial") {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "recipients": [
+                        { "user_id": "u-bob", "username": "bob", "owned_track_count": 1, "total_track_count": 2 }
+                    ],
+                    "shareable_track_count": 2,
+                    "unshareable_track_count": 1,
+                    "blocked_reason": "pending_discovery",
+                    "blocked_message": "Some tracks are still in Discovery and will be skipped."
+                })),
+            );
+        }
+        (
+            StatusCode::OK,
+            Json(json!({
+                "recipients": [
+                    { "user_id": "u-bob", "username": "bob", "owned_track_count": 0, "total_track_count": 1 }
+                ],
+                "shareable_track_count": 1,
+                "unshareable_track_count": 0
+            })),
+        )
+    }
+
     let app = Router::new()
         .route("/api/shares/recipients", get(handle_recipients))
+        .route("/api/shares/check", get(handle_check))
         .route("/api/shares", post(handle_share_tracks))
         .route("/api/shares/history", get(handle_history))
         .route(
@@ -5265,6 +5318,41 @@ async fn share_recipients_tracks_history_and_settings_wire_contracts() {
     assert_eq!(album_recipients[1].owned_track_count, Some(3));
     assert_eq!(album_recipients[1].total_track_count, Some(10));
 
+    // 1b. check_share_target: blocked legacy track, partial album, shareable track, offline -> Offline
+    let blocked_check = core
+        .check_share_target(Some("s-legacy"), None)
+        .await
+        .unwrap();
+    assert_eq!(blocked_check.shareable_track_count, 0);
+    assert_eq!(blocked_check.unshareable_track_count, 1);
+    assert_eq!(blocked_check.blocked_reason.as_deref(), Some("legacy_folder"));
+    assert_eq!(
+        blocked_check.blocked_message.as_deref(),
+        Some("This track is in a legacy shared folder.")
+    );
+    assert_eq!(blocked_check.recipients.len(), 2);
+    assert!(blocked_check
+        .recipients
+        .iter()
+        .all(|r| r.owned_track_count.is_none() && r.total_track_count.is_none()));
+
+    let partial_check = core
+        .check_share_target(None, Some("alb-partial"))
+        .await
+        .unwrap();
+    assert_eq!(partial_check.shareable_track_count, 2);
+    assert_eq!(partial_check.unshareable_track_count, 1);
+    assert_eq!(
+        partial_check.blocked_reason.as_deref(),
+        Some("pending_discovery")
+    );
+    assert!(partial_check.recipients[0].has_partial());
+
+    let ok_check = core.check_share_target(Some("s1"), None).await.unwrap();
+    assert_eq!(ok_check.shareable_track_count, 1);
+    assert_eq!(ok_check.unshareable_track_count, 0);
+    assert_eq!(ok_check.blocked_reason, None);
+
     core.set_soulbeet_auth(Some(SoulbeetAuth::SessionCookie("test-token".into())))
         .await;
     assert_eq!(
@@ -5284,6 +5372,10 @@ async fn share_recipients_tracks_history_and_settings_wire_contracts() {
     core.set_offline_only(true);
     assert!(matches!(
         core.list_share_recipients(None, None).await.unwrap_err(),
+        CoreError::Offline(_)
+    ));
+    assert!(matches!(
+        core.check_share_target(Some("s1"), None).await.unwrap_err(),
         CoreError::Offline(_)
     ));
     assert!(matches!(

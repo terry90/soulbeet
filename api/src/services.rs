@@ -57,6 +57,13 @@ static NAVIDROME_CLIENTS: LazyLock<RwLock<HashMap<String, Arc<NavidromeClient>>>
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 #[cfg(feature = "server")]
+type NavidromeAdminClient = (String, Arc<NavidromeClient>);
+
+#[cfg(feature = "server")]
+static NAVIDROME_ADMIN_CLIENT: LazyLock<RwLock<Option<NavidromeAdminClient>>> =
+    LazyLock::new(|| RwLock::new(None));
+
+#[cfg(feature = "server")]
 pub fn available_metadata_providers() -> Vec<(&'static str, &'static str)> {
     vec![(providers::MUSICBRAINZ, "MusicBrainz")]
 }
@@ -785,6 +792,70 @@ pub async fn navidrome_client_for_user(
 }
 
 #[cfg(feature = "server")]
+pub(crate) async fn build_navidrome_admin_client_in(
+    db: &sqlx::SqlitePool,
+    key: &crate::secret_key::SecretKey,
+    url: Option<&str>,
+) -> Result<Option<(String, NavidromeClient)>, NavidromeLookupError> {
+    let username = AppConfig::get_in(db, keys::NAVIDROME_ADMIN_USERNAME)
+        .await
+        .map_err(NavidromeLookupError::Database)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let encrypted = AppConfig::get_in(db, keys::NAVIDROME_ADMIN_PASSWORD)
+        .await
+        .map_err(NavidromeLookupError::Database)?
+        .filter(|s| !s.trim().is_empty());
+    let (Some(username), Some(encrypted)) = (username, encrypted) else {
+        return Ok(None);
+    };
+    let url = url.ok_or(NavidromeLookupError::NoServer)?;
+    let password = crate::crypto::decrypt(key, &encrypted)
+        .map_err(|_| NavidromeLookupError::PasswordUnreadable)?;
+    let client = soulbeet::NavidromeClientBuilder::new()
+        .base_url(url)
+        .username(&username)
+        .password(&password)
+        .build()
+        .map_err(NavidromeLookupError::Client)?;
+    Ok(Some((username, client)))
+}
+
+#[cfg(feature = "server")]
+pub async fn navidrome_admin_client_in(
+    db: &sqlx::SqlitePool,
+) -> Result<Option<(String, Arc<NavidromeClient>)>, NavidromeLookupError> {
+    build_navidrome_admin_client_in(
+        db,
+        crate::secret_key::current(),
+        crate::config::CONFIG.navidrome_url(),
+    )
+    .await
+    .map(|opt| opt.map(|(u, c)| (u, Arc::new(c))))
+}
+
+#[cfg(feature = "server")]
+pub async fn navidrome_admin_client(
+) -> Result<Option<(String, Arc<NavidromeClient>)>, NavidromeLookupError> {
+    if let Some(cached) = NAVIDROME_ADMIN_CLIENT.read().await.as_ref() {
+        return Ok(Some(cached.clone()));
+    }
+    bootstrap_navidrome_admin_from_env().await;
+    let built = navidrome_admin_client_in(&crate::db::DB).await?;
+    let mut guard = NAVIDROME_ADMIN_CLIENT.write().await;
+    if let Some(cached) = guard.as_ref() {
+        return Ok(Some(cached.clone()));
+    }
+    *guard = built.clone();
+    Ok(built)
+}
+
+#[cfg(feature = "server")]
+pub async fn evict_navidrome_admin_client() {
+    *NAVIDROME_ADMIN_CLIENT.write().await = None;
+}
+
+#[cfg(feature = "server")]
 pub const STORED_PASSWORD_UNREADABLE: &str = "The stored Navidrome password cannot be decrypted, probably because SECRET_KEY changed. Enter it again under Connect Navidrome in Settings > Users.";
 
 /// The user's stored Navidrome password. One that cannot be decrypted
@@ -837,6 +908,7 @@ pub async fn store_passwords_under_the_current_key() {
         ),
     }
     bootstrap_slskd_from_env().await;
+    bootstrap_navidrome_admin_from_env().await;
     log_data_storage_warning_once();
 }
 
@@ -874,6 +946,24 @@ pub(crate) async fn passwords_under_current_key_in(
             .map_err(|e| e.to_string())?;
         stored += 1;
     }
+    if let Some(admin_cipher) = AppConfig::get_in(db, keys::NAVIDROME_ADMIN_PASSWORD).await? {
+        if crate::crypto::decrypt(key, &admin_cipher).is_err() {
+            if let Some(password) = earlier
+                .iter()
+                .find_map(|old| crate::crypto::decrypt(old, &admin_cipher).ok())
+            {
+                let again = crate::crypto::encrypt(key, &password)?;
+                sqlx::query("UPDATE app_config SET value = ? WHERE key = ? AND value = ?")
+                    .bind(&again)
+                    .bind(keys::NAVIDROME_ADMIN_PASSWORD)
+                    .bind(&admin_cipher)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                stored += 1;
+            }
+        }
+    }
     Ok(stored)
 }
 
@@ -908,6 +998,7 @@ pub async fn reload_providers() {
     // MUSIC_IMPORTERS stays: importers are built from the environment only,
     // and dropping one would drop its cached health.
     NAVIDROME_CLIENTS.write().await.clear();
+    *NAVIDROME_ADMIN_CLIENT.write().await = None;
 }
 
 #[cfg(feature = "server")]
@@ -977,6 +1068,73 @@ pub(crate) async fn bootstrap_slskd_from_env_in(
     AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
     tracing::info!(
         "Bootstrapped slskd connection from SLSKD_URL environment variable (editable in Settings > Config > Connections)"
+    );
+    Ok(true)
+}
+
+/// Sentinel key tracking whether `NAVIDROME_ADMIN_USER` / `NAVIDROME_ADMIN_PASSWORD` env
+/// bootstrap has run.
+#[cfg(feature = "server")]
+pub(crate) const NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY: &str = "navidrome_admin_env_bootstrapped";
+
+/// Bootstraps initial Navidrome admin service credentials into `app_config` from
+/// `NAVIDROME_ADMIN_USER` / `NAVIDROME_ADMIN_PASSWORD` when not yet configured.
+/// Runs at most once per database so admins can edit or clear the values in Settings afterwards.
+#[cfg(feature = "server")]
+pub async fn bootstrap_navidrome_admin_from_env() {
+    let env_user = std::env::var("NAVIDROME_ADMIN_USER").ok();
+    let env_password = std::env::var("NAVIDROME_ADMIN_PASSWORD").ok();
+    if let Err(e) = bootstrap_navidrome_admin_from_env_in(
+        &crate::db::DB,
+        crate::secret_key::current(),
+        env_user.as_deref(),
+        env_password.as_deref(),
+    )
+    .await
+    {
+        tracing::warn!("Could not bootstrap Navidrome admin service account from environment: {e}");
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) async fn bootstrap_navidrome_admin_from_env_in(
+    db: &sqlx::SqlitePool,
+    key: &crate::secret_key::SecretKey,
+    env_user: Option<&str>,
+    env_password: Option<&str>,
+) -> Result<bool, String> {
+    let user = env_user.map(str::trim).filter(|s| !s.is_empty());
+    let password = env_password.filter(|s| !s.is_empty());
+    let (Some(user), Some(password)) = (user, password) else {
+        return Ok(false);
+    };
+
+    let existing_user = AppConfig::get_in(db, keys::NAVIDROME_ADMIN_USERNAME).await?;
+    if existing_user
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty())
+    {
+        if AppConfig::get_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY)
+            .await?
+            .as_deref()
+            != Some("true")
+        {
+            AppConfig::set_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY, "true").await?;
+        }
+        return Ok(false);
+    }
+
+    let already_bootstrapped = AppConfig::get_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY).await?;
+    if already_bootstrapped.as_deref() == Some("true") {
+        return Ok(false);
+    }
+
+    let encrypted = crate::crypto::encrypt(key, password)?;
+    AppConfig::set_in(db, keys::NAVIDROME_ADMIN_USERNAME, user).await?;
+    AppConfig::set_in(db, keys::NAVIDROME_ADMIN_PASSWORD, &encrypted).await?;
+    AppConfig::set_in(db, NAVIDROME_ADMIN_ENV_BOOTSTRAPPED_KEY, "true").await?;
+    tracing::info!(
+        "Bootstrapped Navidrome admin service account '{user}' from NAVIDROME_ADMIN_USER environment variable (editable in Settings > Library)"
     );
     Ok(true)
 }

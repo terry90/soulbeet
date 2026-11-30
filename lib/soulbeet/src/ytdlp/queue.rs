@@ -791,7 +791,7 @@ impl Queue {
             TagError::Write { source, .. } => {
                 std::error::Error::source(source).and_then(|s| s.downcast_ref::<io::Error>())
             }
-            TagError::Read { .. } | TagError::Linked { .. } => None,
+            TagError::Read { .. } | TagError::Linked { .. } | TagError::Symlink { .. } => None,
         };
         match io_error {
             Some(io_error) => ended::storage(io_error, &self.download_path),

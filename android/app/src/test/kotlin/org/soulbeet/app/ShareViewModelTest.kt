@@ -17,8 +17,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.ShareController
+import org.soulbeet.app.data.ShareScanStatusTone
 import org.soulbeet.app.data.extractServerJsonMessage
 import org.soulbeet.app.data.formatShareError
+import org.soulbeet.app.data.formatShareLinkMode
+import org.soulbeet.app.data.formatShareScanStatus
 import org.soulbeet.app.data.formatShareTimestamp
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
@@ -57,6 +60,7 @@ import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
 import org.soulbeet.core.FfiShareHistoryPage
 import org.soulbeet.core.FfiShareRecipient
+import org.soulbeet.core.FfiShareTargetCheck
 import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksRequest
 import org.soulbeet.core.FfiShareTracksResponse
@@ -687,6 +691,90 @@ class ShareViewModelTest {
             "May 1, 2026 · 14:30",
             formatShareTimestamp("2026-05-01 14:30:00", zoneId = ZoneOffset.UTC),
         )
+
+        val (completedText, completedTone) = formatShareScanStatus("completed")
+        assertEquals(ShareScanStatusTone.SUCCESS, completedTone)
+        assertTrue(completedText.contains("completed"))
+
+        val (noAdminText, noAdminTone) = formatShareScanStatus("no_scan_account")
+        assertEquals(ShareScanStatusTone.WARNING, noAdminTone)
+        assertFalse(noAdminText.contains("no_scan_account"))
+
+        val (timedOutText, timedOutTone) = formatShareScanStatus("timed_out")
+        assertEquals(ShareScanStatusTone.WARNING, timedOutTone)
+        assertTrue(timedOutText.contains("still running"))
+
+        val (failedText, failedTone) = formatShareScanStatus("failed")
+        assertEquals(ShareScanStatusTone.ERROR, failedTone)
+        assertTrue(failedText.contains("manual scan"))
+
+        val (unknownText, unknownTone) = formatShareScanStatus("queued")
+        assertEquals(ShareScanStatusTone.NEUTRAL, unknownTone)
+        assertEquals("Library scan status: queued", unknownText)
+
+        assertEquals("hardlink (0 B)", formatShareLinkMode("hardlink"))
+        assertEquals("reflink (0 B)", formatShareLinkMode("REFLINK"))
+        assertEquals("copy", formatShareLinkMode("copy"))
+    }
+
+    @Test
+    fun checkShareTargetBlocksSelectionAndSubmitWhenZeroShareableAndSurfacesPartialSkips() = runTest {
+        val h = Harness(this)
+        h.core.checkShareTargetHandler = { _, _ ->
+            FfiShareTargetCheck(
+                recipients = listOf(FfiShareRecipient("u-bob", "bob", null, null)),
+                shareableTrackCount = 0u,
+                unshareableTrackCount = 1u,
+                blockedReason = "legacy_folder",
+                blockedMessage = "This track is in a legacy shared folder and cannot be shared yet.",
+            )
+        }
+
+        h.controller.openShareTrack(sampleTrack("legacy-1"))
+        advanceUntilIdle()
+
+        val blockedSheet = h.state.value.shareSheet
+        assertNotNull(blockedSheet)
+        assertEquals(0, blockedSheet!!.shareableTrackCount)
+        assertEquals(1, blockedSheet.unshareableTrackCount)
+        assertEquals("legacy_folder", blockedSheet.blockedReason)
+        assertEquals(
+            "This track is in a legacy shared folder and cannot be shared yet.",
+            blockedSheet.blockedMessage,
+        )
+
+        // Selection and submission must be blocked when shareableTrackCount == 0
+        h.controller.toggleShareRecipient("u-bob")
+        h.controller.selectAllShareRecipients()
+        assertTrue(h.state.value.shareSheet!!.selectedRecipientIds.isEmpty())
+        h.controller.submitShare()
+        advanceUntilIdle()
+        assertTrue(h.core.shareRequests.isEmpty())
+
+        // Partial album: 2 shareable, 1 unshareable -> allows selecting & sharing the rest
+        h.core.checkShareTargetHandler = { _, _ ->
+            FfiShareTargetCheck(
+                recipients = listOf(FfiShareRecipient("u-bob", "bob", ownedTrackCount = 0u, totalTrackCount = 2u)),
+                shareableTrackCount = 2u,
+                unshareableTrackCount = 1u,
+                blockedReason = "pending_discovery",
+                blockedMessage = "Some tracks are still in Discovery and will be skipped.",
+            )
+        }
+        h.controller.openShareAlbum(sampleAlbumDetail(albumId = "alb-partial"))
+        advanceUntilIdle()
+
+        val partialSheet = h.state.value.shareSheet!!
+        assertEquals(2, partialSheet.shareableTrackCount)
+        assertEquals(1, partialSheet.unshareableTrackCount)
+        assertEquals("pending_discovery", partialSheet.blockedReason)
+
+        h.controller.toggleShareRecipient("u-bob")
+        assertEquals(setOf("u-bob"), h.state.value.shareSheet!!.selectedRecipientIds)
+        h.controller.submitShare()
+        advanceUntilIdle()
+        assertEquals(1, h.core.shareRequests.size)
+        assertEquals("alb-partial", h.core.shareRequests.single().albumId)
     }
 
     private class FakeShareCoreClient : CoreClient {
@@ -697,6 +785,7 @@ class ShareViewModelTest {
         val recipientQueries: MutableList<Pair<String?, String?>> = mutableListOf()
         var acceptSharesFlag: Boolean = true
         var listShareRecipientsHandler: (suspend (String?, String?) -> List<FfiShareRecipient>)? = null
+        var checkShareTargetHandler: (suspend (String?, String?) -> FfiShareTargetCheck)? = null
         var shareTracksHandler: (suspend (FfiShareTracksRequest) -> FfiShareTracksResponse)? = null
         var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
         var getAcceptSharesHandler: (suspend () -> Boolean)? = null
@@ -711,6 +800,23 @@ class ShareViewModelTest {
         ): List<FfiShareRecipient> {
             recipientQueries.add(songId to albumId)
             return listShareRecipientsHandler?.invoke(songId, albumId) ?: shareRecipients.toList()
+        }
+
+        override suspend fun checkShareTarget(
+            songId: String?,
+            albumId: String?,
+        ): FfiShareTargetCheck {
+            recipientQueries.add(songId to albumId)
+            checkShareTargetHandler?.let { return it(songId, albumId) }
+            val recips = listShareRecipientsHandler?.invoke(songId, albumId) ?: shareRecipients.toList()
+            val total = recips.firstOrNull()?.totalTrackCount ?: 1u
+            return FfiShareTargetCheck(
+                recipients = recips,
+                shareableTrackCount = total,
+                unshareableTrackCount = 0u,
+                blockedReason = null,
+                blockedMessage = null,
+            )
         }
 
         override suspend fun shareTracks(request: FfiShareTracksRequest): FfiShareTracksResponse {

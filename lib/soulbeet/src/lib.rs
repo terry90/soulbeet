@@ -37,8 +37,8 @@ pub use traits::{
     BeetsTrackInfo, CandidateGenerator, DownloadBackend, DriverChoice, DuplicateRun, FailKind,
     ForgetOutcome, GeneratorOutput, ImportMode, ImportOutcome, ImportPlacement, ImportResult,
     ImportedItem, KnowledgeCache, ListeningHistory, MetadataProvider, MusicImporter,
-    MusicKnowledge, PruneOutcome, RegisterOutcome, Relocation, SkipReason, SourceFile, TagEdits,
-    TaskCount, TimeoutKind, WantedRemoval,
+    MusicKnowledge, PruneOutcome, RegisterDuplicates, RegisterOutcome, Relocation, SkipReason,
+    SourceFile, TagEdits, TaskCount, TimeoutKind, WantedRemoval,
 };
 pub use transfer_book::{BookEntry, BookError, TransferBook};
 pub use verify::{audio_duration_secs, verify_downloaded_audio, VerifiedAudio, VerifyPolicy};

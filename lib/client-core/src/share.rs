@@ -47,6 +47,21 @@ impl ShareRecipient {
     }
 }
 
+/// Pre-check response payload returned by `GET /api/shares/check`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ShareTargetCheck {
+    #[serde(default)]
+    pub recipients: Vec<ShareRecipient>,
+    #[serde(default)]
+    pub shareable_track_count: u32,
+    #[serde(default)]
+    pub unshareable_track_count: u32,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub blocked_message: Option<String>,
+}
+
 /// Request payload for `POST /api/shares`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShareTracksRequest {
@@ -212,6 +227,42 @@ impl ShareClient {
         album_id: Option<&str>,
     ) -> CoreResult<Vec<ShareRecipient>> {
         let url = format!("{}/api/shares/recipients", self.base_url()?);
+        let mut params: Vec<(&'static str, &str)> = Vec::new();
+        if let Some(aid) = album_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("album_id", aid));
+        } else if let Some(sid) = song_id.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("song_id", sid));
+        }
+        let client = if params.is_empty() {
+            &self.http
+        } else {
+            &self.share_http
+        };
+        let mut builder = client.get(&url);
+        if !params.is_empty() {
+            builder = builder.query(&params);
+        }
+        let req = self.attach_auth(builder).await;
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(CoreError::ServerHttp {
+                status: status.as_u16(),
+                body,
+            });
+        }
+        Ok(resp.json().await?)
+    }
+
+    /// Calls `GET /api/shares/check[?song_id=...][?album_id=...]` to evaluate
+    /// source-track shareability and per-recipient ownership before sharing.
+    pub async fn check_share_target(
+        &self,
+        song_id: Option<&str>,
+        album_id: Option<&str>,
+    ) -> CoreResult<ShareTargetCheck> {
+        let url = format!("{}/api/shares/check", self.base_url()?);
         let mut params: Vec<(&'static str, &str)> = Vec::new();
         if let Some(aid) = album_id.map(str::trim).filter(|s| !s.is_empty()) {
             params.push(("album_id", aid));

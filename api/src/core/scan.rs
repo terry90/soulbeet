@@ -24,6 +24,13 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tracing::debug;
 
+/// Sentinel `UserId` used in `ScanRoles` to track the dedicated Navidrome admin service account.
+pub(crate) const SERVICE_ADMIN_ROLE_KEY: &str = "__navidrome_service_admin__";
+
+pub(crate) fn service_admin_user_id() -> UserId {
+    UserId::new(SERVICE_ADMIN_ROLE_KEY)
+}
+
 /// How long what Navidrome said of an account is believed, so an account made an admin, or one
 /// no longer an admin, is noticed within it. A refused startScan corrects it at once.
 const ROLE_FRESH_FOR: Duration = Duration::from_secs(15 * 60);
@@ -143,10 +150,10 @@ pub(crate) async fn start_scan_for(
     start_scan_with_options_for(db, navidrome, roles, user, own, false).await
 }
 
-/// Starts a Navidrome scan for `user`, passing `fullScan=true` when `full_scan` is set: with
-/// their own account when it may, else with the other linked accounts other_scanners gives, in
-/// its order, until Navidrome takes one. An account Navidrome refuses is noted as one that may
-/// not.
+/// Starts a Navidrome scan for `user`, passing `fullScan=true` when `full_scan` is set: tries
+/// the dedicated Navidrome admin service account first when configured, then `user`'s own account
+/// when it may, else the other linked accounts `other_scanners` gives, until Navidrome takes one.
+/// An account Navidrome refuses is noted as one that may not.
 pub(crate) async fn start_scan_with_options_for(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
@@ -155,6 +162,17 @@ pub(crate) async fn start_scan_with_options_for(
     own: &Arc<NavidromeClient>,
     full_scan: bool,
 ) -> Result<ScanStart, NavidromeLookupError> {
+    if let Ok(Some((admin_name, admin_client))) = navidrome.navidrome_admin().await {
+        let admin_key = service_admin_user_id();
+        if roles.known(&admin_key, &admin_client, Instant::now()) != Some(false)
+            && scan_with_options(roles, &admin_key, &admin_client, user, full_scan).await?
+        {
+            debug!(
+                "Started a Navidrome scan for {user} with the Navidrome admin service account '{admin_name}'"
+            );
+            return Ok(ScanStart::Started);
+        }
+    }
     let own_may = may_scan(roles, user, own)
         .await
         .map_err(NavidromeLookupError::Client)?;
@@ -171,7 +189,8 @@ pub(crate) async fn start_scan_with_options_for(
 }
 
 /// Whose account starts the scans after `user`'s imports, `admin` their own adminRole, from what
-/// Navidrome said of the other linked accounts alone: none is asked anything.
+/// Navidrome said of the other linked accounts (and the dedicated service admin) alone: none is
+/// asked anything.
 pub(crate) async fn scan_by(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
@@ -182,10 +201,19 @@ pub(crate) async fn scan_by(
     if admin {
         return Ok(ScanBy::Own);
     }
+    let mut service_unknown = false;
+    if let Ok(Some((_, admin_client))) = navidrome.navidrome_admin().await {
+        match roles.known(&service_admin_user_id(), &admin_client, Instant::now()) {
+            Some(true) => return Ok(ScanBy::Another),
+            None => service_unknown = true,
+            Some(false) => {}
+        }
+    }
     Ok(match other_scanners(db, navidrome, roles, user).await?.first() {
-        None => ScanBy::Nobody,
         Some((_, _, Some(true))) => ScanBy::Another,
         Some(_) => ScanBy::Unknown,
+        None if service_unknown => ScanBy::Unknown,
+        None => ScanBy::Nobody,
     })
 }
 
@@ -221,8 +249,8 @@ async fn other_scanners(
     Ok(others)
 }
 
-/// Asks the account of `by`, signed in as `client`, to start a scan (full when `full_scan`) for
-/// `user`, and notes what Navidrome's answer says of it. Ok(false) when Navidrome refuses it.
+/// Asks the account of `by`, signed in as `client`, to start a scan (full when `full_scan`)
+/// for `user`, and notes what Navidrome's answer says of it. Ok(false) when Navidrome refuses it.
 async fn scan_with_options(
     roles: &ScanRoles,
     by: &UserId,
@@ -536,5 +564,61 @@ mod tests {
             ScanStart::Started
         );
         assert_eq!(own.posted("/rest/startScan"), vec!["", "fullScan=true"]);
+    }
+
+    struct WithServiceAdmin {
+        inner: NavidromeEach,
+        admin_name: String,
+        admin_client: Arc<NavidromeClient>,
+    }
+
+    #[async_trait::async_trait]
+    impl NavidromeOf for WithServiceAdmin {
+        async fn navidrome_of(
+            &self,
+            user: &UserId,
+        ) -> Result<Arc<NavidromeClient>, NavidromeLookupError> {
+            self.inner.navidrome_of(user).await
+        }
+
+        async fn navidrome_admin(
+            &self,
+        ) -> Result<Option<(String, Arc<NavidromeClient>)>, NavidromeLookupError> {
+            Ok(Some((self.admin_name.clone(), self.admin_client.clone())))
+        }
+    }
+
+    #[tokio::test]
+    async fn dedicated_service_admin_starts_scan_first_even_for_non_admin_users() {
+        let db = crate::db::test_db::migrated().await;
+        let alice = linked(&db, "alice").await;
+        let own = account(false);
+        let svc = NavidromeStub::start();
+        let navidrome = WithServiceAdmin {
+            inner: NavidromeEach::of(&[(&alice, &own)]),
+            admin_name: "nd-admin".into(),
+            admin_client: svc.client(),
+        };
+        let roles = ScanRoles::default();
+        let own_client = navidrome.inner.client(&alice);
+
+        assert_eq!(
+            scan_by(&db, &navidrome, &roles, &alice, false)
+                .await
+                .unwrap(),
+            ScanBy::Unknown
+        );
+        let started = start_scan_for(&db, &navidrome, &roles, &alice, &own_client)
+            .await
+            .unwrap();
+        assert_eq!(started, ScanStart::Started);
+        assert_eq!(svc.asked(), vec!["/rest/startScan"]);
+        assert!(own.asked().is_empty());
+        assert_eq!(
+            scan_by(&db, &navidrome, &roles, &alice, false)
+                .await
+                .unwrap(),
+            ScanBy::Another
+        );
     }
 }

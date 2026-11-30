@@ -279,8 +279,9 @@ pub(crate) async fn wait_for_idle_scan(
     }
 }
 
-/// Triggers a full-library quick scan via `core::scan::start_scan_for` (using the user's own
-/// account or another linked Navidrome admin) and waits up to `max_wait` for it to finish.
+/// Triggers a full-library quick scan via `core::scan::start_scan_for` (using the dedicated
+/// service admin, the user's own account, or another linked Navidrome admin) and waits up to
+/// `max_wait` for it to finish.
 pub(crate) async fn trigger_and_wait_scan(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
@@ -333,12 +334,32 @@ pub(crate) async fn trigger_and_wait_scan(
     }
 }
 
-/// Checks whether a folder path is inside a Discovery subfolder of any of the user's folders.
+/// Checks whether `candidate` sits inside a top-level `Discovery/` subfolder of
+/// `root`, matching the `Discovery` directory name case-insensitively without
+/// false-matching deeper album folders (such as `Daft Punk/Discovery/`).
+pub(crate) fn is_under_discovery_root(candidate: &Path, root: &Path) -> bool {
+    let Ok(rel) = candidate.strip_prefix(root) else {
+        return false;
+    };
+    rel.components().next().is_some_and(|c| match c {
+        std::path::Component::Normal(name) => name
+            .to_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Discovery")),
+        _ => false,
+    })
+}
+
+/// Checks whether a path is inside a top-level `Discovery/` subfolder
+/// (case-insensitive) of any of `user_folders`.
 pub(crate) fn is_inside_discovery(candidate: &Path, user_folders: &[PolicyFolder]) -> bool {
+    let canon_candidate = std::fs::canonicalize(candidate).ok();
     for f in user_folders {
         let Ok(root) = &f.path else { continue };
-        let disc = root.join("Discovery");
-        if candidate == disc || candidate.starts_with(&disc) {
+        if is_under_discovery_root(candidate, root)
+            || canon_candidate
+                .as_deref()
+                .is_some_and(|c| is_under_discovery_root(c, root))
+        {
             return true;
         }
     }
@@ -411,5 +432,41 @@ mod tests {
         cross_fs_move(&src, &dst, dst.parent().unwrap()).unwrap();
         assert!(!src.exists());
         assert_eq!(std::fs::read(&dst).unwrap(), b"exact bytes");
+    }
+
+    #[test]
+    fn is_under_discovery_root_is_case_insensitive_and_ignores_nested_album_named_discovery() {
+        let root = Path::new("/music/alice");
+        assert!(is_under_discovery_root(
+            Path::new("/music/alice/Discovery"),
+            root
+        ));
+        assert!(is_under_discovery_root(
+            Path::new("/music/alice/Discovery/Balanced/01.flac"),
+            root
+        ));
+        assert!(is_under_discovery_root(
+            Path::new("/music/alice/discovery/mix/01.flac"),
+            root
+        ));
+        assert!(is_under_discovery_root(
+            Path::new("/music/alice/DISCOVERY/01.flac"),
+            root
+        ));
+        // Similar prefix name is NOT Discovery.
+        assert!(!is_under_discovery_root(
+            Path::new("/music/alice/DiscoveryPlus/01.flac"),
+            root
+        ));
+        // An album named "Discovery" under an artist directory is NOT inside the Discovery staging root.
+        assert!(!is_under_discovery_root(
+            Path::new("/music/alice/Daft Punk/Discovery/01 One More Time.flac"),
+            root
+        ));
+        // Path under another root is not matched.
+        assert!(!is_under_discovery_root(
+            Path::new("/music/bob/Discovery/01.flac"),
+            root
+        ));
     }
 }
