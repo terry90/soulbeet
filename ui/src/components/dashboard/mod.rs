@@ -3,8 +3,8 @@ use shared::navidrome::{DeletionReason, DeletionReview, LibraryStats, TopPlayedT
 use shared::recommendation::UserCultureProfile;
 
 use crate::{
-    IconActivity, IconClock, IconDisc3, IconLibrary, IconMusic, IconPlay, IconRefreshCw,
-    IconShieldCheck, IconSparkles, IconStar, TasteDnaBar,
+    friendly_error, Auth, IconActivity, IconClock, IconDisc3, IconLibrary, IconLoader, IconMusic,
+    IconPlay, IconRefreshCw, IconSparkles, IconStar, TasteDnaBar,
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -763,61 +763,137 @@ fn deletion_label(review: &DeletionReview) -> String {
     }
 }
 
+fn format_deletion_timestamp(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return dt
+            .with_timezone(&chrono::Utc)
+            .format("%Y-%m-%d %H:%M UTC")
+            .to_string();
+    }
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return format!("{} UTC", dt.format("%Y-%m-%d %H:%M"));
+    }
+    trimmed.to_string()
+}
+
 #[component]
 pub fn DeletionHistoryTab() -> Element {
-    let history = use_resource(|| async { api::get_deletion_history().await });
+    let auth_ctx = try_use_context::<Auth>();
+    let history = use_resource(move || async move {
+        match auth_ctx {
+            Some(auth) => auth.call(api::get_deletion_history()).await,
+            None => api::get_deletion_history().await,
+        }
+    });
 
-    let items = match &*history.read() {
-        Some(Ok(items)) => items.clone(),
-        _ => vec![],
+    let state = history.read().clone();
+    let item_count = match &state {
+        Some(Ok(items)) => items.len(),
+        _ => 0,
     };
 
     rsx! {
         section {
             aria_label: "Deletion History",
-            class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
-            div { class: "flex flex-wrap items-center justify-between gap-2",
+            class: "space-y-3",
+            div { class: "space-y-1",
                 div { class: "flex items-center gap-2",
-                    IconShieldCheck { size: 16, class: "text-beet-leaf-text".to_string() }
-                    h3 { class: "text-[15px] font-semibold text-beet-text-primary",
+                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary",
                         "Deletion History"
                     }
+                    if item_count > 0 {
+                        span { class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
+                            "{item_count}"
+                        }
+                    }
                 }
-                p { class: "text-[12px] text-beet-text-tertiary",
-                    "Configure auto-delete in Settings → Library"
+                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                    "Tracks removed by auto-delete or cleanup. Configure auto-delete in Settings > Library."
                 }
             }
 
-            if items.is_empty() {
-                p { class: "py-4 text-center text-[13px] text-beet-text-secondary",
-                    "No deletion history yet."
-                }
-            } else {
-                div { class: "space-y-1.5 max-h-96 overflow-y-auto studio-scrollbar pr-1",
-                    for item in items {
-                        {
-                            let badge_class = if item.reason == DeletionReason::Replaced {
-                                "bg-beet-accent-surface text-beet-accent-text"
-                            } else {
-                                "bg-beet-crimson-surface text-beet-crimson-text"
-                            };
-                            rsx! {
-                                div {
-                                    key: "del-{item.id}",
-                                    class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle text-[13px]",
-                                    div { class: "flex-1 min-w-0",
-                                        span { class: "font-medium text-beet-text-primary truncate", "{item.title}" }
-                                        span { class: "text-beet-text-disabled mx-2", "·" }
-                                        span { class: "text-beet-text-secondary truncate", "{item.artist}" }
-                                    }
-                                    span { class: "px-2 py-0.5 rounded-full tabular-nums-mono text-[11px] font-semibold shrink-0 {badge_class}",
-                                        {deletion_label(&item)}
+            match state {
+                None => rsx! {
+                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                        IconLoader { size: 14 }
+                        span { "Loading deletion history..." }
+                    }
+                },
+                Some(Err(err)) => rsx! {
+                    div {
+                        role: "alert",
+                        class: "rounded-[12px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-4 text-[13px] leading-[1.4] text-beet-crimson-text break-words",
+                        "Could not load deletion history: {friendly_error(&err)}"
+                    }
+                },
+                Some(Ok(items)) if items.is_empty() => rsx! {
+                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
+                        "No deletion history yet."
+                    }
+                },
+                Some(Ok(items)) => rsx! {
+                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle divide-y divide-beet-border-subtle max-h-[420px] overflow-y-auto studio-scrollbar",
+                        for item in items {
+                            {
+                                let badge_class = if item.reason == DeletionReason::Replaced {
+                                    "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text"
+                                } else {
+                                    "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text"
+                                };
+                                let subtitle = match (item.artist.trim(), item.album.trim()) {
+                                    ("", "") => None,
+                                    (artist, "") => Some(artist.to_string()),
+                                    ("", album) => Some(album.to_string()),
+                                    (artist, album) => Some(format!("{artist} · {album}")),
+                                };
+                                let timestamp = format_deletion_timestamp(&item.created_at);
+                                let badge_label = deletion_label(&item);
+                                rsx! {
+                                    div {
+                                        key: "del-{item.id}",
+                                        class: "p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 hover:bg-beet-surface/50 transition-colors",
+                                        div { class: "min-w-0 flex-1 space-y-1",
+                                            div { class: "flex items-start justify-between gap-3",
+                                                p { class: "text-[15px] font-medium leading-[1.45] text-beet-text-primary truncate min-w-0",
+                                                    "{item.title}"
+                                                }
+                                                span {
+                                                    class: "sm:hidden max-w-[55%] truncate px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {badge_class}",
+                                                    title: "{badge_label}",
+                                                    "{badge_label}"
+                                                }
+                                            }
+                                            if let Some(sub) = subtitle {
+                                                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary truncate",
+                                                    "{sub}"
+                                                }
+                                            }
+                                            if !timestamp.is_empty() {
+                                                p { class: "sm:hidden tabular-nums-mono text-[12px] font-medium tracking-[0.02em] text-beet-text-tertiary",
+                                                    "{timestamp}"
+                                                }
+                                            }
+                                        }
+                                        div { class: "hidden sm:flex items-center gap-3 shrink-0",
+                                            if !timestamp.is_empty() {
+                                                span { class: "tabular-nums-mono text-[12px] font-medium tracking-[0.02em] text-beet-text-tertiary",
+                                                    "{timestamp}"
+                                                }
+                                            }
+                                            span { class: "px-2.5 py-1 rounded-full border tabular-nums-mono text-[11px] font-semibold tracking-[0.02em] leading-[1.2] shrink-0 {badge_class}",
+                                                "{badge_label}"
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
+                },
             }
         }
     }
@@ -857,6 +933,21 @@ mod tests {
             deletion_label(&review(DeletionReason::Disliked, None)),
             "Deleted"
         );
+    }
+
+    #[test]
+    fn format_deletion_timestamp_handles_rfc3339_sqlite_empty_and_raw() {
+        assert_eq!(format_deletion_timestamp(""), "");
+        assert_eq!(format_deletion_timestamp("   "), "");
+        assert_eq!(
+            format_deletion_timestamp("2026-11-28T21:05:30Z"),
+            "2026-11-28 21:05 UTC"
+        );
+        assert_eq!(
+            format_deletion_timestamp("2026-11-28 21:05:30"),
+            "2026-11-28 21:05 UTC"
+        );
+        assert_eq!(format_deletion_timestamp("unparseable"), "unparseable");
     }
 
     #[test]
