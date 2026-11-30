@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::cell::{Cell, RefCell};
 
 #[cfg(feature = "web")]
-use dioxus::logger::tracing::info;
+use dioxus::logger::tracing::{debug, info};
 use dioxus::logger::tracing::warn;
 use dioxus::prelude::*;
 use futures::channel::mpsc::UnboundedSender;
@@ -34,9 +34,9 @@ use shared::recommendation::{
 };
 use ui::{
     classify_guard_mode, discovery_days_remaining, format_candidate_reason, friendly_error,
-    web_cover_art_url, AcquireStageBadge, Auth, AutoDownloadSignal, DrawerTab, GuardModalMode,
-    PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext,
-    PlayerProvider, PlayerState, PlayerTrack, RepeatMode, ShareModalTarget,
+    web_cover_art_url, AcquireStageBadge, Auth, AutoDownloadSignal, ConnectHubStatus, DrawerTab,
+    GuardModalMode, PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand,
+    PlayerContext, PlayerProvider, PlayerState, PlayerTrack, RepeatMode, ShareModalTarget,
 };
 
 /// Counts Acquire & Play requests currently requiring user attention
@@ -686,6 +686,7 @@ pub struct TrackCurationOverride {
 pub struct WebStudioContext {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
+    pub connect_status: Signal<ConnectHubStatus>,
     pub local_device_id: Signal<String>,
     pub connect_outbound: Signal<Option<UnboundedSender<ConnectClientMessage>>>,
     pub downloads: Signal<HashMap<String, DownloadProgress>>,
@@ -2870,6 +2871,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
+    let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
     let connect_outbound = use_signal(|| None::<UnboundedSender<ConnectClientMessage>>);
     let downloads = use_signal::<HashMap<String, DownloadProgress>>(HashMap::new);
@@ -2929,6 +2931,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
         connect_devices,
+        connect_status,
         local_device_id,
         connect_outbound,
         downloads,
@@ -4238,7 +4241,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
                     match conn {
                         Ok(socket) => {
-                            info!("Connected to Soulbeet Connect WS as {device_id}");
+                            debug!("Opening Soulbeet Connect WS as {device_id}");
                             let (tx, rx) =
                                 futures::channel::mpsc::unbounded::<ConnectClientMessage>();
                             studio.connect_outbound.set(Some(tx));
@@ -4299,6 +4302,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                                                     if !confirmed_exchange {
                                                         confirmed_exchange = true;
                                                         retry_count = 0;
+                                                        info!("Connected to Soulbeet Connect WS as {device_id}");
+                                                        if *studio.connect_status.peek() != ConnectHubStatus::Connected {
+                                                            studio.connect_status.set(ConnectHubStatus::Connected);
+                                                        }
                                                     }
                                                     match event {
                                                         ConnectServerEvent::DeviceList { devices, .. } => {
@@ -4384,6 +4391,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     }
 
                     retry_count = retry_count.saturating_add(1);
+                    let next_status = connect_status_after_disconnect(retry_count);
+                    if *studio.connect_status.peek() != next_status {
+                        studio.connect_status.set(next_status);
+                    }
                     let delay = (1_500u32
                         .saturating_mul(2u32.saturating_pow(retry_count.min(4))))
                     .min(30_000);
@@ -4558,6 +4569,19 @@ fn start_web_audio_track(
                 st.write().status = PlaybackStatus::Paused;
             }
         });
+    }
+}
+
+/// Maps the post-disconnect retry count to the UI hub status: a single retry
+/// (including the first drop of an established connection) keeps the status in
+/// `Connecting`, while two or more consecutive failed handshakes surface
+/// `Unavailable` so reverse-proxy misconfigurations are visible in the popup.
+#[cfg(any(feature = "web", test))]
+fn connect_status_after_disconnect(retry_count: u32) -> ConnectHubStatus {
+    if retry_count >= 2 {
+        ConnectHubStatus::Unavailable
+    } else {
+        ConnectHubStatus::Connecting
     }
 }
 
@@ -5144,6 +5168,14 @@ mod tests {
         let mut active_changed = base.clone();
         active_changed.is_active = false;
         assert!(!connect_devices_visibly_equal(&[base], &[active_changed]));
+    }
+
+    #[test]
+    fn connect_status_marks_hub_unavailable_after_repeated_failures() {
+        assert_eq!(connect_status_after_disconnect(0), ConnectHubStatus::Connecting);
+        assert_eq!(connect_status_after_disconnect(1), ConnectHubStatus::Connecting);
+        assert_eq!(connect_status_after_disconnect(2), ConnectHubStatus::Unavailable);
+        assert_eq!(connect_status_after_disconnect(5), ConnectHubStatus::Unavailable);
     }
 
     #[test]

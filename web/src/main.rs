@@ -21,7 +21,7 @@ mod navidrome_web;
 mod shortcuts;
 mod views;
 mod web_player;
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", test))]
 mod websocket;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -132,6 +132,9 @@ fn main() {
             // page sets its own policy.
             let router = compression::compress(
                 dioxus::server::router(App)
+                    .layer(axum::middleware::from_fn(
+                        api::ws_diagnostics::log_ws_upgrade_rejection,
+                    ))
                     .layer(axum::middleware::map_response(
                         api::connection::deny_framing,
                     ))

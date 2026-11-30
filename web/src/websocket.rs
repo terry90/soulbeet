@@ -1,13 +1,21 @@
 //! Resilient WebSocket client with automatic reconnection.
 //!
-//! This module is only compiled when the `web` feature is enabled (browser environment).
+//! Runtime hooks compile under the `web` feature; pure backoff logic is also
+//! compiled under `test` so server-only CI runs execute the backoff unit tests.
 
+#[cfg(feature = "web")]
 use dioxus::logger::tracing::{info, warn};
+#[cfg(feature = "web")]
 use dioxus::prelude::*;
+#[cfg(feature = "web")]
 use gloo_timers::future::TimeoutFuture;
+#[cfg(feature = "web")]
 use serde::de::DeserializeOwned;
+#[cfg(feature = "web")]
 use std::cell::RefCell;
+#[cfg(feature = "web")]
 use std::future::Future;
+#[cfg(feature = "web")]
 use std::rc::Rc;
 
 /// Configuration for WebSocket reconnection behavior.
@@ -39,6 +47,21 @@ impl ReconnectConfig {
     }
 }
 
+/// Computes the retry count to pass into `calculate_delay` after a socket exits.
+///
+/// In WASM (`gloo-net`), `WebSocket::open` resolves synchronously while the socket
+/// is still in `CONNECTING`, before the HTTP 101 handshake finishes. Only once at
+/// least one server frame has arrived (`received_any == true`) do we know the
+/// connection actually opened and should reset backoff back to 1.
+fn next_retry_count(current: u32, received_any: bool) -> u32 {
+    if received_any {
+        1
+    } else {
+        current.saturating_add(1)
+    }
+}
+
+#[cfg(feature = "web")]
 pub fn use_resilient_websocket<T, F, Fut, C>(connect: C, on_message: F)
 where
     T: DeserializeOwned + 'static,
@@ -49,6 +72,7 @@ where
     use_resilient_websocket_with_config(connect, on_message, ReconnectConfig::default())
 }
 
+#[cfg(feature = "web")]
 pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
     connect: C,
     on_message: F,
@@ -77,17 +101,17 @@ pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
                     retry_count.saturating_add(1)
                 );
 
+                let mut received_any = false;
                 match connect().await {
                     Ok(socket) => {
-                        retry_count = 0;
-                        receive_messages(socket, &on_message).await;
+                        received_any = receive_messages(socket, &on_message).await;
                     }
                     Err(e) => {
                         warn!("Failed to establish WebSocket connection: {:?}", e);
                     }
                 }
 
-                retry_count = retry_count.saturating_add(1);
+                retry_count = next_retry_count(retry_count, received_any);
                 let delay = config.calculate_delay(retry_count);
 
                 warn!(
@@ -100,20 +124,53 @@ pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
     });
 }
 
+#[cfg(feature = "web")]
 async fn receive_messages<T, F>(
     socket: dioxus::fullstack::Websocket<(), T>,
     on_message: &Rc<RefCell<F>>,
-) where
+) -> bool
+where
     T: DeserializeOwned,
     F: FnMut(T),
 {
+    let mut received_any = false;
     loop {
         match socket.recv().await {
-            Ok(data) => on_message.borrow_mut()(data),
+            Ok(data) => {
+                received_any = true;
+                on_message.borrow_mut()(data);
+            }
             Err(e) => {
                 warn!("WebSocket receive error: {:?}", e);
                 break;
             }
         }
+    }
+    received_any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_handshakes_increment_retry_count_and_back_off() {
+        let cfg = ReconnectConfig::default();
+        let mut retry = 0;
+        let mut delays = Vec::new();
+        for _ in 0..5 {
+            retry = next_retry_count(retry, false);
+            delays.push(cfg.calculate_delay(retry));
+        }
+        assert_eq!(retry, 5);
+        assert!(delays[0] < delays[1] && delays[1] < delays[2] && delays[2] < delays[3]);
+        assert!(delays[4] >= cfg.max_delay_ms);
+    }
+
+    #[test]
+    fn confirmed_session_resets_backoff_on_disconnect() {
+        let retry_after_failures = next_retry_count(next_retry_count(0, false), false);
+        assert_eq!(retry_after_failures, 2);
+        assert_eq!(next_retry_count(retry_after_failures, true), 1);
     }
 }

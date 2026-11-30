@@ -234,63 +234,84 @@ pub async fn download_updates_ws(
             server_error("Could not read your downloads")
         })?;
 
-    Ok(options.on_upgrade(move |mut socket| async move {
-        let mut rx = rx;
-        info!("WebSocket connected for user: {}", user);
-        for frame in first_frames(build_frame, snapshot, rows) {
-            // A client already gone ends the loop below at its first receive.
-            let _ = socket.send(frame).await;
-        }
-        let mut recheck = tokio::time::interval_at(
-            tokio::time::Instant::now() + SESSION_RECHECK,
-            SESSION_RECHECK,
-        );
+    let user_for_upgrade = user.clone();
+    Ok(options
+        .on_failed_upgrade(move |err| {
+            warn!("Download updates WS upgrade failed for user {user_for_upgrade}: {err}");
+        })
+        .on_upgrade(move |mut socket| async move {
+            const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
+            let mut rx = rx;
+            info!("WebSocket connected for user: {}", user);
+            for frame in first_frames(build_frame, snapshot, rows) {
+                // A client already gone ends the loop below at its first receive.
+                let _ = socket.send(frame).await;
+            }
+            let mut recheck = tokio::time::interval_at(
+                tokio::time::Instant::now() + SESSION_RECHECK,
+                SESSION_RECHECK,
+            );
+            let mut keepalive = tokio::time::interval_at(
+                tokio::time::Instant::now() + KEEPALIVE_INTERVAL,
+                KEEPALIVE_INTERVAL,
+            );
+            keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        loop {
-            // handle both broadcast messages and potential socket closure
-            tokio::select! {
-                _ = recheck.tick() => {
-                    let valid = session_still_valid(
-                        token.as_deref(),
-                        &crate::db::DB,
-                        crate::secret_key::current(),
-                        &user,
-                    )
-                    .await;
-                    if !valid {
-                        info!("WebSocket closed for user {}: the session ended", user);
-                        break;
-                    }
-                }
-                // Only the receive races the other arms: a snapshot read once a lag was taken
-                // must not be dropped for a tick.
-                result = rx.recv() => {
-                    let frame = match frame_for(result, snapshot, &crate::db::DB, &user).await {
-                        Ok(frame) => frame,
-                        Err(why) => {
-                            info!("WebSocket closed for user {}: {}", user, why);
+            loop {
+                // handle broadcast messages, keepalive pings, and potential socket closure
+                tokio::select! {
+                    _ = recheck.tick() => {
+                        let valid = session_still_valid(
+                            token.as_deref(),
+                            &crate::db::DB,
+                            crate::secret_key::current(),
+                            &user,
+                        )
+                        .await;
+                        if !valid {
+                            info!("WebSocket closed for user {}: the session ended", user);
                             break;
                         }
-                    };
-                    if socket.send(frame).await.is_err() {
-                        info!("WebSocket closed (client disconnected)");
-                        break;
                     }
-                }
-                result = socket.recv() => {
-                    if result.is_err() {
-                        info!("WebSocket client disconnected");
-                        break;
+                    _ = keepalive.tick() => {
+                        if socket
+                            .send_raw(dioxus::fullstack::Message::Ping(Default::default()))
+                            .await
+                            .is_err()
+                        {
+                            info!("WebSocket closed (keepalive ping failed)");
+                            break;
+                        }
+                    }
+                    // Only the receive races the other arms: a snapshot read once a lag was taken
+                    // must not be dropped for a tick.
+                    result = rx.recv() => {
+                        let frame = match frame_for(result, snapshot, &crate::db::DB, &user).await {
+                            Ok(frame) => frame,
+                            Err(why) => {
+                                info!("WebSocket closed for user {}: {}", user, why);
+                                break;
+                            }
+                        };
+                        if socket.send(frame).await.is_err() {
+                            info!("WebSocket closed (client disconnected)");
+                            break;
+                        }
+                    }
+                    result = socket.recv() => {
+                        if result.is_err() {
+                            info!("WebSocket client disconnected");
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        info!("WebSocket disconnected for user: {}", user);
+            info!("WebSocket disconnected for user: {}", user);
 
-        // Trigger cleanup of stale channels periodically
-        cleanup_stale_channels().await;
-    }))
+            // Trigger cleanup of stale channels periodically
+            cleanup_stale_channels().await;
+        }))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

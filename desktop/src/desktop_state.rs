@@ -1588,6 +1588,7 @@ pub struct DesktopStudio {
     pub downloading_albums: Signal<HashMap<String, RemoteAlbumDownloadState>>,
     pub transfers_snapshot: Signal<TransferSnapshot>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
+    pub connect_status: Signal<ui::ConnectHubStatus>,
     pub lyrics: Signal<Vec<TrackLyrics>>,
     pub lyrics_loading: Signal<bool>,
     pub lyrics_error: Signal<Option<String>>,
@@ -2687,6 +2688,7 @@ impl DesktopStudio {
                 .store(false, Ordering::SeqCst);
             self.sync_status.write().connect_online = false;
             self.connect_devices.set(Vec::new());
+            self.connect_status.set(ui::ConnectHubStatus::Connecting);
             self.transfers_snapshot.set(TransferSnapshot::default());
             self.acquiring_tracks.write().clear();
             self.active_acquire_requests.write().clear();
@@ -2715,6 +2717,7 @@ impl DesktopStudio {
     pub fn start_supervised_connect(&mut self, core: Arc<SoulbeetCore>, player: PlayerContext) {
         let my_gen = self.connect_gen.peek().fetch_add(1, Ordering::SeqCst) + 1;
         let gen_arc = self.connect_gen.peek().clone();
+        self.connect_status.set(ui::ConnectHubStatus::Connecting);
         let mut studio = *self;
 
         spawn(async move {
@@ -2724,6 +2727,7 @@ impl DesktopStudio {
             // Retry ONLY the very first `connect_ws` dial until `client-core`'s own internal
             // reconnect supervisor starts cleanly.
             let mut backoff_secs = 2u64;
+            let mut dial_failures = 0u32;
             loop {
                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
                     return;
@@ -2732,8 +2736,14 @@ impl DesktopStudio {
                     Ok(()) => break,
                     Err(err) => {
                         tracing::debug!("Initial Connect WS dial failed: {err}");
+                        dial_failures = dial_failures.saturating_add(1);
                         if studio.sync_status.peek().connect_online {
                             studio.sync_status.write().connect_online = false;
+                        }
+                        if dial_failures >= 2
+                            && *studio.connect_status.peek() != ui::ConnectHubStatus::Unavailable
+                        {
+                            studio.connect_status.set(ui::ConnectHubStatus::Unavailable);
                         }
                         tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                         backoff_secs = (backoff_secs * 2).min(30);
@@ -2741,11 +2751,29 @@ impl DesktopStudio {
                 }
             }
 
+            const DISCONNECT_UNAVAILABLE_AFTER: Duration = Duration::from_secs(5);
+            let mut disconnected_since: Option<tokio::time::Instant> = None;
+
             let apply_state = |studio: &mut DesktopStudio,
-                               player: PlayerContext,
-                               snap: &client_core::connect::ConnectState| {
+                                   player: PlayerContext,
+                                   snap: &client_core::connect::ConnectState,
+                                   disconnected_since: &mut Option<tokio::time::Instant>| {
                 if studio.sync_status.peek().connect_online != snap.connected {
                     studio.sync_status.write().connect_online = snap.connected;
+                }
+                let next_status = if snap.connected {
+                    *disconnected_since = None;
+                    ui::ConnectHubStatus::Connected
+                } else {
+                    let since = disconnected_since.get_or_insert_with(tokio::time::Instant::now);
+                    if since.elapsed() >= DISCONNECT_UNAVAILABLE_AFTER {
+                        ui::ConnectHubStatus::Unavailable
+                    } else {
+                        ui::ConnectHubStatus::Connecting
+                    }
+                };
+                if *studio.connect_status.peek() != next_status {
+                    studio.connect_status.set(next_status);
                 }
                 let next_devices = convert_connect_devices(&snap.devices);
                 let active_name = next_devices
@@ -2761,7 +2789,7 @@ impl DesktopStudio {
             };
 
             let initial_state = state_rx.borrow_and_update().clone();
-            apply_state(&mut studio, player, &initial_state);
+            apply_state(&mut studio, player, &initial_state, &mut disconnected_since);
 
             loop {
                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
@@ -2783,7 +2811,7 @@ impl DesktopStudio {
                             break;
                         }
                         let snap = state_rx.borrow_and_update().clone();
-                        apply_state(&mut studio, player, &snap);
+                        apply_state(&mut studio, player, &snap, &mut disconnected_since);
                     }
                     ev_res = event_rx.recv() => {
                         match ev_res {
@@ -2800,7 +2828,14 @@ impl DesktopStudio {
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {
+                        if disconnected_since
+                            .is_some_and(|since| since.elapsed() >= DISCONNECT_UNAVAILABLE_AFTER)
+                            && *studio.connect_status.peek() != ui::ConnectHubStatus::Unavailable
+                        {
+                            studio.connect_status.set(ui::ConnectHubStatus::Unavailable);
+                        }
+                    }
                 }
             }
 
@@ -2810,6 +2845,14 @@ impl DesktopStudio {
                 }
                 if !studio.connect_devices.peek().is_empty() {
                     studio.connect_devices.set(Vec::new());
+                }
+                let exit_status = if core.is_offline_only() {
+                    ui::ConnectHubStatus::Connecting
+                } else {
+                    ui::ConnectHubStatus::Unavailable
+                };
+                if *studio.connect_status.peek() != exit_status {
+                    studio.connect_status.set(exit_status);
                 }
             }
         });
@@ -4804,6 +4847,7 @@ impl DesktopStudio {
         self.share_submitting.set(false);
         self.playlist_mutating.set(false);
         self.connect_devices.set(Vec::new());
+        self.connect_status.set(ui::ConnectHubStatus::Connecting);
         self.sync_status.write().connect_online = false;
     }
 
@@ -5595,6 +5639,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let downloading_albums = use_signal(HashMap::<String, RemoteAlbumDownloadState>::new);
     let transfers_snapshot = use_signal(TransferSnapshot::default);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
+    let connect_status = use_signal(|| ui::ConnectHubStatus::Connecting);
     let lyrics = use_signal(Vec::<TrackLyrics>::new);
     let lyrics_loading = use_signal(|| false);
     let lyrics_error = use_signal(|| None::<String>);
@@ -5718,6 +5763,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         downloading_albums,
         transfers_snapshot,
         connect_devices,
+        connect_status,
         lyrics,
         lyrics_loading,
         lyrics_error,
