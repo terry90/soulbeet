@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 
 /// The look of the app's form fields, text inputs and selects alike.
-pub const FIELD_CLASS: &str = "w-full h-10 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors";
+pub const FIELD_CLASS: &str = "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors";
 
 /// How a text field looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -22,8 +22,8 @@ impl FieldLook {
     fn class(self) -> &'static str {
         match self {
             FieldLook::Form => FIELD_CLASS,
-            FieldLook::Compact => "w-full h-9 px-3 rounded-[10px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
-            FieldLook::Login => "w-full h-10 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Compact => "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+            FieldLook::Login => "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             FieldLook::Bar => "flex-1 min-w-0 h-[44px] p-0 bg-transparent border-0 rounded-none outline-none appearance-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary [&::-webkit-search-cancel-button]:hidden",
         }
     }
@@ -273,11 +273,11 @@ mod tests {
             (FieldLook::Form, FIELD_CLASS),
             (
                 FieldLook::Compact,
-                "w-full h-9 px-3 rounded-[10px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+                "w-full min-h-[36px] h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-sm text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             ),
             (
                 FieldLook::Login,
-                "w-full h-10 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+                "w-full min-h-[40px] h-[40px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
             ),
         ] {
             let html = render_look(look);

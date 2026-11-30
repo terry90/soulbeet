@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use api::auth::SsoLinkResult;
 use dioxus::prelude::*;
 use shared::system::{HealthLevel, StorageHealth};
@@ -5,7 +7,7 @@ use ui::settings::{
     AccountPanel, AppConfigManager, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
     FolderAdminPanel, FolderManager, RemoteAccessPanel, SecurityStatusPanel, UserManager,
 };
-use ui::{use_system_health, IconLibrary, IconSlidersHorizontal, LibraryImportModal};
+use ui::{use_system_health, IconLibrary, IconSlidersHorizontal};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub(crate) enum SettingsTab {
@@ -13,6 +15,60 @@ pub(crate) enum SettingsTab {
     Library,
     Users,
     Config,
+}
+
+impl SettingsTab {
+    const ALL: [Self; 3] = [Self::Library, Self::Users, Self::Config];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Library => "library",
+            Self::Users => "users",
+            Self::Config => "config",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Library => "Library",
+            Self::Users => "Users",
+            Self::Config => "Config",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Library => 0,
+            Self::Users => 1,
+            Self::Config => 2,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Library => Self::Users,
+            Self::Users => Self::Config,
+            Self::Config => Self::Library,
+        }
+    }
+
+    fn prev(self) -> Self {
+        match self {
+            Self::Library => Self::Config,
+            Self::Users => Self::Library,
+            Self::Config => Self::Users,
+        }
+    }
+
+    fn navigate(self, key: &Key) -> Option<Self> {
+        match key {
+            Key::ArrowRight => Some(self.next()),
+            Key::ArrowLeft => Some(self.prev()),
+            Key::Home => Some(Self::Library),
+            Key::End => Some(Self::Config),
+            _ => None,
+        }
+    }
 }
 
 /// A tab another part of the app wants Settings to open on. The route takes no
@@ -45,7 +101,9 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 #[component]
 pub fn SettingsPage() -> Element {
     let mut active_tab = use_signal(SettingsTab::default);
+    let mut tab_elements = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None]));
     let auth = crate::auth::use_auth();
+    let nav = use_navigator();
     let SettingsTabRequest(mut requested_tab) = use_context();
     let SsoLinkNotice(sso_notice) = use_context();
 
@@ -56,73 +114,85 @@ pub fn SettingsPage() -> Element {
         }
     });
 
+    let active = active_tab();
+    let tab_id = active.id();
+
     rsx! {
         div { class: "w-full max-w-4xl mx-auto space-y-6 text-beet-text-primary",
-            header { class: "space-y-1.5",
-                h1 { class: "text-[24px] font-semibold tracking-tight text-beet-text-primary leading-tight",
-                    "Settings"
+            header { class: "space-y-4",
+                div { class: "space-y-1",
+                    h1 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
+                        "Settings"
+                    }
+                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                        "Manage library folders, accounts, download backends, and server connections."
+                    }
                 }
-                p { class: "text-[13px] text-beet-text-secondary",
-                    "Manage library folders, accounts, download backends, and server connections."
+
+                // WAI-ARIA Segmented Studio tab strip
+                div {
+                    role: "tablist",
+                    aria_label: "Settings sections",
+                    class: "w-full sm:w-auto flex sm:inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar",
+                    for tab in SettingsTab::ALL {
+                        TabButton {
+                            key: "{tab.id()}",
+                            tab,
+                            active: active == tab,
+                            onclick: move |_| active_tab.set(tab),
+                            onmounted: move |evt: MountedEvent| {
+                                tab_elements.write()[tab.index()] = Some(evt.data());
+                            },
+                            onkeydown: move |evt: KeyboardEvent| {
+                                if let Some(next_tab) = tab.navigate(&evt.key()) {
+                                    evt.prevent_default();
+                                    active_tab.set(next_tab);
+                                    if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
+                                        spawn(async move {
+                                            let _ = el.set_focus(true).await;
+                                        });
+                                    }
+                                }
+                            },
+                        }
+                    }
                 }
             }
 
-            // Segmented Studio tab strip
-            nav {
-                aria_label: "Settings sections",
-                class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle max-w-full overflow-x-auto no-scrollbar",
-                TabButton {
-                    label: "Library",
-                    tab: SettingsTab::Library,
-                    active: active_tab() == SettingsTab::Library,
-                    onclick: move |_| active_tab.set(SettingsTab::Library),
-                }
-                TabButton {
-                    label: "Users",
-                    tab: SettingsTab::Users,
-                    active: active_tab() == SettingsTab::Users,
-                    onclick: move |_| active_tab.set(SettingsTab::Users),
-                }
-                TabButton {
-                    label: "Config",
-                    tab: SettingsTab::Config,
-                    active: active_tab() == SettingsTab::Config,
-                    onclick: move |_| active_tab.set(SettingsTab::Config),
-                }
-            }
-
-            // Tab content
-            div { class: "pt-2",
-                match active_tab() {
+            // Active tab panel
+            div {
+                id: "settings-panel-{tab_id}",
+                role: "tabpanel",
+                tabindex: "0",
+                aria_labelledby: "settings-tab-{tab_id}",
+                class: "space-y-6 md:space-y-8",
+                match active {
                     SettingsTab::Library => rsx! {
-                        div { class: "space-y-6",
-                            FolderManager {}
-                            ExistingLibraryImportPanel {}
-                            DeletionChecksPanel {}
-                            if auth.is_admin() {
-                                FolderAdminPanel {}
-                            }
+                        FolderManager {
+                            on_import_started: move |_| {
+                                nav.push(crate::Route::ActivityPage {});
+                            },
+                        }
+                        DeletionChecksPanel {}
+                        if auth.is_admin() {
+                            FolderAdminPanel {}
                         }
                     },
                     SettingsTab::Users => rsx! {
-                        div { class: "space-y-6",
-                            AccountPanel { sso_notice }
-                            ConnectedAppsPanel {}
-                            if auth.is_admin() {
-                                UserManager {}
-                            }
+                        AccountPanel { sso_notice }
+                        ConnectedAppsPanel {}
+                        if auth.is_admin() {
+                            UserManager {}
                         }
                     },
                     SettingsTab::Config => rsx! {
-                        div { class: "space-y-6",
-                            if auth.is_admin() {
-                                AppConfigManager {}
-                                SecurityStatusPanel {}
-                                RemoteAccessPanel {}
-                            }
-                            ConnectionStatusPanel {}
-                            StorageHealthPanel {}
+                        if auth.is_admin() {
+                            AppConfigManager {}
+                            SecurityStatusPanel {}
+                            RemoteAccessPanel {}
                         }
+                        ConnectionStatusPanel {}
+                        StorageHealthPanel {}
                     },
                 }
             }
@@ -132,11 +202,13 @@ pub fn SettingsPage() -> Element {
 
 #[component]
 fn TabButton(
-    label: &'static str,
     tab: SettingsTab,
     active: bool,
     onclick: EventHandler<MouseEvent>,
+    onkeydown: EventHandler<KeyboardEvent>,
+    onmounted: EventHandler<MountedEvent>,
 ) -> Element {
+    let tab_id = tab.id();
     let state_class = if active {
         "bg-beet-surface-high text-beet-text-primary border-beet-border-default"
     } else {
@@ -145,16 +217,22 @@ fn TabButton(
 
     rsx! {
         button {
+            id: "settings-tab-{tab_id}",
             r#type: "button",
-            aria_current: active.then_some("page"),
-            class: "inline-flex items-center gap-2 h-9 px-3.5 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer shrink-0 {state_class}",
+            role: "tab",
+            tabindex: if active { "0" } else { "-1" },
+            aria_selected: if active { "true" } else { "false" },
+            aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
+            class: "flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid {state_class}",
             onclick: move |e| onclick.call(e),
+            onkeydown: move |e| onkeydown.call(e),
+            onmounted: move |e| onmounted.call(e),
             match tab {
                 SettingsTab::Library => rsx! { IconLibrary { size: 15 } },
                 SettingsTab::Users => rsx! { IconUsers { size: 15 } },
                 SettingsTab::Config => rsx! { IconSlidersHorizontal { size: 15 } },
             }
-            span { "{label}" }
+            span { "{tab.label()}" }
         }
     }
 }
@@ -182,42 +260,6 @@ fn IconUsers(#[props(default = 15)] size: u32) -> Element {
     }
 }
 
-/// Always-accessible panel for scanning and importing audio files already present
-/// under `/music`, even when 0 tracks are currently indexed.
-#[component]
-fn ExistingLibraryImportPanel() -> Element {
-    let nav = use_navigator();
-    let mut import_modal_open = use_signal(|| false);
-
-    rsx! {
-        div { class: "bg-beet-surface-low border border-beet-border-subtle p-6 rounded-[14px]",
-            div { class: "flex flex-wrap items-start justify-between gap-4",
-                div { class: "space-y-1.5 max-w-xl",
-                    h2 { class: "text-lg font-semibold text-beet-text-primary font-display tracking-tight",
-                        "Existing Library Import"
-                    }
-                    p { class: "text-xs text-beet-text-secondary leading-relaxed",
-                        "Scan MP3 or FLAC files already on disk under your library folder and register or tag them with beets. Available anytime, including fresh setups with 0 indexed tracks."
-                    }
-                }
-                button {
-                    r#type: "button",
-                    class: "inline-flex items-center justify-center gap-2 px-4 h-10 text-sm font-semibold rounded-[10px] bg-beet-accent-solid text-beet-text-primary hover:brightness-110 transition-all cursor-pointer shrink-0",
-                    onclick: move |_| import_modal_open.set(true),
-                    IconLibrary { size: 16 }
-                    span { "Import Existing Library" }
-                }
-            }
-            LibraryImportModal {
-                open: import_modal_open,
-                on_started: move |_| {
-                    nav.push(crate::Route::ActivityPage {});
-                },
-            }
-        }
-    }
-}
-
 /// Storage & mount diagnostics panel under Settings > Config. Auto-expands whenever
 /// `/data` filesystem checks or `DOWNLOAD_PATH` / `slskd` volume probes report
 /// Degraded or Broken status.
@@ -227,6 +269,27 @@ fn StorageHealthPanel() -> Element {
     let storage = health.get().storage;
     rsx! {
         StorageHealthCard { storage }
+    }
+}
+
+fn severity_pill(level: HealthLevel) -> (&'static str, &'static str) {
+    match level {
+        HealthLevel::Broken => (
+            "Broken",
+            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
+        ),
+        HealthLevel::Degraded => (
+            "Warning",
+            "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
+        ),
+        HealthLevel::Ready => (
+            "Ready",
+            "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
+        ),
+        HealthLevel::Checking => (
+            "Checking",
+            "bg-beet-surface border-beet-border-default text-beet-text-tertiary",
+        ),
     }
 }
 
@@ -252,51 +315,49 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
     let has_details = !storage.issues.is_empty() || !storage.facts.is_empty();
 
     rsx! {
-        div { class: "bg-beet-surface-low border border-beet-border-subtle p-6 rounded-[14px]",
-            h2 { class: "text-lg font-semibold mb-4 text-beet-text-primary font-display tracking-tight",
+        section {
+            aria_label: "Storage & Mount Health",
+            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
+            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] mb-4 text-beet-text-primary font-display",
                 "Storage & Mount Health"
             }
             div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-                h3 { class: "text-sm font-semibold text-beet-text-primary mb-2",
+                h3 { class: "text-[15px] font-semibold leading-[1.35] text-beet-text-primary mb-2",
                     "Data & Downloads Volumes"
                 }
                 div { class: "flex items-center gap-2 mb-2",
                     span { class: "w-2 h-2 rounded-full shrink-0 {dot_class}" }
-                    span { class: "text-xs font-medium text-beet-text-primary", "{summary}" }
+                    span { class: "text-[13px] font-medium text-beet-text-primary", "{summary}" }
                 }
-                p { class: "text-xs text-beet-text-secondary leading-relaxed",
+                p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
                     "Checks that /data sits on local disk for SQLite safety, DOWNLOAD_PATH is readable and writable, and slskd shares the same physical downloads mount."
                 }
                 if has_details {
-                    div { class: "mt-2.5",
+                    div { class: "mt-3",
                         button {
                             r#type: "button",
-                            class: "text-xs font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer underline decoration-dotted underline-offset-4 transition-colors",
-                            aria_expanded: open(),
+                            class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                            aria_expanded: if open() { "true" } else { "false" },
                             onclick: move |_| open.toggle(),
                             if open() { "Hide details" } else { "Show details" }
                         }
                         if open() {
-                            div { class: "mt-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-3 text-xs",
+                            div { class: "mt-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle space-y-3",
                                 if !storage.issues.is_empty() {
                                     ul { class: "space-y-2",
                                         for issue in storage.issues.iter() {
                                             {
-                                                let sev_class = match issue.severity {
-                                                    HealthLevel::Broken => "text-beet-crimson-text shrink-0",
-                                                    HealthLevel::Degraded => "text-beet-gold shrink-0",
-                                                    HealthLevel::Ready | HealthLevel::Checking => "text-beet-text-tertiary shrink-0",
-                                                };
+                                                let (sev_label, sev_class) = severity_pill(issue.severity);
                                                 rsx! {
                                                     li {
-                                                        div { class: "flex items-baseline gap-2",
-                                                            span { class: "tabular-nums-mono text-[11px] font-semibold {sev_class}",
-                                                                "{issue.severity.chip()}"
+                                                        div { class: "flex items-center gap-2 flex-wrap",
+                                                            span { class: "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none shrink-0 {sev_class}",
+                                                                "{sev_label}"
                                                             }
-                                                            span { class: "text-beet-text-primary", "{issue.title}" }
+                                                            span { class: "text-[13px] leading-[1.4] text-beet-text-primary", "{issue.title}" }
                                                         }
                                                         if !issue.detail.is_empty() {
-                                                            p { class: "text-beet-text-secondary mt-0.5 whitespace-pre-wrap break-words leading-relaxed",
+                                                            p { class: "text-[13px] text-beet-text-secondary mt-1 whitespace-pre-wrap break-words leading-[1.4]",
                                                                 "{issue.detail}"
                                                             }
                                                         }
@@ -307,7 +368,7 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                                     }
                                 }
                                 if !storage.facts.is_empty() {
-                                    dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 tabular-nums-mono",
+                                    dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-[12px] tabular-nums-mono",
                                         for (name, value) in storage.facts.iter() {
                                             dt { class: "text-beet-text-tertiary", "{name}" }
                                             dd { class: "text-beet-text-secondary break-all", "{value}" }
@@ -330,5 +391,38 @@ mod tests {
     #[test]
     fn settings_open_on_library() {
         assert!(SettingsTab::default() == SettingsTab::Library);
+    }
+
+    #[test]
+    fn settings_tabs_support_arrow_home_end_keys() {
+        assert_eq!(
+            SettingsTab::Library.navigate(&Key::ArrowRight),
+            Some(SettingsTab::Users)
+        );
+        assert_eq!(
+            SettingsTab::Config.navigate(&Key::ArrowRight),
+            Some(SettingsTab::Library)
+        );
+        assert_eq!(
+            SettingsTab::Library.navigate(&Key::ArrowLeft),
+            Some(SettingsTab::Config)
+        );
+        assert_eq!(
+            SettingsTab::Users.navigate(&Key::Home),
+            Some(SettingsTab::Library)
+        );
+        assert_eq!(
+            SettingsTab::Library.navigate(&Key::End),
+            Some(SettingsTab::Config)
+        );
+        assert_eq!(SettingsTab::Library.navigate(&Key::Enter), None);
+    }
+
+    #[test]
+    fn severity_pills_use_title_case_labels() {
+        assert_eq!(severity_pill(HealthLevel::Broken).0, "Broken");
+        assert_eq!(severity_pill(HealthLevel::Degraded).0, "Warning");
+        assert_eq!(severity_pill(HealthLevel::Ready).0, "Ready");
+        assert_eq!(severity_pill(HealthLevel::Checking).0, "Checking");
     }
 }

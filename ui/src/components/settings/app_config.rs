@@ -3,7 +3,9 @@ use shared::system::NavidromeStatus;
 
 use super::backends::BackendSwitches;
 use super::connection_status_row::{beets_row, ConnectionStatusRow, ImporterDetails};
-use super::panel::{LoadError, Loading, Messages, Panel, LABEL_CLASS, PRIMARY_BUTTON_CLASS};
+use super::panel::{
+    LoadError, Loading, Messages, Panel, SectionTitle, LABEL_CLASS, PRIMARY_BUTTON_CLASS,
+};
 use crate::friendly_error;
 use crate::{use_auth, use_system_health, FieldKind, TextInput, NOT_LINKED_HINT};
 
@@ -29,65 +31,86 @@ pub fn AppConfigManager() -> Element {
         Some(Ok(data)) => data.clone(),
     };
 
-    let mut slskd_url = use_signal(|| config.slskd_url.unwrap_or_default());
-    let mut slskd_api_key = use_signal(|| config.slskd_api_key.unwrap_or_default());
+    rsx! {
+        AppConfigForm {
+            initial_slskd_url: config.slskd_url.unwrap_or_default(),
+            initial_slskd_api_key: config.slskd_api_key.unwrap_or_default(),
+        }
+    }
+}
+
+#[component]
+fn AppConfigForm(initial_slskd_url: String, initial_slskd_api_key: String) -> Element {
+    let auth = use_auth();
+    let mut slskd_url = use_signal(|| initial_slskd_url.clone());
+    let mut slskd_api_key = use_signal(|| initial_slskd_api_key.clone());
     let mut error = use_signal(String::new);
     let mut success_msg = use_signal(String::new);
     let mut saving = use_signal(|| false);
 
-    let handle_save = move |_| async move {
+    let handle_save = move |e: Event<FormData>| {
+        e.prevent_default();
+        if *saving.peek() {
+            return;
+        }
+        saving.set(true);
         error.set(String::new());
         success_msg.set(String::new());
-        saving.set(true);
 
         let config = api::AppConfigValues {
             slskd_url: Some(slskd_url()),
             slskd_api_key: Some(slskd_api_key()),
         };
 
-        match auth.call(api::update_app_config(config)).await {
-            Ok(_) => success_msg.set("Configuration saved".to_string()),
-            Err(e) => error.set(friendly_error(&e)),
-        }
-        saving.set(false);
+        spawn(async move {
+            match auth.call(api::update_app_config(config)).await {
+                Ok(_) => success_msg.set("Configuration saved".to_string()),
+                Err(e) => error.set(friendly_error(&e)),
+            }
+            saving.set(false);
+        });
     };
 
     rsx! {
         Panel { title: "Connections",
             Messages { error: error(), success: success_msg() }
 
-            div { class: "space-y-6 mb-6",
-                // Soulseek
-                div {
-                    h3 { class: "text-sm font-semibold text-beet-text-primary mb-3", "Soulseek (slskd)" }
-                    div { class: "space-y-4",
-                        div {
-                            label { class: LABEL_CLASS, "slskd URL" }
-                            TextInput {
-                                value: slskd_url(),
-                                oninput: move |v| slskd_url.set(v),
-                                placeholder: "http://localhost:5030",
-                                class: "tabular-nums-mono",
+            form { method: "post", onsubmit: handle_save,
+                div { class: "space-y-6 mb-6",
+                    // Soulseek
+                    div {
+                        SectionTitle { title: "Soulseek (slskd)" }
+                        div { class: "space-y-4",
+                            div {
+                                label { r#for: "slskd-url", class: LABEL_CLASS, "slskd URL" }
+                                TextInput {
+                                    id: "slskd-url",
+                                    value: slskd_url(),
+                                    oninput: move |v| slskd_url.set(v),
+                                    placeholder: "http://localhost:5030",
+                                    class: "tabular-nums-mono",
+                                }
                             }
-                        }
-                        div {
-                            label { class: LABEL_CLASS, "slskd API Key" }
-                            TextInput {
-                                value: slskd_api_key(),
-                                oninput: move |v| slskd_api_key.set(v),
-                                placeholder: "Enter slskd API key",
-                                kind: FieldKind::Password,
+                            div {
+                                label { r#for: "slskd-api-key", class: LABEL_CLASS, "slskd API Key" }
+                                TextInput {
+                                    id: "slskd-api-key",
+                                    value: slskd_api_key(),
+                                    oninput: move |v| slskd_api_key.set(v),
+                                    placeholder: "Enter slskd API key",
+                                    kind: FieldKind::Password,
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            button {
-                class: PRIMARY_BUTTON_CLASS,
-                disabled: saving(),
-                onclick: handle_save,
-                if saving() { "Saving..." } else { "Save Configuration" }
+                button {
+                    r#type: "submit",
+                    class: PRIMARY_BUTTON_CLASS,
+                    disabled: saving(),
+                    if saving() { "Saving..." } else { "Save Configuration" }
+                }
             }
 
             BackendSwitches {}
@@ -137,5 +160,31 @@ pub fn ConnectionStatusPanel() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_config_form_binds_labels_to_inputs() {
+        let mut dom = VirtualDom::new(|| {
+            let signed_out = use_signal(|| None);
+            use_context_provider(|| crate::auth::Auth::new(signed_out));
+            rsx! {
+                AppConfigForm {
+                    initial_slskd_url: "http://slskd:5030".to_string(),
+                    initial_slskd_api_key: "secret".to_string(),
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for id in ["slskd-url", "slskd-api-key"] {
+            assert!(html.contains(&format!("for=\"{id}\"")), "{id} in {html}");
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id} in {html}");
+        }
+        assert!(html.contains("value=\"http://slskd:5030\""), "{html}");
     }
 }

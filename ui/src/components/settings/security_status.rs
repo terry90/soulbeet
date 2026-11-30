@@ -34,28 +34,31 @@ fn SecurityChecks(status: SecurityStatus) -> Element {
         && status.mcp_blocked_by.is_empty()
     {
         return rsx! {
-            p { class: "text-sm text-beet-leaf-text", "All security checks pass." }
+            p { class: "flex items-center gap-2 text-[13px] font-medium text-beet-leaf-text",
+                span { class: "w-2 h-2 rounded-full shrink-0 bg-beet-leaf-solid" }
+                "All security checks pass."
+            }
         };
     }
     rsx! {
         if let Some(problem) = status.sign_in_problem {
-            p { class: "px-3.5 py-2.5 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/40 text-sm text-beet-crimson-text mb-3", "{problem}" }
+            p { class: "px-4 py-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-solid/40 text-[13px] leading-[1.4] text-beet-crimson-text mb-3", "{problem}" }
         }
         if let Some(why) = status.sso_off {
-            p { class: "px-3.5 py-2.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/25 text-sm text-beet-gold mb-3",
+            p { class: "px-4 py-3 rounded-[8px] bg-beet-gold-surface border border-beet-gold/25 text-[13px] leading-[1.4] text-beet-gold mb-3",
                 "Single sign-on is off: {why}."
             }
         }
         if let Some(why) = status.mcp_off {
-            p { class: "text-sm text-beet-text-secondary mb-3",
+            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-3",
                 "MCP access is turned off: {why}."
             }
         }
         if !status.mcp_blocked_by.is_empty() {
-            p { class: "text-sm text-beet-text-secondary mb-2.5",
+            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-3",
                 "MCP access stays off until these are fixed:"
             }
-            ul { class: "list-disc pl-5 space-y-1.5 text-sm text-beet-gold",
+            ul { class: "list-disc pl-4 space-y-2 text-[13px] leading-[1.4] text-beet-gold",
                 for reason in status.mcp_blocked_by {
                     li { "{reason.message}" }
                 }

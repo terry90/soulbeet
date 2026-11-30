@@ -74,20 +74,30 @@ fn BackendSwitchRow(
     let on = use_signal(|| enabled);
     let error = use_signal(String::new);
     let mut confirming = use_signal(|| false);
+    let mut saving = use_signal(|| false);
     let id = meta.id;
     let store = move |value: bool| save.call((id.to_string(), value));
 
     rsx! {
-        div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-2.5",
+        div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-3",
             div { class: "flex items-center justify-between gap-3",
-                h3 { class: "text-sm font-semibold text-beet-text-primary", "{meta.name}" }
+                h3 { class: "text-[15px] font-semibold text-beet-text-primary", "{meta.name}" }
                 Toggle {
                     on: on(),
                     on_class: "bg-beet-leaf-solid",
+                    aria_label: format!("Enable {}", meta.name),
+                    disabled: saving(),
                     onclick: move |_| {
+                        if *saving.peek() {
+                            return;
+                        }
                         if on() {
                             confirming.set(false);
-                            spawn(save_switch(on, error, store));
+                            saving.set(true);
+                            spawn(async move {
+                                let _ = save_switch(on, error, store).await;
+                                saving.set(false);
+                            });
                         } else {
                             confirming.set(true);
                         }
@@ -95,11 +105,11 @@ fn BackendSwitchRow(
                 }
             }
             for line in meta.about {
-                p { class: "text-xs text-beet-text-secondary leading-relaxed", "{line}" }
+                p { class: "text-[13px] text-beet-text-secondary leading-[1.4]", "{line}" }
             }
             if let Some((text, url)) = meta.link {
                 a {
-                    class: "inline-block text-xs font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
+                    class: "inline-block text-[13px] font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
                     href: "{url}",
                     target: "_blank",
                     rel: "noopener noreferrer",
@@ -107,16 +117,27 @@ fn BackendSwitchRow(
                 }
             }
             if confirming() {
-                div { class: "flex flex-wrap items-center gap-2.5 pt-1",
+                div { class: "flex flex-wrap items-center gap-2 pt-1",
                     button {
+                        r#type: "button",
+                        disabled: saving(),
                         class: PRIMARY_BUTTON_CLASS,
                         onclick: move |_| {
+                            if *saving.peek() {
+                                return;
+                            }
                             confirming.set(false);
-                            spawn(save_switch(on, error, store));
+                            saving.set(true);
+                            spawn(async move {
+                                let _ = save_switch(on, error, store).await;
+                                saving.set(false);
+                            });
                         },
                         "Turn on {meta.name}"
                     }
                     button {
+                        r#type: "button",
+                        disabled: saving(),
                         class: SECONDARY_BUTTON_CLASS,
                         onclick: move |_| confirming.set(false),
                         "Cancel"
@@ -124,7 +145,7 @@ fn BackendSwitchRow(
                 }
             }
             if !error().is_empty() {
-                p { class: "text-xs text-beet-crimson-text", "{error}" }
+                p { class: "text-[13px] text-beet-crimson-text", "{error}" }
             }
             if on() {
                 {status_line(health.as_ref())}

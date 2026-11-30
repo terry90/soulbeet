@@ -280,7 +280,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                 aria_activedescendant: active_descendant,
                 aria_label: props.aria_label.clone(),
                 disabled,
-                class: "w-full h-10 pl-3.5 pr-3 rounded-[10px] border text-sm text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
+                class: "w-full min-h-[40px] h-[40px] pl-3 pr-3 rounded-[8px] border text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none focus-visible:border-beet-leaf-solid/60 {trigger_border}",
                 onclick: move |evt: MouseEvent| {
                     evt.stop_propagation();
                     if disabled || total_options == 0 {

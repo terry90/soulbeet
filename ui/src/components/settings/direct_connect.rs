@@ -9,7 +9,7 @@ use api::{SidecarReport, SidecarSettings, SidecarSettingsUpdate};
 use dioxus::prelude::*;
 
 use super::panel::{
-    LoadError, Messages, LABEL_CLASS, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
+    LoadError, Messages, COMPACT_PRIMARY_BUTTON_CLASS, LABEL_CLASS, SECONDARY_BUTTON_CLASS,
 };
 use crate::{friendly_error, submitted_text, use_auth, Autofill, FieldKind, TextInput};
 
@@ -57,6 +57,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
     let mut error = use_signal(String::new);
     let mut success = use_signal(String::new);
     let mut report = use_signal(|| None::<SidecarReport>);
+    let mut saving = use_signal(|| false);
     let mut checking = use_signal(|| false);
     // Counts saves: each one mounts the form again, its password field empty.
     let mut saves = use_signal(|| 0u32);
@@ -64,6 +65,10 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
     // Read from the form, which holds what a password manager filled in without an input event.
     let submit = move |e: Event<FormData>| {
         e.prevent_default();
+        if *saving.peek() {
+            return;
+        }
+        saving.set(true);
         let password = submitted_text(&e, PASSWORD);
         let update = SidecarSettingsUpdate {
             url: submitted_text(&e, URL),
@@ -81,6 +86,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                 }
                 Err(e) => error.set(friendly_error(&e)),
             }
+            saving.set(false);
         });
     };
     let run_check = move |_| {
@@ -104,16 +110,17 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
     };
 
     rsx! {
-        div { class: "mt-3 pl-3.5 border-l border-beet-border-subtle space-y-3",
-            h4 { class: "text-[11px] tabular-nums-mono text-beet-text-tertiary uppercase tracking-wider", "AirDC++ sidecar" }
+        div { class: "mt-3 pl-4 border-l border-beet-border-subtle space-y-3",
+            h4 { class: "text-[15px] font-semibold text-beet-text-primary", "AirDC++ sidecar" }
             Messages { error: error(), success: success() }
             for count in [saves()] {
                 // A post, so a submit the app fails to catch never puts the password in the
                 // address.
                 form { key: "{count}", method: "post", class: "space-y-3", onsubmit: submit,
                     div {
-                        label { class: LABEL_CLASS, "AirDC++ address" }
+                        label { r#for: "airdcpp-url", class: LABEL_CLASS, "AirDC++ address" }
                         TextInput {
+                            id: "airdcpp-url",
                             name: URL,
                             value: settings.url.clone(),
                             placeholder: "http://airdcpp:5600",
@@ -121,8 +128,9 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                         }
                     }
                     div {
-                        label { class: LABEL_CLASS, "AirDC++ user name" }
+                        label { r#for: "airdcpp-username", class: LABEL_CLASS, "AirDC++ user name" }
                         TextInput {
+                            id: "airdcpp-username",
                             name: USERNAME,
                             value: settings.username.clone(),
                             placeholder: "The web user Soulbeet signs in as",
@@ -130,8 +138,9 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                         }
                     }
                     div {
-                        label { class: LABEL_CLASS, "AirDC++ password" }
+                        label { r#for: "airdcpp-password", class: LABEL_CLASS, "AirDC++ password" }
                         TextInput {
+                            id: "airdcpp-password",
                             name: PASSWORD,
                             placeholder: password_hint,
                             aria_label: "AirDC++ password",
@@ -139,8 +148,13 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             kind: FieldKind::Password,
                         }
                     }
-                    div { class: "flex flex-wrap items-center gap-2.5",
-                        button { class: PRIMARY_BUTTON_CLASS, "type": "submit", "Save Direct Connect" }
+                    div { class: "flex flex-wrap items-center gap-2",
+                        button {
+                            class: COMPACT_PRIMARY_BUTTON_CLASS,
+                            "type": "submit",
+                            disabled: saving(),
+                            if saving() { "Saving..." } else { "Save Direct Connect" }
+                        }
                         button {
                             class: SECONDARY_BUTTON_CLASS,
                             "type": "button",
@@ -211,14 +225,14 @@ fn check_lines(report: &SidecarReport) -> Element {
         div { class: "space-y-1 pt-1",
             match &report.problem {
                 Some(problem) => rsx! {
-                    p { class: "text-xs text-beet-crimson-text", "{problem}" }
+                    p { class: "text-[13px] leading-[1.4] text-beet-crimson-text", "{problem}" }
                 },
                 None => rsx! {
-                    p { class: "text-xs text-beet-leaf-text", "Soulbeet can use this AirDC++" }
+                    p { class: "text-[13px] leading-[1.4] text-beet-leaf-text", "Soulbeet can use this AirDC++" }
                 },
             }
             for (label, value) in lines {
-                p { class: "text-xs tabular-nums-mono text-beet-text-tertiary",
+                p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
                     span { class: "text-beet-text-secondary", "{label}: " }
                     "{value}"
                 }
@@ -275,6 +289,10 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("value=\"http://airdcpp:5600\""), "{html}");
         assert!(html.contains("value=\"soulbeet\""), "{html}");
+        for id in ["airdcpp-url", "airdcpp-username", "airdcpp-password"] {
+            assert!(html.contains(&format!("for=\"{id}\"")), "{id} in {html}");
+            assert!(html.contains(&format!("id=\"{id}\"")), "{id} in {html}");
+        }
         let password = crate::opening_tag(&html, "aria-label=\"AirDC++ password\"");
         assert!(password.contains("type=\"password\""), "{password}");
         assert!(!password.contains("value"), "{password}");
@@ -367,5 +385,52 @@ mod tests {
             assert!(html.contains(text), "{text} in {html}");
         }
         assert!(!html.contains("Online"), "{html}");
+    }
+
+    #[test]
+    fn a_save_in_flight_ignores_duplicate_submits_and_disables_the_button() {
+        let asked: Asked = Rc::default();
+        let mut dom = VirtualDom::new_with_props(
+            move |(stored, asked): (SidecarSettings, Asked)| {
+                let save: Saver = use_callback(move |update: SidecarSettingsUpdate| {
+                    asked.borrow_mut().push(update);
+                    Box::pin(std::future::pending())
+                        as Pin<Box<dyn Future<Output = Result<SidecarSettings, ServerFnError>>>>
+                });
+                let check: Checker = use_callback(move |()| {
+                    Box::pin(async { Ok(SidecarReport::default()) })
+                        as Pin<Box<dyn Future<Output = Result<SidecarReport, ServerFnError>>>>
+                });
+                rsx! { DirectConnectForm { stored, save, check } }
+            },
+            (stored(), asked.clone()),
+        );
+        let submits = crate::listeners(&mut dom, "submit");
+        assert_eq!(submits.len(), 1);
+        crate::submit_form(
+            &mut dom,
+            submits[0],
+            &[
+                (URL, "http://dc.lan:5600"),
+                (USERNAME, "sb"),
+                (PASSWORD, ""),
+            ],
+        );
+        let html = dioxus_ssr::render(&dom);
+        let submit_button = crate::opening_tag(&html, "type=\"submit\"");
+        assert!(submit_button.contains("disabled=true"), "{submit_button}");
+        assert!(html.contains("Saving..."), "{html}");
+
+        // A second submit while the first save is still pending must be ignored.
+        crate::submit_form(
+            &mut dom,
+            submits[0],
+            &[
+                (URL, "http://dc.lan:5600"),
+                (USERNAME, "sb"),
+                (PASSWORD, ""),
+            ],
+        );
+        assert_eq!(asked.borrow().len(), 1);
     }
 }

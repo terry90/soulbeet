@@ -508,11 +508,11 @@ pub fn StudioTopBar(
     let settings_active = active == StudioNavSection::Settings;
 
     rsx! {
-        header { class: "h-14 px-3 sm:px-6 border-b border-beet-border-subtle bg-beet-canvas/90 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-20 overflow-hidden",
+        header { class: "h-[60px] lg:h-[56px] px-3 sm:px-6 border-b border-beet-border-subtle bg-beet-canvas/90 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-20 overflow-hidden",
             // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
             div { class: "flex items-center gap-2 sm:gap-2.5 shrink-0",
-                div { class: "lg:hidden w-8 h-8 shrink-0 flex items-center justify-center",
-                    Logo { size: 32, class: "w-8 h-8 shrink-0 block".to_string() }
+                div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
+                    Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
                 }
                 span { class: "hidden sm:block text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary whitespace-nowrap",
                     "{active.label()}"
@@ -524,14 +524,14 @@ pub fn StudioTopBar(
                 button {
                     r#type: "button",
                     aria_label: "Open Command Palette",
-                    class: "flex-1 min-w-0 max-w-md h-10 sm:h-9 px-2.5 sm:px-3 rounded-[9px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
+                    class: "flex-1 min-w-0 max-w-md min-h-[44px] h-[44px] lg:min-h-[36px] lg:h-[36px] px-3 rounded-[8px] bg-beet-surface border border-beet-border-default hover:border-beet-border-strong text-beet-text-tertiary hover:text-beet-text-secondary flex items-center justify-between gap-2 overflow-hidden transition-colors cursor-pointer",
                     onclick: move |_| on_open_palette.call(()),
-                    span { class: "flex items-center gap-1.5 sm:gap-2 min-w-0 overflow-hidden text-[13px]",
+                    span { class: "flex items-center gap-2 min-w-0 overflow-hidden text-[13px]",
                         span { class: "shrink-0 inline-flex", IconSearch { size: 15 } }
                         span { class: "sm:hidden truncate", "Search…" }
                         span { class: "hidden sm:inline truncate", "Jump to view, track, or command…" }
                     }
-                    span { class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
+                    span { class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[10px] font-semibold text-beet-text-secondary shrink-0",
                         IconCommand { size: 10 }
                         "K"
                     }
@@ -541,20 +541,20 @@ pub fn StudioTopBar(
             }
 
             // Right: Compact Command Palette (on /search), Culture Pill, Offline Toggle, Active Transfers, Mobile Settings & Sign Out
-            div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
+            div { class: "flex items-center gap-2 shrink-0",
                 if hide_search_bar {
                     button {
                         r#type: "button",
                         aria_label: "Open Command Palette",
                         title: "Command Palette (Ctrl+K)",
-                        class: "inline-flex items-center justify-center gap-1 min-w-[44px] h-11 sm:min-w-0 sm:h-9 px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
+                        class: "inline-flex items-center justify-center gap-1 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high tabular-nums-mono text-[11px] font-semibold cursor-pointer transition-colors shrink-0",
                         onclick: move |_| on_open_palette.call(()),
                         IconCommand { size: 12 }
                         "K"
                     }
                 }
                 if let Some(badge) = culture_badge.as_deref().filter(|b| !b.is_empty()) {
-                    span { class: "hidden xl:inline-flex items-center px-2.5 h-8 rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
+                    span { class: "hidden xl:inline-flex items-center px-3 h-[36px] rounded-full bg-beet-surface-low border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold text-beet-text-secondary",
                         "{badge}"
                     }
                 }
@@ -565,7 +565,7 @@ pub fn StudioTopBar(
                             offline_only,
                             on_toggle: move |next| on_toggle_offline.call(next),
                             compact: true,
-                            class: "px-2.5".to_string(),
+                            height_class: Some("min-h-[44px] h-[44px]".to_string()),
                         }
                     }
                 }
@@ -584,11 +584,11 @@ pub fn StudioTopBar(
                         }
                     },
                     class: if needs_attention_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] h-11 sm:min-w-0 sm:h-9 px-2.5 sm:px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-gold-surface border border-beet-gold/45 hover:border-beet-gold/65 hover:brightness-110 text-beet-gold tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
                     } else if active_transfers_count > 0 {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] h-11 sm:min-w-0 sm:h-9 px-2.5 sm:px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] lg:min-w-0 lg:min-h-[36px] lg:h-[36px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/35 hover:border-beet-accent/50 hover:brightness-110 text-beet-accent-text tabular-nums-mono text-[12px] font-semibold cursor-pointer transition-[color,background-color,border-color,filter] shrink-0"
                     } else {
-                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] h-11 w-11 sm:min-w-0 sm:h-9 sm:w-auto sm:px-3 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
+                        "inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] h-[44px] w-[44px] sm:w-auto sm:px-3 lg:min-w-0 lg:min-h-[36px] lg:h-[36px] rounded-full bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high text-[12px] font-medium cursor-pointer transition-colors shrink-0"
                     },
                     onclick: move |_| on_open_downloads.call(()),
                     IconActivity { size: 15 }
@@ -616,9 +616,9 @@ pub fn StudioTopBar(
                         aria_current: if settings_active { Some("page") } else { None },
                         title: "Settings",
                         class: if settings_active {
-                            "lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text transition-colors cursor-pointer shrink-0"
+                            "lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text transition-colors cursor-pointer shrink-0"
                         } else {
-                            "lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
+                            "lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0"
                         },
                         onclick: move |evt| {
                             evt.prevent_default();
@@ -633,7 +633,7 @@ pub fn StudioTopBar(
                         r#type: "button",
                         aria_label: "Sign out",
                         title: "Sign out",
-                        class: "lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
+                        class: "lg:hidden min-w-[44px] min-h-[44px] w-[44px] h-[44px] rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                         onclick: move |_| logout_cb.call(()),
                         IconLogOut { size: 17 }
                     }

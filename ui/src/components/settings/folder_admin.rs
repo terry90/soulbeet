@@ -279,18 +279,19 @@ pub fn FolderAdminPanel() -> Element {
                 },
                 Some(Ok(data)) => rsx! {
                     SectionTitle { title: "Approved Folder Roots" }
-                    p { class: "text-xs text-beet-text-secondary mb-3 leading-relaxed",
+                    p { class: "text-[13px] text-beet-text-secondary mb-3 leading-[1.4]",
                         "Users who are not admins can set their music library folder inside these roots."
                     }
                     if data.roots.is_empty() {
-                        p { class: "text-xs text-beet-text-tertiary italic mb-4", "No approved roots yet." }
+                        p { class: "text-[13px] text-beet-text-tertiary mb-4", "No approved roots yet." }
                     } else {
                         ul { class: "space-y-2 mb-4",
                             for root in data.roots.clone() {
                                 ListRow {
                                     div { class: "flex justify-between items-center gap-3",
-                                        span { class: "text-beet-text-primary text-xs tabular-nums-mono break-all", "{root}" }
+                                        span { class: "text-beet-text-primary text-[12px] tabular-nums-mono break-all", "{root}" }
                                         button {
+                                            r#type: "button",
                                             class: REMOVE_BUTTON_CLASS,
                                             onclick: move |_| {
                                                 let root = root.clone();
@@ -303,9 +304,11 @@ pub fn FolderAdminPanel() -> Element {
                             }
                         }
                     }
-                    div { class: "flex gap-2.5 items-center mb-6",
+                    div { class: "flex gap-2 items-center mb-6",
                         div { class: "flex-1",
                             TextInput {
+                                id: "approved-folder-root",
+                                aria_label: "Approved folder root path",
                                 look: FieldLook::Compact,
                                 value: new_root(),
                                 oninput: move |v| new_root.set(v),
@@ -329,19 +332,20 @@ pub fn FolderAdminPanel() -> Element {
 
                     SectionTitle { title: "User Library Folders" }
                     if data.folders.is_empty() {
-                        p { class: "text-xs text-beet-text-tertiary italic mb-6", "No user folders yet." }
+                        p { class: "text-[13px] text-beet-text-tertiary mb-6", "No user folders yet." }
                     } else {
                         ul { class: "space-y-2 mb-6",
                             for entry in data.folders.clone() {
                                 ListRow {
                                     div { class: "flex justify-between items-center gap-3",
                                         div { class: "min-w-0",
-                                            span { class: "font-semibold text-beet-text-primary block font-display text-sm", "{entry.folder.name}" }
-                                            span { class: "text-beet-text-tertiary text-xs tabular-nums-mono block break-all", "{entry.folder.path}" }
-                                            span { class: "text-beet-text-secondary text-xs", "Owner: {entry.owner}" }
+                                            span { class: "font-medium text-beet-text-primary block font-display text-[15px]", "{entry.folder.name}" }
+                                            span { class: "text-beet-text-tertiary text-[12px] tabular-nums-mono block break-all", "{entry.folder.path}" }
+                                            span { class: "text-beet-text-secondary text-[13px]", "Owner: {entry.owner}" }
                                         }
                                         div { class: "flex items-center gap-3 shrink-0",
                                             button {
+                                                r#type: "button",
                                                 class: REMOVE_BUTTON_CLASS,
                                                 onclick: {
                                                     let pending = PendingDelete {
@@ -364,14 +368,14 @@ pub fn FolderAdminPanel() -> Element {
 
                     SectionTitle { title: "Folder Conflicts" }
                     if data.conflicts.is_empty() {
-                        p { class: "text-sm text-beet-text-secondary mb-6", "No folder conflicts." }
+                        p { class: "text-[13px] text-beet-text-secondary mb-6", "No folder conflicts." }
                     } else {
-                        ul { class: "list-disc pl-5 space-y-1.5 text-sm text-beet-gold mb-3",
+                        ul { class: "list-disc pl-4 space-y-2 text-[13px] text-beet-gold mb-3",
                             for conflict in data.conflicts.iter() {
                                 li { "{conflict_text(conflict)}" }
                             }
                         }
-                        p { class: "text-xs text-beet-text-tertiary leading-relaxed mb-6",
+                        p { class: "text-[13px] text-beet-text-tertiary leading-[1.4] mb-6",
                             "Delete the conflicting folder entry above or have its owner move it to another path. Deleting removes only the folder entry, not its files."
                         }
                     }
@@ -386,25 +390,25 @@ pub fn FolderAdminPanel() -> Element {
                     // Navidrome Library Isolation
                     SectionTitle { title: "Navidrome Library Isolation" }
                     div { class: "space-y-3 mb-6",
-                        p { class: "text-xs text-beet-text-secondary leading-relaxed",
+                        p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
                             "Soulbeet maps each user's personal folder to a dedicated Navidrome library so household libraries stay isolated and tracks can be shared safely with hardlinks."
                         }
 
                         if let Some(warn) = active_warning {
-                            div { class: "p-3.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold space-y-1.5 text-xs",
+                            div { class: "p-4 rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold space-y-2 text-[13px]",
                                 p { class: "font-semibold", "Navidrome default library overlaps user folders" }
-                                p { class: "leading-relaxed", "{warn.message}" }
-                                p { class: "tabular-nums-mono text-[11px] opacity-90 break-all",
+                                p { class: "leading-[1.4]", "{warn.message}" }
+                                p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
                                     "Default Library 1 path: {warn.default_library_path}"
                                 }
                                 if !warn.overlapping_user_paths.is_empty() {
-                                    p { class: "tabular-nums-mono text-[11px] opacity-90 break-all",
+                                    p { class: "tabular-nums-mono text-[12px] opacity-90 break-all",
                                         "Overlapping user folders: {warn.overlapping_user_paths.join(\", \")}"
                                     }
                                 }
-                                p { class: "text-[11px] leading-relaxed pt-0.5",
+                                p { class: "text-[12px] leading-[1.4] pt-1",
                                     "To isolate users completely, point Navidrome's default root at an empty directory by setting "
-                                    code { class: "px-1.5 py-0.5 rounded bg-beet-surface-low text-beet-text-primary tabular-nums-mono",
+                                    code { class: "px-1 py-0.5 rounded-[6px] bg-beet-surface-low text-beet-text-primary tabular-nums-mono",
                                         "ND_MUSICFOLDER=/music/_default"
                                     }
                                     " in your Navidrome environment and re-running Sync Navidrome Libraries."
@@ -413,12 +417,12 @@ pub fn FolderAdminPanel() -> Element {
                         }
 
                         if !sync_error().is_empty() {
-                            div { class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[10px] text-beet-crimson-text text-xs",
+                            div { class: "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]",
                                 "{sync_error}"
                             }
                         }
 
-                        div { class: "flex flex-wrap items-center gap-2.5",
+                        div { class: "flex flex-wrap items-center gap-2",
                             button {
                                 r#type: "button",
                                 disabled: syncing_libraries(),
@@ -446,17 +450,17 @@ pub fn FolderAdminPanel() -> Element {
                         if let Some(report) = sync_report.read().clone() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
                                 if !report.has_admin {
-                                    p { class: "p-3.5 text-xs text-beet-gold",
+                                    p { class: "p-4 text-[13px] text-beet-gold",
                                         "No Navidrome admin credentials are configured. Configure the Navidrome Admin Service Account above (or connect a Navidrome admin user) so Soulbeet can create and assign per-user libraries."
                                     }
                                 } else if report.entries.is_empty() {
-                                    p { class: "p-3.5 text-xs text-beet-text-tertiary",
+                                    p { class: "p-4 text-[13px] text-beet-text-tertiary",
                                         "No user library folders to sync yet."
                                     }
                                 } else {
                                     div { class: "overflow-x-auto",
-                                        table { class: "w-full text-left text-xs",
-                                            thead { class: "bg-beet-surface-low border-b border-beet-border-subtle text-beet-text-tertiary uppercase tabular-nums-mono text-[10px]",
+                                        table { class: "w-full text-left text-[13px]",
+                                            thead { class: "bg-beet-surface-low border-b border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold",
                                                 tr {
                                                     th { class: "px-3 py-2 font-semibold", "User" }
                                                     th { class: "px-3 py-2 font-semibold", "Folder Path" }
@@ -470,10 +474,10 @@ pub fn FolderAdminPanel() -> Element {
                                                         td { class: "px-3 py-2 font-medium text-beet-text-primary whitespace-nowrap",
                                                             "{entry.username}"
                                                         }
-                                                        td { class: "px-3 py-2 tabular-nums-mono text-beet-text-secondary break-all",
+                                                        td { class: "px-3 py-2 text-[12px] tabular-nums-mono text-beet-text-secondary break-all",
                                                             "{entry.folder_path}"
                                                         }
-                                                        td { class: "px-3 py-2 tabular-nums-mono text-beet-text-tertiary whitespace-nowrap",
+                                                        td { class: "px-3 py-2 text-[12px] tabular-nums-mono text-beet-text-tertiary whitespace-nowrap",
                                                             match entry.navidrome_library_id {
                                                                 Some(id) => format!("#{id}"),
                                                                 None => "None".to_string(),
@@ -496,14 +500,14 @@ pub fn FolderAdminPanel() -> Element {
                     if !legacy_groups.is_empty() || !legacy_reports.read().is_empty() {
                         SectionTitle { title: "Legacy Folder Migration" }
                         div { class: "space-y-3",
-                            p { class: "text-xs text-beet-text-secondary leading-relaxed",
+                            p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
                                 "These folders were previously shared or configured as extra folders before single-folder isolation. Migrate them to hardlink audio files into each user's personal library without duplicating disk space."
                             }
                             p { class: "text-[11px] text-beet-text-tertiary leading-relaxed",
                                 "Song and album ratings, stars, and static playlist order are restored automatically (and source removal is refused if any snapshot or restore fails). Play counts, play history, and file-synced (.m3u) playlists cannot be transferred via Navidrome's HTTP API."
                             }
                             if !legacy_error().is_empty() {
-                                div { class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[10px] text-beet-crimson-text text-xs",
+                                div { class: "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]",
                                     "{legacy_error}"
                                 }
                             }
@@ -549,20 +553,20 @@ pub fn FolderAdminPanel() -> Element {
                                             div { class: "flex flex-wrap items-start justify-between gap-2",
                                                 div { class: "min-w-0 space-y-1",
                                                     div { class: "flex flex-wrap items-center gap-2",
-                                                        span { class: "px-2 py-0.5 rounded-full border text-[10px] font-semibold uppercase tabular-nums-mono {badge_cls}",
+                                                        span { class: "px-2 py-0.5 rounded-full border text-[11px] font-semibold tabular-nums-mono {badge_cls}",
                                                             "{badge_text}"
                                                         }
-                                                        span { class: "text-xs font-semibold text-beet-text-primary tabular-nums-mono break-all",
+                                                        span { class: "text-[12px] font-semibold text-beet-text-primary tabular-nums-mono break-all",
                                                             "{group.path}"
                                                         }
                                                     }
                                                     if !group.recipients.is_empty() {
-                                                        div { class: "text-xs text-beet-text-secondary space-y-0.5 pt-1",
+                                                        div { class: "text-[13px] text-beet-text-secondary space-y-1 pt-1",
                                                             for recip in group.recipients.iter() {
                                                                 p { key: "recip-{recip.legacy_id}",
                                                                     span { class: "font-medium text-beet-text-primary", "{recip.username}" }
                                                                     span { class: "text-beet-text-tertiary", " -> " }
-                                                                    span { class: "tabular-nums-mono text-[11px] break-all", "{recip.target_path}" }
+                                                                    span { class: "tabular-nums-mono text-[12px] break-all", "{recip.target_path}" }
                                                                 }
                                                             }
                                                         }
@@ -570,10 +574,10 @@ pub fn FolderAdminPanel() -> Element {
                                                 }
                                             }
 
-                                            label { class: "flex items-center gap-2 text-xs text-beet-text-secondary cursor-pointer select-none",
+                                            label { class: "flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer select-none",
                                                 input {
                                                     r#type: "checkbox",
-                                                    class: "accent-beet-leaf-solid cursor-pointer",
+                                                    class: "w-4 h-4 shrink-0 accent-beet-leaf-solid cursor-pointer",
                                                     checked: remove_source,
                                                     disabled: any_busy,
                                                     onchange: move |e: Event<FormData>| {
@@ -617,7 +621,7 @@ pub fn FolderAdminPanel() -> Element {
                                                 button {
                                                     r#type: "button",
                                                     disabled: any_busy,
-                                                    class: "{PRIMARY_BUTTON_CLASS} h-9 text-xs",
+                                                    class: COMPACT_PRIMARY_BUTTON_CLASS,
                                                     onclick: move |_| {
                                                         let p = path_for_migrate.clone();
                                                         let rm = remove_source_flags.peek().get(&p).copied().unwrap_or(false);
@@ -660,7 +664,7 @@ pub fn FolderAdminPanel() -> Element {
                                             }
 
                                             if is_running {
-                                                p { class: "text-xs text-beet-accent-text",
+                                                p { class: "text-[13px] text-beet-accent-text",
                                                     "Migration is running in the background. You can safely leave this page and check back later."
                                                 }
                                             }
@@ -678,8 +682,8 @@ pub fn FolderAdminPanel() -> Element {
                                 if !legacy_groups.iter().any(|g| g.path == *path) {
                                     div {
                                         key: "legacy-done-{path}",
-                                        class: "p-3.5 rounded-[12px] bg-beet-surface border border-beet-leaf-solid/30 space-y-2",
-                                        p { class: "text-xs font-semibold text-beet-leaf-text tabular-nums-mono break-all",
+                                        class: "p-4 rounded-[12px] bg-beet-surface border border-beet-leaf-solid/30 space-y-2",
+                                        p { class: "text-[12px] font-semibold text-beet-leaf-text tabular-nums-mono break-all",
                                             "Migrated: {path}"
                                         }
                                         LegacyMigrationReportCard { report: report.clone() }
@@ -736,9 +740,9 @@ fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
     };
 
     rsx! {
-        div { class: "p-3 rounded-[10px] border text-xs space-y-1.5 {border_cls}",
+        div { class: "p-3 rounded-[8px] border text-[13px] space-y-2 {border_cls}",
             p { class: "font-semibold text-beet-text-primary", "{heading}" }
-            div { class: "flex flex-wrap gap-x-3 gap-y-1 tabular-nums-mono text-[11px] text-beet-text-secondary",
+            div { class: "flex flex-wrap gap-x-3 gap-y-1 tabular-nums-mono text-[12px] text-beet-text-secondary",
                 span { "{report.total_audio_files} audio files" }
                 span { "{report.linked_count} linked" }
                 span { "{report.already_present_count} already present" }
@@ -762,7 +766,7 @@ fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
                 }
             }
             if !report.warnings.is_empty() {
-                ul { class: "list-disc pl-4 space-y-0.5 text-[11px] text-beet-gold",
+                ul { class: "list-disc pl-4 space-y-1 text-[12px] text-beet-gold",
                     for w in report.warnings.iter() {
                         li { "{w}" }
                     }

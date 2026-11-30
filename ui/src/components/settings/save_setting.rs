@@ -6,27 +6,56 @@ use std::str::FromStr;
 use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
 
+use crate::auth::Auth;
+
 /// Where a settings panel's inputs save: `stored` holds the settings the panel loaded, `error`
-/// shows why a save failed.
+/// shows why a save failed, `saved` optionally displays non-blocking save confirmation, and
+/// `auth` routes server calls so 401s log the user out cleanly.
 #[derive(Clone, Copy)]
 pub(super) struct SettingSaver {
     pub(super) stored: Resource<Result<UserSettings, ServerFnError>>,
     pub(super) error: Signal<String>,
+    pub(super) saved: Option<Signal<String>>,
+    pub(super) auth: Option<Auth>,
 }
 
 impl SettingSaver {
+    /// Attach a status signal that shows `"Saved"` after a successful save and clears on failure.
+    pub(super) fn with_saved(mut self, saved: Signal<String>) -> Self {
+        self.saved = Some(saved);
+        self
+    }
+
+    /// Route save/reload RPC calls through `Auth::call` so 401 session expiry logs out cleanly.
+    pub(super) fn with_auth(mut self, auth: Auth) -> Self {
+        self.auth = Some(auth);
+        self
+    }
+
     /// save_setting with the server's own save and load.
     pub(super) async fn save(
         self,
         change: Result<UpdateUserSettings, String>,
         show: impl FnOnce(&UserSettings),
     ) {
-        save_setting(
+        let auth = self.auth;
+        save_setting_with_feedback(
             self.stored,
             self.error,
+            self.saved,
             change,
-            api::update_user_settings,
-            api::get_user_settings,
+            move |req| async move {
+                match auth {
+                    Some(auth) => auth.call(api::update_user_settings(req)).await,
+                    None => api::update_user_settings(req).await,
+                }
+            },
+            move || async move {
+                match auth {
+                    Some(auth) => auth.call(api::get_user_settings()).await,
+                    None => api::get_user_settings().await,
+                }
+            },
             show,
         )
         .await
@@ -38,9 +67,10 @@ impl SettingSaver {
 /// reason in `error`. Only that input is refilled, so a reply never overwrites another field the
 /// user is typing in. When the stored settings cannot be loaded, `stored` takes that error and
 /// the panel shows its load error. A change that could not be read (`Err`) is not sent.
+#[cfg(test)]
 pub(super) async fn save_setting<S, L>(
-    mut stored: Resource<Result<UserSettings, ServerFnError>>,
-    mut error: Signal<String>,
+    stored: Resource<Result<UserSettings, ServerFnError>>,
+    error: Signal<String>,
     change: Result<UpdateUserSettings, String>,
     save: impl FnOnce(UpdateUserSettings) -> S,
     load: impl FnOnce() -> L,
@@ -49,6 +79,26 @@ pub(super) async fn save_setting<S, L>(
     S: Future<Output = Result<UserSettings, ServerFnError>>,
     L: Future<Output = Result<UserSettings, ServerFnError>>,
 {
+    save_setting_with_feedback(stored, error, None, change, save, load, show).await
+}
+
+/// Same as [`save_setting`], optionally updating `saved_notice` with `"Saved"` on success and
+/// clearing it synchronously before saving and on failure.
+pub(super) async fn save_setting_with_feedback<S, L>(
+    mut stored: Resource<Result<UserSettings, ServerFnError>>,
+    mut error: Signal<String>,
+    mut saved_notice: Option<Signal<String>>,
+    change: Result<UpdateUserSettings, String>,
+    save: impl FnOnce(UpdateUserSettings) -> S,
+    load: impl FnOnce() -> L,
+    show: impl FnOnce(&UserSettings),
+) where
+    S: Future<Output = Result<UserSettings, ServerFnError>>,
+    L: Future<Output = Result<UserSettings, ServerFnError>>,
+{
+    if let Some(ref mut notice) = saved_notice {
+        notice.set(String::new());
+    }
     let saved = match change {
         Ok(change) => save(change).await.map_err(|e| crate::friendly_error(&e)),
         Err(unreadable) => Err(unreadable),
@@ -56,9 +106,15 @@ pub(super) async fn save_setting<S, L>(
     match saved {
         Ok(settings) => {
             error.set(String::new());
+            if let Some(ref mut notice) = saved_notice {
+                notice.set("Saved".to_string());
+            }
             show(&settings);
         }
         Err(why) => {
+            if let Some(ref mut notice) = saved_notice {
+                notice.set(String::new());
+            }
             error.set(why);
             match load().await {
                 Ok(settings) => show(&settings),
@@ -234,6 +290,78 @@ mod tests {
         assert_eq!(
             typed_number("51", "The count", 1..=50i64),
             Err("The count must be a whole number from 1 to 50".to_string())
+        );
+    }
+
+    fn threshold_field_with_feedback(typed: &'static str, server: Server) -> ToggleDriver {
+        ToggleDriver::new(VirtualDom::new_with_props(
+            |(typed, server): (&'static str, Server)| {
+                let stored = use_resource(|| async { Ok::<_, ServerFnError>(settings(3)) });
+                let error = use_signal(|| "an old error".to_string());
+                let saved = use_signal(|| "old saved".to_string());
+                let mut shown = use_signal(String::new);
+                use_effect(move || {
+                    if let Some(Ok(s)) = &*stored.read() {
+                        shown.set(s.discovery_promote_threshold.to_string());
+                    }
+                });
+                rsx! {
+                    button {
+                        onclick: move |_| {
+                            let change = typed_number(typed, "The threshold", 1..=5u8).map(|n| {
+                                UpdateUserSettings {
+                                    discovery_promote_threshold: Some(n),
+                                    ..Default::default()
+                                }
+                            });
+                            save_setting_with_feedback(
+                                stored,
+                                error,
+                                Some(saved),
+                                change,
+                                move |update| async move {
+                                    match server {
+                                        Server::Saves => Ok(settings(
+                                            update.discovery_promote_threshold.unwrap_or_default(),
+                                        )),
+                                        Server::Refuses | Server::RefusesAndCannotLoad => {
+                                            Err(ServerFnError::ServerError {
+                                                message: "Folder not found".into(),
+                                                code: api::REFUSAL_CODE,
+                                                details: None,
+                                            })
+                                        }
+                                    }
+                                },
+                                move || async move { Ok(settings(4)) },
+                                move |s| shown.set(s.discovery_promote_threshold.to_string()),
+                            )
+                        },
+                    }
+                    p { "shown={shown}" }
+                    p { "error={error}" }
+                    p { "saved={saved}" }
+                }
+            },
+            (typed, server),
+        ))
+    }
+
+    #[test]
+    fn saved_feedback_shows_on_success_and_clears_on_refusal() {
+        let mut ok_field = threshold_field_with_feedback("5", Server::Saves);
+        ok_field.click();
+        let ok_html = ok_field.html();
+        assert!(ok_html.contains("saved=Saved"), "{ok_html}");
+        assert!(ok_html.contains("error=</p>"), "{ok_html}");
+
+        let mut refused_field = threshold_field_with_feedback("5", Server::Refuses);
+        refused_field.click();
+        let refused_html = refused_field.html();
+        assert!(refused_html.contains("saved=</p>"), "{refused_html}");
+        assert!(
+            refused_html.contains("error=Folder not found"),
+            "{refused_html}"
         );
     }
 }
