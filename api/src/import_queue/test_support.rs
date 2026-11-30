@@ -12,8 +12,8 @@ use shared::download::{
 use shared::system::{HealthIssue, HealthLevel, ImporterHealth};
 use soulbeet::{
     BeetsTrackInfo, DriverChoice, DuplicateRun, ForgetOutcome, ImportMode, ImportOutcome,
-    ImportPlacement, ImportResult, ImportedItem, MusicImporter, PruneOutcome, RegisterOutcome,
-    Relocation, SkipReason, TagEdits, TaskCount,
+    ImportPlacement, ImportResult, ImportedItem, MusicImporter, PruneOutcome, RegisterDuplicates,
+    RegisterOutcome, Relocation, SkipReason, TagEdits, TaskCount,
 };
 use sqlx::SqlitePool;
 use std::collections::{HashSet, VecDeque};
@@ -147,6 +147,7 @@ pub struct StubImporter {
     placements: Mutex<Vec<ImportPlacement>>,
     indexed_answer: Mutex<Result<HashSet<PathBuf>, String>>,
     register_batches: Mutex<Vec<(PathBuf, Vec<PathBuf>, ImportMode)>>,
+    register_batch_duplicates: Mutex<Vec<RegisterDuplicates>>,
     forget_answer: Mutex<ForgetOutcome>,
     forgets: Mutex<Vec<(PathBuf, PathBuf)>>,
     prune_answer: Mutex<PruneOutcome>,
@@ -181,6 +182,7 @@ impl StubImporter {
             placements: Mutex::new(vec![]),
             indexed_answer: Mutex::new(Ok(HashSet::new())),
             register_batches: Mutex::new(vec![]),
+            register_batch_duplicates: Mutex::new(vec![]),
             forget_answer: Mutex::new(ForgetOutcome::Removed),
             forgets: Mutex::new(vec![]),
             prune_answer: Mutex::new(PruneOutcome::Pruned {
@@ -289,6 +291,11 @@ impl StubImporter {
     #[allow(dead_code)]
     pub fn register_batches(&self) -> Vec<(PathBuf, Vec<PathBuf>, ImportMode)> {
         self.register_batches.lock().unwrap().clone()
+    }
+
+    #[allow(dead_code)]
+    pub fn register_batch_duplicates(&self) -> Vec<RegisterDuplicates> {
+        self.register_batch_duplicates.lock().unwrap().clone()
     }
 
     pub fn panic_next(&self) {
@@ -449,6 +456,7 @@ impl MusicImporter for StubImporter {
         sources: &[&Path],
         library: &Path,
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
     ) -> ImportResult {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.register_batches.lock().unwrap().push((
@@ -456,6 +464,10 @@ impl MusicImporter for StubImporter {
             sources.iter().map(|p| p.to_path_buf()).collect(),
             mode,
         ));
+        self.register_batch_duplicates
+            .lock()
+            .unwrap()
+            .push(duplicates);
         if let Some(scripted) = self.results.lock().unwrap().pop_front() {
             return scripted;
         }

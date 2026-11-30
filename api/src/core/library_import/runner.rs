@@ -35,7 +35,7 @@ use soulbeet::navidrome::models::NativeSong;
 use soulbeet::navidrome::StarTarget;
 use soulbeet::{
     DriverChoice, DuplicateRun, FailKind, ImportMode, ImportOutcome, ImportPlacement, ImportResult,
-    ImportedItem, SkipReason,
+    ImportedItem, RegisterDuplicates, SkipReason,
 };
 use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet};
@@ -1431,7 +1431,12 @@ async fn run_batch_worker(
                     ImportMode::Singleton
                 };
                 let result = queue
-                    .register_in_place_batch(&target_path, sources, import_mode)
+                    .register_in_place_batch(
+                        &target_path,
+                        sources,
+                        import_mode,
+                        RegisterDuplicates::Skip,
+                    )
                     .await;
                 process_register_chunk(
                     &db,
@@ -1649,7 +1654,12 @@ async fn process_register_chunk(
             ImportMode::Singleton
         };
         let single_res = queue
-            .register_in_place_batch(target_path, vec![source], import_mode)
+            .register_in_place_batch(
+                target_path,
+                vec![source],
+                import_mode,
+                RegisterDuplicates::Skip,
+            )
             .await;
         let (status, skip_kind, failure, choices) =
             classify_import_result(&single_res, item.is_album_dir, None);

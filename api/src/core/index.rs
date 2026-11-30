@@ -350,6 +350,13 @@ pub(crate) trait NavidromeOf: Send + Sync {
         &self,
         user: &UserId,
     ) -> Result<Arc<NavidromeClient>, NavidromeLookupError>;
+
+    /// Dedicated Navidrome admin service account `(username, client)`, if configured.
+    async fn navidrome_admin(
+        &self,
+    ) -> Result<Option<(String, Arc<NavidromeClient>)>, NavidromeLookupError> {
+        Ok(None)
+    }
 }
 
 /// The server's Navidrome per user: the cached client navidrome_client_for_user builds.
@@ -362,6 +369,12 @@ impl NavidromeOf for ServerNavidrome {
         user: &UserId,
     ) -> Result<Arc<NavidromeClient>, NavidromeLookupError> {
         crate::services::navidrome_client_for_user(&user.to_string()).await
+    }
+
+    async fn navidrome_admin(
+        &self,
+    ) -> Result<Option<(String, Arc<NavidromeClient>)>, NavidromeLookupError> {
+        crate::services::navidrome_admin_client().await
     }
 }
 

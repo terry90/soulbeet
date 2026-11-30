@@ -26,6 +26,7 @@ pub(crate) use rows::import_failure;
 use crate::auth::UserId;
 use crate::core::delete_guard::{Guard, Origin, ReplaceSet};
 use crate::core::discovery::Replace;
+use crate::core::tracks::cow::FolderMutationLocks;
 use crate::ledger::{
     self, DuplicateRule, ImportDone, IndexWait, JobEvent, Replacement, SlotResult, StoredImport,
 };
@@ -37,8 +38,8 @@ use shared::failure::Failure;
 use soulbeet::audio::{collect_audio_files, count_audio_files, is_audio_path};
 use soulbeet::{
     BeetsTrackInfo, DriverChoice, DuplicateRun, FailKind, ForgetOutcome, ImportMode, ImportOutcome,
-    ImportPlacement, ImportResult, MusicImporter, PruneOutcome, RegisterOutcome, Relocation,
-    SkipReason, SourceFile, TagEdits, TaskCount,
+    ImportPlacement, ImportResult, MusicImporter, PruneOutcome, RegisterDuplicates,
+    RegisterOutcome, Relocation, SkipReason, SourceFile, TagEdits, TaskCount,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
@@ -386,10 +387,11 @@ enum Work {
     IndexedPaths {
         done: oneshot::Sender<Result<HashSet<PathBuf>, String>>,
     },
-    /// Registers a batch of existing `sources` in place (`-A -C -M -W`, duplicate skip).
+    /// Registers a batch of existing `sources` in place (`-A -C -M -W`, no plugins).
     RegisterInPlaceBatch {
         sources: Vec<PathBuf>,
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
         done: oneshot::Sender<ImportResult>,
     },
     /// Autotags existing `sources` in place (`-C -M`) without copying or moving files.
@@ -445,6 +447,9 @@ struct Shared {
     retries: RetryStore,
     /// `LOCK_RETRY_WAITS`, shorter in tests.
     lock_waits: Vec<Duration>,
+    /// Per-folder `RwLock` barrier coordinating CoW + in-place mutators (write)
+    /// with hardlink creators like `share_tracks` and `migrate_legacy` (read).
+    folder_locks: FolderMutationLocks,
 }
 
 /// A handle on the queue; clones share it.
@@ -458,6 +463,12 @@ impl ImportQueue {
         Self::with_lock_waits(deps, LOCK_RETRY_WAITS.to_vec())
     }
 
+    /// Per-folder `RwLock` barrier shared by queue mutators, in-place tag
+    /// stamping, and hardlink creators.
+    pub(crate) fn folder_locks(&self) -> &FolderMutationLocks {
+        &self.shared.folder_locks
+    }
+
     /// A queue that runs a kept import whose library database was locked again by itself after
     /// each of `lock_waits` in turn.
     fn with_lock_waits(deps: Arc<dyn QueueDeps>, lock_waits: Vec<Duration>) -> Self {
@@ -469,6 +480,7 @@ impl ImportQueue {
                 emit_lock: tokio::sync::Mutex::new(()),
                 retries: RetryStore::default(),
                 lock_waits,
+                folder_locks: FolderMutationLocks::new(),
             }),
         }
     }
@@ -562,12 +574,13 @@ impl ImportQueue {
     }
 
     /// Registers a batch of existing `sources` in `library`'s beets database in one run
-    /// (`-A -C -M -W`, duplicate skip, no plugins).
+    /// (`-A -C -M -W`, no plugins) using `duplicates` policy.
     pub async fn register_in_place_batch(
         &self,
         library: &Path,
         sources: Vec<PathBuf>,
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
     ) -> ImportResult {
         let key = match canonical_target(library).await {
             Ok(key) => key,
@@ -584,6 +597,7 @@ impl ImportQueue {
             Work::RegisterInPlaceBatch {
                 sources,
                 mode,
+                duplicates,
                 done,
             },
         );
@@ -937,6 +951,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 let _ = done.send(outcome);
             }
             Work::ModifyTags { file, edits, done } => {
+                let _write_guard = shared.folder_locks.write(&key).await;
                 let cow_file = file.clone();
                 let cow_err = tokio::task::spawn_blocking(move || {
                     crate::core::tracks::cow::break_hardlink_if_shared(&cow_file)
@@ -970,6 +985,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                             ))
                         })
                 };
+                drop(_write_guard);
                 let _ = done.send(outcome);
             }
             Work::RematchInPlace {
@@ -979,18 +995,13 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 pretend,
                 done,
             } => {
+                let _write_guard = if !pretend {
+                    Some(shared.folder_locks.write(&key).await)
+                } else {
+                    None
+                };
                 let cow_err = if !pretend {
-                    let paths = sources.clone();
-                    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                        for p in &paths {
-                            crate::core::tracks::cow::break_hardlink_if_shared(p)?;
-                        }
-                        Ok(())
-                    })
-                    .await
-                    .map_err(|e| std::io::Error::other(e.to_string()))
-                    .and_then(|r| r)
-                    .err()
+                    break_hardlinks_in_sources(&sources).await.err()
                 } else {
                     None
                 };
@@ -1010,6 +1021,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                         ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
                     })
                 };
+                drop(_write_guard);
                 let _ = done.send(outcome);
             }
             Work::RelocateFile { file, done } => {
@@ -1053,16 +1065,18 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
             Work::RegisterInPlaceBatch {
                 sources,
                 mode,
+                duplicates,
                 done,
             } => {
-                let outcome =
-                    AssertUnwindSafe(shared.register_in_place_batch(&key, &sources, mode))
-                        .catch_unwind()
-                        .await
-                        .unwrap_or_else(|_| {
-                            warn!("Registering batch in {} panicked", key.display());
-                            ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
-                        });
+                let outcome = AssertUnwindSafe(
+                    shared.register_in_place_batch(&key, &sources, mode, duplicates),
+                )
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    warn!("Registering batch in {} panicked", key.display());
+                    ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
+                });
                 let _ = done.send(outcome);
             }
             Work::ImportInPlace {
@@ -1072,6 +1086,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 duplicates,
                 done,
             } => {
+                let _write_guard = shared.folder_locks.write(&key).await;
                 let cow_err = break_hardlinks_in_sources(&sources).await.err();
                 let outcome = if let Some(e) = cow_err {
                     ImportResult::failed(
@@ -1089,6 +1104,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                         ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
                     })
                 };
+                drop(_write_guard);
                 let _ = done.send(outcome);
             }
         }
@@ -1261,6 +1277,7 @@ impl Shared {
         library: &Path,
         sources: &[PathBuf],
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
     ) -> ImportResult {
         let importer = match self.deps.importer().await {
             Ok(importer) => importer,
@@ -1270,7 +1287,9 @@ impl Shared {
             return importer.refused(issue);
         }
         let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
-        importer.register_in_place_batch(&refs, library, mode).await
+        importer
+            .register_in_place_batch(&refs, library, mode, duplicates)
+            .await
     }
 
     async fn import_in_place(
@@ -1305,10 +1324,12 @@ impl Shared {
         if !job.holds_audio().await {
             return JobOutcome::of(ImportResult::nothing_to_import());
         }
-        if matches!(
-            job.placement,
-            ImportPlacement::MoveInPlace | ImportPlacement::InPlaceNoMove
-        ) {
+        let _write_guard = if job.placement != ImportPlacement::CopyOnly {
+            Some(self.folder_locks.write(target).await)
+        } else {
+            None
+        };
+        if job.placement != ImportPlacement::CopyOnly {
             if let Err(e) = break_hardlinks_in_sources(&job.sources).await {
                 return JobOutcome::of(ImportResult::failed(
                     FailKind::Beets,
@@ -1345,6 +1366,7 @@ impl Shared {
                 job.placement,
             )
             .await;
+        drop(_write_guard);
         let removals = match &job.duplicates {
             Duplicates::Guarded { actor, origin } => Some((actor, Removals::Guarded(origin))),
             Duplicates::GuardedReplace { actor } => Some((actor, Removals::Guarded(&Origin::Ui))),
@@ -3847,5 +3869,112 @@ mod tests {
             !queue.active_staging_paths().contains(&in_flight_file),
             "completed job path should be cleared from active_staging_paths"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rematch_in_place_breaks_hardlinks_recursively_and_respects_pretend_and_write_lock() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let alice_lib = tmp.path().join("alice");
+        let bob_lib = tmp.path().join("bob");
+        let album_dir = alice_lib.join("Band/Double");
+        let disc1 = album_dir.join("Disc 1");
+        std::fs::create_dir_all(&disc1).unwrap();
+        std::fs::create_dir_all(&bob_lib).unwrap();
+
+        let a_track = disc1.join("01.flac");
+        let b_track = bob_lib.join("01.flac");
+        std::fs::write(&a_track, b"shared-album-audio").unwrap();
+        std::fs::hard_link(&a_track, &b_track).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&a_track).unwrap().nlink(), 2);
+
+        let (queue, stub, _deps) = queue(StubImporter::new());
+
+        // 1. Pretend rematch leaves hardlinks untouched.
+        let _ = queue
+            .rematch_in_place(
+                &alice_lib,
+                vec![album_dir.clone()],
+                ImportMode::Album,
+                DriverChoice::Auto,
+                true,
+            )
+            .await;
+        assert_eq!(std::fs::symlink_metadata(&a_track).unwrap().nlink(), 2);
+
+        // 2. Real rematch (!pretend) blocks while a read_pair guard is held on alice_lib,
+        //    then recursively breaks hardlinks inside Disc 1/ once released.
+        let read_guard = queue.folder_locks().read_pair(&alice_lib, &bob_lib).await;
+        let q2 = queue.clone();
+        let lib2 = alice_lib.clone();
+        let dir2 = album_dir.clone();
+        let task = tokio::spawn(async move {
+            q2.rematch_in_place(&lib2, vec![dir2], ImportMode::Album, DriverChoice::Auto, false)
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            stub.rematches().len(),
+            1,
+            "real rematch must wait for folder read lock before mutating"
+        );
+        assert_eq!(std::fs::symlink_metadata(&a_track).unwrap().nlink(), 2);
+
+        drop(read_guard);
+        let _ = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("rematch should complete after read guard drops")
+            .unwrap();
+        assert_eq!(stub.rematches().len(), 2);
+        assert_eq!(
+            std::fs::symlink_metadata(&a_track).unwrap().nlink(),
+            1,
+            "rematch_in_place must recursively CoW-break nested Disc 1 hardlink"
+        );
+        assert_eq!(std::fs::symlink_metadata(&b_track).unwrap().nlink(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_with_default_placement_breaks_hardlinks_and_copy_only_preserves_them() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let peer = tmp.path().join("peer");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&peer).unwrap();
+
+        let (queue, _stub, _deps) = queue(StubImporter::new());
+
+        // CopyOnly leaves hardlinked source intact.
+        let src_copy = tmp.path().join("src_copy/01.flac");
+        let peer_copy = peer.join("01_copy.flac");
+        std::fs::create_dir_all(src_copy.parent().unwrap()).unwrap();
+        std::fs::write(&src_copy, b"copy-only").unwrap();
+        std::fs::hard_link(&src_copy, &peer_copy).unwrap();
+        let mut copy_job = job(src_copy.clone(), &lib);
+        copy_job.placement = ImportPlacement::CopyOnly;
+        finish(queue.submit(copy_job).await).await;
+        assert_eq!(std::fs::symlink_metadata(&src_copy).unwrap().nlink(), 2);
+
+        // Default placement CoW-breaks hardlinked source before calling importer.
+        let src_def = tmp.path().join("src_def/01.flac");
+        let peer_def = peer.join("01_def.flac");
+        std::fs::create_dir_all(src_def.parent().unwrap()).unwrap();
+        std::fs::write(&src_def, b"default-placement").unwrap();
+        std::fs::hard_link(&src_def, &peer_def).unwrap();
+        let mut def_job = job(src_def.clone(), &lib);
+        def_job.placement = ImportPlacement::Default;
+        finish(queue.submit(def_job).await).await;
+        assert_eq!(
+            std::fs::symlink_metadata(&src_def).unwrap().nlink(),
+            1,
+            "ImportPlacement::Default must CoW-break shared hardlinks"
+        );
+        assert_eq!(std::fs::symlink_metadata(&peer_def).unwrap().nlink(), 1);
     }
 }

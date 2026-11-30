@@ -15,6 +15,10 @@ use std::path::Path;
 use std::sync::Arc;
 use tracing::{info, warn};
 
+/// Sentinel listener `UserId` routed by `LiveListeners` (and test doubles) to the dedicated
+/// Navidrome admin service account configured in `app_config`.
+pub const SERVICE_ADMIN_LISTENER_ID: &str = "__soulbeet_navidrome_service_admin__";
+
 /// Navidrome user visibility entry used by Rule 4 (`every_rater_read`) to scope
 /// unseen-listener checks to users who actually have library access to a song.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,12 +101,25 @@ pub trait Listeners: Send + Sync {
                 .collect()
         }))
     }
+
+    /// Username of the dedicated Navidrome admin service account, when configured.
+    /// Defaults to `Ok(None)` for test doubles without a dedicated service admin.
+    async fn service_admin_username(&self) -> Result<Option<String>, NavidromeLookupError> {
+        Ok(None)
+    }
 }
 
-/// Each user's client from navidrome_client_for_user.
+/// Each user's client from navidrome_client_for_user, plus the dedicated Navidrome admin
+/// service account when `user` is `SERVICE_ADMIN_LISTENER_ID`.
 pub struct LiveListeners;
 
 async fn client(user: &UserId) -> Result<Arc<NavidromeClient>, NavidromeLookupError> {
+    if user.as_str() == SERVICE_ADMIN_LISTENER_ID {
+        return crate::services::navidrome_admin_client()
+            .await?
+            .map(|(_, c)| c)
+            .ok_or(NavidromeLookupError::NotLinked);
+    }
     navidrome_client_for_user(&user.to_string()).await
 }
 
@@ -212,6 +229,12 @@ impl Listeners for LiveListeners {
                     .collect()
             }))
     }
+
+    async fn service_admin_username(&self) -> Result<Option<String>, NavidromeLookupError> {
+        Ok(crate::services::navidrome_admin_client()
+            .await?
+            .map(|(username, _)| username))
+    }
 }
 
 /// What rule 3 read: the ratings rule 4 compares Navidrome's average with, and whose.
@@ -310,7 +333,7 @@ impl Guard<'_> {
         let mut refusal = None;
         for user in users.iter().filter(|u| u.id != actor_str) {
             let listener = UserId::new(&user.id);
-            let marks = self.marks_of(&listener, actor_name, song, path).await;
+            let marks = self.marks_of(actor, &listener, actor_name, song, path).await;
             let recorded = match &marks {
                 Err(Keeps::Unreadable(error)) => {
                     NavidromeReadFailureRow::record_in(self.db, &user.id, error).await
@@ -324,7 +347,9 @@ impl Guard<'_> {
                 );
             }
             match marks {
-                Ok(None) => read.unseen.push(user.username.clone()),
+                Ok(None) => {
+                    read.unseen.push(user.username.clone());
+                }
                 Ok(Some(rating)) => {
                     read.names.push(user.username.clone());
                     if rating > 0 {
@@ -364,6 +389,56 @@ impl Guard<'_> {
                 }
             }
         }
+
+        // After linked Soulbeet users (whose personal library roots were learned above), check
+        // the dedicated Navidrome admin service account if configured and distinct from `actor`
+        // and all already-checked linked users, so its username enters `read.names` for Rule 4
+        // without inserting any fake user_id into `navidrome_read_failures`.
+        match self.listeners.service_admin_username().await {
+            Ok(Some(admin_name)) => {
+                let already_checked = admin_name.eq_ignore_ascii_case(actor_name)
+                    || users
+                        .iter()
+                        .any(|u| u.username.eq_ignore_ascii_case(&admin_name));
+                if !already_checked {
+                    let svc_id = UserId::new(SERVICE_ADMIN_LISTENER_ID);
+                    match self.marks_of(actor, &svc_id, actor_name, song, path).await {
+                        Ok(None) => {
+                            read.unseen.push(admin_name);
+                        }
+                        Ok(Some(rating)) => {
+                            read.names.push(admin_name);
+                            if rating > 0 {
+                                read.ratings.push(rating);
+                            }
+                        }
+                        Err(Keeps::Unreadable(err)) => {
+                            warn!(
+                                "Could not read Navidrome admin service account '{}' during delete check: {err}",
+                                admin_name
+                            );
+                            if is_lossless_upgrade {
+                                read.unseen.push(admin_name.clone());
+                                read.bypassed_for_replacement.push(admin_name);
+                            } else {
+                                refusal.get_or_insert(veto_unknown());
+                            }
+                        }
+                        Err(Keeps::Refused(f)) => {
+                            refusal.get_or_insert(f);
+                        }
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("Could not load Navidrome admin service account during delete check: {e}");
+                if !is_lossless_upgrade {
+                    refusal.get_or_insert(veto_unknown());
+                }
+            }
+        }
+
         match refusal {
             Some(f) => Err(f),
             None => Ok(read),
@@ -377,6 +452,7 @@ impl Guard<'_> {
     /// still holds the file. The actor's own playlists (named `actor_name`) do not keep it.
     async fn marks_of(
         &self,
+        actor: &UserId,
         listener: &UserId,
         actor_name: &str,
         song: &NativeSong,
@@ -441,7 +517,7 @@ impl Guard<'_> {
             return Err(Keeps::Refused(veto_unknown()));
         };
         if self
-            .another_record(song, path, &candidates)
+            .another_record_for(actor, Some(listener), song, path, &candidates)
             .await
             .map_err(Keeps::Refused)?
             != super::paths::Other::Different
@@ -585,14 +661,43 @@ impl Guard<'_> {
         ))
     }
 
-    /// Navidrome's users (with library access), as the first linked account that may list them
-    /// lists them, trying `prefer` first when provided. None of them may (none is a Navidrome
-    /// admin): unknown_listener NoAdmin; a read that failed before any list was read:
+    /// Navidrome's users (with library access), trying the dedicated Navidrome admin service
+    /// account first when configured, then the first linked account that may list them (trying
+    /// `prefer` first when provided). None of them may (none is a Navidrome admin):
+    /// unknown_listener NoAdmin; a read that failed before any list was read:
     /// unknown_listener Unreadable with its error.
-    async fn list_navidrome_users_preferring(
+    pub(super) async fn list_navidrome_users_preferring(
         &self,
         prefer: Option<&UserId>,
     ) -> Result<Vec<NavidromeUserAccess>, Failure> {
+        let mut failed = None;
+        match self.listeners.service_admin_username().await {
+            Ok(Some(admin_name)) => {
+                match self
+                    .listeners
+                    .navidrome_users_with_libraries(&UserId::new(SERVICE_ADMIN_LISTENER_ID))
+                    .await
+                {
+                    Ok(Some(listed)) => return Ok(listed),
+                    Ok(None) => {
+                        warn!(
+                            "Navidrome admin service account '{admin_name}' is not permitted to list Navidrome users"
+                        );
+                    }
+                    Err(e) => {
+                        warn!(
+                            "Could not list Navidrome's users as service admin '{admin_name}': {e}"
+                        );
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("Could not load Navidrome admin service account to list users: {e}");
+                failed.get_or_insert(e);
+            }
+        }
         let mut users = User::linked_to_navidrome_in(self.db)
             .await
             .map_err(|e| database_failure(Stage::Delete, e))?;
@@ -603,7 +708,6 @@ impl Guard<'_> {
                 users.insert(0, first);
             }
         }
-        let mut failed = None;
         for user in &users {
             match self
                 .listeners
@@ -1189,5 +1293,300 @@ mod tests {
             .err()
             .expect("readable user without library access who holds song in playlist must veto");
         assert_eq!(err.code, FailureCode::DeleteBlockedByOtherUser);
+    }
+
+    #[tokio::test]
+    async fn service_admin_satisfies_rule_4_without_recording_read_failures() {
+        use crate::core::delete_guard::test_support::Library;
+
+        struct ServiceAdminListeners {
+            users: Vec<NavidromeUserAccess>,
+            svc_rating: u8,
+            svc_unreadable: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl Listeners for ServiceAdminListeners {
+            async fn native_song(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<NativeSong>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn song(
+                &self,
+                user: &UserId,
+                id: &str,
+            ) -> Result<Option<SubsonicSong>, NavidromeLookupError> {
+                if user.as_str() == SERVICE_ADMIN_LISTENER_ID {
+                    if self.svc_unreadable {
+                        return Err(NavidromeLookupError::PasswordUnreadable);
+                    }
+                    return Ok(Some(
+                        serde_json::from_value(serde_json::json!({
+                            "id": id,
+                            "title": "Track",
+                            "artist": "Artist",
+                            "album": "Album",
+                            "albumId": "alb-1",
+                            "userRating": self.svc_rating,
+                        }))
+                        .unwrap(),
+                    ));
+                }
+                Ok(None)
+            }
+            async fn album(
+                &self,
+                _user: &UserId,
+                id: &str,
+            ) -> Result<Option<SubsonicAlbum>, NavidromeLookupError> {
+                Ok(Some(
+                    serde_json::from_value(serde_json::json!({
+                        "id": id,
+                        "name": "Album",
+                        "title": "Album",
+                        "userRating": 0,
+                    }))
+                    .unwrap(),
+                ))
+            }
+            async fn set_rating(
+                &self,
+                _user: &UserId,
+                _id: &str,
+                _rating: u8,
+            ) -> Result<(), NavidromeLookupError> {
+                Ok(())
+            }
+            async fn song_playlists(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Vec<NativePlaylist>, NavidromeLookupError> {
+                Ok(vec![])
+            }
+            async fn songs_for_item(
+                &self,
+                _user: &UserId,
+                _item: &ImportedItem,
+            ) -> Result<Option<Vec<NativeSong>>, NavidromeLookupError> {
+                Ok(Some(vec![]))
+            }
+            async fn server_version(
+                &self,
+                _user: &UserId,
+            ) -> Result<Option<String>, NavidromeLookupError> {
+                Ok(Some("0.60.3".into()))
+            }
+            async fn navidrome_users(
+                &self,
+                user: &UserId,
+            ) -> Result<Option<Vec<String>>, NavidromeLookupError> {
+                if user.as_str() == SERVICE_ADMIN_LISTENER_ID {
+                    Ok(Some(self.users.iter().map(|u| u.user_name.clone()).collect()))
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn navidrome_users_with_libraries(
+                &self,
+                user: &UserId,
+            ) -> Result<Option<Vec<NavidromeUserAccess>>, NavidromeLookupError> {
+                if user.as_str() == SERVICE_ADMIN_LISTENER_ID {
+                    Ok(Some(self.users.clone()))
+                } else {
+                    Ok(None)
+                }
+            }
+            async fn service_admin_username(&self) -> Result<Option<String>, NavidromeLookupError> {
+                Ok(Some("nd-admin".into()))
+            }
+        }
+
+        let lib = Library::new().await;
+        let path = std::fs::canonicalize(lib.root.join("music/alice/A/x.flac")).unwrap();
+        let mut song = lib.record("s1");
+        song.library_id = 2;
+        song.rating = 5;
+
+        // Household users alice & bob are BOTH non-admins; only `nd-admin` is a Navidrome admin.
+        let users = vec![
+            NavidromeUserAccess {
+                user_name: "nd-admin".into(),
+                is_admin: true,
+                library_ids: vec![],
+            },
+            NavidromeUserAccess {
+                user_name: "alice".into(),
+                is_admin: false,
+                library_ids: vec![2],
+            },
+            NavidromeUserAccess {
+                user_name: "bob".into(),
+                is_admin: false,
+                library_ids: vec![3],
+            },
+        ];
+
+        // 1. Service admin has rating 0: enters `read.names`, Rule 4 lists users via service admin
+        //    and passes without NotSignedIn or NoAdmin!
+        let ok_listeners = ServiceAdminListeners {
+            users: users.clone(),
+            svc_rating: 0,
+            svc_unreadable: false,
+        };
+        let guard = Guard::new(&lib.db, &ok_listeners, None);
+        let read = guard
+            .others_permit(&lib.alice(), "alice", &song, &path)
+            .await
+            .expect("service admin with 0 rating should permit deletion");
+        assert!(read.names.iter().any(|n| n == "nd-admin"));
+        assert_eq!(guard.every_rater_read(&song, &read).await, Ok(()));
+        assert!(
+            NavidromeReadFailureRow::all_in(&lib.db)
+                .await
+                .unwrap()
+                .is_empty(),
+            "service admin must never write into navidrome_read_failures"
+        );
+
+        // 2. Service admin rated the song 4 stars: must still veto as DeleteBlockedByOtherUser!
+        let rated_listeners = ServiceAdminListeners {
+            users: users.clone(),
+            svc_rating: 4,
+            svc_unreadable: false,
+        };
+        let guard_rated = Guard::new(&lib.db, &rated_listeners, None);
+        let err = guard_rated
+            .others_permit(&lib.alice(), "alice", &song, &path)
+            .await
+            .err()
+            .expect("service admin rating >= 2 must block deletion");
+        assert_eq!(err.code, FailureCode::DeleteBlockedByOtherUser);
+
+        // 3. Unreadable service admin vetoes safely AND still never writes a fake user_id into
+        //    `navidrome_read_failures`!
+        let bad_listeners = ServiceAdminListeners {
+            users,
+            svc_rating: 0,
+            svc_unreadable: true,
+        };
+        let guard_bad = Guard::new(&lib.db, &bad_listeners, None);
+        let err = guard_bad
+            .others_permit(&lib.alice(), "alice", &song, &path)
+            .await
+            .err()
+            .expect("unreadable service admin must veto");
+        assert_eq!(err.code, FailureCode::DeleteVetoUnknown);
+        assert!(
+            NavidromeReadFailureRow::all_in(&lib.db)
+                .await
+                .unwrap()
+                .is_empty(),
+            "unreadable service admin must never insert a fake user_id into navidrome_read_failures"
+        );
+    }
+
+    #[tokio::test]
+    async fn service_admin_lookup_error_fails_closed_for_normal_delete() {
+        use crate::core::delete_guard::test_support::Library;
+
+        struct BrokenServiceAdminListeners;
+
+        #[async_trait::async_trait]
+        impl Listeners for BrokenServiceAdminListeners {
+            async fn native_song(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<NativeSong>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn song(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<SubsonicSong>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn album(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Option<SubsonicAlbum>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn set_rating(
+                &self,
+                _user: &UserId,
+                _id: &str,
+                _rating: u8,
+            ) -> Result<(), NavidromeLookupError> {
+                Ok(())
+            }
+            async fn song_playlists(
+                &self,
+                _user: &UserId,
+                _id: &str,
+            ) -> Result<Vec<NativePlaylist>, NavidromeLookupError> {
+                Ok(vec![])
+            }
+            async fn songs_for_item(
+                &self,
+                _user: &UserId,
+                _item: &ImportedItem,
+            ) -> Result<Option<Vec<NativeSong>>, NavidromeLookupError> {
+                Ok(Some(vec![]))
+            }
+            async fn server_version(
+                &self,
+                _user: &UserId,
+            ) -> Result<Option<String>, NavidromeLookupError> {
+                Ok(Some("0.60.3".into()))
+            }
+            async fn navidrome_users(
+                &self,
+                _user: &UserId,
+            ) -> Result<Option<Vec<String>>, NavidromeLookupError> {
+                Ok(None)
+            }
+            async fn service_admin_username(&self) -> Result<Option<String>, NavidromeLookupError> {
+                Err(NavidromeLookupError::PasswordUnreadable)
+            }
+        }
+
+        let lib = Library::new().await;
+        let path = std::fs::canonicalize(lib.root.join("music/alice/A/x.flac")).unwrap();
+        let mut song = lib.record("s1");
+        song.rating = 1; // actor rated 1 star (normal deletion)
+
+        let guard = Guard::new(&lib.db, &BrokenServiceAdminListeners, None);
+        let err = guard
+            .others_permit(&lib.alice(), "alice", &song, &path)
+            .await
+            .err()
+            .expect("service_admin_username() error must fail closed for normal deletion");
+        assert_eq!(err.code, FailureCode::DeleteVetoUnknown);
+
+        // Also check rating = 0 (unrated normal deletion)
+        song.rating = 0;
+        let err0 = guard
+            .others_permit(&lib.alice(), "alice", &song, &path)
+            .await
+            .err()
+            .expect("service_admin_username() error must fail closed for unrated normal deletion");
+        assert_eq!(err0.code, FailureCode::DeleteVetoUnknown);
+
+        // Verified lossless upgrade should not fail closed on this lookup error alone
+        let upgrade_res = guard
+            .others_permit_with_options(&lib.alice(), "alice", &song, &path, true)
+            .await;
+        assert!(
+            upgrade_res.is_ok(),
+            "lossless upgrade should bypass unreadable service_admin_username: {:?}",
+            upgrade_res.err()
+        );
     }
 }

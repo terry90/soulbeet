@@ -2,20 +2,24 @@ use std::collections::{HashMap, HashSet};
 
 use api::folder_policy::{ConflictKind, FolderConflict, FolderLabel};
 use api::{
-    add_folder_root, delete_any_folder, dismiss_legacy_folder, get_folder_admin,
-    get_legacy_folders, get_legacy_migration_status, get_legacy_migration_statuses,
-    get_navidrome_library_warning, migrate_legacy_folder_fn, remove_folder_root,
-    sync_navidrome_libraries, LegacyFolderGroupDto, LegacyMigrationStatusDto,
-    MigrateLegacyResponseDto, NavidromeLibrarySyncReportDto, NavidromeLibraryWarningDto,
+    add_folder_root, check_navidrome_admin, delete_any_folder, dismiss_legacy_folder,
+    get_folder_admin, get_legacy_folders, get_legacy_migration_status,
+    get_legacy_migration_statuses, get_navidrome_admin_settings, get_navidrome_library_warning,
+    migrate_legacy_folder_fn, remove_folder_root, sync_navidrome_libraries,
+    update_navidrome_admin_settings, LegacyFolderGroupDto, LegacyMigrationStatusDto,
+    MigrateLegacyResponseDto, NavidromeAdminCheckReport, NavidromeAdminSettings,
+    NavidromeAdminSettingsUpdate, NavidromeLibrarySyncReportDto, NavidromeLibraryWarningDto,
 };
 use dioxus::prelude::*;
 
 use super::panel::{
     ListRow, LoadError, Loading, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS,
-    PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
+    LABEL_CLASS, PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
 };
 use crate::auth::{use_auth, Auth};
-use crate::{friendly_error, ConfirmModal, FieldLook, TextInput};
+use crate::{
+    friendly_error, submitted_text, Autofill, ConfirmModal, FieldKind, FieldLook, TextInput,
+};
 
 fn folder_label(label: &FolderLabel) -> String {
     format!("{}'s folder {}", label.owner, label.name)
@@ -372,6 +376,13 @@ pub fn FolderAdminPanel() -> Element {
                         }
                     }
 
+                    // Dedicated Navidrome Admin Service Account
+                    NavidromeAdminServiceSection {
+                        on_saved: move |_| {
+                            warning_resource.restart();
+                        },
+                    }
+
                     // Navidrome Library Isolation
                     SectionTitle { title: "Navidrome Library Isolation" }
                     div { class: "space-y-3 mb-6",
@@ -436,7 +447,7 @@ pub fn FolderAdminPanel() -> Element {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
                                 if !report.has_admin {
                                     p { class: "p-3.5 text-xs text-beet-gold",
-                                        "No Navidrome admin credentials are configured. Connect a Navidrome admin account so Soulbeet can create and assign per-user libraries."
+                                        "No Navidrome admin credentials are configured. Configure the Navidrome Admin Service Account above (or connect a Navidrome admin user) so Soulbeet can create and assign per-user libraries."
                                     }
                                 } else if report.entries.is_empty() {
                                     p { class: "p-3.5 text-xs text-beet-text-tertiary",
@@ -487,6 +498,9 @@ pub fn FolderAdminPanel() -> Element {
                         div { class: "space-y-3",
                             p { class: "text-xs text-beet-text-secondary leading-relaxed",
                                 "These folders were previously shared or configured as extra folders before single-folder isolation. Migrate them to hardlink audio files into each user's personal library without duplicating disk space."
+                            }
+                            p { class: "text-[11px] text-beet-text-tertiary leading-relaxed",
+                                "Song and album ratings, stars, and static playlist order are restored automatically (and source removal is refused if any snapshot or restore fails). Play counts, play history, and file-synced (.m3u) playlists cannot be transferred via Navidrome's HTTP API."
                             }
                             if !legacy_error().is_empty() {
                                 div { class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[10px] text-beet-crimson-text text-xs",
@@ -751,6 +765,213 @@ fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
                 ul { class: "list-disc pl-4 space-y-0.5 text-[11px] text-beet-gold",
                     for w in report.warnings.iter() {
                         li { "{w}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const NAVIDROME_ADMIN_USER_FIELD: &str = "navidrome_admin_username";
+const NAVIDROME_ADMIN_PASS_FIELD: &str = "navidrome_admin_password";
+
+/// Admin-only configuration for the dedicated Navidrome Admin Service Account.
+/// Lets household listeners stay non-admins in Navidrome while Soulbeet still runs
+/// library scans, per-user library sync, and multi-user deletion checks.
+#[component]
+fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
+    let auth = use_auth();
+    let mut stored =
+        use_resource(move || async move { auth.call(get_navidrome_admin_settings()).await });
+
+    let mut error = use_signal(String::new);
+    let mut success = use_signal(String::new);
+    let mut saving = use_signal(|| false);
+    let mut checking = use_signal(|| false);
+    let mut check_report = use_signal(|| None::<NavidromeAdminCheckReport>);
+    // Incremented on save/clear so the form remounts with an empty password field.
+    let mut saves = use_signal(|| 0u32);
+
+    let settings = match &*stored.read() {
+        None => {
+            return rsx! {
+                SectionTitle { title: "Navidrome Admin Service Account" }
+                Loading {}
+            };
+        }
+        Some(Err(e)) => {
+            return rsx! {
+                SectionTitle { title: "Navidrome Admin Service Account" }
+                LoadError { message: friendly_error(e), on_retry: move |_| stored.restart() }
+            };
+        }
+        Some(Ok(settings)) => settings.clone(),
+    };
+
+    let configured = !settings.username.is_empty() && settings.has_password;
+    let password_hint = if settings.has_password {
+        "Stored. Enter a new password to change it"
+    } else {
+        "Navidrome admin password"
+    };
+
+    let submit = move |e: Event<FormData>| {
+        e.prevent_default();
+        let username = submitted_text(&e, NAVIDROME_ADMIN_USER_FIELD);
+        let password = submitted_text(&e, NAVIDROME_ADMIN_PASS_FIELD);
+        let update = NavidromeAdminSettingsUpdate {
+            username,
+            password: (!password.is_empty()).then_some(password),
+        };
+        error.set(String::new());
+        success.set(String::new());
+        check_report.set(None);
+        saving.set(true);
+        spawn(async move {
+            match auth.call(update_navidrome_admin_settings(update)).await {
+                Ok(NavidromeAdminSettings {
+                    username,
+                    has_password,
+                }) => {
+                    stored.restart();
+                    saves += 1;
+                    if username.is_empty() {
+                        success.set("Navidrome admin service account cleared.".to_string());
+                    } else if has_password {
+                        success.set(format!(
+                            "Saved Navidrome admin service account '{username}' and triggered library sync."
+                        ));
+                    } else {
+                        success.set(format!(
+                            "Saved username '{username}'. Enter a password to activate the service account."
+                        ));
+                    }
+                    on_saved.call(());
+                }
+                Err(e) => error.set(friendly_error(&e)),
+            }
+            saving.set(false);
+        });
+    };
+
+    let clear_account = move |_| {
+        error.set(String::new());
+        success.set(String::new());
+        check_report.set(None);
+        saving.set(true);
+        spawn(async move {
+            let update = NavidromeAdminSettingsUpdate {
+                username: String::new(),
+                password: None,
+            };
+            match auth.call(update_navidrome_admin_settings(update)).await {
+                Ok(_) => {
+                    stored.restart();
+                    saves += 1;
+                    success.set("Navidrome admin service account cleared.".to_string());
+                    on_saved.call(());
+                }
+                Err(e) => error.set(friendly_error(&e)),
+            }
+            saving.set(false);
+        });
+    };
+
+    let run_check = move |_| {
+        error.set(String::new());
+        success.set(String::new());
+        checking.set(true);
+        spawn(async move {
+            match auth.call(check_navidrome_admin()).await {
+                Ok(report) => check_report.set(Some(report)),
+                Err(e) => {
+                    check_report.set(None);
+                    error.set(friendly_error(&e));
+                }
+            }
+            checking.set(false);
+        });
+    };
+
+    rsx! {
+        SectionTitle { title: "Navidrome Admin Service Account" }
+        div { class: "space-y-3 mb-6",
+            p { class: "text-xs text-beet-text-secondary leading-relaxed",
+                "Optional dedicated Navidrome admin account used for scans, per-user library isolation, and safe deletion checks. Household listeners can remain non-admins in Navidrome so they only see their own libraries."
+            }
+            div { class: "text-xs text-beet-text-tertiary",
+                if configured {
+                    span { class: "inline-flex items-center gap-1.5 text-beet-leaf",
+                        "Configured: "
+                        span { class: "tabular-nums-mono font-medium text-beet-text-primary", "{settings.username}" }
+                    }
+                } else {
+                    span { "Not configured. Soulbeet falls back to any linked Navidrome admin user." }
+                }
+            }
+
+            Messages { error: error(), success: success() }
+
+            for count in [saves()] {
+                form { key: "nd-admin-{count}", method: "post", class: "space-y-3", onsubmit: submit,
+                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
+                        div {
+                            label { class: LABEL_CLASS, "Navidrome Admin Username" }
+                            TextInput {
+                                look: FieldLook::Compact,
+                                name: NAVIDROME_ADMIN_USER_FIELD,
+                                value: settings.username.clone(),
+                                placeholder: "navidrome-admin",
+                                aria_label: "Navidrome Admin Username",
+                            }
+                        }
+                        div {
+                            label { class: LABEL_CLASS, "Navidrome Admin Password" }
+                            TextInput {
+                                look: FieldLook::Compact,
+                                name: NAVIDROME_ADMIN_PASS_FIELD,
+                                placeholder: password_hint,
+                                aria_label: "Navidrome Admin Password",
+                                autofill: Autofill::NewPassword,
+                                kind: FieldKind::Password,
+                            }
+                        }
+                    }
+                    div { class: "flex flex-wrap items-center gap-2.5",
+                        button {
+                            r#type: "submit",
+                            disabled: saving(),
+                            class: PRIMARY_BUTTON_CLASS,
+                            if saving() { "Saving..." } else { "Save Service Account" }
+                        }
+                        button {
+                            r#type: "button",
+                            disabled: checking() || !configured,
+                            class: SECONDARY_BUTTON_CLASS,
+                            onclick: run_check,
+                            if checking() { "Testing..." } else { "Test Admin Account" }
+                        }
+                        if configured || !settings.username.is_empty() {
+                            button {
+                                r#type: "button",
+                                disabled: saving(),
+                                class: REMOVE_BUTTON_CLASS,
+                                onclick: clear_account,
+                                "Clear"
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(report) = check_report() {
+                if report.ok {
+                    div { class: "px-3.5 py-2.5 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf/40 text-beet-leaf text-xs",
+                        "{report.message}"
+                    }
+                } else {
+                    div { class: "px-3.5 py-2.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold text-xs",
+                        "{report.message}"
                     }
                 }
             }

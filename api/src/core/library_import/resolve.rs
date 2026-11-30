@@ -25,7 +25,9 @@ use shared::library_import::{
     LibraryImportResolveAction,
 };
 use soulbeet::audio::collect_audio_files;
-use soulbeet::{DriverChoice, DuplicateRun, ImportMode, ImportOutcome, ImportPlacement};
+use soulbeet::{
+    DriverChoice, DuplicateRun, ImportMode, ImportOutcome, ImportPlacement, RegisterDuplicates,
+};
 use sqlx::SqlitePool;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -198,6 +200,8 @@ pub(crate) async fn resolve_item_in(
                 let effective_item_path = if let Some(overrides) = tag_overrides {
                     if in_place {
                         if let Err(failure) = stamp_in_place_tags_with_cow(
+                            queue_bg.folder_locks(),
+                            Path::new(&batch_bg.target_path),
                             &canon_item_path,
                             import_mode,
                             &overrides,
@@ -324,6 +328,7 @@ pub(crate) async fn resolve_item_in(
                                 &target_path,
                                 vec![effective_item_path],
                                 import_mode,
+                                RegisterDuplicates::Skip,
                             )
                             .await
                     }
@@ -502,12 +507,15 @@ fn resolve_choice(
 }
 
 /// Breaks any shared hardlink via CoW and writes tags onto a validated in-place
-/// singleton file or album directory.
+/// singleton file or album directory under the folder's write lock.
 async fn stamp_in_place_tags_with_cow(
+    folder_locks: &crate::core::tracks::cow::FolderMutationLocks,
+    folder_root: &Path,
     canon_item: &Path,
     mode: ImportMode,
     overrides: &AsIsTagOverrides,
 ) -> Result<(), Failure> {
+    let _write_guard = folder_locks.write(folder_root).await;
     let files = match mode {
         ImportMode::Singleton => vec![canon_item.to_path_buf()],
         ImportMode::Album => collect_audio_files(&[canon_item]).await,

@@ -287,17 +287,17 @@ impl FolderResolver {
     }
 
     fn root_for(&self, song: &NativeSong) -> PathBuf {
-        if let Some(root) = &self.music_path {
-            if song.library_id == DEFAULT_LIBRARY_ID {
-                return root.clone();
-            }
-        }
         if let Some((_, _, local)) = self
             .learned
             .iter()
             .find(|(id, nd, _)| *id == song.library_id && nd == &song.library_path)
         {
             return local.clone();
+        }
+        if let Some(root) = &self.music_path {
+            if song.library_id == DEFAULT_LIBRARY_ID {
+                return root.clone();
+            }
         }
         PathBuf::from(&song.library_path)
     }
@@ -907,7 +907,11 @@ pub(crate) async fn library_roots_in(
         .collect())
 }
 
-/// library_roots_in, each root with its library's id: `music_path` is the default library's.
+/// library_roots_in, each root with its library's id.
+///
+/// Prefers `navidrome_libraries` over `music_path` (`NAVIDROME_MUSIC_PATH`) for Library 1, and
+/// only emits `(DEFAULT_LIBRARY_ID, music_path)` when `navidrome_libraries` has neither Library 1
+/// nor any non-default library strictly inside `music_path`.
 pub(crate) async fn known_roots_in(
     db: &SqlitePool,
     music_path: Option<&Path>,
@@ -915,7 +919,26 @@ pub(crate) async fn known_roots_in(
     let learned = NavidromeLibraryRow::all_in(db)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    Ok(music_path
+    let has_default = learned.iter().any(|row| row.library_id == DEFAULT_LIBRARY_ID);
+    let emit_music_path = music_path.filter(|root| {
+        if has_default {
+            return false;
+        }
+        let canon_root = crate::folder_policy::canonical_folder_path(root)
+            .unwrap_or_else(|_| root.to_path_buf());
+        let has_child_library = learned.iter().any(|row| {
+            if row.library_id == DEFAULT_LIBRARY_ID {
+                return false;
+            }
+            let local = Path::new(&row.local_path);
+            let canon_local = crate::folder_policy::canonical_folder_path(local)
+                .unwrap_or_else(|_| local.to_path_buf());
+            (local != *root && local.starts_with(root))
+                || (canon_local != canon_root && canon_local.starts_with(&canon_root))
+        });
+        !has_child_library
+    });
+    Ok(emit_music_path
         .map(|root| (DEFAULT_LIBRARY_ID, root.to_path_buf()))
         .into_iter()
         .chain(
@@ -958,12 +981,27 @@ impl NavidromePlace {
 }
 
 /// Where `dir` is in Navidrome: below the deepest of `roots` (library id, root) that is `dir`
-/// or one of its parents, by whole path components. None when no root holds it, or when the
-/// path below is not plain UTF-8 names, which Navidrome's paths could not be compared with.
+/// or one of its parents, by whole path components (resolving symlinks via `canonical_folder_path`
+/// when possible). None when no root holds it, when `dir` contains `..`, or when the path below
+/// is not plain UTF-8 names, which Navidrome's paths could not be compared with.
 pub(crate) fn place_in(dir: &Path, roots: &[(i64, PathBuf)]) -> Option<NavidromePlace> {
+    if dir.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    let canon_dir = crate::folder_policy::canonical_folder_path(dir)
+        .unwrap_or_else(|_| dir.to_path_buf());
     let (library_id, below) = roots
         .iter()
-        .filter_map(|(id, root)| Some((*id, dir.strip_prefix(root).ok()?)))
+        .filter_map(|(id, root)| {
+            let canon_root = crate::folder_policy::canonical_folder_path(root)
+                .unwrap_or_else(|_| root.clone());
+            let rel = canon_dir
+                .strip_prefix(&canon_root)
+                .or_else(|_| dir.strip_prefix(root))
+                .ok()?
+                .to_path_buf();
+            Some((*id, rel))
+        })
         .min_by_key(|(_, below)| below.components().count())?;
     let names = below
         .components()
@@ -1297,35 +1335,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_known_roots_are_the_music_path_and_every_learned_root() {
+    async fn the_known_roots_prefer_learned_library_1_and_omit_music_path_when_child_libraries_exist(
+    ) {
         let db = test_db::migrated().await;
         assert_eq!(
             library_roots_in(&db, None).await.unwrap(),
             Vec::<PathBuf>::new()
         );
-        for (library_id, navidrome_path, local_path) in [
-            (2, "/libraries/bob", "/srv/bob"),
-            (1, "/music", "/mnt/music"),
-        ] {
-            NavidromeLibraryRow::upsert_in(
-                &db,
-                &NavidromeLibraryRow {
-                    library_id,
-                    navidrome_path: navidrome_path.into(),
-                    local_path: local_path.into(),
-                },
-            )
-            .await
-            .unwrap();
-        }
+        // Without Library 1 or any child inside `/data/music`, `music_path` is emitted for Library 1.
+        NavidromeLibraryRow::upsert_in(
+            &db,
+            &NavidromeLibraryRow {
+                library_id: 2,
+                navidrome_path: "/libraries/bob".into(),
+                local_path: "/srv/bob".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            known_roots_in(&db, Some(Path::new("/data/music")))
+                .await
+                .unwrap(),
+            vec![
+                (1, PathBuf::from("/data/music")),
+                (2, PathBuf::from("/srv/bob")),
+            ]
+        );
+        // Once Library 1 is learned in `navidrome_libraries`, it overrides `music_path`.
+        NavidromeLibraryRow::upsert_in(
+            &db,
+            &NavidromeLibraryRow {
+                library_id: 1,
+                navidrome_path: "/media/music/common".into(),
+                local_path: "/data/music/common".into(),
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(
             library_roots_in(&db, Some(Path::new("/data/music")))
                 .await
                 .unwrap(),
             vec![
-                PathBuf::from("/data/music"),
-                PathBuf::from("/mnt/music"),
-                PathBuf::from("/srv/bob")
+                PathBuf::from("/data/music/common"),
+                PathBuf::from("/srv/bob"),
             ]
         );
         assert_eq!(
@@ -1333,9 +1387,30 @@ mod tests {
                 .await
                 .unwrap(),
             vec![
-                (1, PathBuf::from("/data/music")),
-                (1, PathBuf::from("/mnt/music")),
-                (2, PathBuf::from("/srv/bob"))
+                (1, PathBuf::from("/data/music/common")),
+                (2, PathBuf::from("/srv/bob")),
+            ]
+        );
+        // Even without a Library 1 row, a child library strictly inside `music_path` suppresses
+        // the fallback `(1, music_path)` so sibling user folders aren't mis-assigned to Library 1.
+        NavidromeLibraryRow::delete_in(&db, 1).await.unwrap();
+        NavidromeLibraryRow::upsert_in(
+            &db,
+            &NavidromeLibraryRow {
+                library_id: 3,
+                navidrome_path: "/media/music/alice".into(),
+                local_path: "/data/music/alice".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            known_roots_in(&db, Some(Path::new("/data/music")))
+                .await
+                .unwrap(),
+            vec![
+                (2, PathBuf::from("/srv/bob")),
+                (3, PathBuf::from("/data/music/alice")),
             ]
         );
     }

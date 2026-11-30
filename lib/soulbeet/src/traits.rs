@@ -176,6 +176,15 @@ pub enum DuplicateRun {
     Replace,
 }
 
+/// How `register_in_place_batch` handles metadata duplicates already present in the beets DB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterDuplicates {
+    /// Skip tasks whose metadata matches an existing library item (`"skip"`).
+    Skip,
+    /// Register without removing or modifying existing library items (`"keep-no-remove"`).
+    KeepNoRemove,
+}
+
 /// One beets task's wanted removal: the earlier items beets would have deleted, and the items
 /// the task imported once their files were in place (empty when they never were).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,12 +596,13 @@ pub trait MusicImporter: Send + Sync {
     async fn indexed_paths(&self, library: &Path) -> std::result::Result<HashSet<PathBuf>, String>;
 
     /// Registers a batch of existing `sources` in `library`'s beets database in one run
-    /// (`-A -C -M -W`, duplicate skip, no plugins).
+    /// (`-A -C -M -W`, no plugins) using `duplicates` policy.
     async fn register_in_place_batch(
         &self,
         sources: &[&Path],
         library: &Path,
         mode: ImportMode,
+        duplicates: RegisterDuplicates,
     ) -> ImportResult;
 
     /// Moves the items with `item_ids` of the library of `library` to the paths the importer

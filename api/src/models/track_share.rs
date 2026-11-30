@@ -155,9 +155,11 @@ impl TrackShareRow {
         let limit = limit.clamp(1, 100) as i64;
         let offset = offset as i64;
         let where_clause = match direction {
-            ShareDirection::Incoming => "ts.recipient_user_id = ?",
-            ShareDirection::Outgoing => "ts.sender_user_id = ?",
-            ShareDirection::All => "(ts.sender_user_id = ? OR ts.recipient_user_id = ?)",
+            ShareDirection::Incoming => "ts.recipient_user_id = ? AND ts.origin != 'migration'",
+            ShareDirection::Outgoing => "ts.sender_user_id = ? AND ts.origin != 'migration'",
+            ShareDirection::All => {
+                "(ts.recipient_user_id = ? OR (ts.sender_user_id = ? AND ts.origin != 'migration'))"
+            }
         };
         let sql = format!(
             "SELECT ts.id, ts.batch_id, ts.sender_user_id, su.username AS sender_username, \
@@ -191,5 +193,110 @@ impl TrackShareRow {
             entries: rows,
             next_cursor,
         })
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::db::test_db;
+
+    #[tokio::test]
+    async fn page_for_user_excludes_other_users_migration_rows_and_hides_migrations_from_incoming_outgoing()
+    {
+        let db = test_db::migrated().await;
+        for (id, name) in [("admin", "alice"), ("user2", "bob")] {
+            sqlx::query("INSERT INTO users (id, username, password_hash) VALUES (?, ?, 'x')")
+                .bind(id)
+                .bind(name)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        // Admin migrates the same legacy track to both Alice (self) and Bob.
+        for (recip, dst) in [
+            ("admin", "/music/alice/01.flac"),
+            ("user2", "/music/bob/01.flac"),
+        ] {
+            TrackShareRow::insert_in(
+                &db,
+                &NewTrackShare {
+                    batch_id: "mig-1",
+                    sender_user_id: "admin",
+                    recipient_user_id: recip,
+                    source_song_id: "s-leg-1",
+                    target_song_id: None,
+                    source_path: "/music/common/01.flac",
+                    target_path: dst,
+                    artist: "Artist",
+                    album: "Album",
+                    title: "Migrated Track",
+                    link_mode: LinkMode::Hardlink,
+                    origin: ShareOrigin::Migration,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        // Regular outgoing share from Alice to Bob.
+        TrackShareRow::insert_in(
+            &db,
+            &NewTrackShare {
+                batch_id: "ui-1",
+                sender_user_id: "admin",
+                recipient_user_id: "user2",
+                source_song_id: "s-ui-1",
+                target_song_id: Some("t-ui-1"),
+                source_path: "/music/alice/02.flac",
+                target_path: "/music/bob/02.flac",
+                artist: "Artist",
+                album: "Album",
+                title: "UI Share",
+                link_mode: LinkMode::Hardlink,
+                origin: ShareOrigin::Ui,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Alice under All sees her own migration row ONCE + her UI share (NOT Bob's migration row).
+        let alice_all = TrackShareRow::page_for_user_in(&db, "admin", ShareDirection::All, 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(alice_all.entries.len(), 2);
+        let alice_migrations: Vec<&ShareHistoryEntry> = alice_all
+            .entries
+            .iter()
+            .filter(|e| e.origin == ShareOrigin::Migration)
+            .collect();
+        assert_eq!(alice_migrations.len(), 1);
+        assert_eq!(alice_migrations[0].recipient_user_id, "admin");
+
+        // Alice under Incoming and Outgoing sees ZERO migration rows.
+        let alice_in =
+            TrackShareRow::page_for_user_in(&db, "admin", ShareDirection::Incoming, 50, 0)
+                .await
+                .unwrap();
+        assert!(alice_in.entries.is_empty());
+
+        let alice_out =
+            TrackShareRow::page_for_user_in(&db, "admin", ShareDirection::Outgoing, 50, 0)
+                .await
+                .unwrap();
+        assert_eq!(alice_out.entries.len(), 1);
+        assert_eq!(alice_out.entries[0].origin, ShareOrigin::Ui);
+
+        // Bob under All sees his own migration row + the incoming UI share.
+        let bob_all = TrackShareRow::page_for_user_in(&db, "user2", ShareDirection::All, 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(bob_all.entries.len(), 2);
+        let bob_in = TrackShareRow::page_for_user_in(&db, "user2", ShareDirection::Incoming, 50, 0)
+            .await
+            .unwrap();
+        assert_eq!(bob_in.entries.len(), 1);
+        assert_eq!(bob_in.entries[0].origin, ShareOrigin::Ui);
     }
 }

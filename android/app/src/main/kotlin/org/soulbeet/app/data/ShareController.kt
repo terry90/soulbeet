@@ -169,21 +169,31 @@ internal class ShareController(
 
         recipientsJob = scope.launch {
             try {
-                val recipients = withContext(ioDispatcher) {
-                    core.listShareRecipients(songId = songId, albumId = albumId)
+                val check = withContext(ioDispatcher) {
+                    core.checkShareTarget(songId = songId, albumId = albumId)
                 }
                 if (shareSheetGen.get() != gen) return@launch
-                val validIds = recipients
-                    .filter { !it.alreadyHasAll() }
-                    .mapTo(HashSet()) { it.userId }
+                val shareableCount = check.shareableTrackCount.toInt()
+                val unshareableCount = check.unshareableTrackCount.toInt()
+                val validIds = if (shareableCount > 0) {
+                    check.recipients
+                        .filter { !it.alreadyHasAll() }
+                        .mapTo(HashSet()) { it.userId }
+                } else {
+                    emptySet()
+                }
                 updateState { state ->
                     val sheet = state.shareSheet ?: return@updateState state
                     state.copy(
                         shareSheet = sheet.copy(
-                            recipients = recipients,
+                            recipients = check.recipients,
                             selectedRecipientIds = sheet.selectedRecipientIds.intersect(validIds),
                             isLoadingRecipients = false,
                             recipientsError = null,
+                            shareableTrackCount = shareableCount,
+                            unshareableTrackCount = unshareableCount,
+                            blockedReason = check.blockedReason,
+                            blockedMessage = check.blockedMessage,
                         ),
                     )
                 }
@@ -209,7 +219,9 @@ internal class ShareController(
     fun toggleShareRecipient(userId: String) {
         updateState { state ->
             val sheet = state.shareSheet ?: return@updateState state
-            if (sheet.isSubmitting || sheet.result != null) return@updateState state
+            if (sheet.isSubmitting || sheet.result != null || sheet.shareableTrackCount == 0) {
+                return@updateState state
+            }
             val recipient = sheet.recipients.firstOrNull { it.userId == userId }
                 ?: return@updateState state
             if (recipient.alreadyHasAll()) return@updateState state
@@ -230,7 +242,9 @@ internal class ShareController(
     fun selectAllShareRecipients() {
         updateState { state ->
             val sheet = state.shareSheet ?: return@updateState state
-            if (sheet.isSubmitting || sheet.result != null) return@updateState state
+            if (sheet.isSubmitting || sheet.result != null || sheet.shareableTrackCount == 0) {
+                return@updateState state
+            }
             state.copy(
                 shareSheet = sheet.copy(
                     selectedRecipientIds = sheet.recipients
@@ -257,7 +271,14 @@ internal class ShareController(
 
     fun submitShare() {
         val sheet = readState().shareSheet ?: return
-        if (sheet.isLoadingRecipients || sheet.isSubmitting || sheet.result != null) return
+        if (
+            sheet.isLoadingRecipients ||
+            sheet.isSubmitting ||
+            sheet.result != null ||
+            sheet.shareableTrackCount == 0
+        ) {
+            return
+        }
         val orderedRecipients = sheet.recipients
             .filter { !it.alreadyHasAll() && it.userId in sheet.selectedRecipientIds }
             .map { it.userId }
@@ -743,6 +764,35 @@ internal fun FfiShareRecipient.hasPartial(): Boolean {
 
 private val SHARE_TIMESTAMP_FORMATTER: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm", Locale.US)
+
+internal enum class ShareScanStatusTone {
+    SUCCESS,
+    WARNING,
+    ERROR,
+    NEUTRAL,
+}
+
+internal fun formatShareScanStatus(status: String): Pair<String, ShareScanStatusTone> {
+    return when (val trimmed = status.trim()) {
+        "completed" ->
+            "Navidrome library scan completed. Shared tracks are ready." to ShareScanStatusTone.SUCCESS
+        "no_scan_account" ->
+            "Shared on disk. Navidrome will detect the new tracks on its next scan (no admin scan account configured)." to ShareScanStatusTone.WARNING
+        "timed_out" ->
+            "Navidrome scan is still running. Shared tracks will appear shortly." to ShareScanStatusTone.WARNING
+        "failed" ->
+            "Shared on disk, but the Navidrome scan failed. Run a manual scan in Navidrome." to ShareScanStatusTone.ERROR
+        else ->
+            "Library scan status: $trimmed" to ShareScanStatusTone.NEUTRAL
+    }
+}
+
+internal fun formatShareLinkMode(mode: String): String = when (mode.trim().lowercase(Locale.ROOT)) {
+    "hardlink" -> "hardlink (0 B)"
+    "reflink" -> "reflink (0 B)"
+    "copy" -> "copy"
+    else -> mode.trim().lowercase(Locale.ROOT)
+}
 
 internal fun formatShareTimestamp(raw: String, zoneId: ZoneId = ZoneId.systemDefault()): String {
     val trimmed = raw.trim()

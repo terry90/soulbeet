@@ -17,7 +17,7 @@ use tracing::warn;
 pub(crate) const DEFAULT_LIBRARY_ID: i64 = 1;
 
 /// `path` when it names something inside a library: relative, with a name and no `..`.
-pub(super) fn inside(path: &str) -> Option<&Path> {
+pub(crate) fn inside(path: &str) -> Option<&Path> {
     let path = Path::new(path);
     let mut named = false;
     for component in path.components() {
@@ -57,6 +57,19 @@ pub(crate) async fn local_file_learning(
     music_path: Option<&Path>,
     owner: &UserId,
 ) -> Result<(PathBuf, FileId), Failure> {
+    local_file_learning_in_roots(db, song, music_path, owner, &[]).await
+}
+
+/// Like `local_file_learning`, and also considers `extra_roots` (such as a retired
+/// `legacy_folders` source root no longer in active `folders`) when learning a rootless
+/// Navidrome library on this machine.
+pub(crate) async fn local_file_learning_in_roots(
+    db: &SqlitePool,
+    song: &NativeSong,
+    music_path: Option<&Path>,
+    owner: &UserId,
+    extra_roots: &[&Path],
+) -> Result<(PathBuf, FileId), Failure> {
     let no_file = match file_under_root(db, song, music_path).await? {
         Ok(found) => return Ok(found),
         Err(no_file) => no_file,
@@ -72,11 +85,16 @@ pub(crate) async fn local_file_learning(
         .map_err(|e| database_failure(Stage::Delete, e))?
         .inputs();
     let owner = owner.to_string();
-    let owned: Vec<&Path> = folders
+    let mut owned: Vec<&Path> = folders
         .iter()
         .filter(|f| f.user_id == owner)
         .filter_map(|f| f.path.as_deref().ok())
         .collect();
+    for extra in extra_roots {
+        if !owned.contains(extra) {
+            owned.push(extra);
+        }
+    }
     match learn_from_folders(db, song, &owned).await {
         Ok(FromFolders::Learned) => local_file_in(db, song, music_path).await,
         Ok(FromFolders::Unproven) => Err(no_file),
@@ -229,6 +247,38 @@ pub(super) async fn other_in(
     )
 }
 
+/// Like `other_in`, and when `other`'s library has no root on this machine (`rootless`), tries
+/// to learn `other`'s library root strictly from the folders of `owner_hints` before returning
+/// `Other::Unknown`.
+pub(super) async fn other_learning_in(
+    db: &SqlitePool,
+    music_path: Option<&Path>,
+    song: &NativeSong,
+    path: &Path,
+    other: &NativeSong,
+    owner_hints: &[UserId],
+) -> Result<Other, Failure> {
+    let first = other_in(db, music_path, song, path, other).await?;
+    if first != Other::Unknown || owner_hints.is_empty() {
+        return Ok(first);
+    }
+    if !rootless(db, other, music_path)
+        .await
+        .map_err(|e| database_failure(Stage::Delete, e))?
+    {
+        return Ok(first);
+    }
+    for owner in owner_hints {
+        if local_file_learning(db, other, music_path, owner)
+            .await
+            .is_ok()
+        {
+            return other_in(db, music_path, song, path, other).await;
+        }
+    }
+    Ok(first)
+}
+
 /// `song.path` when it is relative without `..`.
 fn relative_path(song: &NativeSong) -> Result<&Path, Failure> {
     inside(&song.path)
@@ -262,19 +312,14 @@ async fn dir_at(path: &Path) -> Dir {
 }
 
 /// Whether `song`'s library has no root on this machine, the one case a deletion check may
-/// learn one in: it is not the default library under `music_path`, the root stored for the
-/// library at Navidrome's current path of it, if any, is no longer a directory here, and that
-/// Navidrome path is not a directory here. A root that is here, or that cannot be read, stays
-/// the library's root when a file under it is missing; a row stored for another Navidrome path
-/// is not a root of the library as Navidrome reports it (root_in does not read it).
+/// learn one in: the root stored for the library at Navidrome's current path of it, if any, is
+/// no longer a directory here, `music_path` does not supply a fallback for Library 1, and
+/// Navidrome's own path is not a directory here.
 async fn rootless(
     db: &SqlitePool,
     song: &NativeSong,
     music_path: Option<&Path>,
 ) -> Result<bool, String> {
-    if music_path.is_some() && song.library_id == DEFAULT_LIBRARY_ID {
-        return Ok(false);
-    }
     let stored = NavidromeLibraryRow::get_in(db, song.library_id)
         .await?
         .filter(|row| row.navidrome_path == song.library_path);
@@ -282,6 +327,8 @@ async fn rootless(
         if !matches!(dir_at(Path::new(&row.local_path)).await, Dir::Absent) {
             return Ok(false);
         }
+    } else if music_path.is_some() && song.library_id == DEFAULT_LIBRARY_ID {
+        return Ok(false);
     }
     Ok(matches!(
         dir_at(Path::new(&song.library_path)).await,
@@ -290,21 +337,27 @@ async fn rootless(
 }
 
 /// `song`'s library root on this machine, as local_file_in finds it.
+/// Prefers a matching `NavidromeLibraryRow` over `music_path` (`NAVIDROME_MUSIC_PATH`) even for
+/// `DEFAULT_LIBRARY_ID`, falling back to `music_path` when no Library 1 row matches.
 pub(crate) async fn root_in(
     db: &SqlitePool,
     song: &NativeSong,
     music_path: Option<&Path>,
 ) -> Result<PathBuf, Failure> {
-    Ok(match music_path {
-        Some(root) if song.library_id == DEFAULT_LIBRARY_ID => root.to_path_buf(),
-        _ => match NavidromeLibraryRow::get_in(db, song.library_id)
-            .await
-            .map_err(|e| database_failure(Stage::Delete, e))?
-        {
-            Some(row) if row.navidrome_path == song.library_path => PathBuf::from(row.local_path),
-            _ => PathBuf::from(&song.library_path),
-        },
-    })
+    if let Some(row) = NavidromeLibraryRow::get_in(db, song.library_id)
+        .await
+        .map_err(|e| database_failure(Stage::Delete, e))?
+    {
+        if row.navidrome_path == song.library_path {
+            return Ok(PathBuf::from(row.local_path));
+        }
+    }
+    if let Some(root) = music_path {
+        if song.library_id == DEFAULT_LIBRARY_ID {
+            return Ok(root.to_path_buf());
+        }
+    }
+    Ok(PathBuf::from(&song.library_path))
 }
 
 /// Learns where Navidrome's libraries live from `local`, the absolute path beets gave a file
@@ -499,8 +552,8 @@ async fn proven_root(song: &NativeSong, local: &Path) -> Result<Option<Proven>, 
     if !file.is_file() || file.len() != song.size {
         return Ok(None);
     }
-    let modified = file.modified()?;
-    if chrono::DateTime::<chrono::Utc>::from(modified) != song.updated_at {
+    let modified = chrono::DateTime::<chrono::Utc>::from(file.modified()?);
+    if (modified - song.updated_at).abs() > chrono::Duration::seconds(1) {
         return Ok(None);
     }
     let kept = local.components().count() - relative.components().count();
@@ -1028,5 +1081,129 @@ mod tests {
             Err(format!("{} is not valid UTF-8", odd.display()))
         );
         assert_eq!(NavidromeLibraryRow::get_in(&db, 1).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn proven_root_tolerates_one_second_mtime_drift_and_rejects_two_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("music/A/03.flac");
+        write(&file, b"audio");
+
+        // Sub-second truncation (500 ms drift) and exact 1 s drift are accepted.
+        for delta_ms in [-1000i64, -500, 0, 500, 1000] {
+            let song = NativeSong {
+                updated_at: mtime() + chrono::Duration::milliseconds(delta_ms),
+                ..native(Path::new("/navi"), "A/03.flac", 5)
+            };
+            assert!(
+                proven_root(&song, &file).await.unwrap().is_some(),
+                "expected mtime drift {delta_ms}ms to be accepted"
+            );
+        }
+
+        // Beyond 1 s (e.g. 2 s) is rejected so a copy written at another time teaches nothing.
+        for delta_ms in [-2000i64, 2000] {
+            let song = NativeSong {
+                updated_at: mtime() + chrono::Duration::milliseconds(delta_ms),
+                ..native(Path::new("/navi"), "A/03.flac", 5)
+            };
+            assert!(
+                proven_root(&song, &file).await.unwrap().is_none(),
+                "expected mtime drift {delta_ms}ms to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn learned_library_1_row_takes_precedence_over_music_path() {
+        let (db, dir) = (test_db::migrated().await, tempfile::tempdir().unwrap());
+        let mount = dir.path().join("music");
+        let common = mount.join("common");
+        write(&common.join("A/03.flac"), b"audio");
+        NavidromeLibraryRow::upsert_in(
+            &db,
+            &NavidromeLibraryRow {
+                library_id: 1,
+                navidrome_path: "/media/music/common".into(),
+                local_path: common.to_string_lossy().into_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let song = native(Path::new("/media/music/common"), "A/03.flac", 5);
+        let (found, _) = local_file_in(&db, &song, Some(&mount)).await.unwrap();
+        assert_eq!(
+            found,
+            std::fs::canonicalize(common.join("A/03.flac")).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn other_learning_in_learns_rootless_recipient_library_from_owner_folder() {
+        let (db, dir) = (test_db::migrated().await, tempfile::tempdir().unwrap());
+        let alice_root = dir.path().join("music/alice");
+        let bob_root = dir.path().join("music/bob");
+        let alice_file = alice_root.join("A/03.flac");
+        let bob_file = bob_root.join("A/03.flac");
+        write(&alice_file, b"audio");
+        std::fs::create_dir_all(bob_file.parent().unwrap()).unwrap();
+        std::fs::hard_link(&alice_file, &bob_file).unwrap();
+
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash) VALUES ('bob-id', 'bob', 'x')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO folders (id, name, path, user_id) VALUES ('f-bob', 'Bob', ?, 'bob-id')",
+        )
+        .bind(bob_root.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let alice_song = NativeSong {
+            id: "s-alice".into(),
+            library_id: 2,
+            ..native(&alice_root, "A/03.flac", 5)
+        };
+        let bob_song = NativeSong {
+            id: "s-bob".into(),
+            library_id: 3,
+            // Container path that does not exist on Soulbeet's machine yet.
+            ..native(Path::new("/media/music/bob"), "A/03.flac", 5)
+        };
+        let alice_canon = std::fs::canonicalize(&alice_file).unwrap();
+
+        // Without owner hints, unseen root + same size returns Unknown.
+        assert_eq!(
+            other_in(&db, None, &alice_song, &alice_canon, &bob_song)
+                .await
+                .unwrap(),
+            Other::Unknown
+        );
+
+        // With Bob as owner hint, other_learning_in learns Library 3's root from Bob's folder
+        // and proves Bob's copy is a distinct path (Other::Different).
+        assert_eq!(
+            other_learning_in(
+                &db,
+                None,
+                &alice_song,
+                &alice_canon,
+                &bob_song,
+                &[UserId::new("bob-id")],
+            )
+            .await
+            .unwrap(),
+            Other::Different
+        );
+        let learned = NavidromeLibraryRow::get_in(&db, 3).await.unwrap().unwrap();
+        assert_eq!(
+            PathBuf::from(learned.local_path),
+            std::fs::canonicalize(&bob_root).unwrap()
+        );
     }
 }

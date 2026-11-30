@@ -22,7 +22,8 @@ use crate::models::{
     TrackListQuery, TrackPage, TrackSort, VoiceMatchKind, VoiceMatchResult,
 };
 use crate::share::{
-    ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient, ShareTrackEntry,
+    ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient, ShareTargetCheck,
+    ShareTrackEntry,
     ShareTracksRequest, ShareTracksResponse,
 };
 use crate::transfers::{
@@ -1567,6 +1568,27 @@ impl From<ShareRecipient> for FfiShareRecipient {
             username: v.username,
             owned_track_count: v.owned_track_count,
             total_track_count: v.total_track_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShareTargetCheck {
+    pub recipients: Vec<FfiShareRecipient>,
+    pub shareable_track_count: u32,
+    pub unshareable_track_count: u32,
+    pub blocked_reason: Option<String>,
+    pub blocked_message: Option<String>,
+}
+
+impl From<ShareTargetCheck> for FfiShareTargetCheck {
+    fn from(v: ShareTargetCheck) -> Self {
+        Self {
+            recipients: v.recipients.into_iter().map(Into::into).collect(),
+            shareable_track_count: v.shareable_track_count,
+            unshareable_track_count: v.unshareable_track_count,
+            blocked_reason: v.blocked_reason,
+            blocked_message: v.blocked_message,
         }
     }
 }
@@ -3485,6 +3507,22 @@ impl SoulbeetCoreHandle {
                 .await
                 .map_err(FfiError::from)?;
             Ok(recipients.into_iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    pub async fn check_share_target(
+        &self,
+        song_id: Option<String>,
+        album_id: Option<String>,
+    ) -> Result<FfiShareTargetCheck, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let check = core
+                .check_share_target(song_id.as_deref(), album_id.as_deref())
+                .await
+                .map_err(FfiError::from)?;
+            Ok(check.into())
         })
         .await
     }

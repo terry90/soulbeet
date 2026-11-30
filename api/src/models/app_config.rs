@@ -16,6 +16,11 @@ pub mod keys {
     pub const AIRDCPP_URL: &str = "airdcpp_url";
     pub const AIRDCPP_USERNAME: &str = "airdcpp_username";
     pub const AIRDCPP_PASSWORD: &str = "airdcpp_password";
+    /// Optional dedicated Navidrome admin service account (username + encrypted password)
+    /// used for scans, per-user library management, and DeleteGuard user listing while
+    /// household listeners stay non-admins in Navidrome.
+    pub const NAVIDROME_ADMIN_USERNAME: &str = "navidrome_admin_username";
+    pub const NAVIDROME_ADMIN_PASSWORD: &str = "navidrome_admin_password";
 
     /// The key that holds `"true"` while an admin has the backend `id` turned on.
     pub fn backend_enabled(id: &str) -> String {

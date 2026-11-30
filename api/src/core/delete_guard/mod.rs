@@ -26,7 +26,7 @@ pub(crate) mod staging;
 pub(crate) mod test_support;
 pub(crate) mod unlink;
 
-pub use listeners::{Listeners, LiveListeners, NavidromeUserAccess};
+pub use listeners::{Listeners, LiveListeners, NavidromeUserAccess, SERVICE_ADMIN_LISTENER_ID};
 
 /// The guard over Soulful's database, Navidrome as each user sees it, and the local path of
 /// Navidrome's default library when it is set (D8). One guard serves one run (a rating sync, or
@@ -491,6 +491,7 @@ impl Guard<'_> {
             id,
             ..
         } = checked;
+
         let mut record = record_of(actor, *song, &path, reason, origin);
         let unavailable = |e| NotRemoved::Kept(database_failure(Stage::Delete, e));
         let mut tx = self
@@ -522,6 +523,7 @@ impl Guard<'_> {
             folder.clone(),
             record.clone(),
         );
+
         // One task unlinks, commits and, for a queued forget, spawns it, so a dropped caller can
         // neither delete the file and roll its row back nor leave the file in beets' library.
         // A refusal drops the transaction, which rolls the row back.
@@ -587,7 +589,7 @@ impl Guard<'_> {
 
     /// Navidrome lists the canonical file `path` as `song` only, in `actor`'s view: their
     /// search for its tags finds `song`, and no other song it finds is or may be the same file
-    /// (another_record).
+    /// (another_record_for).
     pub(crate) async fn one_song(
         &self,
         actor: &UserId,
@@ -604,7 +606,10 @@ impl Guard<'_> {
         if !candidates.iter().any(|c| c.id == song.id) {
             return Err(unsearchable());
         }
-        match self.another_record(song, path, &candidates).await? {
+        match self
+            .another_record_for(actor, None, song, path, &candidates)
+            .await?
+        {
             paths::Other::Different => Ok(()),
             paths::Other::Same => Err(path_unresolved(
                 "Navidrome lists this file as more than one song",
@@ -616,20 +621,103 @@ impl Guard<'_> {
     }
 
     /// What the songs of `candidates` other than `song` are to its canonical file `path`
-    /// (paths::other_in): the first that is or may be that file, else Different.
-    async fn another_record(
+    /// (`paths::other_learning_in`): the first that is or may be that file, else Different.
+    ///
+    /// When a candidate's library is `rootless`, learns strictly from `listener`'s folders first
+    /// (for non-service-admin listeners other than `actor`), and if still `Unknown` (e.g. when
+    /// called from an admin, service admin, or `one_song`), learns strictly from the folders of
+    /// non-admin Soulbeet users (excluding `actor`) granted access to `candidate.library_id`.
+    /// Excluding `actor` prevents an unmounted duplicate library from falsely learning `actor`'s
+    /// own folder by matching `path` itself.
+    async fn another_record_for(
         &self,
+        actor: &UserId,
+        listener: Option<&UserId>,
         song: &NativeSong,
         path: &Path,
         candidates: &[NativeSong],
     ) -> Result<paths::Other, Failure> {
         for candidate in candidates.iter().filter(|c| c.id != song.id) {
-            let other = paths::other_in(self.db, self.music_path, song, path, candidate).await?;
+            let mut owner_hints = Vec::new();
+            if let Some(uid) = listener {
+                if uid != actor && uid.as_str() != SERVICE_ADMIN_LISTENER_ID {
+                    owner_hints.push(uid.clone());
+                }
+            }
+            let mut other = paths::other_learning_in(
+                self.db,
+                self.music_path,
+                song,
+                path,
+                candidate,
+                &owner_hints,
+            )
+            .await?;
+            if other == paths::Other::Unknown && candidate.library_id > 0 {
+                let extra: Vec<UserId> = self
+                    .non_admin_owners_of_library(listener, candidate.library_id)
+                    .await
+                    .into_iter()
+                    .filter(|uid| uid != actor && !owner_hints.contains(uid))
+                    .collect();
+                if !extra.is_empty() {
+                    other = paths::other_learning_in(
+                        self.db,
+                        self.music_path,
+                        song,
+                        path,
+                        candidate,
+                        &extra,
+                    )
+                    .await?;
+                }
+            }
             if other != paths::Other::Different {
                 return Ok(other);
             }
         }
         Ok(paths::Other::Different)
+    }
+
+    /// Non-admin Soulbeet users granted `library_id` in Navidrome, used strictly to scope
+    /// rootless library learning when an admin or service admin sees a candidate in another
+    /// user's unlearned library.
+    async fn non_admin_owners_of_library(
+        &self,
+        prefer: Option<&UserId>,
+        library_id: i64,
+    ) -> Vec<UserId> {
+        let pref = prefer.filter(|u| u.as_str() != SERVICE_ADMIN_LISTENER_ID);
+        let Ok(listed) = self
+            .navidrome_users
+            .get_or_init(|| self.list_navidrome_users_preferring(pref))
+            .await
+            .as_ref()
+        else {
+            return Vec::new();
+        };
+        let matching_names: Vec<&str> = listed
+            .iter()
+            .filter(|u| !u.is_admin && u.library_ids.contains(&library_id))
+            .map(|u| u.user_name.as_str())
+            .collect();
+        if matching_names.is_empty() {
+            return Vec::new();
+        }
+        let Ok(rows) = sqlx::query_as::<_, (String, String)>("SELECT id, username FROM users")
+            .fetch_all(self.db)
+            .await
+        else {
+            return Vec::new();
+        };
+        rows.into_iter()
+            .filter(|(_, uname)| {
+                matching_names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(uname))
+            })
+            .map(|(id, _)| UserId::new(&id))
+            .collect()
     }
 }
 

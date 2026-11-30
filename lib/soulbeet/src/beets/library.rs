@@ -18,6 +18,7 @@ const ROW_MARKER: &str = "@@sb@@";
 const ID_FORMAT: &str = "@@sb@@$id";
 
 const PRUNE_PY: &str = include_str!("prune.py");
+const MODIFY_PY: &str = include_str!("modify.py");
 /// The command prune.py adds to beets.
 const PRUNE_COMMAND: &str = "soulbeet-prune";
 
@@ -375,7 +376,11 @@ pub(crate) async fn modify_tags_by_id(
     if let Some(v) = &edits.comment {
         command.push(format!("comments={v}").into());
     }
-    run_library(s, root, Program::Beet(None), command)
+    let driver = Program::Driver {
+        script: MODIFY_PY,
+        limits: RunLimits::LIBRARY_LS,
+    };
+    run_library(s, root, driver, command)
         .await
         .map_err(|e| {
             let mut f = Failure::new(
@@ -1580,5 +1585,361 @@ mod tests {
         assert!(found.contains(&std::fs::canonicalize(&rel_file).unwrap()));
         assert!(found.contains(&abs_file));
         assert!(found.contains(&std::fs::canonicalize(&abs_file).unwrap()));
+    }
+
+    #[tokio::test]
+    async fn modify_tags_by_id_runs_modify_py_driver_and_requires_python() {
+        let edits = TagEdits {
+            title: Some("New Title".into()),
+            year: Some(2025),
+            ..Default::default()
+        };
+
+        // Without Python configured, modify_tags_by_id refuses to run raw `beet modify`.
+        let (dir_no_py, settings_no_py) = fake_library(LOG).await;
+        let err = modify_tags_by_id(
+            &settings_no_py,
+            dir_no_py.path(),
+            42,
+            &dir_no_py.path().join("a.flac"),
+            &edits,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.message.contains(NO_PYTHON),
+            "expected NO_PYTHON error, got: {}",
+            err.message
+        );
+        assert!(!dir_no_py.path().join("args.txt").exists());
+
+        // With Python configured, modify_tags_by_id runs MODIFY_PY via Program::Driver.
+        let (dir, mut settings) = fake_driver("").await;
+        // Also wire fake `beet` to answer `export` after modify_tags_by_id calls inspect_file.
+        let export_line = format!(
+            r#"{{"id":"42","path":"{}/a.flac","title":"New Title","artist":"Art","album":"Alb","albumartist":"Art","year":"2025","track":"1","disc":"1","genre":"","comments":"","mb_trackid":"","mb_albumid":""}}"#,
+            dir.path().display()
+        );
+        settings.beet = crate::beets::tests::script(
+            dir.path(),
+            "beet",
+            &format!("echo '{export_line}'"),
+        )
+        .await;
+
+        let info = modify_tags_by_id(
+            &settings,
+            dir.path(),
+            42,
+            &dir.path().join("a.flac"),
+            &edits,
+        )
+        .await
+        .unwrap();
+        assert_eq!(info.beets_id, 42);
+        assert_eq!(info.title, "New Title");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("script.py")).unwrap(),
+            MODIFY_PY
+        );
+        let calls = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            vec![format!(
+                "-c {} -l {} -d {} modify -y -M -w id:42 title=New Title year=2025",
+                settings.config.display(),
+                db_of(&settings, dir.path()).display(),
+                dir.path().display()
+            )]
+        );
+    }
+
+    #[test]
+    fn python_hardlink_write_guards_cow_break_and_refuse_symlinks_on_write_and_import_task_files() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        use std::process::Command;
+
+        let Some(python) = crate::beets::resolve_on_path("python3") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let fake_pkgs = dir.path().join("pkgs");
+        std::fs::create_dir_all(fake_pkgs.join("beets/dbcore")).unwrap();
+        std::fs::create_dir_all(fake_pkgs.join("beets/autotag")).unwrap();
+        std::fs::create_dir_all(fake_pkgs.join("beets/importer")).unwrap();
+        std::fs::create_dir_all(fake_pkgs.join("beets/ui/commands/import_")).unwrap();
+        std::fs::create_dir_all(fake_pkgs.join("mediafile")).unwrap();
+
+        // Minimal stub `beets` + `mediafile` packages that record plugin listeners
+        // and fire `write` / `import_task_files` events from beets.ui.main().
+        std::fs::write(
+            fake_pkgs.join("beets/__init__.py"),
+            "__version__ = '2.11.0'\nconfig = {}\nclass util:\n    @staticmethod\n    def ancestry(p): return []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/plugins.py"),
+            concat!(
+                "class BeetsPlugin:\n",
+                "    _listeners = {}\n",
+                "    def __init__(self, name=None):\n",
+                "        self.name = name\n",
+                "    def register_listener(self, event, func):\n",
+                "        BeetsPlugin._listeners.setdefault(event, []).append(func)\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/dbcore/__init__.py"),
+            "class types:\n    class String: pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/dbcore/query.py"),
+            "class NoneQuery:\n    def __init__(self, f): pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/autotag/__init__.py"),
+            "",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/autotag/hooks.py"),
+            concat!(
+                "class AlbumMatch: pass\n",
+                "class AlbumInfo:\n    id = property(lambda self: None)\n",
+                "class TrackInfo:\n    id = property(lambda self: None)\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/autotag/match.py"),
+            "class Recommendation:\n    strong = 'strong'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/importer/__init__.py"),
+            "class Action:\n    SKIP = 'skip'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/importer/tasks.py"),
+            concat!(
+                "class ImportTask:\n    def find_duplicates(self, lib): return []\n",
+                "class SingletonImportTask:\n    def find_duplicates(self, lib): return []\n",
+                "class ImportTaskFactory:\n    def paths(self): return []\n    def read_item(self, p): return None\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/ui/commands/__init__.py"),
+            "",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/ui/commands/import_/session.py"),
+            "class TerminalImportSession:\n    def run(self): pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/ui/commands/import_/__init__.py"),
+            concat!(
+                "from .session import TerminalImportSession\n",
+                "def import_files():\n    return TerminalImportSession\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("mediafile/__init__.py"),
+            "class MP4TupleStorageStyle:\n    def store(self, f, v): pass\n",
+        )
+        .unwrap();
+        std::fs::write(
+            fake_pkgs.join("beets/ui/__init__.py"),
+            concat!(
+                "import os, sys\n",
+                "from beets.plugins import BeetsPlugin\n",
+                "class UserError(Exception): pass\n",
+                "class _Item:\n",
+                "    def __init__(self, path):\n",
+                "        self.path = os.fsencode(path)\n",
+                "        self.mb_trackid = ''\n",
+                "        self.artist = 'Artist'\n",
+                "        self.title = 'Title'\n",
+                "        self.id = 1\n",
+                "        self.mb_albumid = ''\n",
+                "        self.album = 'Album'\n",
+                "class _Task:\n",
+                "    def __init__(self, items):\n",
+                "        self._items = items\n",
+                "        self.match = None\n",
+                "        self.is_album = False\n",
+                "    def imported_items(self): return list(self._items)\n",
+                "def main(args):\n",
+                "    mode = os.environ['SOULBEET_TEST_EVENT']\n",
+                "    target = os.environ['SOULBEET_TEST_TARGET']\n",
+                "    item = _Item(target)\n",
+                "    try:\n",
+                "        if mode == 'write':\n",
+                "            for fn in BeetsPlugin._listeners.get('write', []):\n",
+                "                if fn.__name__ == 'before_write':\n",
+                "                    fn(item=item, path=item.path, tags={})\n",
+                "            with open(target, 'ab') as f:\n",
+                "                f.write(b'-modified')\n",
+                "        elif mode == 'import_task_files':\n",
+                "            task = _Task([item])\n",
+                "            for fn in BeetsPlugin._listeners.get('import_task_files', []):\n",
+                "                fn(session=None, task=task)\n",
+                "            # Simulate ScrubPlugin writing after HardlinkWriteGuard runs.\n",
+                "            with open(target, 'ab') as f:\n",
+                "                f.write(b'-scrubbed')\n",
+                "    except UserError as exc:\n",
+                "        print(str(exc), file=sys.stderr)\n",
+                "        sys.exit(2)\n",
+            ),
+        )
+        .unwrap();
+
+        // 1. modify.py CoW-breaks hardlink before write, leaving Bob's inode/bytes intact.
+        let alice = dir.path().join("alice_mod.flac");
+        let bob = dir.path().join("bob_mod.flac");
+        std::fs::write(&alice, b"audio-orig").unwrap();
+        std::fs::hard_link(&alice, &bob).unwrap();
+        let bob_ino = std::fs::symlink_metadata(&bob).unwrap().ino();
+
+        let out = Command::new(&python)
+            .args(["-c", MODIFY_PY, "modify", "id:1"])
+            .env("PYTHONPATH", &fake_pkgs)
+            .env("SOULBEET_TEST_EVENT", "write")
+            .env("SOULBEET_TEST_TARGET", &alice)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "modify.py failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(&alice).unwrap(), b"audio-orig-modified");
+        assert_eq!(std::fs::read(&bob).unwrap(), b"audio-orig");
+        assert_eq!(std::fs::symlink_metadata(&bob).unwrap().ino(), bob_ino);
+        assert_eq!(std::fs::symlink_metadata(&alice).unwrap().nlink(), 1);
+
+        // 2. modify.py refuses symlinks.
+        let sym = dir.path().join("sym_mod.flac");
+        symlink(&bob, &sym).unwrap();
+        let out = Command::new(&python)
+            .args(["-c", MODIFY_PY, "modify", "id:1"])
+            .env("PYTHONPATH", &fake_pkgs)
+            .env("SOULBEET_TEST_EVENT", "write")
+            .env("SOULBEET_TEST_TARGET", &sym)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("refusing to write tags through symlink"),
+            "unexpected stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(&bob).unwrap(), b"audio-orig");
+
+        // 3. import.py HardlinkWriteGuard.before_plugin_files CoW-breaks hardlink on
+        //    `import_task_files` before ScrubPlugin mutates the file.
+        let alice_scrub = dir.path().join("alice_scrub.flac");
+        let bob_scrub = dir.path().join("bob_scrub.flac");
+        std::fs::write(&alice_scrub, b"scrub-orig").unwrap();
+        std::fs::hard_link(&alice_scrub, &bob_scrub).unwrap();
+        let bob_scrub_ino = std::fs::symlink_metadata(&bob_scrub).unwrap().ino();
+        let report_path = dir.path().join("report.json");
+
+        let out = Command::new(&python)
+            .args([
+                "-c",
+                crate::beets::IMPORT_PY,
+                report_path.to_str().unwrap(),
+                "keep-no-remove",
+                "asis",
+                "--",
+                "import",
+                alice_scrub.to_str().unwrap(),
+            ])
+            .env("PYTHONPATH", &fake_pkgs)
+            .env("SOULBEET_TEST_EVENT", "import_task_files")
+            .env("SOULBEET_TEST_TARGET", &alice_scrub)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "import.py failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(&alice_scrub).unwrap(), b"scrub-orig-scrubbed");
+        assert_eq!(std::fs::read(&bob_scrub).unwrap(), b"scrub-orig");
+        assert_eq!(
+            std::fs::symlink_metadata(&bob_scrub).unwrap().ino(),
+            bob_scrub_ino
+        );
+        assert_eq!(std::fs::symlink_metadata(&alice_scrub).unwrap().nlink(), 1);
+
+        // 4. import.py in register mode does NOT break hardlinks on `import_task_files`.
+        let alice_reg = dir.path().join("alice_reg.flac");
+        let bob_reg = dir.path().join("bob_reg.flac");
+        std::fs::write(&alice_reg, b"reg-orig").unwrap();
+        std::fs::hard_link(&alice_reg, &bob_reg).unwrap();
+        let reg_ino = std::fs::symlink_metadata(&alice_reg).unwrap().ino();
+        let report_reg = dir.path().join("report_reg.json");
+        // For register mode, check without mutating so we verify inode stays shared (nlink == 2).
+        std::fs::write(
+            fake_pkgs.join("beets/ui/__init__.py"),
+            concat!(
+                "import os\n",
+                "from beets.plugins import BeetsPlugin\n",
+                "class UserError(Exception): pass\n",
+                "class _Item:\n",
+                "    def __init__(self, path):\n",
+                "        self.path = os.fsencode(path)\n",
+                "        self.mb_trackid = ''\n",
+                "        self.artist = 'Artist'\n",
+                "        self.title = 'Title'\n",
+                "        self.id = 1\n",
+                "        self.mb_albumid = ''\n",
+                "        self.album = 'Album'\n",
+                "class _Task:\n",
+                "    def __init__(self, items):\n",
+                "        self._items = items\n",
+                "        self.match = None\n",
+                "        self.is_album = False\n",
+                "    def imported_items(self): return list(self._items)\n",
+                "def main(args):\n",
+                "    target = os.environ['SOULBEET_TEST_TARGET']\n",
+                "    task = _Task([_Item(target)])\n",
+                "    for fn in BeetsPlugin._listeners.get('import_task_files', []):\n",
+                "        fn(session=None, task=task)\n",
+            ),
+        )
+        .unwrap();
+        let out = Command::new(&python)
+            .args([
+                "-c",
+                crate::beets::IMPORT_PY,
+                report_reg.to_str().unwrap(),
+                "keep-no-remove",
+                "register",
+                "--",
+                "import",
+                alice_reg.to_str().unwrap(),
+            ])
+            .env("PYTHONPATH", &fake_pkgs)
+            .env("SOULBEET_TEST_EVENT", "import_task_files")
+            .env("SOULBEET_TEST_TARGET", &alice_reg)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "import.py register failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::symlink_metadata(&alice_reg).unwrap().ino(), reg_ino);
+        assert_eq!(std::fs::symlink_metadata(&alice_reg).unwrap().nlink(), 2);
     }
 }

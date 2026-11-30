@@ -22,8 +22,8 @@ use shared::metadata::Track;
 use shared::navidrome::DiscoveryTrack;
 use shared::recommendation::normalize_for_matching;
 use soulbeet::{
-    audio_duration_secs, ImportMode, ImportOutcome, ImportedItem, RegisterOutcome, SkipReason,
-    TagEdits, VerifyPolicy,
+    audio_duration_secs, ImportMode, ImportOutcome, ImportedItem, RegisterDuplicates,
+    RegisterOutcome, TagEdits, VerifyPolicy,
 };
 use sqlx::SqlitePool;
 use tracing::{debug, info, warn};
@@ -39,7 +39,7 @@ use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::sources;
 use crate::core::tracks::migrate_legacy::{
-    restore_song_annotations, snapshot_song_annotations, NavidromeAnnotationSnapshot,
+    restore_song_annotations, try_snapshot_song_annotations, NavidromeAnnotationSnapshot,
 };
 use crate::core::tracks::{
     atomic_move_file, find_sidecars, transfer_sidecars, trigger_and_wait_scan, SCAN_WAIT_MAX,
@@ -234,7 +234,35 @@ async fn capture_track_context(
         return ArchivalTrackContext::default();
     };
 
-    let annotations = snapshot_song_annotations(&navi, &song, &ctx.username).await;
+    let annotations = match try_snapshot_song_annotations(&navi, &song, &ctx.username).await {
+        Ok(capture) => {
+            if !capture.synced_playlist_names.is_empty() {
+                warn!(
+                    "Archival upgrade for '{} - {}': song belongs to file-synced (.m3u) playlist(s) ({}) which cannot be updated via Navidrome's HTTP API",
+                    upgrade.artist,
+                    upgrade.title,
+                    capture.synced_playlist_names.join(", ")
+                );
+            }
+            capture.snapshot
+        }
+        Err(e) => {
+            warn!(
+                "Could not read playlists for song '{}' during archival upgrade snapshot ({}): {e}",
+                song.id, upgrade.title
+            );
+            if song.rating > 0 || song.starred {
+                Some(NavidromeAnnotationSnapshot {
+                    source_song_id: song.id.clone(),
+                    rating: song.rating,
+                    starred: song.starred,
+                    static_playlist_ids: Vec::new(),
+                })
+            } else {
+                None
+            }
+        }
+    };
 
     let existing_path = match paths::local_file_learning(
         db,
@@ -513,11 +541,15 @@ async fn preserve_album_membership(
             let _ = queue.forget(folder_root, audio_file).await;
         }
         let batch_res = queue
-            .register_in_place_batch(folder_root, vec![album_dir.clone()], ImportMode::Album)
+            .register_in_place_batch(
+                folder_root,
+                vec![album_dir.clone()],
+                ImportMode::Album,
+                RegisterDuplicates::KeepNoRemove,
+            )
             .await;
         match batch_res.outcome {
-            ImportOutcome::Imported { .. }
-            | ImportOutcome::Skipped(SkipReason::AlreadyInLibrary { .. }) => {}
+            ImportOutcome::Imported { .. } => {}
             other => {
                 warn!(
                     "Archival upgrade could not re-register album '{}' in beets ({other}); attempting per-file recovery",
@@ -748,16 +780,28 @@ async fn finalize_completed_upgrade(
         (&track_ctx.annotations, new_song_id.as_deref(), navidrome)
     {
         if let Ok(navi) = navi_of.navidrome_of(&uid).await {
-            restore_song_annotations(&navi, snapshot, song_id).await;
-            info!(
-                "Restored Navidrome annotations (rating={}, starred={}, playlists={}) onto upgraded song '{}' for '{} - {}'",
-                snapshot.rating,
-                snapshot.starred,
-                snapshot.static_playlist_ids.len(),
-                song_id,
-                row.artist,
-                row.title
-            );
+            match restore_song_annotations(&navi, snapshot, song_id).await {
+                Ok(()) => {
+                    info!(
+                        "Restored Navidrome annotations (rating={}, starred={}, playlists={}) onto upgraded song '{}' for '{} - {}'",
+                        snapshot.rating,
+                        snapshot.starred,
+                        snapshot.static_playlist_ids.len(),
+                        song_id,
+                        row.artist,
+                        row.title
+                    );
+                }
+                Err(errs) => {
+                    warn!(
+                        "Partially failed restoring Navidrome annotations onto upgraded song '{}' for '{} - {}': {}",
+                        song_id,
+                        row.artist,
+                        row.title,
+                        errs.join("; ")
+                    );
+                }
+            }
         }
     }
 
@@ -3275,7 +3319,10 @@ mod tests {
         navi.answer("/api/song", &[&moved_song_json]);
         navi.answer(
             "/api/playlist/pl-1/tracks",
-            &[r#"[{"id":1,"mediaFileId":"song-old-opus","playlistId":"pl-1","title":"Wake Up","artist":"Kowloon","album":"Come Over"}]"#],
+            &[
+                r#"[{"id":"1","mediaFileId":"song-old-opus","libraryId":1,"libraryPath":"/m","path":"Kowloon/Come Over/05 Wake Up.opus","title":"Wake Up","artist":"Kowloon","album":"Come Over","albumArtist":"Kowloon","size":10,"missing":false,"updatedAt":"2026-11-15T10:02:00Z"}]"#,
+                r#"[{"id":"1","mediaFileId":"song-new-flac-moved","libraryId":1,"libraryPath":"/m","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","artist":"Kowloon","album":"Come Over","albumArtist":"Kowloon","size":19,"missing":false,"updatedAt":"2026-11-15T10:03:00Z"}]"#,
+            ],
         );
 
         // Phase 2: reconcile completes, restores album tags + `$track $title` filename +
@@ -3328,12 +3375,12 @@ mod tests {
                 .iter()
                 .any(|p| p == "/api/playlist/pl-1/tracks")
                 && navi
-                    .posted("/rest/updatePlaylist")
+                    .posted("/rest/createPlaylist")
                     .iter()
                     .any(|body| body.contains("playlistId=pl-1")
-                        && body.contains("songIdToAdd=song-new-flac-moved")),
-            "expected playlist update on pl-1 adding song-new-flac-moved, got: {:?}",
-            navi.posted("/rest/updatePlaylist")
+                        && body.contains("songId=song-new-flac-moved")),
+            "expected in-place playlist replacement on pl-1 with song-new-flac-moved, got: {:?}",
+            navi.posted("/rest/createPlaylist")
         );
 
         // 4. Upgrade marked Completed and fast_acquisitions marked lossless with new song_id.
@@ -3379,8 +3426,9 @@ mod tests {
 
         struct FailingBatchImporter {
             forgets: Mutex<Vec<PathBuf>>,
-            batch_calls: Mutex<Vec<(Vec<PathBuf>, ImportMode)>>,
+            batch_calls: Mutex<Vec<(Vec<PathBuf>, ImportMode, RegisterDuplicates)>>,
             fallback_registers: Mutex<Vec<PathBuf>>,
+            batch_outcome: ImportOutcome,
         }
 
         #[async_trait]
@@ -3429,16 +3477,15 @@ mod tests {
                 sources: &[&Path],
                 _library: &Path,
                 mode: ImportMode,
+                duplicates: RegisterDuplicates,
             ) -> ImportResult {
-                self.batch_calls
-                    .lock()
-                    .unwrap()
-                    .push((sources.iter().map(|p| p.to_path_buf()).collect(), mode));
+                self.batch_calls.lock().unwrap().push((
+                    sources.iter().map(|p| p.to_path_buf()).collect(),
+                    mode,
+                    duplicates,
+                ));
                 ImportResult {
-                    outcome: ImportOutcome::Failed {
-                        kind: FailKind::LibraryLocked,
-                        message: "sqlite database is locked".into(),
-                    },
+                    outcome: self.batch_outcome.clone(),
                     ..imported()
                 }
             }
@@ -3531,6 +3578,10 @@ mod tests {
             forgets: Mutex::new(Vec::new()),
             batch_calls: Mutex::new(Vec::new()),
             fallback_registers: Mutex::new(Vec::new()),
+            batch_outcome: ImportOutcome::Failed {
+                kind: FailKind::LibraryLocked,
+                message: "sqlite database is locked".into(),
+            },
         });
         let queue = ImportQueue::new(Arc::new(LocalQueueDeps {
             db,
@@ -3581,6 +3632,41 @@ mod tests {
                 album_dir.join("05 Wake Up.flac"),
             ],
             "fallback per-file registration must restore every forgotten album track"
+        );
+        let calls = importer.batch_calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2, RegisterDuplicates::KeepNoRemove);
+
+        // Skipped(AlreadyInLibrary) must NOT be treated as success either: it must surface an
+        // error and run per-file recovery so forgotten album tracks are restored.
+        let skip_importer = Arc::new(FailingBatchImporter {
+            forgets: Mutex::new(Vec::new()),
+            batch_calls: Mutex::new(Vec::new()),
+            fallback_registers: Mutex::new(Vec::new()),
+            batch_outcome: ImportOutcome::Skipped(soulbeet::SkipReason::AlreadyInLibrary {
+                existing: vec![],
+            }),
+        });
+        let db2 = test_db::migrated().await;
+        let skip_queue = ImportQueue::new(Arc::new(LocalQueueDeps {
+            db: db2,
+            importer: skip_importer.clone(),
+            listeners: Arc::new(FakeNavidrome::default()),
+        }));
+        let skip_item = ImportedItem {
+            path: "Kowloon/Come Over/05 Wake Up.flac".into(),
+            ..imported_item
+        };
+        let skip_err = preserve_album_membership(&skip_queue, &folder_root, &skip_item, &album_ctx)
+            .await
+            .expect_err("Skipped(AlreadyInLibrary) must trigger recovery, not silently succeed");
+        assert_eq!(skip_err.failure.code, FailureCode::ImportBeetsFailed);
+        assert_eq!(
+            skip_importer.fallback_registers.lock().unwrap().clone(),
+            vec![
+                album_dir.join("01 Intro.flac"),
+                album_dir.join("05 Wake Up.flac"),
+            ]
         );
     }
 
@@ -3811,7 +3897,10 @@ mod tests {
         navi_indexed.answer("/api/song", &[&moved_song_json]);
         navi_indexed.answer(
             "/api/playlist/pl-1/tracks",
-            &[r#"[{"id":1,"mediaFileId":"song-old-opus","playlistId":"pl-1","title":"Wake Up","artist":"Kowloon","album":"Come Over"}]"#],
+            &[
+                r#"[{"id":"1","mediaFileId":"song-old-opus","libraryId":1,"libraryPath":"/m","path":"Kowloon/Come Over/05 Wake Up.opus","title":"Wake Up","artist":"Kowloon","album":"Come Over","albumArtist":"Kowloon","size":10,"missing":false,"updatedAt":"2026-11-15T10:02:00Z"}]"#,
+                r#"[{"id":"1","mediaFileId":"song-confirmed-post-move","libraryId":1,"libraryPath":"/m","path":"Kowloon/Come Over/05 Wake Up.flac","title":"Wake Up","artist":"Kowloon","album":"Come Over","albumArtist":"Kowloon","size":19,"missing":false,"updatedAt":"2026-11-15T10:04:00Z"}]"#,
+            ],
         );
         let navidrome_2 = NavidromeFor(Ok(navi_indexed.client()));
 
@@ -3833,10 +3922,10 @@ mod tests {
             .iter()
             .any(|b| b.contains("id=song-confirmed-post-move")));
         assert!(navi_indexed
-            .posted("/rest/updatePlaylist")
+            .posted("/rest/createPlaylist")
             .iter()
             .any(|b| b.contains("playlistId=pl-1")
-                && b.contains("songIdToAdd=song-confirmed-post-move")));
+                && b.contains("songId=song-confirmed-post-move")));
 
         assert_eq!(
             AppConfig::get_in(&db, &context_config_key(&up.id))
