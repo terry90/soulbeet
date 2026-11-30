@@ -15,8 +15,8 @@ use crate::auth::use_auth;
 use crate::components::friendly_error;
 use crate::{Autofill, ConfirmModal, FieldKind, FieldLook, TextInput};
 
-const LINK_BUTTON_CLASS: &str = "text-xs font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors underline decoration-dotted underline-offset-4 cursor-pointer";
-const TAG_CLASS: &str = "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-subtle text-[11px] tabular-nums-mono text-beet-text-secondary uppercase tracking-wider";
+const TAG_CLASS: &str = "inline-flex items-center px-2 py-0.5 rounded-full border tabular-nums-mono text-[11px] font-semibold";
+const NEUTRAL_TAG_CLASS: &str = "bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary";
 
 /// How an account signs in, when it is not just with a password: the
 /// provider's name for its single sign-on identity, and a missing password.
@@ -58,21 +58,33 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
     let mut new_username = use_signal(|| "".to_string());
     let mut error = use_signal(|| "".to_string());
     let mut success_msg = use_signal(|| "".to_string());
+    let mut saving = use_signal(|| false);
 
-    let handle_rename = move |_| async move {
+    let handle_rename = move |e: Event<FormData>| {
+        e.prevent_default();
+        if *saving.peek() {
+            return;
+        }
         error.set("".to_string());
         success_msg.set("".to_string());
-        if new_username().trim().is_empty() {
+        let username = new_username();
+        if username.trim().is_empty() {
             error.set("Username cannot be empty".to_string());
             return;
         }
-        match auth.call(update_username(new_username())).await {
-            Ok(_) => {
-                success_msg.set("Username updated".to_string());
-                new_username.set("".to_string());
+        saving.set(true);
+        spawn(async move {
+            match auth.call(update_username(username.clone())).await {
+                Ok(_) => {
+                    success_msg.set("Username updated".to_string());
+                    if *new_username.peek() == username {
+                        new_username.set("".to_string());
+                    }
+                }
+                Err(e) => error.set(friendly_error(&e)),
             }
-            Err(e) => error.set(friendly_error(&e)),
-        }
+            saving.set(false);
+        });
     };
 
     rsx! {
@@ -80,14 +92,23 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
         Messages { error: error(), success: success_msg() }
 
         if auth.rename_allowed() {
-          div { class: "mb-5",
-            label { class: LABEL_CLASS, "Username" }
+          form {
+            method: "post",
+            class: "pb-6 mb-6 border-b border-beet-border-subtle",
+            onsubmit: handle_rename,
+            label { r#for: "account-username", class: LABEL_CLASS, "Username" }
             TextInput {
+              id: "account-username",
               value: new_username(),
               oninput: move |v| new_username.set(v),
               placeholder: "New username",
             }
-            button { class: "{PRIMARY_BUTTON_CLASS} mt-3", onclick: handle_rename, "Rename" }
+            button {
+              r#type: "submit",
+              class: "{PRIMARY_BUTTON_CLASS} mt-3",
+              disabled: saving(),
+              if saving() { "Renaming..." } else { "Rename" }
+            }
           }
         }
 
@@ -130,10 +151,14 @@ fn OtherAccountPassword(
     oninput: EventHandler<String>,
     placeholder: &'static str,
     #[props(default)] look: FieldLook,
+    #[props(default, into)] id: Option<String>,
+    #[props(default, into)] aria_label: Option<String>,
 ) -> Element {
     rsx! {
       TextInput {
         look,
+        id,
+        aria_label,
         value,
         oninput,
         placeholder,
@@ -154,6 +179,8 @@ pub fn UserManager() -> Element {
     let mut editing_user_id = use_signal(|| None::<String>);
     let mut edit_user_password = use_signal(|| "".to_string());
     let mut pending_delete = use_signal(|| None::<UserSummary>);
+    let mut creating = use_signal(|| false);
+    let busy_user = use_signal(|| None::<String>);
 
     let mut error = use_signal(|| "".to_string());
     let mut success_msg = use_signal(|| "".to_string());
@@ -170,79 +197,139 @@ pub fn UserManager() -> Element {
         fetch_users().await;
     });
 
-    let handle_create_user = move |_| async move {
+    let handle_create_user = move |e: Event<FormData>| {
+        e.prevent_default();
+        if *creating.peek() {
+            return;
+        }
         error.set("".to_string());
         success_msg.set("".to_string());
 
-        if new_username().is_empty() || new_password().is_empty() {
+        let username = new_username();
+        let password = new_password();
+        if username.is_empty() || password.is_empty() {
             error.set("Username and Password are required".to_string());
             return;
         }
 
-        match auth.call(create_user(new_username(), new_password())).await {
-            Ok(_) => {
-                success_msg.set(format!("User '{}' created successfully", new_username()));
-                new_username.set("".to_string());
-                new_password.set("".to_string());
-                fetch_users().await;
+        creating.set(true);
+        spawn(async move {
+            match auth
+                .call(create_user(username.clone(), password.clone()))
+                .await
+            {
+                Ok(_) => {
+                    success_msg.set(format!("User '{username}' created successfully"));
+                    if *new_username.peek() == username {
+                        new_username.set("".to_string());
+                    }
+                    if *new_password.peek() == password {
+                        new_password.set("".to_string());
+                    }
+                    fetch_users().await;
+                }
+                Err(e) => error.set(friendly_error(&e)),
             }
-            Err(e) => error.set(friendly_error(&e)),
-        }
+            creating.set(false);
+        });
     };
 
-    let handle_delete_user = move |id: String| async move {
+    let handle_delete_user = move |id: String| {
+        if busy_user.peek().is_some() {
+            return;
+        }
+        let mut busy_user = busy_user;
+        let mut error = error;
+        let mut success_msg = success_msg;
+        busy_user.set(Some(id.clone()));
         error.set("".to_string());
         success_msg.set("".to_string());
-        match auth.call(delete_user(id)).await {
-            Ok(_) => {
-                success_msg.set("User deleted successfully".to_string());
-                fetch_users().await;
+        spawn(async move {
+            match auth.call(delete_user(id)).await {
+                Ok(_) => {
+                    success_msg.set("User deleted successfully".to_string());
+                    fetch_users().await;
+                }
+                Err(e) => error.set(friendly_error(&e)),
             }
-            Err(e) => error.set(friendly_error(&e)),
-        }
+            busy_user.set(None);
+        });
     };
 
-    let handle_set_role = move |id: String, role: Role| async move {
+    let handle_set_role = move |id: String, role: Role| {
+        if busy_user.peek().is_some() {
+            return;
+        }
+        let mut busy_user = busy_user;
+        let mut error = error;
+        let mut success_msg = success_msg;
+        busy_user.set(Some(id.clone()));
         error.set("".to_string());
         success_msg.set("".to_string());
-        match auth.call(set_user_role(id, role)).await {
-            Ok(_) => {
-                success_msg.set("Role updated".to_string());
-                fetch_users().await;
+        spawn(async move {
+            match auth.call(set_user_role(id, role)).await {
+                Ok(_) => {
+                    success_msg.set("Role updated".to_string());
+                    fetch_users().await;
+                }
+                Err(e) => error.set(friendly_error(&e)),
             }
-            Err(e) => error.set(friendly_error(&e)),
-        }
+            busy_user.set(None);
+        });
     };
 
-    let handle_unlink_sso = move |id: String| async move {
+    let handle_unlink_sso = move |id: String| {
+        if busy_user.peek().is_some() {
+            return;
+        }
+        let mut busy_user = busy_user;
+        let mut error = error;
+        let mut success_msg = success_msg;
+        busy_user.set(Some(id.clone()));
         error.set("".to_string());
         success_msg.set("".to_string());
-        match auth.call(unlink_sso(id)).await {
-            Ok(_) => {
-                success_msg.set("Single sign-on unlinked".to_string());
-                fetch_users().await;
+        spawn(async move {
+            match auth.call(unlink_sso(id)).await {
+                Ok(_) => {
+                    success_msg.set("Single sign-on unlinked".to_string());
+                    fetch_users().await;
+                }
+                Err(e) => error.set(friendly_error(&e)),
             }
-            Err(e) => error.set(friendly_error(&e)),
-        }
+            busy_user.set(None);
+        });
     };
 
-    let handle_update_password = move |id: String| async move {
+    let handle_update_password = move |id: String| {
+        if busy_user.peek().is_some() {
+            return;
+        }
+        let mut busy_user = busy_user;
+        let mut error = error;
+        let mut success_msg = success_msg;
+        let mut editing_user_id = editing_user_id;
+        let mut edit_user_password = edit_user_password;
         error.set("".to_string());
         success_msg.set("".to_string());
-        if edit_user_password().is_empty() {
+        let password = edit_user_password();
+        if password.is_empty() {
             error.set("Password cannot be empty".to_string());
             return;
         }
-        match auth.call(set_user_password(id, edit_user_password())).await {
-            Ok(_) => {
-                success_msg.set("Password updated".to_string());
-                editing_user_id.set(None);
-                edit_user_password.set("".to_string());
-                // It may have removed a single sign-on link.
-                fetch_users().await;
+        busy_user.set(Some(id.clone()));
+        spawn(async move {
+            match auth.call(set_user_password(id, password)).await {
+                Ok(_) => {
+                    success_msg.set("Password updated".to_string());
+                    editing_user_id.set(None);
+                    edit_user_password.set("".to_string());
+                    // It may have removed a single sign-on link.
+                    fetch_users().await;
+                }
+                Err(e) => error.set(friendly_error(&e)),
             }
-            Err(e) => error.set(friendly_error(&e)),
-        }
+            busy_user.set(None);
+        });
     };
 
     rsx! {
@@ -250,42 +337,48 @@ pub fn UserManager() -> Element {
         Messages { error: error(), success: success_msg() }
 
         // Create User
-        div { class: "grid grid-cols-1 md:grid-cols-2 gap-4 mb-4",
-          div {
-            label { class: LABEL_CLASS, "New Username" }
-            TextInput {
-              value: new_username(),
-              oninput: move |v| new_username.set(v),
-              placeholder: "Username",
+        form { method: "post", class: "mb-6", onsubmit: handle_create_user,
+          div { class: "grid grid-cols-1 md:grid-cols-2 gap-4 mb-4",
+            div {
+              label { r#for: "new-user-username", class: LABEL_CLASS, "New Username" }
+              TextInput {
+                id: "new-user-username",
+                value: new_username(),
+                oninput: move |v| new_username.set(v),
+                placeholder: "Username",
+              }
+            }
+            div {
+              label { r#for: "new-user-password", class: LABEL_CLASS, "New Password" }
+              OtherAccountPassword {
+                id: "new-user-password",
+                value: new_password(),
+                oninput: move |v| new_password.set(v),
+                placeholder: "Password",
+              }
             }
           }
-          div {
-            label { class: LABEL_CLASS, "New Password" }
-            OtherAccountPassword {
-              value: new_password(),
-              oninput: move |v| new_password.set(v),
-              placeholder: "Password",
-            }
+          button {
+            r#type: "submit",
+            class: PRIMARY_BUTTON_CLASS,
+            disabled: creating(),
+            if creating() { "Creating..." } else { "Create User" }
           }
-        }
-        button {
-          class: "{PRIMARY_BUTTON_CLASS} mb-6",
-          onclick: handle_create_user,
-          "Create User"
         }
 
         // User List
         SectionTitle { title: "Existing Users" }
         if users.read().is_empty() {
-          p { class: "text-xs text-beet-text-tertiary italic", "No users found." }
+          p { class: "text-[13px] text-beet-text-tertiary", "No users found." }
         } else {
           ul { class: "space-y-2",
             {
+                let row_busy = busy_user().is_some();
                 users
                     .read()
                     .clone()
                     .into_iter()
-                    .map(|user| {
+                    .map(move |user| {
                         let id_pw = user.id.clone();
                         let id_edit_pw = user.id.clone();
                         let id_role = user.id.clone();
@@ -295,58 +388,80 @@ pub fn UserManager() -> Element {
                         let reset_note = reset_note(&user);
                         // Their own takes the current one, under Your Account.
                         let own = auth.user_id().as_deref() == Some(user.id.as_str());
-                        let (role_label, other_role, role_action) = if user.role.is_admin() {
-                            ("admin", Role::User, "Make user")
+                        let (role_label, role_tag_cls, other_role, role_action) = if user.role.is_admin() {
+                            (
+                                "Admin",
+                                "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
+                                Role::User,
+                                "Make user",
+                            )
                         } else {
-                            ("user", Role::Admin, "Make admin")
+                            (
+                                "User",
+                                NEUTRAL_TAG_CLASS,
+                                Role::Admin,
+                                "Make admin",
+                            )
                         };
                         rsx! {
                           ListRow {
                             if editing_user_id() == Some(user.id.clone()) {
-                              div { class: "flex flex-col gap-2.5",
-                                div { class: "font-semibold text-beet-text-primary font-display text-sm", "{user.username}" }
+                              div { class: "flex flex-col gap-3",
+                                label {
+                                  r#for: "reset-user-password",
+                                  class: "font-semibold text-beet-text-primary font-display text-[15px]",
+                                  "{user.username}"
+                                }
                                 OtherAccountPassword {
+                                  id: "reset-user-password",
+                                  aria_label: format!("New password for {}", user.username),
                                   look: FieldLook::Compact,
                                   value: edit_user_password(),
                                   oninput: move |v| edit_user_password.set(v),
                                   placeholder: "New password",
                                 }
                                 if let Some(note) = reset_note {
-                                  p { class: "text-xs text-beet-text-tertiary leading-relaxed", "{note}" }
+                                  p { class: "text-[13px] text-beet-text-tertiary leading-[1.4]", "{note}" }
                                 }
                                 div { class: "flex gap-2 mt-1",
                                   button {
                                     r#type: "button",
                                     class: COMPACT_PRIMARY_BUTTON_CLASS,
+                                    disabled: row_busy,
                                     onclick: move |_| handle_update_password(id_pw.clone()),
                                     "Save"
                                   }
                                   button {
                                     r#type: "button",
                                     class: COMPACT_SECONDARY_BUTTON_CLASS,
+                                    disabled: row_busy,
                                     onclick: move |_| editing_user_id.set(None),
                                     "Cancel"
                                   }
                                 }
                               }
                             } else {
-                              div { class: "flex justify-between items-center flex-wrap gap-2",
-                                div { class: "flex items-center flex-wrap gap-x-2.5 gap-y-1",
-                                  span { class: "font-semibold text-beet-text-primary font-display text-sm", "{user.username}" }
-                                  span { class: TAG_CLASS, "{role_label}" }
+                              div { class: "flex justify-between items-center flex-wrap gap-3",
+                                div { class: "flex items-center flex-wrap gap-x-2 gap-y-1",
+                                  span { class: "font-semibold text-beet-text-primary font-display text-[15px]", "{user.username}" }
+                                  span { class: "{TAG_CLASS} {role_tag_cls}", "{role_label}" }
                                   for tag in tags {
-                                    span { class: TAG_CLASS, "{tag}" }
+                                    span { class: "{TAG_CLASS} {NEUTRAL_TAG_CLASS}", "{tag}" }
                                   }
                                 }
-                                div { class: "flex flex-wrap gap-3",
+                                div { class: "flex flex-wrap items-center gap-2",
                                   button {
-                                    class: LINK_BUTTON_CLASS,
+                                    r#type: "button",
+                                    class: COMPACT_SECONDARY_BUTTON_CLASS,
+                                    disabled: row_busy,
                                     onclick: move |_| handle_set_role(id_role.clone(), other_role),
                                     "{role_action}"
                                   }
                                   if !own {
                                     button {
-                                      class: LINK_BUTTON_CLASS,
+                                      r#type: "button",
+                                      class: COMPACT_SECONDARY_BUTTON_CLASS,
+                                      disabled: row_busy,
                                       onclick: move |_| {
                                           editing_user_id.set(Some(id_edit_pw.clone()));
                                           edit_user_password.set("".to_string());
@@ -356,15 +471,21 @@ pub fn UserManager() -> Element {
                                   }
                                   if user.sso_name.is_some() {
                                     button {
-                                      class: LINK_BUTTON_CLASS,
+                                      r#type: "button",
+                                      class: COMPACT_SECONDARY_BUTTON_CLASS,
+                                      disabled: row_busy,
                                       onclick: move |_| handle_unlink_sso(id_unlink.clone()),
                                       "Unlink SSO"
                                     }
                                   }
-                                  button {
-                                    class: REMOVE_BUTTON_CLASS,
-                                    onclick: move |_| pending_delete.set(Some(to_delete.clone())),
-                                    "Delete"
+                                  div { class: "sm:ml-2 sm:pl-2 sm:border-l sm:border-beet-border-subtle",
+                                    button {
+                                      r#type: "button",
+                                      class: REMOVE_BUTTON_CLASS,
+                                      disabled: row_busy,
+                                      onclick: move |_| pending_delete.set(Some(to_delete.clone())),
+                                      "Delete"
+                                    }
                                   }
                                 }
                               }
@@ -384,7 +505,7 @@ pub fn UserManager() -> Element {
           on_confirm: move |_| {
               let id = user.id.clone();
               pending_delete.set(None);
-              spawn(handle_delete_user(id));
+              handle_delete_user(id);
           },
           on_cancel: move |_| pending_delete.set(None),
         }
@@ -412,7 +533,14 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 |look: FieldLook| {
                     rsx! {
-                        OtherAccountPassword { look, value: "", oninput: |_| {}, placeholder: "Password" }
+                        OtherAccountPassword {
+                            look,
+                            id: "new-user-password",
+                            aria_label: "New password for ann",
+                            value: "",
+                            oninput: |_| {},
+                            placeholder: "Password",
+                        }
                     }
                 },
                 look,
@@ -421,6 +549,11 @@ mod tests {
             let field = dioxus_ssr::render(&dom);
             assert!(field.contains("autocomplete=\"off\""), "{field}");
             assert!(field.contains("type=\"password\""), "{field}");
+            assert!(field.contains("id=\"new-user-password\""), "{field}");
+            assert!(
+                field.contains("aria-label=\"New password for ann\""),
+                "{field}"
+            );
         }
     }
 

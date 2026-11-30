@@ -4,7 +4,7 @@
 use api::auth::PasswordProof;
 use dioxus::prelude::*;
 
-use super::panel::{Messages, Panel};
+use super::panel::{Messages, Panel, SECONDARY_BUTTON_CLASS};
 use super::sign_in_methods::PasswordSection;
 use crate::auth::use_auth;
 use crate::components::friendly_error;
@@ -31,7 +31,7 @@ pub fn ChoosePassword() -> Element {
       div { class: "flex flex-col items-center justify-center min-h-screen px-4 bg-beet-canvas text-beet-text-primary font-display",
         div { class: "w-full max-w-[420px]",
           Panel { title: "Choose a new password",
-            p { class: "text-sm text-beet-text-secondary leading-relaxed mb-5",
+            p { class: "text-[13px] text-beet-text-secondary leading-[1.4] mb-4",
               "This account still has the default password, which anyone can guess. Choose a new one to continue."
             }
             PasswordSection {
@@ -40,7 +40,8 @@ pub fn ChoosePassword() -> Element {
             }
             Messages { error: sign_out_error() }
             button {
-              class: "mt-6 text-xs font-medium text-beet-text-tertiary hover:text-beet-crimson-text transition-colors underline decoration-dotted underline-offset-4 cursor-pointer",
+              r#type: "button",
+              class: "{SECONDARY_BUTTON_CLASS} mt-6",
               onclick: sign_out,
               "Sign out"
             }

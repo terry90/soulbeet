@@ -128,40 +128,40 @@ fn AppList(
 
     rsx! {
         if apps.is_empty() {
-            p { class: "text-sm text-beet-text-secondary leading-relaxed",
+            p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
                 "No app is connected. Add {origin}/mcp as a remote MCP server in your AI assistant to connect one."
             }
         } else {
-            ul { class: "space-y-2.5",
+            ul { class: "space-y-3",
                 for app in apps {
                     ListRow { key: "{app.grant_id}",
                         div { class: "flex justify-between items-start flex-wrap gap-3",
-                            div { class: "text-sm text-beet-text-secondary space-y-1",
-                                div {
-                                    span { class: "font-semibold text-beet-text-primary font-display", "{app.app_host}" }
+                            div { class: "text-[13px] text-beet-text-secondary space-y-1",
+                                div { class: "flex flex-wrap items-center gap-2",
+                                    span { class: "text-[15px] font-semibold text-beet-text-primary font-display", "{app.app_host}" }
                                     if let Some(owner) = &app.owner {
-                                        span { class: "text-xs text-beet-text-tertiary ml-2", "({owner})" }
+                                        span { class: "text-[13px] text-beet-text-tertiary", "({owner})" }
                                     }
                                     if !app.mine && app.allow_admin {
-                                        span { class: "text-[11px] font-medium text-beet-accent-text bg-beet-accent-surface border border-beet-accent-solid/40 rounded px-1.5 py-0.5 ml-2",
+                                        span { class: "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold text-beet-accent-text bg-beet-accent-surface border border-beet-accent-solid/40",
                                             "Admin access"
                                         }
                                     }
                                 }
                                 if let Some(name) = &app.client_name {
-                                    div { class: "text-xs text-beet-text-secondary", "It calls itself \"{name}\"." }
+                                    div { class: "text-[13px] text-beet-text-secondary", "It calls itself \"{name}\"." }
                                 }
-                                div { class: "text-xs tabular-nums-mono text-beet-text-tertiary",
+                                div { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
                                     match app.last_used_at {
                                         Some(at) => format!("Last used {}", utc_time(at, "%Y-%m-%d")),
                                         None => "Never used".to_string(),
                                     }
                                 }
                                 if app.mine {
-                                    div { class: "space-y-1.5 pt-1",
-                                        label { class: "flex items-center gap-2 text-xs text-beet-text-secondary cursor-pointer",
+                                    div { class: "space-y-1 pt-1",
+                                        label { class: "flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer",
                                             input {
-                                                class: "accent-beet-leaf-solid",
+                                                class: "w-4 h-4 shrink-0 accent-beet-leaf-solid",
                                                 r#type: "checkbox",
                                                 checked: app.allow_delete,
                                                 // A box being saved fires no click, so a second click
@@ -191,9 +191,9 @@ fn AppList(
                                             "Allow managing library files (delete, move, re-tag)"
                                         }
                                         if is_admin {
-                                            label { class: "flex items-center gap-2 text-xs text-beet-text-secondary cursor-pointer",
+                                            label { class: "flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer",
                                                 input {
-                                                    class: "accent-beet-accent-solid",
+                                                    class: "w-4 h-4 shrink-0 accent-beet-accent-solid",
                                                     r#type: "checkbox",
                                                     checked: app.allow_admin,
                                                     disabled: saving.as_deref() == Some(app.grant_id.as_str()),
@@ -220,6 +220,7 @@ fn AppList(
                                 }
                             }
                             button {
+                                r#type: "button",
                                 class: REMOVE_BUTTON_CLASS,
                                 onclick: {
                                     let asked = PendingApp {
@@ -377,9 +378,11 @@ mod tests {
     fn the_switch_being_saved_takes_no_click() {
         let apps = || vec![app(true, None, false, None)];
         let html = render_saving(apps(), "https://music.example.com", Some("g1"));
-        assert!(html.contains("disabled"), "{html}");
+        let checkbox = crate::opening_tag(&html, "type=\"checkbox\"");
+        assert!(checkbox.contains("disabled"), "{checkbox}");
         let html = render(apps(), "https://music.example.com");
-        assert!(!html.contains("disabled"), "{html}");
+        let checkbox = crate::opening_tag(&html, "type=\"checkbox\"");
+        assert!(!checkbox.contains("disabled"), "{checkbox}");
     }
 
     #[test]

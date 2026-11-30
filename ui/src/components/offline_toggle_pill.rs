@@ -32,6 +32,7 @@ pub fn OfflineTogglePill(
     #[props(default)] cached_tracks: Option<u32>,
     #[props(default)] cache_size_label: Option<String>,
     #[props(default)] compact: bool,
+    #[props(default)] height_class: Option<String>,
     #[props(default)] class: String,
 ) -> Element {
     let surface_class = if offline_only {
@@ -40,6 +41,7 @@ pub fn OfflineTogglePill(
         "bg-beet-surface border-beet-border-default text-beet-text-primary hover:bg-beet-surface-high"
     };
 
+    let height_cls = height_class.as_deref().unwrap_or("min-h-[36px] h-[36px]");
     let telemetry = format_offline_telemetry(cached_tracks, cache_size_label.as_deref(), compact);
 
     let tooltip = if offline_only {
@@ -55,7 +57,7 @@ pub fn OfflineTogglePill(
             aria_checked: if offline_only { "true" } else { "false" },
             aria_label: "{tooltip}",
             title: "{tooltip}",
-            class: "inline-flex items-center gap-2 rounded-full border px-3 h-9 text-[13px] font-medium transition-[color,background-color,border-color] duration-150 cursor-pointer shrink-0 {surface_class} {class}",
+            class: "inline-flex items-center gap-2 rounded-full border px-3 {height_cls} text-[13px] font-medium transition-[color,background-color,border-color] duration-150 cursor-pointer shrink-0 {surface_class} {class}",
             onclick: move |_| on_toggle.call(!offline_only),
             if offline_only {
                 IconWifiOff { size: 15 }

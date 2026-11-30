@@ -11,7 +11,7 @@ use crate::auth::use_auth;
 use crate::components::friendly_error;
 use crate::{submitted_text, Autofill, FieldKind, TextInput};
 
-const NOTE_CLASS: &str = "text-xs text-beet-text-tertiary leading-relaxed";
+const NOTE_CLASS: &str = "text-[13px] leading-[1.4] text-beet-text-secondary";
 
 /// The keys the password forms submit their fields under.
 const CURRENT_PASSWORD: &str = "current-password";
@@ -91,7 +91,7 @@ pub(super) fn PasswordSection(proof: PasswordProof, on_change: EventHandler<()>)
 
     rsx! {
       div {
-        label { class: LABEL_CLASS, "Password" }
+        h3 { class: LABEL_CLASS, "Password" }
         Messages { error: error(), success: success() }
         if let Some(placeholder) = password_placeholder(proof) {
           for count in [changed()] {
@@ -190,18 +190,23 @@ pub(super) fn SingleSignOnSection(
         .unwrap_or_else(|| "the single sign-on provider".to_string());
 
     rsx! {
-      div { class: "mt-6",
-        label { class: LABEL_CLASS, "Single sign-on" }
+      div { class: "mt-6 pt-6 border-t border-beet-border-subtle",
+        h3 { class: LABEL_CLASS, "Single sign-on" }
         Messages { error: error(), success: success() }
         if let Some(name) = methods.sso_name.clone() {
           p { class: NOTE_CLASS, "Linked to {name} at {provider}." }
           if methods.password_proof != PasswordProof::NoPassword {
-            button { class: "{SECONDARY_BUTTON_CLASS} mt-3", onclick: unlink, "Unlink" }
+            button {
+              r#type: "button",
+              class: "{SECONDARY_BUTTON_CLASS} mt-3",
+              onclick: unlink,
+              "Unlink"
+            }
           } else {
             p { class: "{NOTE_CLASS} mt-2", "{sso_unlink_advice(methods.navidrome)}" }
           }
         } else if let Some(placeholder) = password_placeholder(methods.password_proof) {
-          p { class: "{NOTE_CLASS} mb-2.5",
+          p { class: "{NOTE_CLASS} mb-3",
             "Link this account to {provider} to sign in with it. Enter your password first."
           }
           form { method: "post", onsubmit: link,
@@ -264,10 +269,10 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
     };
 
     rsx! {
-      div { class: "mt-6",
-        label { class: LABEL_CLASS, "Navidrome" }
+      div { class: "mt-6 pt-6 border-t border-beet-border-subtle",
+        h3 { class: LABEL_CLASS, "Navidrome" }
         Messages { error: error(), success: success() }
-        p { class: "{NOTE_CLASS} mb-2", "{note}" }
+        p { class: "{NOTE_CLASS} mb-3", "{note}" }
         TextInput {
           value: password(),
           oninput: move |v| password.set(v),
@@ -276,6 +281,7 @@ pub(super) fn NavidromeSection(on_change: EventHandler<()>) -> Element {
           kind: FieldKind::Password,
         }
         button {
+          r#type: "button",
           class: "{PRIMARY_BUTTON_CLASS} mt-3",
           disabled: connecting(),
           onclick: connect,
@@ -575,5 +581,20 @@ mod tests {
         let message = SsoLinkResult::IdentityTaken.message();
         let html = render_times(offered(), Some(SsoLinkResult::IdentityTaken), 2);
         assert_eq!(html.matches(message).count(), 1, "{html}");
+    }
+
+    #[test]
+    fn section_headings_are_h3_not_unassociated_labels() {
+        let pw_html = render_password(PasswordProof::Password);
+        assert!(pw_html.contains("<h3"), "{pw_html}");
+        assert!(!pw_html.contains("<label"), "{pw_html}");
+
+        let sso_html = render(offered(), None);
+        assert!(sso_html.contains("<h3"), "{sso_html}");
+        assert!(!sso_html.contains("<label"), "{sso_html}");
+
+        let nd_html = render_navidrome(NavidromeStatus::NotLinked);
+        assert!(nd_html.contains("<h3"), "{nd_html}");
+        assert!(!nd_html.contains("<label"), "{nd_html}");
     }
 }

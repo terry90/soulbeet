@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use shared::system::{HealthLevel, ImporterHealth};
 
+use super::panel::COMPACT_SECONDARY_BUTTON_CLASS;
 use crate::importer_chip;
 
 #[derive(Props, Clone, PartialEq)]
@@ -43,18 +44,18 @@ pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {
 
     rsx! {
         div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-            h3 { class: "text-sm font-semibold text-beet-text-primary mb-2", "{props.label}" }
+            h3 { class: "text-[15px] font-semibold text-beet-text-primary mb-2", "{props.label}" }
             div { class: "mb-2",
                 StatusLine { dot_class: props.dot_class, summary: props.summary }
             }
             if let Some(note) = &props.note {
-                p { class: "text-xs text-beet-text-secondary leading-relaxed", "{note}" }
+                p { class: "text-[13px] text-beet-text-secondary leading-[1.4]", "{note}" }
             }
             if let Some(details) = props.details {
-                div { class: "mt-2.5",
+                div { class: "mt-3",
                     button {
                         r#type: "button",
-                        class: "text-xs font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer underline decoration-dotted underline-offset-4 transition-colors",
+                        class: COMPACT_SECONDARY_BUTTON_CLASS,
                         aria_expanded: open(),
                         onclick: move |_| open.toggle(),
                         if open() { "Hide details" } else { "Show details" }
@@ -74,7 +75,7 @@ pub(crate) fn StatusLine(dot_class: &'static str, summary: String) -> Element {
     rsx! {
         div { class: "flex items-center gap-2",
             span { class: "w-2 h-2 rounded-full shrink-0 {dot_class}" }
-            span { class: "text-xs font-medium text-beet-text-primary", "{summary}" }
+            span { class: "text-[13px] font-medium text-beet-text-primary", "{summary}" }
         }
     }
 }
@@ -117,24 +118,27 @@ pub(crate) fn beets_row(h: &ImporterHealth) -> BeetsRow {
 #[component]
 pub(crate) fn ImporterDetails(health: ImporterHealth) -> Element {
     rsx! {
-        div { class: "mt-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle space-y-3 text-xs",
+        div { class: "mt-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle space-y-3 text-[13px]",
             if !health.issues.is_empty() {
                 ul { class: "space-y-2",
                     for issue in health.issues.iter() {
                         li {
-                            div { class: "flex items-baseline gap-2",
-                                span { class: "tabular-nums-mono text-[11px] font-semibold {issue_class(issue.severity)}", "{issue.severity.chip()}" }
-                                span { class: "text-beet-text-primary", "{issue.title}" }
+                            div { class: "flex items-center gap-2",
+                                span {
+                                    class: "inline-flex items-center px-2 py-0.5 rounded-full border tabular-nums-mono text-[11px] font-semibold {issue_class(issue.severity)}",
+                                    "{issue_label(issue.severity)}"
+                                }
+                                span { class: "text-[13px] font-medium text-beet-text-primary", "{issue.title}" }
                             }
                             if !issue.detail.is_empty() {
-                                p { class: "text-beet-text-secondary mt-0.5 whitespace-pre-wrap break-words leading-relaxed", "{issue.detail}" }
+                                p { class: "text-[13px] text-beet-text-secondary mt-1 whitespace-pre-wrap break-words leading-[1.4]", "{issue.detail}" }
                             }
                         }
                     }
                 }
             }
             if !health.facts.is_empty() {
-                dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 tabular-nums-mono",
+                dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-[12px] tabular-nums-mono",
                     for (name, value) in health.facts.iter() {
                         dt { class: "text-beet-text-tertiary", "{name}" }
                         dd { class: "text-beet-text-secondary break-all", "{value}" }
@@ -145,11 +149,26 @@ pub(crate) fn ImporterDetails(health: ImporterHealth) -> Element {
     }
 }
 
+fn issue_label(severity: HealthLevel) -> &'static str {
+    match severity {
+        HealthLevel::Broken => "Broken",
+        HealthLevel::Degraded => "Warning",
+        HealthLevel::Ready => "Ready",
+        HealthLevel::Checking => "Checking",
+    }
+}
+
 fn issue_class(severity: HealthLevel) -> &'static str {
     match severity {
-        HealthLevel::Broken => "text-beet-crimson-text shrink-0",
-        HealthLevel::Degraded => "text-beet-gold shrink-0",
-        HealthLevel::Ready | HealthLevel::Checking => "text-beet-text-tertiary shrink-0",
+        HealthLevel::Broken => {
+            "bg-beet-crimson-surface border-beet-crimson-solid/35 text-beet-crimson-text shrink-0"
+        }
+        HealthLevel::Degraded => {
+            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold shrink-0"
+        }
+        HealthLevel::Ready | HealthLevel::Checking => {
+            "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary shrink-0"
+        }
     }
 }
 

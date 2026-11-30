@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::ops::RangeInclusive;
 
 use api::models::folder::Folder;
@@ -5,16 +6,44 @@ use api::models::user_settings::{LossyFallback, LIFETIME_DAYS, PROMOTE_THRESHOLD
 use api::{create_user_folder, get_user_folder, update_folder, UserSettings};
 use dioxus::prelude::*;
 use serde_json::Value;
+use shared::library_import::LibraryImportBatch;
 use shared::recommendation::DiscoveryProfile;
 
 use super::library_import_modal::LibraryImportModal;
 use super::panel::{
-    LoadError, Loading, Messages, Panel, LABEL_CLASS, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
+    LoadError, Loading, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS, LABEL_CLASS,
+    PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
 };
 use super::save_setting::{typed_number, SettingSaver};
 use super::toggle::{save_switch, Toggle};
 use crate::auth::use_auth;
-use crate::{friendly_error, IconLibrary, SelectOption, StudioSelect, TextInput};
+use crate::{friendly_error, IconLibrary, SelectOption, StudioSelect};
+
+const FOCUS_RING: &str = "focus:border-beet-leaf-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
+
+fn save_toggle_with_feedback<T, F>(
+    on: Signal<bool>,
+    error: Signal<String>,
+    mut saved_notice: Signal<String>,
+    mut busy: Signal<bool>,
+    save: impl FnOnce(bool) -> F + 'static,
+) where
+    T: 'static,
+    F: Future<Output = Result<T, ServerFnError>> + 'static,
+{
+    if *busy.peek() {
+        return;
+    }
+    busy.set(true);
+    saved_notice.set(String::new());
+    spawn(async move {
+        let ok = save_switch(on, error, save).await;
+        if ok {
+            saved_notice.set("Saved".to_string());
+        }
+        busy.set(false);
+    });
+}
 
 /// The numbers typed for the Safe, Mix and Wild profiles as the JSON object the server stores, or
 /// why one of them cannot be saved. `what` names the number in that reason.
@@ -75,7 +104,9 @@ fn lossy_label(choice: LossyFallback) -> &'static str {
 }
 
 #[component]
-pub fn FolderManager() -> Element {
+pub fn FolderManager(
+    #[props(default)] on_import_started: Option<EventHandler<LibraryImportBatch>>,
+) -> Element {
     let auth = use_auth();
 
     // Single personal library folder state
@@ -91,14 +122,21 @@ pub fn FolderManager() -> Element {
 
     // Library settings state
     let mut accept_shares = use_signal(|| true);
+    let mut accept_shares_busy = use_signal(|| false);
     let mut auto_delete_enabled = use_signal(|| false);
+    let auto_delete_busy = use_signal(|| false);
     let mut external_rating_sync_enabled = use_signal(|| true);
+    let external_rating_sync_busy = use_signal(|| false);
     let mut discovery_promote_threshold = use_signal(|| "3".to_string());
     let mut lb_username = use_signal(String::new);
     let mut lb_token = use_signal(String::new);
     let mut deezer_recommendations = use_signal(|| false);
+    let deezer_recommendations_busy = use_signal(|| false);
     let mut lossy_fallback = use_signal(LossyFallback::default);
-    let library_error = use_signal(String::new);
+    let discovery_error = use_signal(String::new);
+    let discovery_saved = use_signal(String::new);
+    let behavior_error = use_signal(String::new);
+    let behavior_saved = use_signal(String::new);
     // The backends an admin turned on whose files are lossy only; the choice shows while one is.
     let lossy_backends = use_resource(move || async move {
         let backends = auth
@@ -111,6 +149,7 @@ pub fn FolderManager() -> Element {
 
     // Discovery settings state
     let mut discovery_enabled = use_signal(|| false);
+    let discovery_enabled_busy = use_signal(|| false);
     let mut discovery_profiles = use_signal(|| "Conservative,Balanced,Adventurous".to_string());
     let pl_name_safe = use_signal(|| "Comfort Zone".to_string());
     let pl_name_mix = use_signal(|| "Fresh Picks".to_string());
@@ -125,10 +164,22 @@ pub fn FolderManager() -> Element {
 
     let mut settings_resource =
         use_resource(move || async move { auth.call(api::get_user_settings()).await });
-    let saver = SettingSaver {
+    let discovery_saver = SettingSaver {
         stored: settings_resource,
-        error: library_error,
-    };
+        error: discovery_error,
+        saved: None,
+        auth: None,
+    }
+    .with_saved(discovery_saved)
+    .with_auth(auth);
+    let behavior_saver = SettingSaver {
+        stored: settings_resource,
+        error: behavior_error,
+        saved: None,
+        auth: None,
+    }
+    .with_saved(behavior_saved)
+    .with_auth(auth);
 
     // Each puts one input's stored value in place: after a save only the saved input is
     // refilled, so the reply never overwrites another field being typed in.
@@ -226,211 +277,233 @@ pub fn FolderManager() -> Element {
     let show_form = editing() || (!folder_loading() && current_folder.is_none());
 
     rsx! {
-        div { class: "space-y-6",
-        // My Music Library (Single Folder per User)
-        Panel { title: "My Music Library",
-            Messages { error: error(), success: success_msg() }
+        div { class: "space-y-6 md:space-y-8",
+            // My Music Library (Single Folder per User)
+            Panel { title: "My Music Library",
+                Messages { error: error(), success: success_msg() }
 
-            if folder_loading() {
-                Loading {}
-            } else if show_form {
-                div { class: "space-y-4",
-                    p { class: "text-xs text-beet-text-secondary leading-relaxed",
-                        "Each user has one personal music library folder. Downloads, Discovery tracks, and music shared with you are organized here."
-                    }
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                        div {
-                            label { class: LABEL_CLASS, "Library Name" }
-                            TextInput {
-                                value: folder_name(),
-                                oninput: move |v| folder_name.set(v),
-                                placeholder: "My Music",
+                if folder_loading() {
+                    Loading {}
+                } else if show_form {
+                    div { class: "space-y-4",
+                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                            "Each user has one personal music library folder. Downloads, Discovery tracks, and music shared with you are organized here."
+                        }
+                        div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                            div {
+                                label { r#for: "library-folder-name", class: LABEL_CLASS, "Library Name" }
+                                input {
+                                    id: "library-folder-name",
+                                    r#type: "text",
+                                    class: "w-full min-h-[40px] h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default {FOCUS_RING} text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+                                    value: "{folder_name}",
+                                    oninput: move |e| folder_name.set(e.value()),
+                                    placeholder: "My Music",
+                                }
+                            }
+                            div {
+                                label { r#for: "library-folder-path", class: LABEL_CLASS, "Folder Path" }
+                                input {
+                                    id: "library-folder-path",
+                                    r#type: "text",
+                                    class: "w-full min-h-[40px] h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default {FOCUS_RING} text-[13px] tabular-nums-mono text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
+                                    value: "{folder_path}",
+                                    oninput: move |e| folder_path.set(e.value()),
+                                    placeholder: "/music/alice",
+                                }
                             }
                         }
-                        div {
-                            label { class: LABEL_CLASS, "Folder Path" }
-                            TextInput {
-                                value: folder_path(),
-                                oninput: move |v| folder_path.set(v),
-                                placeholder: "/music/alice",
-                                class: "tabular-nums-mono",
-                            }
-                        }
-                    }
-                    div { class: "flex items-center gap-2.5",
-                        button {
-                            r#type: "button",
-                            disabled: saving_folder(),
-                            class: PRIMARY_BUTTON_CLASS,
-                            onclick: handle_save_folder,
-                            if saving_folder() {
-                                "Saving..."
-                            } else if current_folder.is_some() {
-                                "Save Changes"
-                            } else {
-                                "Set Library Folder"
-                            }
-                        }
-                        if let Some(existing) = current_folder.clone() {
+                        div { class: "flex flex-wrap items-center gap-3",
                             button {
                                 r#type: "button",
                                 disabled: saving_folder(),
+                                class: PRIMARY_BUTTON_CLASS,
+                                onclick: handle_save_folder,
+                                if saving_folder() {
+                                    "Saving..."
+                                } else if current_folder.is_some() {
+                                    "Save Changes"
+                                } else {
+                                    "Set Library Folder"
+                                }
+                            }
+                            if let Some(existing) = current_folder.clone() {
+                                button {
+                                    r#type: "button",
+                                    disabled: saving_folder(),
+                                    class: SECONDARY_BUTTON_CLASS,
+                                    onclick: move |_| {
+                                        folder_name.set(existing.name.clone());
+                                        folder_path.set(existing.path.clone());
+                                        error.set(String::new());
+                                        editing.set(false);
+                                    },
+                                    "Cancel"
+                                }
+                            }
+                        }
+                        if current_folder.is_none() {
+                            div { class: "pt-4 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3",
+                                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary max-w-xl",
+                                    "Already have MP3 or FLAC files under your music directory? Save your music library folder above first, then you can scan and register or tag them with beets."
+                                }
+                                button {
+                                    r#type: "button",
+                                    disabled: true,
+                                    class: SECONDARY_BUTTON_CLASS,
+                                    IconLibrary { size: 15 }
+                                    span { "Import Existing Library" }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(existing) = current_folder.clone() {
+                    div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle flex flex-wrap justify-between items-center gap-4",
+                        div { class: "min-w-0 space-y-1",
+                            span { class: "font-semibold text-beet-text-primary block font-display text-[15px] leading-[1.35]",
+                                "{existing.name}"
+                            }
+                            span { class: "text-beet-text-tertiary text-[12px] tabular-nums-mono break-all block",
+                                "{existing.path}"
+                            }
+                            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary pt-1",
+                                "Used automatically for downloads, Discovery playlists, and shared tracks."
+                            }
+                        }
+                        div { class: "flex flex-wrap items-center gap-2 shrink-0",
+                            button {
+                                r#type: "button",
+                                class: COMPACT_PRIMARY_BUTTON_CLASS,
+                                onclick: move |_| {
+                                    error.set(String::new());
+                                    import_modal_open.set(true);
+                                },
+                                IconLibrary { size: 15 }
+                                span { "Import Existing Library" }
+                            }
+                            button {
+                                r#type: "button",
                                 class: SECONDARY_BUTTON_CLASS,
                                 onclick: move |_| {
                                     folder_name.set(existing.name.clone());
                                     folder_path.set(existing.path.clone());
                                     error.set(String::new());
-                                    editing.set(false);
+                                    success_msg.set(String::new());
+                                    editing.set(true);
                                 },
-                                "Cancel"
+                                "Edit Folder"
                             }
                         }
                     }
                 }
-            } else if let Some(existing) = current_folder.clone() {
-                div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle flex flex-wrap justify-between items-center gap-4",
-                    div { class: "min-w-0 space-y-1",
-                        span { class: "font-semibold text-beet-text-primary block font-display text-sm",
-                            "{existing.name}"
+                LibraryImportModal {
+                    open: import_modal_open,
+                    on_started: move |batch: LibraryImportBatch| {
+                        if let Some(handler) = on_import_started {
+                            handler.call(batch);
+                        } else {
+                            let unit_word = if batch.total_units == 1 { "unit" } else { "units" };
+                            success_msg.set(format!(
+                                "Started library import ({} {unit_word}). Track live progress on the Activity page.",
+                                batch.total_units
+                            ));
+                            error.set(String::new());
                         }
-                        span { class: "text-beet-text-tertiary text-xs tabular-nums-mono break-all block",
-                            "{existing.path}"
-                        }
-                        p { class: "text-[11px] text-beet-text-tertiary pt-0.5",
-                            "Used automatically for downloads, Discovery playlists, and shared tracks."
-                        }
-                    }
-                    div { class: "flex flex-wrap items-center gap-2 shrink-0",
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center gap-2 px-3.5 h-9 text-xs font-semibold rounded-[10px] bg-beet-accent-solid text-beet-text-primary hover:brightness-110 transition-all cursor-pointer",
-                            onclick: move |_| {
-                                error.set(String::new());
-                                import_modal_open.set(true);
-                            },
-                            IconLibrary { size: 14 }
-                            span { "Import Existing Library" }
-                        }
-                        button {
-                            r#type: "button",
-                            class: SECONDARY_BUTTON_CLASS,
-                            onclick: move |_| {
-                                folder_name.set(existing.name.clone());
-                                folder_path.set(existing.path.clone());
-                                error.set(String::new());
-                                success_msg.set(String::new());
-                                editing.set(true);
-                            },
-                            "Edit Folder"
-                        }
-                    }
+                    },
                 }
             }
-            LibraryImportModal {
-                open: import_modal_open,
-                on_started: move |batch: shared::library_import::LibraryImportBatch| {
-                    let unit_word = if batch.total_units == 1 { "unit" } else { "units" };
-                    success_msg.set(format!(
-                        "Started library import ({} {unit_word}). Track live progress on the Activity page.",
-                        batch.total_units
-                    ));
-                    error.set(String::new());
-                },
-            }
-        }
 
-        // Library Settings
-        Panel { title: "Library Settings",
-            Messages { error: library_error() }
             match &*settings_resource.read() {
-                None => rsx! { Loading {} },
+                None => rsx! {
+                    Panel { title: "Discovery & Recommendations",
+                        Loading {}
+                    }
+                    Panel { title: "Library Behavior & External Clients",
+                        Loading {}
+                    }
+                },
                 Some(Err(e)) => rsx! {
-                    LoadError { message: friendly_error(e), on_retry: move |_| settings_resource.restart() }
+                    Panel { title: "Discovery & Recommendations",
+                        LoadError { message: friendly_error(e), on_retry: move |_| settings_resource.restart() }
+                    }
                 },
                 Some(Ok(_)) => rsx! {
-                div { class: "space-y-4",
-                    // Track Sharing
-                    div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                        div {
-                            p { class: "text-sm text-beet-text-primary font-medium",
-                                "Allow other users to share music to my library"
-                            }
-                            p { class: "text-xs text-beet-text-tertiary mt-0.5 leading-relaxed",
-                                "Let other household members share tracks and albums directly into your personal library via zero-copy hardlinks."
-                            }
-                        }
-                        Toggle {
-                            on: accept_shares(),
-                            on_class: "bg-beet-leaf-solid",
-                            onclick: move |_| async move {
-                                let next = !accept_shares();
-                                accept_shares.set(next);
-                                let change = api::UpdateUserSettings {
-                                    accept_shares: Some(next),
-                                    ..Default::default()
-                                };
-                                saver.save(Ok(change), show_accept_shares).await;
-                            },
-                        }
-                    }
-
-                    // Discovery (user-level)
-                    div {
-                        h3 { class: "text-sm font-semibold text-beet-text-primary mb-1.5", "Discovery" }
-                        p { class: "text-xs text-beet-text-secondary leading-relaxed mb-4",
+                    // Panel 1: Discovery & Recommendations
+                    Panel { title: "Discovery & Recommendations",
+                        Messages { error: discovery_error(), success: discovery_saved() }
+                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-4",
                             "Automatically download new tracks based on what you play and star in Navidrome, plus your ListenBrainz listens when a username is saved."
                         }
-                        div { class: "space-y-3",
+                        div { class: "space-y-4",
                             // Enable/disable toggle
                             div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                                div {
-                                    p { class: "text-sm text-beet-text-primary font-medium", "Enable Discovery" }
-                                    p { class: "text-xs text-beet-text-tertiary mt-0.5",
-                                        "Periodically generate playlists of new tracks inside your music library folder"
+                                div { class: "space-y-1",
+                                    p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                        "Enable Discovery"
+                                    }
+                                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                        "Periodically generate playlists of new tracks inside your music library folder."
                                     }
                                 }
                                 Toggle {
                                     on: discovery_enabled(),
                                     on_class: "bg-beet-leaf-solid",
-                                    onclick: move |_| save_switch(discovery_enabled, library_error, move |on| {
-                                        auth.call(api::update_user_settings(api::UpdateUserSettings {
-                                            discovery_enabled: Some(on),
-                                            ..Default::default()
-                                        }))
-                                    }),
+                                    aria_label: "Enable Discovery",
+                                    disabled: discovery_enabled_busy(),
+                                    onclick: move |_| save_toggle_with_feedback(
+                                        discovery_enabled,
+                                        discovery_error,
+                                        discovery_saved,
+                                        discovery_enabled_busy,
+                                        move |on| {
+                                            auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                                discovery_enabled: Some(on),
+                                                ..Default::default()
+                                            }))
+                                        },
+                                    ),
                                 }
                             }
 
                             if discovery_enabled() {
                                 if current_folder.is_none() && !folder_loading() {
-                                    div { class: "p-3.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/30 text-xs text-beet-gold",
+                                    div { class: "px-4 py-3 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 text-[13px] leading-[1.4] text-beet-gold",
                                         "Set your music library folder above before running Discovery."
                                     }
                                 }
 
                                 // Playlists: toggle + name + track count + lifetime per profile
-                                div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                                    label { class: "block text-xs font-medium text-beet-text-secondary mb-2.5", "Playlists" }
-                                    div { class: "space-y-2.5",
-                                        for (label, value, color, active_pill, name_signal, tc_signal, lt_signal) in [
-                                            ("Safe", "Conservative", "border-beet-gold/30 bg-beet-gold-surface", "bg-beet-gold/20 text-beet-gold border border-beet-gold/30", &pl_name_safe, &tc_safe, &lt_safe),
-                                            ("Mix", "Balanced", "border-beet-leaf-solid/30 bg-beet-leaf-surface", "bg-beet-leaf-solid/20 text-beet-leaf-text border border-beet-leaf-solid/30", &pl_name_mix, &tc_mix, &lt_mix),
-                                            ("Wild", "Adventurous", "border-beet-accent-solid/40 bg-beet-accent-surface", "bg-beet-accent-solid/25 text-beet-accent-text border border-beet-accent-solid/40", &pl_name_wild, &tc_wild, &lt_wild),
+                                div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle space-y-3",
+                                    div { class: "space-y-1",
+                                        p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "Discovery Playlists"
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Toggle which profiles to generate and customize each playlist name, track count, and lifetime."
+                                        }
+                                    }
+                                    div { class: "space-y-3",
+                                        for (label, slug, value, color, active_pill, name_signal, tc_signal, lt_signal) in [
+                                            ("Safe", "safe", "Conservative", "border-beet-gold/30 bg-beet-gold-surface", "bg-beet-gold/20 text-beet-gold border border-beet-gold/30", &pl_name_safe, &tc_safe, &lt_safe),
+                                            ("Mix", "mix", "Balanced", "border-beet-leaf-solid/30 bg-beet-leaf-surface", "bg-beet-leaf-solid/20 text-beet-leaf-text border border-beet-leaf-solid/30", &pl_name_mix, &tc_mix, &lt_mix),
+                                            ("Wild", "wild", "Adventurous", "border-beet-accent-solid/40 bg-beet-accent-surface", "bg-beet-accent-solid/25 text-beet-accent-text border border-beet-accent-solid/40", &pl_name_wild, &tc_wild, &lt_wild),
                                         ] {
                                             {
                                                 let active = discovery_profiles().split(',').any(|p| p.trim() == value);
                                                 rsx! {
                                                     div {
                                                         class: format!(
-                                                            "p-2.5 rounded-[10px] border transition-colors {}",
+                                                            "p-3 rounded-[8px] border transition-colors space-y-3 {}",
                                                             if active { color } else { "border-beet-border-subtle bg-beet-surface-low/60 opacity-55" }
                                                         ),
-                                                        div { class: "flex items-center gap-2",
-                                                            // Toggle button
+                                                        div { class: "flex flex-wrap sm:flex-nowrap items-center gap-3",
+                                                            // Profile toggle pill
                                                             button {
+                                                                r#type: "button",
+                                                                aria_pressed: if active { "true" } else { "false" },
                                                                 class: format!(
-                                                                    "shrink-0 w-16 py-1 text-xs tabular-nums-mono font-semibold rounded-[8px] cursor-pointer transition-colors text-center {}",
-                                                                    if active { active_pill } else { "bg-beet-surface border border-beet-border-subtle text-beet-text-tertiary" }
+                                                                    "shrink-0 min-h-[36px] h-9 min-w-[72px] px-3 text-[12px] tabular-nums-mono font-semibold rounded-[8px] cursor-pointer transition-colors text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid {}",
+                                                                    if active { active_pill } else { "bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-text-primary" }
                                                                 ),
                                                                 onclick: move |_| {
                                                                     let current: Vec<String> = discovery_profiles().split(',')
@@ -450,13 +523,15 @@ pub fn FolderManager() -> Element {
                                                                         discovery_profiles: Some(new_profiles),
                                                                         ..Default::default()
                                                                     };
-                                                                    saver.save(Ok(change), show_profiles)
+                                                                    discovery_saver.save(Ok(change), show_profiles)
                                                                 },
                                                                 "{label}"
                                                             }
                                                             // Name input
                                                             input {
-                                                                class: "flex-1 h-8 px-2.5 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-beet-text-primary text-xs transition-colors",
+                                                                id: "discovery-playlist-name-{slug}",
+                                                                aria_label: "{label} playlist name",
+                                                                class: "flex-1 min-w-0 min-h-[36px] h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default {FOCUS_RING} text-beet-text-primary text-[13px] placeholder:text-beet-text-tertiary transition-colors disabled:opacity-50",
                                                                 value: "{name_signal}",
                                                                 disabled: !active,
                                                                 oninput: {
@@ -475,7 +550,7 @@ pub fn FolderManager() -> Element {
                                                                             discovery_playlist_name: Some(names.to_string()),
                                                                             ..Default::default()
                                                                         };
-                                                                        saver.save(Ok(change), move |s: &UserSettings| {
+                                                                        discovery_saver.save(Ok(change), move |s: &UserSettings| {
                                                                             show_profile(&s.discovery_playlist_name, value, field, name_text)
                                                                         })
                                                                     }
@@ -485,12 +560,17 @@ pub fn FolderManager() -> Element {
                                                         }
                                                         // Per-profile track count and lifetime
                                                         if active {
-                                                            div { class: "flex flex-wrap gap-3 mt-2 sm:ml-18",
-                                                                div { class: "flex items-center gap-1.5",
-                                                                    span { class: "text-[11px] text-beet-text-tertiary", "Tracks" }
+                                                            div { class: "flex flex-wrap items-center gap-4",
+                                                                div { class: "flex items-center gap-2",
+                                                                    label {
+                                                                        r#for: "discovery-tracks-{slug}",
+                                                                        class: "text-[13px] text-beet-text-secondary",
+                                                                        "Tracks"
+                                                                    }
                                                                     input {
-                                                                        class: "w-14 h-7 px-1.5 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-beet-text-primary tabular-nums-mono text-xs text-center",
-                                                                        "type": "number",
+                                                                        id: "discovery-tracks-{slug}",
+                                                                        class: "w-20 min-h-[36px] h-9 px-2 rounded-[8px] bg-beet-surface-low border border-beet-border-default {FOCUS_RING} text-beet-text-primary tabular-nums-mono text-[13px] text-center transition-colors",
+                                                                        r#type: "number",
                                                                         min: TRACK_COUNTS.start().to_string(),
                                                                         max: TRACK_COUNTS.end().to_string(),
                                                                         value: "{tc_signal}",
@@ -507,18 +587,23 @@ pub fn FolderManager() -> Element {
                                                                                         discovery_track_count: Some(counts),
                                                                                         ..Default::default()
                                                                                     });
-                                                                                saver.save(change, move |s: &UserSettings| {
+                                                                                discovery_saver.save(change, move |s: &UserSettings| {
                                                                                     show_profile(&s.discovery_track_count, value, field, number_text)
                                                                                 })
                                                                             }
                                                                         },
                                                                     }
                                                                 }
-                                                                div { class: "flex items-center gap-1.5",
-                                                                    span { class: "text-[11px] text-beet-text-tertiary", "Days" }
+                                                                div { class: "flex items-center gap-2",
+                                                                    label {
+                                                                        r#for: "discovery-days-{slug}",
+                                                                        class: "text-[13px] text-beet-text-secondary",
+                                                                        "Days"
+                                                                    }
                                                                     input {
-                                                                        class: "w-14 h-7 px-1.5 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-beet-text-primary tabular-nums-mono text-xs text-center",
-                                                                        "type": "number",
+                                                                        id: "discovery-days-{slug}",
+                                                                        class: "w-20 min-h-[36px] h-9 px-2 rounded-[8px] bg-beet-surface-low border border-beet-border-default {FOCUS_RING} text-beet-text-primary tabular-nums-mono text-[13px] text-center transition-colors",
+                                                                        r#type: "number",
                                                                         min: LIFETIME_DAYS.start().to_string(),
                                                                         max: LIFETIME_DAYS.end().to_string(),
                                                                         value: "{lt_signal}",
@@ -535,7 +620,7 @@ pub fn FolderManager() -> Element {
                                                                                         discovery_lifetime_days: Some(days),
                                                                                         ..Default::default()
                                                                                     });
-                                                                                saver.save(change, move |s: &UserSettings| {
+                                                                                discovery_saver.save(change, move |s: &UserSettings| {
                                                                                     show_profile(&s.discovery_lifetime_days, value, field, number_text)
                                                                                 })
                                                                             }
@@ -551,200 +636,281 @@ pub fn FolderManager() -> Element {
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // ListenBrainz credentials
-                    div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle space-y-4",
-                        div {
-                            p { class: "text-sm text-beet-text-primary font-medium mb-1.5", "ListenBrainz Username" }
-                            input {
-                                class: "w-full h-10 px-3.5 rounded-[10px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-beet-text-primary text-sm placeholder:text-beet-text-tertiary transition-colors",
-                                value: "{lb_username}",
-                                oninput: move |e| lb_username.set(e.value()),
-                                onchange: move |_| {
-                                    let change = api::UpdateUserSettings {
-                                        listenbrainz_username: Some(lb_username()),
-                                        ..Default::default()
-                                    };
-                                    saver.save(Ok(change), show_lb_username)
-                                },
-                                placeholder: "Enter ListenBrainz username",
-                                "type": "text",
-                            }
-                            p { class: "text-xs text-beet-text-tertiary mt-1.5 leading-relaxed",
-                                "Your ListenBrainz history joins your Navidrome plays for recommendations."
-                            }
-                        }
-                        div {
-                            p { class: "text-sm text-beet-text-primary font-medium mb-1", "ListenBrainz Token (optional)" }
-                            p { class: "text-xs text-beet-text-tertiary mb-2 leading-relaxed",
-                                "Not needed. With it, artist top tracks come from ListenBrainz's own ranking and ListenBrainz allows more requests."
-                            }
-                            input {
-                                class: "w-full h-10 px-3.5 rounded-[10px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-beet-text-primary tabular-nums-mono text-sm placeholder:text-beet-text-tertiary transition-colors",
-                                value: "{lb_token}",
-                                oninput: move |e| lb_token.set(e.value()),
-                                onchange: move |_| {
-                                    let change = api::UpdateUserSettings {
-                                        listenbrainz_token: Some(lb_token()),
-                                        ..Default::default()
-                                    };
-                                    saver.save(Ok(change), show_lb_token)
-                                },
-                                placeholder: "Enter ListenBrainz token",
-                                "type": "password",
-                            }
-                        }
-                    }
+                            div { class: "pt-2 space-y-4",
+                                SectionTitle { title: "Recommendation Sources" }
 
-                    // Deezer recommendations
-                    div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                        div {
-                            p { class: "text-sm text-beet-text-primary font-medium", "Also use Deezer for recommendations" }
-                            p { class: "text-xs text-beet-text-tertiary mt-0.5 leading-relaxed",
-                                "Sends the names of artists you play to Deezer. Deezer has not approved this use."
-                            }
-                        }
-                        Toggle {
-                            on: deezer_recommendations(),
-                            on_class: "bg-beet-leaf-solid",
-                            onclick: move |_| save_switch(deezer_recommendations, library_error, move |on| {
-                                auth.call(api::update_user_settings(api::UpdateUserSettings {
-                                    deezer_recommendations: Some(on),
-                                    ..Default::default()
-                                }))
-                            }),
-                        }
-                    }
-
-                    if let Some(Some(names)) = lossy_backends.read().as_ref() {
-                        div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                            label {
-                                r#for: "lossy-fallback-select",
-                                class: "block text-sm text-beet-text-primary font-medium",
-                                "When only {names} has it"
-                            }
-                            p { class: "text-xs text-beet-text-tertiary mt-0.5 mb-2.5 leading-relaxed",
-                                "Its files are lossy. Auto-download looks there only when no other source has a match it would take, and never replaces a copy already in your library."
-                            }
-                            StudioSelect {
-                                id: "lossy-fallback-select",
-                                name: "lossy_fallback",
-                                aria_label: format!("When only {names} has it"),
-                                value: lossy_fallback().as_str().to_string(),
-                                options: LossyFallback::ALL
-                                    .into_iter()
-                                    .map(|choice| SelectOption::new(choice.as_str(), lossy_label(choice)))
-                                    .collect(),
-                                on_change: move |val: String| {
-                                    let parsed = LossyFallback::parse(&val);
-                                    if let Some(choice) = parsed {
-                                        lossy_fallback.set(choice);
+                                // ListenBrainz credentials
+                                div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle space-y-4",
+                                    div { class: "space-y-2",
+                                        label {
+                                            r#for: "listenbrainz-username",
+                                            class: "block text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "ListenBrainz Username"
+                                        }
+                                        input {
+                                            id: "listenbrainz-username",
+                                            class: "w-full min-h-[40px] h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default {FOCUS_RING} text-beet-text-primary text-[13px] placeholder:text-beet-text-tertiary transition-colors",
+                                            value: "{lb_username}",
+                                            oninput: move |e| lb_username.set(e.value()),
+                                            onchange: move |_| {
+                                                let change = api::UpdateUserSettings {
+                                                    listenbrainz_username: Some(lb_username()),
+                                                    ..Default::default()
+                                                };
+                                                discovery_saver.save(Ok(change), show_lb_username)
+                                            },
+                                            placeholder: "Enter ListenBrainz username",
+                                            r#type: "text",
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Your ListenBrainz history joins your Navidrome plays for recommendations."
+                                        }
                                     }
-                                    let change = parsed
-                                        .map(|choice| api::UpdateUserSettings {
-                                            lossy_fallback: Some(choice),
-                                            ..Default::default()
-                                        })
-                                        .ok_or_else(|| "Choose one of the three".to_string());
-                                    saver.save(change, show_lossy)
-                                },
+                                    div { class: "space-y-2",
+                                        label {
+                                            r#for: "listenbrainz-token",
+                                            class: "block text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "ListenBrainz Token (optional)"
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Not needed. With it, artist top tracks come from ListenBrainz's own ranking and ListenBrainz allows more requests."
+                                        }
+                                        input {
+                                            id: "listenbrainz-token",
+                                            class: "w-full min-h-[40px] h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default {FOCUS_RING} text-beet-text-primary tabular-nums-mono text-[13px] placeholder:text-beet-text-tertiary transition-colors",
+                                            value: "{lb_token}",
+                                            oninput: move |e| lb_token.set(e.value()),
+                                            onchange: move |_| {
+                                                let change = api::UpdateUserSettings {
+                                                    listenbrainz_token: Some(lb_token()),
+                                                    ..Default::default()
+                                                };
+                                                discovery_saver.save(Ok(change), show_lb_token)
+                                            },
+                                            placeholder: "Enter ListenBrainz token",
+                                            r#type: "password",
+                                        }
+                                    }
+                                }
+
+                                // Deezer recommendations
+                                div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
+                                    div { class: "space-y-1",
+                                        p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "Also use Deezer for recommendations"
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Sends the names of artists you play to Deezer. Deezer has not approved this use."
+                                        }
+                                    }
+                                    Toggle {
+                                        on: deezer_recommendations(),
+                                        on_class: "bg-beet-leaf-solid",
+                                        aria_label: "Also use Deezer for recommendations",
+                                        disabled: deezer_recommendations_busy(),
+                                        onclick: move |_| save_toggle_with_feedback(
+                                            deezer_recommendations,
+                                            discovery_error,
+                                            discovery_saved,
+                                            deezer_recommendations_busy,
+                                            move |on| {
+                                                auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                                    deezer_recommendations: Some(on),
+                                                    ..Default::default()
+                                                }))
+                                            },
+                                        ),
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // External Subsonic Client Compatibility
-                    div { class: "pt-2 space-y-3",
-                        div {
-                            h3 { class: "text-sm font-semibold text-beet-text-primary mb-1",
-                                "External Subsonic Client Compatibility"
-                            }
-                            p { class: "text-xs text-beet-text-secondary leading-relaxed",
-                                "Soulbeet uses Keep and Drop directly and keeps stars as pure 1 to 5 ratings. Enable compatibility sync if you curate Discovery tracks using star ratings in third-party Subsonic clients such as Symfonium or Navidrome Web."
-                            }
-                        }
-
-                        // External star rating sync toggle
-                        div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                            div {
-                                p { class: "text-sm text-beet-text-primary font-medium",
-                                    "Sync star ratings from external clients for Discovery"
-                                }
-                                p { class: "text-xs text-beet-text-tertiary mt-0.5 leading-relaxed",
-                                    "Treat 1-star ratings as Drop and threshold-or-higher ratings as Keep when syncing ratings made outside Soulbeet"
-                                }
-                            }
-                            Toggle {
-                                on: external_rating_sync_enabled(),
-                                on_class: "bg-beet-leaf-solid",
-                                onclick: move |_| save_switch(external_rating_sync_enabled, library_error, move |on| {
-                                    auth.call(api::update_user_settings(api::UpdateUserSettings {
-                                        external_rating_sync_enabled: Some(on),
-                                        ..Default::default()
-                                    }))
-                                }),
-                            }
-                        }
-
-                        // Discovery promote threshold (gated under external compat toggle)
-                        if external_rating_sync_enabled() {
+                    // Panel 2: Library Behavior & External Clients
+                    Panel { title: "Library Behavior & External Clients",
+                        Messages { error: behavior_error(), success: behavior_saved() }
+                        div { class: "space-y-4",
+                            // Track Sharing
                             div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                                div {
-                                    p { class: "text-sm text-beet-text-primary font-medium",
-                                        "External client promote threshold"
+                                div { class: "space-y-1",
+                                    p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                        "Allow other users to share music to my library"
                                     }
-                                    p { class: "text-xs text-beet-text-tertiary mt-0.5 leading-relaxed",
-                                        "Promote pending discovery tracks during sync when rated at or above this in an external Subsonic client"
+                                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                        "Let other household members share tracks and albums directly into your personal library via zero-copy hardlinks."
                                     }
                                 }
-                                input {
-                                    class: "w-16 h-9 px-2 rounded-[10px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-beet-text-primary tabular-nums-mono text-sm text-center",
-                                    value: "{discovery_promote_threshold}",
-                                    oninput: move |e| discovery_promote_threshold.set(e.value()),
-                                    onchange: move |_| {
-                                        let change = typed_number(
-                                            &discovery_promote_threshold(),
-                                            "The discovery promote threshold",
-                                            PROMOTE_THRESHOLDS,
-                                        )
-                                        .map(|n| api::UpdateUserSettings {
-                                            discovery_promote_threshold: Some(n),
+                                Toggle {
+                                    on: accept_shares(),
+                                    on_class: "bg-beet-leaf-solid",
+                                    aria_label: "Allow other users to share music to my library",
+                                    disabled: accept_shares_busy(),
+                                    onclick: move |_| {
+                                        if *accept_shares_busy.peek() {
+                                            return;
+                                        }
+                                        accept_shares_busy.set(true);
+                                        let next = !accept_shares();
+                                        accept_shares.set(next);
+                                        let change = api::UpdateUserSettings {
+                                            accept_shares: Some(next),
                                             ..Default::default()
+                                        };
+                                        spawn(async move {
+                                            behavior_saver.save(Ok(change), show_accept_shares).await;
+                                            accept_shares_busy.set(false);
                                         });
-                                        saver.save(change, show_threshold)
                                     },
-                                    "type": "number",
-                                    min: PROMOTE_THRESHOLDS.start().to_string(),
-                                    max: PROMOTE_THRESHOLDS.end().to_string(),
                                 }
                             }
-                        }
 
-                        // Auto-delete 1-star toggle
-                        div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
-                            div {
-                                p { class: "text-sm text-beet-text-primary font-medium", "Auto-delete 1-star tracks" }
-                                p { class: "text-xs text-beet-text-tertiary mt-0.5 leading-relaxed",
-                                    "Automatically delete files rated 1 star in Navidrome or external Subsonic clients during sync"
+                            if let Some(Some(names)) = lossy_backends.read().as_ref() {
+                                div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle space-y-3",
+                                    div { class: "space-y-1",
+                                        label {
+                                            r#for: "lossy-fallback-select",
+                                            class: "block text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "When only {names} has it"
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Its files are lossy. Auto-download looks there only when no other source has a match it would take, and never replaces a copy already in your library."
+                                        }
+                                    }
+                                    StudioSelect {
+                                        id: "lossy-fallback-select",
+                                        name: "lossy_fallback",
+                                        aria_label: format!("When only {names} has it"),
+                                        value: lossy_fallback().as_str().to_string(),
+                                        options: LossyFallback::ALL
+                                            .into_iter()
+                                            .map(|choice| SelectOption::new(choice.as_str(), lossy_label(choice)))
+                                            .collect(),
+                                        on_change: move |val: String| {
+                                            let parsed = LossyFallback::parse(&val);
+                                            if let Some(choice) = parsed {
+                                                lossy_fallback.set(choice);
+                                            }
+                                            let change = parsed
+                                                .map(|choice| api::UpdateUserSettings {
+                                                    lossy_fallback: Some(choice),
+                                                    ..Default::default()
+                                                })
+                                                .ok_or_else(|| "Choose one of the three".to_string());
+                                            behavior_saver.save(change, show_lossy)
+                                        },
+                                    }
                                 }
                             }
-                            Toggle {
-                                on: auto_delete_enabled(),
-                                on_class: "bg-beet-crimson-solid",
-                                onclick: move |_| save_switch(auto_delete_enabled, library_error, move |on| {
-                                    auth.call(api::update_user_settings(api::UpdateUserSettings {
-                                        auto_delete_enabled: Some(on),
-                                        ..Default::default()
-                                    }))
-                                }),
+
+                            // External Subsonic Client Compatibility
+                            div { class: "pt-2 space-y-4",
+                                SectionTitle { title: "External Subsonic Client Compatibility" }
+                                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                    "Soulbeet uses Keep and Drop directly and keeps stars as pure 1 to 5 ratings. Enable compatibility sync if you curate Discovery tracks using star ratings in third-party Subsonic clients such as Symfonium or Navidrome Web."
+                                }
+
+                                // External star rating sync toggle
+                                div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
+                                    div { class: "space-y-1",
+                                        p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "Sync star ratings from external clients for Discovery"
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Treat 1-star ratings as Drop and threshold-or-higher ratings as Keep when syncing ratings made outside Soulbeet."
+                                        }
+                                    }
+                                    Toggle {
+                                        on: external_rating_sync_enabled(),
+                                        on_class: "bg-beet-leaf-solid",
+                                        aria_label: "Sync star ratings from external clients for Discovery",
+                                        disabled: external_rating_sync_busy(),
+                                        onclick: move |_| save_toggle_with_feedback(
+                                            external_rating_sync_enabled,
+                                            behavior_error,
+                                            behavior_saved,
+                                            external_rating_sync_busy,
+                                            move |on| {
+                                                auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                                    external_rating_sync_enabled: Some(on),
+                                                    ..Default::default()
+                                                }))
+                                            },
+                                        ),
+                                    }
+                                }
+
+                                // Discovery promote threshold (gated under external compat toggle)
+                                if external_rating_sync_enabled() {
+                                    div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
+                                        div { class: "space-y-1",
+                                            label {
+                                                r#for: "discovery-promote-threshold",
+                                                class: "block text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                                "External client promote threshold"
+                                            }
+                                            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                                "Promote pending discovery tracks during sync when rated at or above this in an external Subsonic client."
+                                            }
+                                        }
+                                        input {
+                                            id: "discovery-promote-threshold",
+                                            class: "w-20 min-h-[36px] h-9 px-2 rounded-[8px] bg-beet-surface-low border border-beet-border-default {FOCUS_RING} text-beet-text-primary tabular-nums-mono text-[13px] text-center shrink-0 transition-colors",
+                                            value: "{discovery_promote_threshold}",
+                                            oninput: move |e| discovery_promote_threshold.set(e.value()),
+                                            onchange: move |_| {
+                                                let change = typed_number(
+                                                    &discovery_promote_threshold(),
+                                                    "The discovery promote threshold",
+                                                    PROMOTE_THRESHOLDS,
+                                                )
+                                                .map(|n| api::UpdateUserSettings {
+                                                    discovery_promote_threshold: Some(n),
+                                                    ..Default::default()
+                                                });
+                                                behavior_saver.save(change, show_threshold)
+                                            },
+                                            r#type: "number",
+                                            min: PROMOTE_THRESHOLDS.start().to_string(),
+                                            max: PROMOTE_THRESHOLDS.end().to_string(),
+                                        }
+                                    }
+                                }
+
+                                // Auto-delete 1-star toggle
+                                div { class: "flex items-center justify-between gap-4 p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle",
+                                    div { class: "space-y-1",
+                                        p { class: "text-[15px] font-medium leading-[1.35] text-beet-text-primary",
+                                            "Auto-delete 1-star tracks"
+                                        }
+                                        p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                            "Automatically delete files rated 1 star in Navidrome or external Subsonic clients during sync."
+                                        }
+                                    }
+                                    Toggle {
+                                        on: auto_delete_enabled(),
+                                        on_class: "bg-beet-crimson-solid",
+                                        aria_label: "Auto-delete 1-star tracks",
+                                        disabled: auto_delete_busy(),
+                                        onclick: move |_| save_toggle_with_feedback(
+                                            auto_delete_enabled,
+                                            behavior_error,
+                                            behavior_saved,
+                                            auto_delete_busy,
+                                            move |on| {
+                                                auth.call(api::update_user_settings(api::UpdateUserSettings {
+                                                    auto_delete_enabled: Some(on),
+                                                    ..Default::default()
+                                                }))
+                                            },
+                                        ),
+                                    }
+                                }
                             }
                         }
                     }
-                }
                 },
             }
-        }
         }
     }
 }
