@@ -719,6 +719,7 @@ pub struct WebStudioContext {
     pub discovery_lifetimes: Signal<HashMap<String, u32>>,
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub contextual_mixes_gen: Signal<u64>,
+    pub contextual_mixes_refresh_tick: Signal<u64>,
     pub culture_profile: Signal<UserCultureProfile>,
     pub curation_overrides: Signal<HashMap<String, TrackCurationOverride>>,
     pub lyrics: Signal<Vec<TrackLyrics>>,
@@ -1119,6 +1120,13 @@ impl WebStudioContext {
     pub fn refresh_playlists(&mut self) {
         let next = self.playlists_refresh_tick.peek().wrapping_add(1);
         self.playlists_refresh_tick.set(next);
+    }
+
+    /// Triggers a root-scoped contextual mixes refresh in `StudioShell` so navigating away
+    /// immediately after toggling settings never cancels the in-flight fetch.
+    pub fn refresh_contextual_mixes(&mut self) {
+        let next = self.contextual_mixes_refresh_tick.peek().wrapping_add(1);
+        self.contextual_mixes_refresh_tick.set(next);
     }
 
     /// Resolves an artist name in Navidrome and opens `/artist/:id`, falling back to Search.
@@ -2894,6 +2902,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let discovery_lifetimes = use_signal::<HashMap<String, u32>>(HashMap::new);
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let contextual_mixes_gen = use_signal(|| 0u64);
+    let contextual_mixes_refresh_tick = use_signal(|| 0u64);
     let culture_profile = use_signal(UserCultureProfile::default);
     let curation_overrides = use_signal::<HashMap<String, TrackCurationOverride>>(HashMap::new);
     let lyrics = use_signal(Vec::<TrackLyrics>::new);
@@ -2951,6 +2960,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         discovery_lifetimes,
         contextual_mixes,
         contextual_mixes_gen,
+        contextual_mixes_refresh_tick,
         culture_profile,
         curation_overrides,
         lyrics,

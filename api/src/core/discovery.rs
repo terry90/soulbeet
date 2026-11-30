@@ -82,6 +82,15 @@ pub(crate) fn discovery_disabled() -> Failure {
     )
 }
 
+pub(crate) fn seasonal_disabled() -> Failure {
+    Failure::new(
+        FailureCode::InvalidInput,
+        Stage::Input,
+        RetryAdvice::NotRetryable,
+        "Seasonal mixes are disabled",
+    )
+}
+
 pub(crate) fn choose_discovery_folder() -> UserAction {
     UserAction::new(
         UserActionCode::AddFolder,

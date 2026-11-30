@@ -473,7 +473,7 @@ async fn run_seasonal_asap_check() {
     let now_utc = chrono::Utc::now();
     for user in connected_users {
         let settings = match UserSettings::get(&user.id).await {
-            Ok(s) if s.discovery_enabled => s,
+            Ok(s) if s.discovery_enabled && s.discovery_seasonal_enabled => s,
             _ => continue,
         };
         let _ = settings;

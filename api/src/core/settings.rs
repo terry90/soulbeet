@@ -4,6 +4,8 @@ use crate::auth::UserCtx;
 use crate::core::database_failure;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::playlists::{discovery_key, lock};
+use crate::models::discovery_playlist::DiscoveryTrackRow;
+use crate::models::folder::Folder;
 use crate::models::user_settings::{
     UpdateUserSettings, UserSettings, LIFETIME_DAYS, PROMOTE_THRESHOLDS, TRACK_COUNTS,
 };
@@ -11,6 +13,7 @@ use serde_json::Value;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::recommendation::DiscoveryProfile;
 use sqlx::SqlitePool;
+use std::path::Path;
 
 const PLAYLIST_NAME_MAX_CHARS: usize = 255;
 
@@ -25,7 +28,15 @@ pub(crate) async fn get_in(db: &SqlitePool, ctx: &UserCtx) -> Result<UserSetting
 }
 
 pub async fn update(ctx: &UserCtx, update: UpdateUserSettings) -> Result<UserSettings, Failure> {
-    (update_in(&crate::db::DB, &ServerNavidrome, ctx, update).await).map_err(|n| n.failure)
+    (update_in(
+        &crate::db::DB,
+        &ServerNavidrome,
+        crate::config::CONFIG.navidrome_music_path(),
+        ctx,
+        update,
+    )
+    .await)
+        .map_err(|n| n.failure)
 }
 
 /// A setting `update_in` checks, named in its refusal.
@@ -186,10 +197,11 @@ fn profile_values<T>(
         .collect()
 }
 
-/// Checks `update`, saves it, and deletes any Navidrome smart playlists it makes stale.
+/// Checks `update`, saves it, and syncs any Navidrome smart playlists it makes stale or re-enables.
 pub(crate) async fn update_in(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
     ctx: &UserCtx,
     update: UpdateUserSettings,
 ) -> Result<UserSettings, NotSaved> {
@@ -202,16 +214,23 @@ pub(crate) async fn update_in(
     let result = UserSettings::upsert_in(db, &ctx.user_id, update.clone())
         .await
         .map_err(|e| unsaved(database_failure(Stage::Input, e)))?;
-    cleanup_stale_discovery_playlists(db, navidrome, ctx, &old, &update).await;
+    cleanup_stale_discovery_playlists(db, navidrome, music_path, ctx, &old, &update).await;
 
     Ok(result)
 }
 
-/// Delete Navidrome smart playlists that are no longer valid because
-/// discovery was disabled or profiles were removed.
+/// Sync Navidrome smart playlists after a settings change:
+/// - Re-reads live `UserSettings` under the per-user `discovery_key` lock so an older OFF
+///   request queued behind a reconcile can never delete playlists newly re-enabled by a later ON
+///   request.
+/// - Deletes rolling discovery playlists when discovery is off or profiles were dropped.
+/// - Deletes seasonal smart playlists (never Moment playlists) when seasonal mixes are off.
+/// - Reconciles seasonal smart playlists immediately when seasonal mixes are re-enabled and
+///   pending seasonal tracks already exist on disk.
 async fn cleanup_stale_discovery_playlists(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
     ctx: &UserCtx,
     old: &UserSettings,
     update: &UpdateUserSettings,
@@ -221,27 +240,63 @@ async fn cleanup_stale_discovery_playlists(
     let discovery_disabled = update.discovery_enabled == Some(false) && old.discovery_enabled;
     let profiles_changed = update.discovery_profiles.is_some()
         && update.discovery_profiles.as_deref() != Some(&old.discovery_profiles);
+    let seasonal_toggled = update.discovery_seasonal_enabled.is_some();
 
-    if !discovery_disabled && !profiles_changed {
+    if !discovery_disabled && !profiles_changed && !seasonal_toggled {
         return;
     }
 
     let user_id = ctx.user_id.as_str();
-    // A reconcile may have stored an id since `old` was read, so the ids are read under its lock.
+    // A reconcile or concurrent settings update may have changed settings or stored ids since
+    // `old` was read, so derive every deletion/reconciliation from live DB state under this lock.
     let _reconciling = lock(&discovery_key(user_id)).await;
-    let stored = match UserSettings::get_in(db, user_id).await {
-        Ok(settings) => settings.discovery_navidrome_playlist_id,
+
+    let current = match UserSettings::get_in(db, user_id).await {
+        Ok(settings) => settings,
         Err(e) => {
-            warn!("Could not read the discovery playlist ids of user {user_id}: {e}");
+            warn!("Could not read current settings of user {user_id}: {e}");
             return;
         }
     };
-    let old_ids: std::collections::HashMap<String, String> = stored
+
+    let old_ids: std::collections::HashMap<String, String> = current
+        .discovery_navidrome_playlist_id
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
         .unwrap_or_default();
 
-    if old_ids.is_empty() {
+    let profiles_to_delete: Vec<String> = if old_ids.is_empty() {
+        Vec::new()
+    } else if !current.discovery_enabled {
+        old_ids.keys().cloned().collect()
+    } else if profiles_changed {
+        let new_set: std::collections::HashSet<&str> = current
+            .discovery_profiles
+            .split(',')
+            .map(|s| s.trim())
+            .collect();
+        old_ids
+            .keys()
+            .filter(|p| !new_set.contains(p.as_str()))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let should_cleanup_seasonal = !current.discovery_seasonal_enabled
+        && crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, user_id)
+            .await
+            .unwrap_or(false);
+
+    let should_reconcile_seasonal = update.discovery_seasonal_enabled == Some(true)
+        && current.discovery_seasonal_enabled
+        && DiscoveryTrackRow::pending_for_user_in(db, user_id)
+            .await
+            .map(|rows| rows.iter().any(|t| t.pack_slug.is_some()))
+            .unwrap_or(false);
+
+    if profiles_to_delete.is_empty() && !should_cleanup_seasonal && !should_reconcile_seasonal {
         return;
     }
 
@@ -250,66 +305,80 @@ async fn cleanup_stale_discovery_playlists(
         Err(_) => return,
     };
 
-    // Determine which profile playlists to delete
-    let profiles_to_delete: Vec<String> = if discovery_disabled {
-        // All playlists are stale
-        old_ids.keys().cloned().collect()
-    } else {
-        // Only profiles that were removed
-        let new_profiles = update.discovery_profiles.as_deref().unwrap_or("");
-        let new_set: std::collections::HashSet<&str> =
-            new_profiles.split(',').map(|s| s.trim()).collect();
-        old_ids
-            .keys()
-            .filter(|p| !new_set.contains(p.as_str()))
-            .cloned()
-            .collect()
-    };
-
-    // An id is forgotten only once its playlist is gone, so a failed delete is tried again on
-    // the next change instead of leaving a playlist Soulful no longer knows.
-    let mut deleted = Vec::new();
-    for profile in &profiles_to_delete {
-        if let Some(playlist_id) = old_ids.get(profile) {
-            match navi.delete_smart_playlist(playlist_id).await {
-                Ok(()) => {
-                    info!(
-                        "Deleted stale discovery playlist '{}' ({})",
-                        profile, playlist_id
-                    );
-                    deleted.push(profile);
+    if !profiles_to_delete.is_empty() {
+        // An id is forgotten only once its playlist is gone, so a failed delete is tried again on
+        // the next change instead of leaving a playlist Soulful no longer knows.
+        let mut deleted = Vec::new();
+        for profile in &profiles_to_delete {
+            if let Some(playlist_id) = old_ids.get(profile) {
+                match navi.delete_smart_playlist(playlist_id).await {
+                    Ok(()) => {
+                        info!(
+                            "Deleted stale discovery playlist '{}' ({})",
+                            profile, playlist_id
+                        );
+                        deleted.push(profile);
+                    }
+                    // A non-admin's delete of an id Navidrome no longer has answers 500 "data not
+                    // found" (persistence/playlist_repository.go Delete), so a read tells.
+                    Err(e) => match navi.get_native_playlist(playlist_id).await {
+                        Ok(None) => deleted.push(profile),
+                        _ => warn!(
+                            "Failed to delete playlist '{}' ({}), its id is kept: {}",
+                            profile, playlist_id, e
+                        ),
+                    },
                 }
-                // A non-admin's delete of an id Navidrome no longer has answers 500 "data not
-                // found" (persistence/playlist_repository.go Delete), so a read tells.
-                Err(e) => match navi.get_native_playlist(playlist_id).await {
-                    Ok(None) => deleted.push(profile),
-                    _ => warn!(
-                        "Failed to delete playlist '{}' ({}), its id is kept: {}",
-                        profile, playlist_id, e
-                    ),
-                },
             }
+        }
+
+        let remaining: std::collections::HashMap<String, String> = old_ids
+            .into_iter()
+            .filter(|(k, _)| !deleted.contains(&k))
+            .collect();
+        let new_json = if remaining.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&remaining).unwrap_or_default())
+        };
+        if let Err(e) = sqlx::query(
+            "UPDATE user_settings SET discovery_navidrome_playlist_id = ? WHERE user_id = ?",
+        )
+        .bind(&new_json)
+        .bind(user_id)
+        .execute(db)
+        .await
+        {
+            warn!("Could not clear the discovery playlist ids of user {user_id}: {e}");
         }
     }
 
-    let remaining: std::collections::HashMap<String, String> = old_ids
-        .into_iter()
-        .filter(|(k, _)| !deleted.contains(&k))
-        .collect();
-    let new_json = if remaining.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(&remaining).unwrap_or_default())
-    };
-    if let Err(e) = sqlx::query(
-        "UPDATE user_settings SET discovery_navidrome_playlist_id = ? WHERE user_id = ?",
-    )
-    .bind(&new_json)
-    .bind(user_id)
-    .execute(db)
-    .await
-    {
-        warn!("Could not clear the discovery playlist ids of user {user_id}: {e}");
+    if should_cleanup_seasonal {
+        if let Err(e) =
+            crate::core::contextual::cleanup_stale_seasonal_playlists_in(db, &navi, user_id).await
+        {
+            warn!("Could not clean up disabled seasonal playlists for user {user_id}: {e}");
+        }
+    } else if should_reconcile_seasonal {
+        if let Ok(Some(folder)) = Folder::get_for_user_in(db, user_id).await {
+            if let Ok(Some(discovery)) =
+                crate::core::discovery::discovery_place_in(db, &navi, music_path, &folder).await
+            {
+                if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
+                    db,
+                    &navi,
+                    user_id,
+                    &discovery,
+                    chrono::Utc::now(),
+                )
+                .await
+                {
+                    warn!(
+                        "Could not restore seasonal playlists after re-enabling for user {user_id}: {e}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -318,6 +387,7 @@ mod tests {
     use super::*;
     use crate::core::{folder_of, test_ctx};
     use crate::db::test_db;
+    use crate::models::contextual::ContextualMixStateRow;
     use crate::services::NavidromeLookupError;
     use crate::test_navidrome::{
         native_playlist, NavidromeFor, NavidromeStub, ADVENT, DISCOVERY_RULES,
@@ -405,7 +475,7 @@ mod tests {
             discovery_promote_threshold: Some(9),
             ..Default::default()
         };
-        assert!(update_in(&db, &NOT_LINKED, &test_ctx("alice"), update)
+        assert!(update_in(&db, &NOT_LINKED, None, &test_ctx("alice"), update)
             .await
             .is_err());
         assert!(UserSettings::get_in(&db, "alice")
@@ -419,9 +489,16 @@ mod tests {
         let db = test_db::migrated().await;
         folder_of(&db, "alice").await;
         let ids = r#"{"Balanced":"9fR2kLm4NpQ7sT1vW3xY5z","Adventurous":"2kD8sP4vX7zQ1mN5bT3wYa"}"#;
-        UserSettings::upsert_in(&db, "alice", UpdateUserSettings::default())
-            .await
-            .unwrap();
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         sqlx::query("UPDATE user_settings SET discovery_navidrome_playlist_id = ?")
             .bind(ids)
             .execute(&db)
@@ -433,7 +510,7 @@ mod tests {
             discovery_profiles: Some("Conservative,Balanced".into()),
             ..Default::default()
         };
-        let saved = update_in(&db, &of, &test_ctx("alice"), update).await;
+        let saved = update_in(&db, &of, None, &test_ctx("alice"), update).await;
         assert_eq!(saved.unwrap().discovery_profiles, "Conservative,Balanced");
         assert_eq!(
             navi.asked(),
@@ -449,11 +526,9 @@ mod tests {
             discovery_enabled: Some(false),
             ..Default::default()
         };
-        sqlx::query("UPDATE user_settings SET discovery_enabled = 1")
-            .execute(&db)
+        update_in(&db, &of, None, &test_ctx("alice"), off)
             .await
             .unwrap();
-        update_in(&db, &of, &test_ctx("alice"), off).await.unwrap();
         assert_eq!(
             navi.asked().last().map(String::as_str),
             Some("/api/playlist/9fR2kLm4NpQ7sT1vW3xY5z")
@@ -471,6 +546,13 @@ mod tests {
             ..Default::default()
         };
         let old = UserSettings::upsert_in(&db, "alice", on).await.unwrap();
+        let off = UpdateUserSettings {
+            discovery_enabled: Some(false),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&db, "alice", off.clone())
+            .await
+            .unwrap();
         // A reconcile stores this id between the read of `old` and the cleanup.
         sqlx::query("UPDATE user_settings SET discovery_navidrome_playlist_id = ?")
             .bind(r#"{"Balanced":"9fR2kLm4NpQ7sT1vW3xY5z"}"#)
@@ -478,12 +560,8 @@ mod tests {
             .await
             .unwrap();
         let navi = NavidromeStub::start();
-        let off = UpdateUserSettings {
-            discovery_enabled: Some(false),
-            ..Default::default()
-        };
         let of = NavidromeFor(Ok(navi.client()));
-        cleanup_stale_discovery_playlists(&db, &of, &test_ctx("alice"), &old, &off).await;
+        cleanup_stale_discovery_playlists(&db, &of, None, &test_ctx("alice"), &old, &off).await;
         assert_eq!(
             navi.asked(),
             ["/auth/login", "/api/playlist/9fR2kLm4NpQ7sT1vW3xY5z"]
@@ -501,6 +579,13 @@ mod tests {
             ..Default::default()
         };
         let old = UserSettings::upsert_in(&db, "alice", on).await.unwrap();
+        let off = UpdateUserSettings {
+            discovery_enabled: Some(false),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&db, "alice", off.clone())
+            .await
+            .unwrap();
         sqlx::query("UPDATE user_settings SET discovery_navidrome_playlist_id = ?")
             .bind(format!(r#"{{"Balanced":"{ADVENT}","Adventurous":"gone"}}"#))
             .execute(&db)
@@ -524,12 +609,8 @@ mod tests {
                 (404, r#"{"error":"playlist(id:gone) not found"}"#),
             ],
         );
-        let off = UpdateUserSettings {
-            discovery_enabled: Some(false),
-            ..Default::default()
-        };
         let of = NavidromeFor(Ok(navi.client()));
-        cleanup_stale_discovery_playlists(&db, &of, &test_ctx("alice"), &old, &off).await;
+        cleanup_stale_discovery_playlists(&db, &of, None, &test_ctx("alice"), &old, &off).await;
         let mut asked = navi.asked();
         asked.sort();
         assert_eq!(
@@ -558,6 +639,7 @@ mod tests {
         let saved = update_in(
             &db,
             &NOT_LINKED,
+            None,
             &bob,
             UpdateUserSettings {
                 accept_shares: Some(false),
@@ -567,5 +649,139 @@ mod tests {
         .await
         .unwrap();
         assert!(!saved.accept_shares);
+    }
+
+    #[tokio::test]
+    async fn turning_seasonal_mixes_off_deletes_seasonal_playlists_and_keeps_moment_playlists() {
+        let db = test_db::migrated().await;
+        folder_of(&db, "alice").await;
+        let alice = test_ctx("alice");
+
+        // Defaults to enabled so existing users keep current behavior.
+        assert!(get_in(&db, &alice).await.unwrap().discovery_seasonal_enabled);
+
+        // Seed a Seasonal mix, an orphaned retired seasonal mix (`diwali`), and a Moment mix.
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "winter_holiday",
+            Some("pl-seasonal-1"),
+            Some("2027-01-05"),
+        )
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "diwali",
+            Some("pl-retired-1"),
+            Some("2026-11-10"),
+        )
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "drive",
+            Some("pl-moment-1"),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let navi = NavidromeStub::start();
+        let of = NavidromeFor(Ok(navi.client()));
+
+        let saved = update_in(
+            &db,
+            &of,
+            None,
+            &alice,
+            UpdateUserSettings {
+                discovery_seasonal_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!saved.discovery_seasonal_enabled);
+
+        let mut asked = navi.asked();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                "/api/playlist/pl-retired-1",
+                "/api/playlist/pl-seasonal-1",
+                "/auth/login"
+            ]
+        );
+
+        let seasonal_state = ContextualMixStateRow::get_in(&db, "alice", "winter_holiday")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(seasonal_state.navidrome_playlist_id, None);
+        assert!(ContextualMixStateRow::get_in(&db, "alice", "diwali")
+            .await
+            .unwrap()
+            .is_none());
+
+        // Moment mix playlist must remain completely untouched.
+        let moment_state = ContextualMixStateRow::get_in(&db, "alice", "drive")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            moment_state.navidrome_playlist_id.as_deref(),
+            Some("pl-moment-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_off_cleanup_does_not_delete_seasonal_playlist_after_reenable() {
+        let db = test_db::migrated().await;
+        folder_of(&db, "alice").await;
+        let alice = test_ctx("alice");
+
+        // DB currently has discovery_seasonal_enabled = true (a newer ON request already committed).
+        let old = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_seasonal_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &db,
+            "alice",
+            "winter_holiday",
+            Some("pl-active-1"),
+            Some("2027-01-05"),
+        )
+        .await
+        .unwrap();
+
+        // An older OFF request finally acquires the lock after ON committed.
+        let stale_off = UpdateUserSettings {
+            discovery_seasonal_enabled: Some(false),
+            ..Default::default()
+        };
+        let navi = NavidromeStub::start();
+        let of = NavidromeFor(Ok(navi.client()));
+        cleanup_stale_discovery_playlists(&db, &of, None, &alice, &old, &stale_off).await;
+
+        assert!(
+            navi.asked().is_empty(),
+            "stale OFF cleanup must not touch Navidrome once DB is re-enabled"
+        );
+        let state = ContextualMixStateRow::get_in(&db, "alice", "winter_holiday")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.navidrome_playlist_id.as_deref(), Some("pl-active-1"));
     }
 }
