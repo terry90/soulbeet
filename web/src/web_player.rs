@@ -466,6 +466,16 @@ pub struct PendingRestore {
     pub autoplay: bool,
 }
 
+/// Takes and clears any queued reload-restore payload, dropping the `RefCell`
+/// borrow before the caller runs (prevents Rust 2021 `if let` temporary
+/// lifetime panics when downstream code re-borrows `pending_restore`).
+#[cfg(any(feature = "web", test))]
+fn take_pending_restore(
+    cell: &std::cell::RefCell<Option<PendingRestore>>,
+) -> Option<PendingRestore> {
+    cell.borrow_mut().take()
+}
+
 /// Returns `true` when another Soulbeet Connect device (not this browser tab) is currently
 /// the active playback device, preventing reload persistence from saving `was_playing = true`.
 #[cfg_attr(not(any(feature = "web", test)), allow(dead_code))]
@@ -3693,7 +3703,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     PlayerCommand::RemoveFromQueue(_) | PlayerCommand::RemoveTrackFromQueue(_)
                 ))
             {
-                let had_pending_restore = engine.pending_restore.borrow_mut().take().is_some();
+                let had_pending_restore = take_pending_restore(&engine.pending_restore).is_some();
                 let had_restore_autoplay = engine.pending_restore_autoplay_gen.take().is_some();
                 if !matches!(cmd, PlayerCommand::TogglePlayPause)
                     && (had_pending_restore || had_restore_autoplay)
@@ -3941,7 +3951,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             // (do not wait for slow browse fetches like `getPlaylists`).
             #[cfg(feature = "web")]
             if let Some(engine) = audio_for_bootstrap.as_ref() {
-                if let Some(restore) = engine.pending_restore.borrow_mut().take() {
+                if let Some(restore) = take_pending_restore(&engine.pending_restore) {
                     let mut st_sig = player_state;
                     if let Some(ref nav) = nav_for_restore {
                         start_web_audio_restore(
@@ -5679,5 +5689,25 @@ mod tests {
         );
         assert_eq!(count_acquire_needs_attention(acquires.values()), 2);
         assert_eq!(count_total_needs_attention(&downloads, &acquires), 4);
+    }
+
+    #[test]
+    fn take_pending_restore_releases_borrow_before_if_let_body() {
+        let cell = std::cell::RefCell::new(Some(PendingRestore {
+            track_id: "track-paused-1".into(),
+            position_secs: 42.5,
+            autoplay: false,
+        }));
+
+        let mut restored_id = None;
+        if let Some(restore) = take_pending_restore(&cell) {
+            // Downstream `persist_from_engine` calls `pending_restore.borrow()` while
+            // handling a paused restore; this must never panic with `BorrowError`.
+            assert!(cell.borrow().is_none());
+            restored_id = Some(restore.track_id);
+        }
+
+        assert_eq!(restored_id.as_deref(), Some("track-paused-1"));
+        assert!(take_pending_restore(&cell).is_none());
     }
 }
