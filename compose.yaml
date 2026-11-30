@@ -23,6 +23,12 @@ services:
       # Soulbeet automatically (zero CORS setup or extra exposed ports). Set this only if you
       # want clients to connect and stream directly from a publicly reachable Navidrome URL.
       # - NAVIDROME_PUBLIC_URL=https://music.example.com
+      # Optional (multi-user households): seed a dedicated Navidrome admin service account on
+      # first start so household listeners stay non-admin in Navidrome (keeping libraries isolated)
+      # while Soulbeet can still trigger scans, sync libraries, and run Delete Guard checks.
+      # Still editable in Settings > Library > Folder Administration.
+      # - NAVIDROME_ADMIN_USER=admin
+      # - NAVIDROME_ADMIN_PASSWORD=
     volumes:
       # Local disk required (not NFS/SMB): holds soulbeet.db, auto-generated secret.key, and beets libraries
       - ./soulbeet-data:/data
