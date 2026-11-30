@@ -313,7 +313,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
             div { class: "flex items-center justify-end gap-2",
                 button {
                     r#type: "button",
-                    class: "h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    class: "inline-flex items-center justify-center min-h-[40px] py-2 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| on_close.call(()),
                     "Done"
                 }
@@ -336,7 +336,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 button {
                     r#type: "button",
                     disabled: sharing(),
-                    class: "h-9 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
+                    class: "inline-flex items-center justify-center min-h-[40px] py-2 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
                     onclick: move |_| {
                         if !*sharing.peek() {
                             on_close.call(());
@@ -347,7 +347,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 button {
                     r#type: "button",
                     disabled: !can_share,
-                    class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                    class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                     onclick: run_share,
                     if sharing() {
                         IconLoader { size: 14 }
@@ -515,7 +515,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                 p { "{friendly_error(e)}" }
                                 button {
                                     r#type: "button",
-                                    class: "h-7 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-beet-text-primary text-[11px] cursor-pointer",
+                                    class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[12px] font-medium transition-colors cursor-pointer",
                                     onclick: move |_| check_res.restart(),
                                     "Retry"
                                 }
@@ -586,7 +586,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                             button {
                                                 r#type: "button",
                                                 disabled: sharing(),
-                                                class: "text-beet-accent-text hover:underline cursor-pointer text-[11px] disabled:opacity-45 disabled:cursor-not-allowed",
+                                                class: "inline-flex items-center min-h-[32px] px-2 rounded-[6px] text-[12px] font-medium text-beet-accent-text hover:bg-beet-accent-surface transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                                 onclick: move |_| {
                                                     if *sharing.peek() {
                                                         return;

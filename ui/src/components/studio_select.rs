@@ -89,6 +89,14 @@ pub struct StudioSelectProps {
     pub class: String,
 }
 
+/// Returns true when a caller-supplied class list already declares a base (unprefixed)
+/// width utility (`w-...`), so the wrapper avoids emitting a colliding `w-full` alongside it.
+fn has_width_utility(class: &str) -> bool {
+    class
+        .split_whitespace()
+        .any(|token| !token.contains(':') && token.starts_with("w-"))
+}
+
 /// Accessible dark Studio select control with a custom popover listbox,
 /// rotating chevron, checkmark indicator, and full keyboard navigation.
 #[component]
@@ -160,6 +168,8 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
         div {
             class: if props.class.is_empty() {
                 "relative w-full".to_string()
+            } else if has_width_utility(&props.class) {
+                format!("relative {}", props.class)
             } else {
                 format!("relative w-full {}", props.class)
             },
@@ -307,7 +317,7 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                     id: "{listbox_id}",
                     role: "listbox",
                     aria_label: props.aria_label.clone(),
-                    class: "absolute left-0 right-0 top-full mt-1.5 z-50 max-h-64 overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                    class: "absolute left-0 top-full mt-1.5 z-50 min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))] max-h-64 overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                     onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
                     for (idx, opt) in props.options.iter().enumerate() {
@@ -343,7 +353,12 @@ pub fn StudioSelect(props: StudioSelectProps) -> Element {
                                         open.set(false);
                                     },
                                     div { class: "min-w-0 flex-1",
-                                        span { class: "block text-[13px] font-medium leading-snug truncate",
+                                        span {
+                                            class: if opt.description.is_some() {
+                                                "block text-[13px] font-medium leading-snug truncate"
+                                            } else {
+                                                "block text-[13px] font-medium leading-snug whitespace-nowrap"
+                                            },
                                             "{opt.label}"
                                         }
                                         if let Some(desc) = opt.description.as_deref() {
@@ -622,5 +637,25 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(!html.contains(r#"role="listbox""#), "{html}");
         assert!(html.contains(r#"aria-expanded="false""#), "{html}");
+    }
+
+    #[test]
+    fn explicit_width_class_is_not_clobbered_by_w_full_and_listbox_fits_longest_option() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioSelect {
+                    value: "ask",
+                    options: sample_options(),
+                    class: "w-44 shrink-0",
+                    on_change: |_| {},
+                }
+            }
+        });
+
+        let trigger = listeners(&mut dom, "click")[0];
+        click(&mut dom, trigger);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains(r#"class="relative w-44 shrink-0""#), "{html}");
+        assert!(html.contains("min-w-full w-max max-w-[min(22rem,calc(100vw-2rem))]"), "{html}");
     }
 }

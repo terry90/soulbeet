@@ -4,14 +4,14 @@
 @source "../../desktop/src/**/*.{rs,html,css}";
 
 /* ==========================================================================
-   Soulbeet — Refined Midnight Studio Design Tokens (CSS / Tailwind v4)
+   Soulbeet: Refined Midnight Studio Design Tokens (CSS / Tailwind v4)
    WCAG 2.1 AA+ verified across all surface tiers.
    All non-Tailwind custom tokens are strictly namespaced with `--beet-*` so
    they never override Tailwind v4's `@layer theme` scale variables.
    ========================================================================== */
 
 :root {
-    /* Surface Scale (Tonal Elevation — Violet-Tinted OLED) */
+    /* Surface Scale (Tonal Elevation, Violet-Tinted OLED) */
     --beet-canvas: #0f0518;
     --beet-canvas-oled: #000000;
     --beet-sunken: #0b0312;
@@ -32,7 +32,7 @@
     --beet-border-default: rgba(216, 194, 245, 0.14);
     --beet-border-strong: #4a2b6b;
 
-    /* Text Hierarchy (Violet-Tinted Off-White — Zero Pure-White Halation) */
+    /* Text Hierarchy (Violet-Tinted Off-White, Zero Pure-White Halation) */
     --beet-text-primary: #f6f2fb;
     --beet-text-secondary: #b8aac9;
     --beet-text-tertiary: #9e8eb3;
@@ -429,12 +429,13 @@ input[type="search"]::-webkit-search-results-decoration {
     }
 }
 
-/* Base Styles — Clean Midnight Violet Canvas (Zero Grid Lines / Zero CRT Scanlines) */
+/* Base Styles: Clean Midnight Violet Canvas (Zero Grid Lines / Zero CRT Scanlines) */
 body {
     background-color: var(--beet-canvas);
     color: var(--beet-text-primary);
     min-height: 100vh;
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
     font-family: var(--beet-font-display);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

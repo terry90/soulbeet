@@ -347,7 +347,7 @@ pub fn StudioSidebar(
                                     button {
                                         key: "mix-{pl.id}",
                                         r#type: "button",
-                                        class: "w-full px-2 py-1.5 rounded-[7px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
+                                        class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if let Some(cb) = &on_select_playlist {
                                                 cb.call(pid.clone());
@@ -389,7 +389,7 @@ pub fn StudioSidebar(
 
                 // Your Playlists (User & Custom Smart Playlists)
                 div { class: "space-y-1",
-                    div { class: "flex items-center justify-between px-2",
+                    div { class: "flex items-center justify-between px-2 min-h-[32px]",
                         p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                             "Your Playlists"
                         }
@@ -398,9 +398,9 @@ pub fn StudioSidebar(
                                 r#type: "button",
                                 aria_label: "New playlist",
                                 title: "New playlist",
-                                class: "w-5 h-5 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                                class: "min-w-[32px] min-h-[32px] w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                                 onclick: move |_| create_cb.call(()),
-                                IconPlus { size: 13 }
+                                IconPlus { size: 15 }
                             }
                         }
                     }
@@ -421,7 +421,7 @@ pub fn StudioSidebar(
                                     button {
                                         key: "pl-{pl.id}",
                                         r#type: "button",
-                                        class: "w-full px-2 py-1.5 rounded-[7px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
+                                        class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if let Some(cb) = &on_select_playlist {
                                                 cb.call(pid.clone());

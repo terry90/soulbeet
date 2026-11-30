@@ -11,8 +11,8 @@ use ui::{
     format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
     web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconChevronLeft, IconCopy,
     IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal,
-    IconPencil, IconPlay, IconRadio, IconShare2, IconShuffle, IconTrash2, IconUser, IconX,
-    PlayerTrack, PlaylistArtwork, ShareModalTarget, TrackRow, TrackRowState,
+    IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconShuffle, IconTrash2, IconUser,
+    IconX, PlayerTrack, PlaylistArtwork, ShareModalTarget, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -25,25 +25,34 @@ use crate::web_player::use_studio;
 use crate::Route;
 
 /// History-aware Back pill for detail views: navigates back through browser history when
-/// the user arrived from another in-app view, and falls back to `Route::LibraryPage` when
-/// opened via a direct deep link.
+/// the user arrived from another in-app view, and falls back to `fallback_route`
+/// (defaulting to `Route::LibraryPage`) when opened via a direct deep link.
 #[component]
-fn DetailBackPill() -> Element {
+pub(crate) fn DetailBackPill(
+    #[props(default)] fallback_route: Option<Route>,
+    #[props(default)] fallback_label: Option<&'static str>,
+) -> Element {
     let nav = use_navigator();
     let back_history = try_use_context::<super::studio_shell::StudioBackHistory>();
     let has_in_app_back = back_history.is_some_and(|h| h.0.read().len() > 1);
-    let label = if has_in_app_back { "Back" } else { "Library" };
+    let fallback_label = fallback_label.unwrap_or("Library");
+    let label = if has_in_app_back { "Back" } else { fallback_label };
+    let aria = if has_in_app_back {
+        "Go back".to_string()
+    } else {
+        format!("Back to {fallback_label}")
+    };
 
     rsx! {
         button {
             r#type: "button",
-            aria_label: if has_in_app_back { "Go back" } else { "Back to Library" },
-            class: "inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-0 h-10 sm:h-8 px-3.5 sm:px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[13px] sm:text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+            aria_label: "{aria}",
+            class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[36px] py-1.5 px-3.5 sm:px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[13px] sm:text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
             onclick: move |_| {
                 if has_in_app_back {
                     nav.go_back();
                 } else {
-                    nav.push(Route::LibraryPage {});
+                    nav.push(fallback_route.clone().unwrap_or(Route::LibraryPage {}));
                 }
             },
             IconChevronLeft { size: 15 }
@@ -219,7 +228,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                     span { "Loading playlist..." }
                 }
             } else if let Some(err) = error() {
-                div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
                         "Could not load playlist"
                     }
@@ -315,7 +324,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: display_tracks.is_empty(),
-                                        class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-2 min-h-[40px] py-2 px-5 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_play.is_empty() {
                                                 player.play_queue(tracks_for_play.clone(), 0);
@@ -328,7 +337,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: display_tracks.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_shuffle.is_empty() {
                                                 if !player.snapshot().shuffle {
@@ -342,14 +351,21 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     }
 
                                     // Overflow Menu (`Rename / Edit`, `Duplicate`, `Delete Playlist`)
-                                    div { class: "relative",
+                                    div {
+                                        class: "relative",
+                                        onkeydown: move |evt: KeyboardEvent| {
+                                            if matches!(evt.key(), Key::Escape) && menu_open() {
+                                                evt.prevent_default();
+                                                menu_open.set(false);
+                                            }
+                                        },
                                         button {
                                             r#type: "button",
                                             aria_haspopup: "menu",
                                             aria_expanded: if menu_open() { "true" } else { "false" },
                                             aria_label: "Playlist actions",
                                             title: "Playlist actions",
-                                            class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                            class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                                             onclick: move |_| menu_open.toggle(),
                                             IconMoreHorizontal { size: 18 }
                                         }
@@ -357,17 +373,18 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         if menu_open() {
                                             div {
                                                 class: "fixed inset-0 z-40",
+                                                aria_hidden: "true",
                                                 onclick: move |_| menu_open.set(false),
                                             }
                                             div {
                                                 role: "menu",
                                                 aria_label: "Playlist options",
-                                                class: "absolute left-0 sm:left-auto sm:right-0 top-12 z-50 w-52 rounded-[11px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                class: "absolute right-0 top-12 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                                                 if is_static_editable {
                                                     button {
                                                         r#type: "button",
                                                         role: "menuitem",
-                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
                                                         onclick: move |_| {
                                                             menu_open.set(false);
                                                             studio.open_edit_playlist(
@@ -385,7 +402,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                     r#type: "button",
                                                     role: "menuitem",
                                                     disabled: busy_mutation(),
-                                                    class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                    class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                     onclick: move |_| {
                                                         menu_open.set(false);
                                                         if busy_mutation() {
@@ -425,7 +442,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                     button {
                                                         r#type: "button",
                                                         role: "menuitem",
-                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[7px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
+                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
                                                         onclick: move |_| {
                                                             menu_open.set(false);
                                                             confirm_delete_open.set(true);
@@ -443,7 +460,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
 
                         // Tracklist
                         if display_tracks.is_empty() {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
+                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "This playlist has no tracks yet. Use the ... menu on any track to add songs here."
                             }
                         } else {
@@ -642,6 +659,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut loading = use_signal(|| true);
     let mut error = use_signal(|| None::<String>);
     let mut art_failed = use_signal(|| false);
+    let mut album_menu_open = use_signal(|| false);
     let mut req_id = use_signal(|| 0u64);
 
     // Release-group Editions Picker & switched-edition tracklist preview
@@ -665,6 +683,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
         tracks.set(Vec::new());
         error.set(None);
         art_failed.set(false);
+        album_menu_open.set(false);
         editions_open.set(false);
         editions_loading.set(false);
         editions_list.set(Vec::new());
@@ -721,6 +740,42 @@ pub fn AlbumDetailPage(id: String) -> Element {
         });
     });
 
+    let open_editions = use_callback(
+        move |(ed_alb_id, ed_alb_artist, ed_alb_title): (String, String, String)| {
+            editions_open.set(true);
+            if editions_loaded_for.peek().as_deref() == Some(ed_alb_id.as_str()) {
+                return;
+            }
+            let next_req = editions_req_id.peek().wrapping_add(1);
+            editions_req_id.set(next_req);
+            editions_loading.set(true);
+            editions_error.set(None);
+            spawn(async move {
+                let res = auth
+                    .call(api::find_album_editions(api::AlbumEditionsQuery {
+                        id: None,
+                        artist: Some(ed_alb_artist),
+                        title: Some(ed_alb_title),
+                    }))
+                    .await;
+                if *editions_req_id.peek() != next_req {
+                    return;
+                }
+                match res {
+                    Ok(list) => {
+                        editions_loaded_for.set(Some(ed_alb_id));
+                        editions_list.set(list);
+                        editions_error.set(None);
+                    }
+                    Err(err) => {
+                        editions_error.set(Some(friendly_error(&err)));
+                    }
+                }
+                editions_loading.set(false);
+            });
+        },
+    );
+
     let offline_only = player.offline_only();
     let display_tracks: Vec<PlayerTrack> = tracks
         .read()
@@ -742,7 +797,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                     span { "Loading album..." }
                 }
             } else if let Some(err) = error() {
-                div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
                         "Could not load album"
                     }
@@ -816,7 +871,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: display_tracks.is_empty(),
-                                        class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-2 min-h-[40px] py-2 px-5 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_play.is_empty() {
                                                 player.play_queue(tracks_for_play.clone(), 0);
@@ -828,7 +883,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: display_tracks.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_shuffle.is_empty() {
                                                 if !player.snapshot().shuffle {
@@ -840,97 +895,132 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         IconShuffle { size: 14 }
                                         span { "Shuffle" }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        disabled: display_tracks.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            for t in tracks_for_queue.iter() {
-                                                player.enqueue_last(t.clone());
-                                            }
-                                            studio.show_toast(format!("Added {} tracks to queue", tracks_for_queue.len()));
-                                        },
-                                        IconListMusic { size: 14 }
-                                        span { "Add to Queue" }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        disabled: alb_ids.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            studio.open_add_to_playlist(alb_name.clone(), alb_ids.clone());
-                                        },
-                                        IconListPlus { size: 14 }
-                                        span { "Add to Playlist" }
-                                    }
-                                    button {
-                                        r#type: "button",
-                                        disabled: display_tracks.is_empty(),
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            studio.open_share_modal(ShareModalTarget::Album {
-                                                album_id: alb_id_share.clone(),
-                                                title: alb_name_share.clone(),
-                                                artist: alb_artist_share.clone(),
-                                                track_count: alb_track_count,
-                                            });
-                                        },
-                                        IconShare2 { size: 14 }
-                                        span { "Share Album" }
-                                    }
                                     {
                                         let ed_alb_id = alb.id.clone();
                                         let ed_alb_artist = alb.artist.clone();
                                         let ed_alb_title = alb.name.clone();
+                                        let ed_alb_id_menu = alb.id.clone();
+                                        let ed_alb_artist_menu = alb.artist.clone();
+                                        let ed_alb_title_menu = alb.name.clone();
                                         let ed_count = editions_list.read().len();
                                         rsx! {
                                             button {
                                                 r#type: "button",
                                                 disabled: offline_only,
-                                                class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-beet-accent-text text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
+                                                class: "hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-accent-surface hover:bg-beet-accent-surface/80 border border-beet-accent/35 hover:border-beet-accent/60 text-beet-accent-text text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                 aria_label: "Browse album editions",
                                                 title: "Browse pressings and switch edition",
                                                 onclick: move |_| {
-                                                    editions_open.set(true);
-                                                    if editions_loaded_for.peek().as_deref() == Some(ed_alb_id.as_str()) {
-                                                        return;
-                                                    }
-                                                    let next_req = editions_req_id.peek().wrapping_add(1);
-                                                    editions_req_id.set(next_req);
-                                                    editions_loading.set(true);
-                                                    editions_error.set(None);
-                                                    let aid_c = ed_alb_id.clone();
-                                                    let artist_c = ed_alb_artist.clone();
-                                                    let title_c = ed_alb_title.clone();
-                                                    spawn(async move {
-                                                        let res = auth
-                                                            .call(api::find_album_editions(api::AlbumEditionsQuery {
-                                                                id: None,
-                                                                artist: Some(artist_c),
-                                                                title: Some(title_c),
-                                                            }))
-                                                            .await;
-                                                        if *editions_req_id.peek() != next_req {
-                                                            return;
-                                                        }
-                                                        match res {
-                                                            Ok(list) => {
-                                                                editions_loaded_for.set(Some(aid_c));
-                                                                editions_list.set(list);
-                                                                editions_error.set(None);
-                                                            }
-                                                            Err(err) => {
-                                                                editions_error.set(Some(friendly_error(&err)));
-                                                            }
-                                                        }
-                                                        editions_loading.set(false);
-                                                    });
+                                                    open_editions.call((
+                                                        ed_alb_id.clone(),
+                                                        ed_alb_artist.clone(),
+                                                        ed_alb_title.clone(),
+                                                    ));
                                                 },
                                                 IconDisc3 { size: 14 }
                                                 span { "Editions" }
                                                 if ed_count > 0 {
                                                     span { class: "tabular-nums-mono text-[10px] opacity-85",
                                                         "{ed_count}"
+                                                    }
+                                                }
+                                            }
+
+                                            // Overflow Menu (`Add to Queue`, `Add to Playlist`, `Share Album`, mobile `Editions`)
+                                            div {
+                                                class: "relative",
+                                                onkeydown: move |evt: KeyboardEvent| {
+                                                    if matches!(evt.key(), Key::Escape) && album_menu_open() {
+                                                        evt.prevent_default();
+                                                        album_menu_open.set(false);
+                                                    }
+                                                },
+                                                button {
+                                                    r#type: "button",
+                                                    aria_haspopup: "menu",
+                                                    aria_expanded: if album_menu_open() { "true" } else { "false" },
+                                                    aria_label: "Album actions",
+                                                    title: "Album actions",
+                                                    class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                    onclick: move |_| album_menu_open.toggle(),
+                                                    IconMoreHorizontal { size: 18 }
+                                                }
+
+                                                if album_menu_open() {
+                                                    div {
+                                                        class: "fixed inset-0 z-40",
+                                                        aria_hidden: "true",
+                                                        onclick: move |_| album_menu_open.set(false),
+                                                    }
+                                                    div {
+                                                        role: "menu",
+                                                        aria_label: "Album options",
+                                                        class: "absolute right-0 top-12 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: display_tracks.is_empty(),
+                                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            onclick: move |_| {
+                                                                album_menu_open.set(false);
+                                                                for t in tracks_for_queue.iter() {
+                                                                    player.enqueue_last(t.clone());
+                                                                }
+                                                                studio.show_toast(format!("Added {} tracks to queue", tracks_for_queue.len()));
+                                                            },
+                                                            IconListMusic { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                            span { "Add to Queue" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: alb_ids.is_empty(),
+                                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            onclick: move |_| {
+                                                                album_menu_open.set(false);
+                                                                studio.open_add_to_playlist(alb_name.clone(), alb_ids.clone());
+                                                            },
+                                                            IconListPlus { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                            span { "Add to Playlist" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: display_tracks.is_empty(),
+                                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            onclick: move |_| {
+                                                                album_menu_open.set(false);
+                                                                studio.open_share_modal(ShareModalTarget::Album {
+                                                                    album_id: alb_id_share.clone(),
+                                                                    title: alb_name_share.clone(),
+                                                                    artist: alb_artist_share.clone(),
+                                                                    track_count: alb_track_count,
+                                                                });
+                                                            },
+                                                            IconShare2 { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                            span { "Share Album" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: offline_only,
+                                                            class: "sm:hidden w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-accent-text hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            onclick: move |_| {
+                                                                album_menu_open.set(false);
+                                                                open_editions.call((
+                                                                    ed_alb_id_menu.clone(),
+                                                                    ed_alb_artist_menu.clone(),
+                                                                    ed_alb_title_menu.clone(),
+                                                                ));
+                                                            },
+                                                            IconDisc3 { size: 14 }
+                                                            span { class: "flex-1", "Editions" }
+                                                            if ed_count > 0 {
+                                                                span { class: "tabular-nums-mono text-[10px] opacity-85",
+                                                                    "{ed_count}"
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -980,7 +1070,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                     button {
                                                         r#type: "button",
                                                         disabled: busy,
-                                                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 transition-[filter] cursor-pointer",
+                                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 transition-[filter] cursor-pointer",
                                                         onclick: move |_| {
                                                             if *edition_downloading.peek() {
                                                                 return;
@@ -1022,7 +1112,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         }
                                         button {
                                             r#type: "button",
-                                            class: "inline-flex items-center gap-1 h-9 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                                            class: "inline-flex items-center justify-center gap-1 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle text-[12px] text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                             onclick: move |_| {
                                                 active_edition.set(None);
                                                 edition_detail.set(None);
@@ -1040,7 +1130,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         span { "Loading edition tracklist..." }
                                     }
                                 } else if let Some(ref err) = edition_detail_error() {
-                                    p { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text",
+                                    p { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text",
                                         "{err}"
                                     }
                                 } else if let Some(det) = edition_detail.read().clone() {
@@ -1273,7 +1363,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                     span { "Loading artist..." }
                 }
             } else if let Some(err) = error() {
-                div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
                         "Could not load artist"
                     }
@@ -1319,7 +1409,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: radio_busy(),
-                                        class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-2 min-h-[40px] py-2 px-5 rounded-full border border-transparent bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
                                         onclick: move |_| {
                                             if radio_busy() {
                                                 return;
@@ -1383,11 +1473,12 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             studio.search_query_override.set(Some(art_name_search.clone()));
                                             nav.push(Route::SearchPage {});
                                         },
+                                        IconSearch { size: 14 }
                                         span { "Search Catalog" }
                                     }
                                 }
@@ -1395,7 +1486,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                         }
 
                         if alb_list.is_empty() {
-                            div { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
+                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "No albums found in your library for this artist."
                             }
                         } else {
@@ -1437,7 +1528,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                             r#type: "button",
                                                             aria_label: format!("Play {}", alb.name),
                                                             title: format!("Play {}", alb.name),
-                                                            class: "absolute bottom-2 right-2 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-9 sm:h-9 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
                                                             onclick: move |evt: MouseEvent| {
                                                                 evt.stop_propagation();
                                                                 play_album.call((aid_play.clone(), aname_play.clone()));
