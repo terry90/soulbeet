@@ -125,11 +125,11 @@ export async function seededFolder(
 
 /**
  * Clicks the confirm button of the ConfirmModal showing `message`: the last
- * button of the innermost element holding the message.
+ * button inside the `<dialog role="dialog">` holding the message.
  */
 export async function confirmIn(page: Page, message: string): Promise<void> {
-  const holder = page.locator('div').filter({ has: page.getByText(message, { exact: true }) }).last();
-  await holder.getByRole('button').last().click();
+  const dialog = page.getByRole('dialog').filter({ has: page.getByText(message, { exact: true }) }).last();
+  await dialog.getByRole('button').last().click();
 }
 
 /**
