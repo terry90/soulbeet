@@ -232,13 +232,11 @@ async function main() {
 
     // 2. Folder roots + folders (UPSERT avoids ON DELETE CASCADE wiping discovery_tracks on re-seed)
     `INSERT OR IGNORE INTO folder_roots (path) VALUES (${sqlStr(MUSIC_ROOT)});`,
-    `INSERT INTO folders (id, user_id, name, path, shared) VALUES
-      (${sqlStr(FOLDER_LIB_ID)}, ${sqlStr(ADMIN_ID)}, 'Library', ${sqlStr(libDir)}, 0),
-      (${sqlStr(FOLDER_SHARED_ID)}, ${sqlStr(ADMIN_ID)}, 'Shared', ${sqlStr(sharedDir)}, 1)
+    `INSERT INTO folders (id, user_id, name, path) VALUES
+      (${sqlStr(FOLDER_LIB_ID)}, ${sqlStr(ADMIN_ID)}, 'Library', ${sqlStr(libDir)})
      ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
-      path = excluded.path,
-      shared = excluded.shared;`,
+      path = excluded.path;`,
 
     // 3. App config: enable Archive & YouTube Music toggles, and only wire slskd when a stub URL is provided
     `INSERT OR REPLACE INTO app_config (key, value) VALUES
@@ -256,20 +254,19 @@ async function main() {
     `INSERT OR REPLACE INTO user_settings (
       user_id, last_search_type, auto_delete_enabled, discovery_promote_threshold,
       navidrome_banner_dismissed, listenbrainz_username, discovery_enabled,
-      discovery_folder_id, discovery_track_count, discovery_lifetime_days,
+      discovery_track_count, discovery_lifetime_days,
       discovery_profiles, discovery_playlist_name, discovery_navidrome_playlist_id,
-      discovery_last_generated_at, default_download_folder_id,
+      discovery_last_generated_at,
       deezer_recommendations, lossy_fallback, external_rating_sync_enabled
     ) VALUES (
       ${sqlStr(ADMIN_ID)}, 'album', 1, 4,
       1, 'studio_listener', 1,
-      ${sqlStr(FOLDER_LIB_ID)},
       ${sqlStr(JSON.stringify({ Conservative: 10, Balanced: 15, Adventurous: 10 }))},
       ${sqlStr(JSON.stringify({ Conservative: 14, Balanced: 14, Adventurous: 14 }))},
       'Conservative,Balanced,Adventurous',
       ${sqlStr(JSON.stringify({ Conservative: 'Comfort Zone', Balanced: 'Fresh Picks', Adventurous: 'Deep Cuts' }))},
       ${sqlStr(JSON.stringify({ Balanced: 'pl-fresh' }))},
-      ${sqlStr(isoTimestampOffset(-1))}, ${sqlStr(FOLDER_LIB_ID)},
+      ${sqlStr(isoTimestampOffset(-1))},
       1, 'ask', 1
     );`,
 

@@ -7,7 +7,7 @@ use shared::system::NavidromeStatus;
 
 use crate::friendly_error;
 use crate::use_auth;
-use crate::{ConfirmModal, Disclosure, IconCheck, IconSparkles, IconStar, IconX};
+use crate::{ConfirmModal, Disclosure, IconCheck, IconSparkles, IconStar, IconThumbsDown};
 
 fn format_relative_time(ts: &str) -> String {
     let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts).or_else(|_| {
@@ -121,11 +121,11 @@ pub fn DiscoveryOverview() -> Element {
             }
 
             if nav_status == NavidromeStatus::NotLinked {
-                div { class: "rounded-[10px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
+                div { class: "rounded-[8px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
                     "Your account is not connected to Navidrome yet. Use Connect Navidrome in Settings → Users for discovery playlists and rating sync."
                 }
             } else if matches!(nav_status, NavidromeStatus::InvalidCredentials | NavidromeStatus::Unknown) {
-                div { class: "rounded-[10px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
+                div { class: "rounded-[8px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
                     "Your username is not linked to Navidrome. Discovery playlists and rating sync require a matching Navidrome account."
                 }
             }
@@ -231,7 +231,7 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
     match progress.status {
         GenerationStatus::Running => {
             rsx! {
-                div { class: "mt-4 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle p-4 space-y-3",
+                div { class: "mt-4 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-4 space-y-3",
                     p { class: "tabular-nums-mono text-[11px] font-semibold text-beet-text-primary uppercase tracking-wider",
                         "Generating Discovery"
                     }
@@ -261,7 +261,7 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
                 })
                 .unwrap_or_default();
             rsx! {
-                div { class: "mt-4 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle p-4",
+                div { class: "mt-4 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-4",
                     p { class: "tabular-nums-mono text-[12px] font-semibold text-beet-leaf-text",
                         "{total} tracks imported"
                     }
@@ -280,7 +280,7 @@ fn ProgressPanel(progress: DiscoveryProgress) -> Element {
                 .map(|f| f.message.as_str())
                 .unwrap_or("Unknown error");
             rsx! {
-                div { class: "mt-4 rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/30 p-4",
+                div { class: "mt-4 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-solid/30 p-4",
                     p { class: "text-[12px] text-beet-crimson-text", "{msg}" }
                 }
             }
@@ -457,26 +457,16 @@ fn DiscoveryTrackList() -> Element {
                                                             "{track.artist}"
                                                         }
                                                         if let Some(r) = track.rating {
-                                                            span { class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[10px] font-semibold shrink-0",
+                                                            span { class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
                                                                 IconStar { size: 10, filled: true }
                                                                 span { "{r}" }
                                                             }
                                                         }
                                                     }
-                                                    div { class: "flex items-center gap-1.5 shrink-0",
+                                                    div { class: "flex items-center gap-3 shrink-0",
                                                         button {
                                                             r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-7 px-2.5 text-[12px] font-medium rounded-full bg-beet-leaf-surface border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer",
-                                                            onclick: move |_| {
-                                                                let id = id_promote.clone();
-                                                                async move { handle_promote(id).await }
-                                                            },
-                                                            IconCheck { size: 12 }
-                                                            span { "Keep" }
-                                                        }
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "inline-flex items-center gap-1 h-7 px-2.5 text-[12px] font-medium rounded-full bg-beet-crimson-surface border border-beet-crimson-solid/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white transition-colors cursor-pointer",
+                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 text-[12px] font-medium rounded-full bg-beet-crimson-surface border border-beet-crimson-solid/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary transition-colors cursor-pointer",
                                                             onclick: move |_| {
                                                                 pending_drop.set(Some(PendingDrop {
                                                                     track_id: id_remove.clone(),
@@ -484,8 +474,18 @@ fn DiscoveryTrackList() -> Element {
                                                                     artist: artist_remove.clone(),
                                                                 }));
                                                             },
-                                                            IconX { size: 12 }
+                                                            IconThumbsDown { size: 13 }
                                                             span { "Drop" }
+                                                        }
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "inline-flex items-center gap-1.5 h-8 px-3 text-[12px] font-medium rounded-full bg-beet-leaf-surface border border-beet-leaf/30 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink transition-colors cursor-pointer",
+                                                            onclick: move |_| {
+                                                                let id = id_promote.clone();
+                                                                async move { handle_promote(id).await }
+                                                            },
+                                                            IconCheck { size: 13 }
+                                                            span { "Keep" }
                                                         }
                                                     }
                                                 }
@@ -507,7 +507,7 @@ fn DiscoveryTrackList() -> Element {
             // Collapsed history for promoted/removed
             if !history.is_empty() {
                 Disclosure { class: "pt-1", label: format!("history ({})", history.len()),
-                    div { class: "mt-2 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle p-2 space-y-1",
+                    div { class: "mt-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle p-2 space-y-1",
                         for track in &history {
                             {
                                 let (icon, color) = match track.status {

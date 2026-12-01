@@ -186,7 +186,7 @@ pub fn CreateEditPlaylistModal(
                         placeholder: "Late Night Drive",
                         maxlength: "255",
                         autofocus: true,
-                        class: "w-full h-10 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary",
+                        class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                         oninput: move |evt| name.set(evt.value()),
                     }
                 }
@@ -199,11 +199,11 @@ pub fn CreateEditPlaylistModal(
                         value: "{comment}",
                         placeholder: "Optional notes about this playlist...",
                         maxlength: "2000",
-                        class: "w-full p-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary resize-none",
+                        class: "w-full p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary resize-none",
                         oninput: move |evt| comment.set(evt.value()),
                     }
                 }
-                label { class: "flex items-center justify-between gap-3 p-3 rounded-[9px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer",
+                label { class: "flex items-center justify-between gap-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer",
                     div {
                         p { class: "text-[13px] font-medium text-beet-text-primary",
                             "Public playlist"
@@ -300,7 +300,7 @@ pub fn AddToPlaylistModal(
                 }
 
                 // Filter input
-                div { class: "flex items-center gap-2 h-9 px-3 rounded-[9px] bg-beet-surface-low border border-beet-border-default focus-within:border-beet-leaf-solid/60",
+                div { class: "flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default focus-within:border-beet-leaf-solid/60",
                     IconSearch { size: 14, class: "text-beet-text-tertiary".to_string() }
                     input {
                         r#type: "text",
@@ -311,10 +311,10 @@ pub fn AddToPlaylistModal(
                     }
                 }
 
-                // Quick "+ New playlist" inline row
+                // Quick "+ New Playlist" inline row
                 if show_quick_create() {
                     form {
-                        class: "flex items-center gap-2 p-2 rounded-[9px] bg-beet-surface-low border border-beet-border-default",
+                        class: "flex items-center gap-2 p-2 rounded-[8px] bg-beet-surface-low border border-beet-border-default",
                         onsubmit: move |evt| {
                             evt.prevent_default();
                             create_and_add();
@@ -324,13 +324,13 @@ pub fn AddToPlaylistModal(
                             value: "{new_name}",
                             placeholder: "New playlist name...",
                             autofocus: true,
-                            class: "flex-1 min-w-0 h-8 px-2.5 rounded-[7px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
+                            class: "flex-1 min-w-0 h-9 px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                             oninput: move |evt| new_name.set(evt.value()),
                         }
                         button {
                             r#type: "submit",
                             disabled: new_name().trim().is_empty() || busy_id().is_some(),
-                            class: "inline-flex items-center gap-1 h-8 px-3 rounded-[7px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer shrink-0",
+                            class: "inline-flex items-center gap-1 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer shrink-0",
                             if busy_id().as_deref() == Some("__new__") {
                                 IconLoader { size: 12 }
                             } else {
@@ -342,13 +342,13 @@ pub fn AddToPlaylistModal(
                 } else {
                     button {
                         r#type: "button",
-                        class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[9px] bg-beet-surface-low border border-dashed border-beet-border-default hover:border-beet-leaf-solid/50 hover:text-beet-leaf-text text-[13px] font-medium text-beet-text-secondary transition-colors cursor-pointer",
+                        class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] bg-beet-surface-low border border-dashed border-beet-border-default hover:border-beet-leaf-solid/50 hover:text-beet-leaf-text text-[13px] font-medium text-beet-text-secondary transition-colors cursor-pointer",
                         onclick: move |_| {
                             new_name.set(filter().trim().to_string());
                             show_quick_create.set(true);
                         },
                         IconPlus { size: 15 }
-                        span { "New playlist" }
+                        span { "New Playlist" }
                     }
                 }
 
@@ -369,7 +369,7 @@ pub fn AddToPlaylistModal(
                                         key: "add-pl-{pl.id}",
                                         r#type: "button",
                                         disabled: busy_id().is_some(),
-                                        class: "w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-[9px] hover:bg-beet-surface-high border border-transparent hover:border-beet-border-subtle text-left transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                        class: "w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-[8px] hover:bg-beet-surface-high border border-transparent hover:border-beet-border-subtle text-left transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
                                         onclick: move |_| {
                                             if busy_id().is_some() {
                                                 return;

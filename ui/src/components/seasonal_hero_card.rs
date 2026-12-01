@@ -23,15 +23,13 @@ pub fn format_culture_split(local_ratio: f32, local_label: &str) -> String {
     format!("{local_pct}% {code} · {intl_pct}% INTL")
 }
 
-/// Strips noisy `AUTO-CLEANS ...` suffixes from `window_badge` while preserving
-/// useful date ranges or status labels (such as `OFFLINE READY`).
+/// Normalizes spacing and range dashes in `window_badge` while preserving
+/// date ranges or status labels (such as `OFFLINE READY`).
 fn format_clean_window(raw: &str) -> String {
     let parts: Vec<&str> = raw
         .split('·')
         .map(str::trim)
-        .filter(|part| {
-            !part.is_empty() && !part.to_ascii_uppercase().starts_with("AUTO-CLEANS")
-        })
+        .filter(|part| !part.is_empty())
         .collect();
     parts.join(" · ").replace(['\u{2013}', '\u{2014}'], "-")
 }
@@ -309,7 +307,7 @@ pub fn SeasonalHeroCard(
                                                 key: "{option.as_str()}",
                                                 r#type: "button",
                                                 aria_pressed: if active { "true" } else { "false" },
-                                                class: "h-8 px-3 rounded-full border text-[12px] font-medium transition-colors duration-150 cursor-pointer {chip_class}",
+                                                class: "h-9 px-3 rounded-full border text-[12px] font-medium transition-colors duration-150 cursor-pointer {chip_class}",
                                                 onclick: move |_| steer_cb.call(option),
                                                 "{label}"
                                             }
@@ -350,7 +348,7 @@ mod tests {
                 SeasonalHeroCard {
                     title: "Christmas Mix".to_string(),
                     subtitle: "Festive mix".to_string(),
-                    window_badge: Some("NOV 19 – DEC 24 · AUTO-CLEANS JAN 2".to_string()),
+                    window_badge: Some("NOV 19 - DEC 24".to_string()),
                     track_count: 24,
                     local_ratio: 0.45,
                     local_label: "FR".to_string(),

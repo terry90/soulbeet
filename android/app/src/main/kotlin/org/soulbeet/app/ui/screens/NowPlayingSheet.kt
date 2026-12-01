@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Cast
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Devices
@@ -45,10 +44,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -71,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -87,6 +84,7 @@ import org.soulbeet.app.data.LyricsSync
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
@@ -171,24 +169,31 @@ fun NowPlayingSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
+        val glowColor = if (pb.isPendingDiscovery) {
+            colors.accentGlow.copy(alpha = 0.22f)
+        } else {
+            colors.leafGlow.copy(alpha = 0.16f)
+        }
+        val midGlowColor = colors.surfaceLow.copy(alpha = 0.45f)
+        val baseCanvasColor = colors.canvas
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
+                .drawWithCache {
+                    val radialGlow = Brush.radialGradient(
                         colors = listOf(
-                            if (pb.isPendingDiscovery) {
-                                colors.accentGlow.copy(alpha = 0.22f)
-                            } else {
-                                colors.leafGlow.copy(alpha = 0.16f)
-                            },
-                            colors.surfaceLow.copy(alpha = 0.45f),
-                            colors.canvas,
+                            glowColor,
+                            midGlowColor,
+                            baseCanvasColor,
                         ),
-                        center = Offset(540f, 440f),
-                        radius = 860f,
-                    ),
-                )
+                        center = Offset(size.width * 0.5f, size.height * 0.25f),
+                        radius = size.maxDimension * 0.65f,
+                    )
+                    onDrawBehind {
+                        drawRect(brush = radialGlow)
+                    }
+                }
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
@@ -511,69 +516,16 @@ fun NowPlayingSheet(
                     if (pb.currentTrackId != null) {
                         if (pb.isPendingDiscovery) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Surface(
-                                        onClick = onDropDiscovery,
-                                        color = colors.crimsonSurface,
-                                        shape = SoulbeetShapes.full,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.ThumbDown,
-                                                contentDescription = "Drop Discovery",
-                                                tint = colors.crimsonText,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Drop", style = type.body, color = colors.crimsonText)
-                                        }
-                                    }
-
-                                    IconButton(
-                                        onClick = onStarToggle,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.accentSurface),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (pb.isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                            contentDescription = "Favorite and promote",
-                                            tint = colors.accentText,
-                                        )
-                                    }
-
-                                    Button(
-                                        onClick = onKeepDiscovery,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.leafSolid,
-                                            contentColor = colors.leafInk,
-                                        ),
-                                        shape = SoulbeetShapes.full,
-                                        modifier = Modifier
-                                            .weight(1.25f)
-                                            .heightIn(min = 48.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("KEEP", style = type.body)
-                                    }
-                                }
+                                DiscoveryCurationRow(
+                                    isStarred = pb.isStarred,
+                                    onDrop = onDropDiscovery,
+                                    onStarAndKeep = onStarToggle,
+                                    onKeep = onKeepDiscovery,
+                                )
 
                                 StarStrip(
                                     rating = pb.userRating,
@@ -1035,7 +987,7 @@ private fun UpNextQueueSheet(
                             IconButton(
                                 onClick = { onMoveItem(idx, idx - 1) },
                                 enabled = idx > 0,
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.KeyboardArrowUp,
@@ -1047,7 +999,7 @@ private fun UpNextQueueSheet(
                             IconButton(
                                 onClick = { onMoveItem(idx, idx + 1) },
                                 enabled = idx < state.queueTracks.lastIndex,
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.KeyboardArrowDown,
@@ -1058,7 +1010,7 @@ private fun UpNextQueueSheet(
                             }
                             IconButton(
                                 onClick = { onRemoveIndex(idx) },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Close,

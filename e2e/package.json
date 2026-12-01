@@ -10,6 +10,7 @@
 		"test": "playwright test",
 		"test:mcp": "playwright test -c playwright.mcp.config.ts",
 		"screenshots": "playwright test -c playwright.screenshots.config.ts",
+		"check:cropping": "tsx scripts/check-text-cropping.ts",
 		"test:headed": "playwright test --headed",
 		"report": "playwright show-report"
 	},

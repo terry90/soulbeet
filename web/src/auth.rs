@@ -34,10 +34,13 @@ pub fn AuthProvider(children: Element) -> Element {
     });
     if !*initialized.read() {
         return rsx! {
-            div { class: "flex flex-col items-center justify-center h-screen",
-                div { class: "animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-beet-accent mb-6" }
-                h1 { class: "text-2xl font-bold tracking-tighter uppercase text-transparent bg-clip-text bg-gradient-to-r from-white to-gray-400",
-                    "SoulBeet"
+            div { class: "flex flex-col items-center justify-center min-h-dvh bg-beet-canvas",
+                div {
+                    class: "animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-beet-accent-solid mb-5",
+                    aria_hidden: "true",
+                }
+                h1 { class: "text-2xl font-semibold tracking-tight text-beet-text-primary font-display",
+                    "Soulbeet"
                 }
             }
         };

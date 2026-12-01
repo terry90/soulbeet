@@ -118,7 +118,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
 
         div {
             "data-oled": if snap.oled_mode { "true" } else { "false" },
-            class: "relative w-[360px] h-[110px] bg-beet-surface-low border border-beet-border-default rounded-[10px] overflow-hidden select-none flex flex-col justify-between",
+            class: "relative w-[360px] h-[110px] bg-beet-surface-low border border-beet-border-default rounded-[8px] overflow-hidden select-none flex flex-col justify-between",
 
             // Top Window Drag Strip + Main Content
             div {
@@ -152,9 +152,9 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                     if track.is_discovery {
                                         span {
                                             title: "Preview: not scrobbled until kept",
-                                            class: "inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[9px] font-semibold shrink-0",
-                                            IconSparkles { size: 9 }
-                                            "PREVIEW"
+                                            class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                            IconSparkles { size: 10 }
+                                            "Preview"
                                         }
                                     }
                                 }
@@ -163,7 +163,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                         "{track.artist}"
                                     }
                                     if let Some(ref badge) = track.codec_badge {
-                                        span { class: "px-1 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[9px] font-semibold shrink-0",
+                                        span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold shrink-0",
                                             "{badge}"
                                         }
                                     }
@@ -186,7 +186,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                 r#type: "button",
                                 title: "Restore Studio window",
                                 aria_label: "Restore Studio window",
-                                class: "w-6 h-6 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
+                                class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     let _ = tx_restore.send(MiniPlayerAction::RestoreStudio);
                                 },
@@ -196,7 +196,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                 r#type: "button",
                                 title: "Close Mini-Player",
                                 aria_label: "Close Mini-Player",
-                                class: "w-6 h-6 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
+                                class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     // `use_drop` emits `Closed(generation)` once the window closes.
                                     dioxus_desktop::window().close();
@@ -217,7 +217,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                 r#type: "button",
                                 aria_label: "Previous track",
                                 disabled: current.is_none(),
-                                class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                                class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     let _ = tx_prev.send(MiniPlayerAction::Previous);
                                 },
@@ -243,7 +243,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                 r#type: "button",
                                 aria_label: "Next track",
                                 disabled: current.is_none(),
-                                class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
+                                class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     let _ = tx_next.send(MiniPlayerAction::Next);
                                 },
@@ -251,34 +251,34 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                             }
                         }
 
-                        // Context-Aware Curation: Discovery Keep/Drop vs Library Star
+                        // Context-Aware Curation: Discovery Drop/Keep vs Library Star
                         if let Some(track) = current.clone() {
-                            div { class: "flex items-center gap-1 shrink-0",
+                            div { class: "flex items-center gap-2.5 shrink-0",
                                 if track.is_discovery {
                                     {
-                                        let tk = track.clone();
                                         let td = track.clone();
+                                        let tk = track.clone();
                                         rsx! {
+                                            button {
+                                                r#type: "button",
+                                                title: "Drop from discovery",
+                                                aria_label: "Drop discovery track",
+                                                class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary cursor-pointer transition-colors",
+                                                onclick: move |_| {
+                                                    let _ = tx_drop.send(MiniPlayerAction::Drop(td.clone()));
+                                                },
+                                                IconThumbsDown { size: 12 }
+                                            }
                                             button {
                                                 r#type: "button",
                                                 title: "Keep in library",
                                                 aria_label: "Keep discovery track",
-                                                class: "inline-flex items-center gap-1 h-7 px-2 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer",
+                                                class: "inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer",
                                                 onclick: move |_| {
                                                     let _ = tx_keep.send(MiniPlayerAction::Keep(tk.clone()));
                                                 },
                                                 IconCheck { size: 12 }
                                                 "Keep"
-                                            }
-                                            button {
-                                                r#type: "button",
-                                                title: "Drop from discovery",
-                                                aria_label: "Drop discovery track",
-                                                class: "w-7 h-7 rounded-full inline-flex items-center justify-center bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white cursor-pointer transition-colors",
-                                                onclick: move |_| {
-                                                    let _ = tx_drop.send(MiniPlayerAction::Drop(td.clone()));
-                                                },
-                                                IconThumbsDown { size: 12 }
                                             }
                                         }
                                     }
@@ -293,9 +293,9 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
                                                 title: if starred { "Remove from favorites" } else { "Favorite" },
                                                 aria_label: if starred { "Remove from favorites" } else { "Favorite track" },
                                                 class: if starred {
-                                                    "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"
+                                                    "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-accent-text hover:bg-beet-accent-surface cursor-pointer transition-colors"
                                                 } else {
-                                                    "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
+                                                    "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-accent-text hover:bg-beet-surface-high cursor-pointer transition-colors"
                                                 },
                                                 onclick: move |_| {
                                                     let _ = tx_star.send(MiniPlayerAction::Star(ts.clone(), !starred));

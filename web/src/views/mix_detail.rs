@@ -13,7 +13,7 @@ use ui::{
 
 use super::detail_views::DetailBackPill;
 use crate::auth::use_auth;
-use crate::web_player::use_studio;
+use crate::web_player::{is_player_track_hidden_by_pending_drop, use_studio};
 use crate::Route;
 
 #[component]
@@ -36,6 +36,16 @@ pub fn MixDetailPage(slug: String) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut req_id = use_signal(|| 0u64);
     let mut reload_tick = use_signal(|| 0u64);
+    let mut last_seen_mix_refresh_tick = use_signal(|| *studio.mix_refresh_tick.peek());
+    let mut last_observed_summary_count = use_signal(|| {
+        let target = target_slug.peek().clone();
+        studio
+            .contextual_mixes
+            .peek()
+            .iter()
+            .find(|m| m.slug == target)
+            .map(|m| (target, m.track_count))
+    });
 
     use_effect(move || {
         let target = target_slug();
@@ -55,14 +65,15 @@ pub fn MixDetailPage(slug: String) -> Element {
             {
                 Ok(data) => {
                     if *req_id.peek() == next_req {
+                        let summary = data.summary.clone();
+                        playlist.set(Some(data));
+                        loading.set(false);
                         {
                             let mut mixes = studio.contextual_mixes.write();
                             if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
-                                *slot = data.summary.clone();
+                                *slot = summary;
                             }
                         }
-                        playlist.set(Some(data));
-                        loading.set(false);
                     }
                 }
                 Err(err) => {
@@ -73,6 +84,149 @@ pub fn MixDetailPage(slug: String) -> Element {
                 }
             }
         });
+    });
+
+    // Silently refresh when a pending or permanent drop commits so the tracklist, track
+    // count, and any server-side auto-refilled tracks update without a loading flash or
+    // manual reload.
+    use_effect(move || {
+        let tick = (studio.mix_refresh_tick)();
+        let prev_tick = *last_seen_mix_refresh_tick.peek();
+        if tick == prev_tick {
+            return;
+        }
+        last_seen_mix_refresh_tick.set(tick);
+
+        // Immediately prune committed drops from the local playlist snapshot so unhiding
+        // them in `pending_drops` never flashes a dropped row back before refetch returns.
+        let committed: Vec<(String, Option<String>)> = studio
+            .committed_drops
+            .peek()
+            .iter()
+            .filter(|(entry_tick, _, _)| *entry_tick > prev_tick && *entry_tick <= tick)
+            .map(|(_, song_id, disc_id)| (song_id.clone(), disc_id.clone()))
+            .collect();
+        if !committed.is_empty() {
+            if let Some(pl) = playlist.write().as_mut() {
+                let before = pl.tracks.len();
+                pl.tracks.retain(|t| {
+                    !committed.iter().any(|(song_id, disc_id)| {
+                        let match_song = !song_id.is_empty() && t.song_id == *song_id;
+                        let match_disc = disc_id
+                            .as_deref()
+                            .filter(|d| !d.is_empty())
+                            .is_some_and(|did| t.discovery_track_id.as_deref() == Some(did));
+                        match_song || match_disc
+                    })
+                });
+                if pl.tracks.len() != before {
+                    pl.summary.track_count = pl.tracks.len() as u32;
+                }
+            }
+        }
+
+        let target = target_slug.peek().clone();
+        let next_req = req_id.peek().wrapping_add(1);
+        req_id.set(next_req);
+        refreshing.set(false);
+        steering_busy.set(false);
+        spawn(async move {
+            let mut baseline_len: Option<usize> = None;
+            let mut is_seasonal_mix = false;
+            if let Ok(data) = auth
+                .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
+                .await
+            {
+                if *req_id.peek() == next_req && *target_slug.peek() == target {
+                    baseline_len = Some(data.tracks.len());
+                    is_seasonal_mix = data.summary.kind == ContextualMixKind::Seasonal;
+                    let summary = data.summary.clone();
+                    playlist.set(Some(data));
+                    loading.set(false);
+                    {
+                        let mut mixes = studio.contextual_mixes.write();
+                        if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
+                            *slot = summary;
+                        }
+                    }
+                }
+            }
+
+            // For seasonal mixes, poll gently past the server's 12s refill debounce so newly
+            // auto-replaced tracks appear live without requiring a manual page reload.
+            if !is_seasonal_mix {
+                return;
+            }
+            for delay_ms in [15_000_u32, 10_000, 10_000, 15_000, 20_000] {
+                ui::sleep_ms(delay_ms).await;
+                if *req_id.peek() != next_req || *target_slug.peek() != target {
+                    return;
+                }
+                if let Ok(data) = auth
+                    .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
+                    .await
+                {
+                    if *req_id.peek() != next_req || *target_slug.peek() != target {
+                        return;
+                    }
+                    let new_len = data.tracks.len();
+                    let summary = data.summary.clone();
+                    playlist.set(Some(data));
+                    {
+                        let mut mixes = studio.contextual_mixes.write();
+                        if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
+                            *slot = summary;
+                        }
+                    }
+                    if baseline_len.is_some_and(|prev| new_len > prev) {
+                        return;
+                    }
+                }
+            }
+        });
+    });
+
+    // React when root-scoped `contextual_mixes` reports an updated track count for this
+    // slug (for example after a background discovery generation or auto-refill completes).
+    use_effect(move || {
+        let target = target_slug();
+        let summary_count = studio
+            .contextual_mixes
+            .read()
+            .iter()
+            .find(|m| m.slug == target)
+            .map(|m| m.track_count);
+        let Some(next_count) = summary_count else {
+            return;
+        };
+        let next_key = (target.clone(), next_count);
+        if *last_observed_summary_count.peek() == Some(next_key.clone()) {
+            return;
+        }
+        last_observed_summary_count.set(Some(next_key));
+        let loaded_count = playlist
+            .peek()
+            .as_ref()
+            .filter(|pl| pl.summary.slug == target)
+            .map(|pl| pl.summary.track_count);
+        if loaded_count.is_some_and(|cur| cur != next_count)
+            && !*loading.peek()
+            && !*refreshing.peek()
+            && !*steering_busy.peek()
+        {
+            let next_req = req_id.peek().wrapping_add(1);
+            req_id.set(next_req);
+            spawn(async move {
+                if let Ok(data) = auth
+                    .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
+                    .await
+                {
+                    if *req_id.peek() == next_req && *target_slug.peek() == target {
+                        playlist.set(Some(data));
+                    }
+                }
+            });
+        }
     });
 
     let handle_refresh = move |_| {
@@ -88,16 +242,17 @@ pub fn MixDetailPage(slug: String) -> Element {
         spawn(async move {
             match auth.call(api::refresh_contextual_mix(target.clone())).await {
                 Ok(data) => {
-                    {
-                        let mut mixes = studio.contextual_mixes.write();
-                        if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
-                            *slot = data.summary.clone();
-                        }
-                    }
                     if *req_id.peek() == next_req {
+                        let summary = data.summary.clone();
                         playlist.set(Some(data));
                         studio.show_toast("Mix refreshed");
                         refreshing.set(false);
+                        {
+                            let mut mixes = studio.contextual_mixes.write();
+                            if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
+                                *slot = summary;
+                            }
+                        }
                     }
                 }
                 Err(err) => {
@@ -157,11 +312,25 @@ pub fn MixDetailPage(slug: String) -> Element {
                     let title = format_mix_title(summary);
                     let subtitle = format_mix_subtitle(summary);
                     let tag = format_mix_sleeve_tag(summary);
+                    let pending_drops = studio.pending_drops.read();
+                    let committed_drops = studio.committed_drops.read();
                     let tracks: Vec<PlayerTrack> = data
                         .tracks
                         .iter()
                         .map(|t| studio.track_from_contextual(t))
+                        .filter(|t| {
+                            !is_player_track_hidden_by_pending_drop(&pending_drops, t)
+                                && !committed_drops.iter().any(|(_, song_id, disc_id)| {
+                                    (!song_id.is_empty() && t.id == *song_id)
+                                        || disc_id.as_deref().is_some_and(|did| {
+                                            !did.is_empty()
+                                                && t.discovery_track_id.as_deref() == Some(did)
+                                        })
+                                })
+                        })
                         .collect();
+                    drop(committed_drops);
+                    drop(pending_drops);
                     let playable_ids: Vec<String> = tracks
                         .iter()
                         .map(|t| t.id.clone())
@@ -321,7 +490,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     div {
                                                         role: "menu",
                                                         aria_label: "Mix actions",
-                                                        class: "absolute right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-1",
+                                                        class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                                                         button {
                                                             r#type: "button",
                                                             role: "menuitem",
@@ -396,13 +565,13 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                                     .await
                                                                 {
                                                                     Ok(updated) => {
-                                                                        {
-                                                                            let mut mixes = studio.contextual_mixes.write();
-                                                                            if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
-                                                                                *slot = updated;
-                                                                            }
-                                                                        }
                                                                         if *req_id.peek() == next_req {
+                                                                            {
+                                                                                let mut mixes = studio.contextual_mixes.write();
+                                                                                if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
+                                                                                    *slot = updated;
+                                                                                }
+                                                                            }
                                                                             if let Ok(fresh) = auth
                                                                                 .call(api::get_contextual_mix_playlist(target, Some(false)))
                                                                                 .await

@@ -65,7 +65,12 @@ pub const STATUS_ACTION_CLASS: &str =
 #[component]
 pub fn StatusAction(label: &'static str, onclick: EventHandler<MouseEvent>) -> Element {
     rsx! {
-        button { class: STATUS_ACTION_CLASS, onclick: move |event| onclick.call(event), "{label}" }
+        button {
+            r#type: "button",
+            class: STATUS_ACTION_CLASS,
+            onclick: move |event| onclick.call(event),
+            "{label}"
+        }
     }
 }
 
@@ -224,7 +229,7 @@ pub fn SystemStatus(health: SystemHealth, navidrome_status: NavidromeStatus) -> 
 
     rsx! {
       details { class: "group/status mt-2.5 w-full text-xs text-beet-text-secondary",
-        summary { class: "inline-flex items-center gap-2 min-h-[36px] px-3 py-1.5 max-w-full rounded-[10px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer list-none hover:bg-beet-surface hover:border-beet-border-default hover:text-beet-text-primary transition-colors {FOCUS_RING} [&::-webkit-details-marker]:hidden",
+        summary { class: "inline-flex items-center gap-2 min-h-[36px] px-3 py-1.5 max-w-full rounded-[8px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer list-none hover:bg-beet-surface hover:border-beet-border-default hover:text-beet-text-primary transition-colors {FOCUS_RING} [&::-webkit-details-marker]:hidden",
           span { class: "size-[6px] flex-none rounded-full {worst.dot()}", aria_hidden: "true" }
           span { class: "min-w-0", "{line}" }
           Chevron { class: "transition-transform duration-200 group-open/status:rotate-180 text-beet-text-tertiary" }
@@ -273,7 +278,7 @@ mod tests {
         );
         assert!(
             html.contains(&format!(
-                "<button class=\"{STATUS_ACTION_CLASS}\">Try again</button>"
+                "<button type=\"button\" class=\"{STATUS_ACTION_CLASS}\">Try again</button>"
             )),
             "{html}"
         );

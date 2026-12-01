@@ -14,10 +14,10 @@ val BeetSurfaceHigh = Color(0xFF26133D)
 val BeetSurfaceHighest = Color(0xFF321A4F)
 val BeetScrim = Color(0xC209030F)
 
-// True-Black OLED Stepped Surfaces (DESIGN.md / prototype/styles.css)
+// True-Black OLED Stepped Surfaces (DESIGN.md / web/assets/input.css)
 val BeetOledSunken = Color(0xFF000000)
-val BeetOledLow = Color(0xFF0B0512)
-val BeetOledSurface = Color(0xFF130820)
+val BeetOledLow = Color(0xFF0C0614)
+val BeetOledSurface = Color(0xFF140922)
 val BeetOledHigh = Color(0xFF1E0E32)
 val BeetOledHighest = Color(0xFF291442)
 

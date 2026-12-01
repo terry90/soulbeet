@@ -360,7 +360,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                 if let Some(err) = error() {
                     div {
                         role: "alert",
-                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
+                        class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
                         "{err}"
                     }
                 }
@@ -375,7 +375,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                             }
                             TextInput {
                                 id: "playlist-import-url",
-                                class: "text-[13px] rounded-[10px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                                class: "text-[13px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
                                 placeholder: "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz playlist link",
                                 value: url_input(),
                                 oninput: move |val: String| {
@@ -414,12 +414,12 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 div { class: "space-y-1.5",
                                     label {
                                         r#for: "playlist-import-name",
-                                        class: "block text-[11px] font-medium uppercase tracking-wider text-beet-text-tertiary",
+                                        class: "block text-[12px] font-medium text-beet-text-secondary",
                                         "Playlist Name"
                                     }
                                     TextInput {
                                         id: "playlist-import-name",
-                                        class: "text-[13px] rounded-[10px] text-beet-text-primary",
+                                        class: "text-[13px] rounded-[8px] text-beet-text-primary",
                                         placeholder: "My Playlist",
                                         value: playlist_name(),
                                         oninput: move |v: String| playlist_name.set(v),
@@ -428,13 +428,13 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 if let Some(err) = folder_error() {
                                     div {
                                         role: "alert",
-                                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text break-words",
+                                        class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text break-words",
                                         "Could not load library folder: {err}"
                                     }
                                 } else if !folder_loading() && configured_folder.is_none() {
                                     div {
                                         role: "alert",
-                                        class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text",
+                                        class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3 py-2 text-[12px] text-beet-crimson-text",
                                         "No music library folder configured. Set one in Settings > Library before importing."
                                     }
                                 }
@@ -468,7 +468,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
 
                                 // Optional truncation info banner
                                 if let Some(note) = preview.truncated_note.as_deref() {
-                                    div { class: "flex items-start gap-2 rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3 py-2 text-[12px] text-beet-text-secondary",
+                                    div { class: "flex items-start gap-2 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 py-2 text-[12px] text-beet-text-secondary",
                                         IconInfo { size: 15, class: "text-beet-accent-text shrink-0 mt-0.5".to_string() }
                                         span { "{note}" }
                                     }
@@ -482,7 +482,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: busy() || total_tracks == 0,
-                                        class: "inline-flex items-center justify-center min-h-[32px] h-8 px-3 rounded-[8px] border border-beet-border-default bg-beet-surface-high/60 hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[8px] border border-beet-border-default bg-beet-surface-high/60 hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
                                         onclick: move |_| {
                                             if all_selected {
                                                 selected_indices.write().clear();
@@ -490,7 +490,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                                 selected_indices.set(all_indices.iter().copied().collect());
                                             }
                                         },
-                                        if all_selected { "Deselect all" } else { "Select all" }
+                                        if all_selected { "Deselect All" } else { "Select All" }
                                     }
                                 }
 

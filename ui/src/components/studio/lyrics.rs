@@ -309,7 +309,7 @@ pub fn LyricsPanel(
                 if let Some(fetch_cb) = on_fetch {
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
+                        class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| fetch_cb.call(()),
                         IconRefreshCw { size: 13 }
                         span { "Retry" }
@@ -370,9 +370,9 @@ pub fn LyricsPanel(
                         r#type: "button",
                         title: "Refresh lyrics",
                         aria_label: "Refresh lyrics",
-                        class: "w-7 h-7 rounded-md inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        class: "w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                         onclick: move |_| fetch_cb.call(()),
-                        IconRefreshCw { size: 13 }
+                        IconRefreshCw { size: 14 }
                     }
                 }
             }

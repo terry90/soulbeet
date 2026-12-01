@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,23 +18,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,6 +61,7 @@ import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.MixShelfBucket
 import org.soulbeet.app.ui.components.SeasonalHeroCard
 import org.soulbeet.app.ui.components.TrackArtwork
@@ -424,73 +417,14 @@ private fun SwipeableTriageCard(
                 )
             }
 
-            // Action row (>= 48dp touch targets, >= 8dp spacing between Drop & Keep)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = onDrop,
-                    enabled = !isActionInFlight,
-                    color = colors.crimsonSurface,
-                    shape = SoulbeetShapes.full,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Drop",
-                            tint = colors.crimsonText,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Drop", style = type.body, color = colors.crimsonText)
-                    }
-                }
-
-                IconButton(
-                    onClick = onStarAndKeep,
-                    enabled = !isActionInFlight,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(colors.accentSurface),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Favorite,
-                        contentDescription = "Favorite and Keep",
-                        tint = colors.accentText,
-                    )
-                }
-
-                Button(
-                    onClick = onKeep,
-                    enabled = !isActionInFlight,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                    ),
-                    shape = SoulbeetShapes.full,
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Keep", style = type.body)
-                }
-            }
+            // Action row (>= 48dp touch targets, symmetric Drop / Like / Keep)
+            DiscoveryCurationRow(
+                enabled = !isActionInFlight,
+                isStarred = item.track?.starred == true,
+                onDrop = onDrop,
+                onStarAndKeep = onStarAndKeep,
+                onKeep = onKeep,
+            )
         }
     }
 }

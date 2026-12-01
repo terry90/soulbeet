@@ -295,7 +295,7 @@ fn StudioShellContent() -> Element {
                     // Status & System Health Banners
                     if (studio.outdated)() {
                         StatusBanner {
-                            dot_class: "bg-beet-accent",
+                            dot_class: "bg-beet-accent-solid",
                             label: "UPDATE",
                             message: "Soulbeet was updated. Reload this page.".to_string(),
                             StatusAction {
@@ -313,11 +313,11 @@ fn StudioShellContent() -> Element {
                     NavidromeBanner {}
                     if let Some(message) = logout_error() {
                         StatusBanner {
-                            dot_class: "bg-beet-accent",
+                            dot_class: "bg-beet-gold",
                             label: "SIGN-OUT",
                             message,
                             StatusAction {
-                                label: "Try again",
+                                label: "Try Again",
                                 onclick: move |_| do_logout(),
                             }
                         }
@@ -476,12 +476,12 @@ fn StudioShellContent() -> Element {
                             div {
                                 role: "status",
                                 aria_live: "polite",
-                                class: "pointer-events-none inline-flex items-center gap-2.5 pl-4 pr-2.5 py-2 rounded-full bg-beet-surface-high border border-beet-border-default shadow-xl text-[13px] font-medium text-beet-text-primary max-w-md",
+                                class: "pointer-events-none inline-flex items-center gap-2.5 pl-4 pr-1.5 py-1.5 rounded-full bg-beet-surface-high border border-beet-border-default shadow-xl text-[13px] font-medium text-beet-text-primary max-w-md",
                                 span { class: "truncate", "{msg}" }
                                 button {
                                     r#type: "button",
                                     aria_label: "Dismiss notification",
-                                    class: "pointer-events-auto w-6 h-6 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
+                                    class: "pointer-events-auto w-9 h-9 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
                                     onclick: move |_| studio.dismiss_toast(),
                                     IconX { size: 13 }
                                 }
@@ -1055,7 +1055,7 @@ fn ManualSourceChoiceModal(
                                         rsx! {
                                             div {
                                                 key: "{item.id}",
-                                                class: "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[7px] bg-beet-surface hover:bg-beet-surface-high transition-colors",
+                                                class: "flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high transition-colors",
                                                 div { class: "min-w-0",
                                                     p { class: "text-[12px] text-beet-text-primary truncate",
                                                         "{item.title}"
@@ -1067,7 +1067,7 @@ fn ManualSourceChoiceModal(
                                                 button {
                                                     r#type: "button",
                                                     disabled: queueing(),
-                                                    class: "inline-flex items-center gap-1 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 disabled:opacity-50 cursor-pointer shrink-0",
+                                                    class: "inline-flex items-center justify-center gap-1 min-h-[36px] h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 disabled:opacity-50 cursor-pointer shrink-0",
                                                     onclick: move |_| queue_item.call((item_c.clone(), sid.clone())),
                                                     if queueing() {
                                                         IconLoader { size: 12 }
@@ -1119,18 +1119,18 @@ fn ImporterBanner() -> Element {
 pub(crate) fn navidrome_banner(status: NavidromeStatus) -> Option<(&'static str, &'static str, bool)> {
     match status {
         NavidromeStatus::InvalidCredentials => Some((
-            "bg-beet-accent",
+            "bg-beet-gold",
             "Navidrome refused your password. Enter your current Navidrome password under \
              Connect Navidrome.",
             true,
         )),
         NavidromeStatus::NotLinked => Some((
-            "bg-beet-accent",
+            "bg-beet-accent-solid",
             "Not connected. Connect Navidrome to use discovery and rating sync.",
             true,
         )),
         NavidromeStatus::Offline => Some((
-            "bg-gray-500",
+            "bg-beet-text-tertiary",
             "Unreachable. Discovery and rating sync paused.",
             false,
         )),
@@ -1187,7 +1187,7 @@ fn NavidromeBanner() -> Element {
             button {
                 r#type: "button",
                 aria_label: "Dismiss Navidrome banner",
-                class: "shrink-0 text-beet-text-tertiary hover:text-beet-text-primary transition-colors cursor-pointer p-1.5",
+                class: "shrink-0 w-9 h-9 inline-flex items-center justify-center rounded-[8px] text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                 onclick: dismiss,
                 ui::IconX { size: 14 }
             }

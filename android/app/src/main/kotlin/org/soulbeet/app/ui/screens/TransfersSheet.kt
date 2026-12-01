@@ -122,7 +122,7 @@ fun TransfersSheet(
                         )
                         if (snapshot?.connected == true) {
                             StatusPill(
-                                text = "Live",
+                                text = "LIVE",
                                 containerColor = colors.leafSurface,
                                 borderColor = colors.leafSolid.copy(alpha = 0.4f),
                                 textColor = colors.leafText,
@@ -136,7 +136,7 @@ fun TransfersSheet(
                             shape = SoulbeetShapes.full,
                             border = BorderStroke(1.dp, colors.borderDefault),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.heightIn(min = 40.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
                                 text = "Clear Finished",

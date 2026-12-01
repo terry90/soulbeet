@@ -10,7 +10,7 @@ pub fn LossyChip(meta: &'static BackendMeta) -> Element {
     let name = meta.name.to_uppercase();
     rsx! {
         span {
-            class: "text-[10px] font-mono px-1.5 py-0.5 rounded border bg-amber-500/20 text-amber-300 border-amber-500/40 uppercase shrink-0",
+            class: "text-[11px] tabular-nums-mono px-1.5 py-0.5 rounded-[6px] border bg-beet-gold-surface text-beet-gold border-beet-gold/35 uppercase shrink-0",
             title: "Lossy files only",
             "LOSSY · {name}"
         }
@@ -43,7 +43,10 @@ mod tests {
     fn only_a_lossy_backend_gets_the_chip() {
         let html = render(&YOUTUBE);
         assert!(html.contains(">LOSSY · YOUTUBE MUSIC</span>"), "{html}");
-        assert!(html.contains("bg-amber-500/20"), "{html}");
+        assert!(html.contains("bg-beet-gold-surface"), "{html}");
+        assert!(html.contains("text-beet-gold"), "{html}");
+        assert!(html.contains("rounded-[6px]"), "{html}");
+        assert!(html.contains("text-[11px]"), "{html}");
         assert!(!render(&SLSKD).contains("LOSSY"));
     }
 }

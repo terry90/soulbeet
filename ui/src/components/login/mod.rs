@@ -125,7 +125,6 @@ pub fn Login(props: Props) -> Element {
                   name: USERNAME,
                   autofill: Autofill::Username,
                   placeholder: "Enter username",
-                  class: "min-h-[44px]",
                 }
               }
               div {
@@ -142,14 +141,14 @@ pub fn Login(props: Props) -> Element {
                     autofill: Autofill::CurrentPassword,
                     placeholder: "Enter password",
                     kind: if show_password() { FieldKind::Text } else { FieldKind::Password },
-                    class: "min-h-[44px] pr-12",
+                    class: "pr-12",
                   }
                   button {
                     r#type: "button",
                     aria_label: "Show password",
                     aria_pressed: if show_password() { "true" } else { "false" },
                     title: if show_password() { "Hide password" } else { "Show password" },
-                    class: "absolute right-1 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                    class: "absolute right-0.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
                     onclick: move |_| show_password.toggle(),
                     if show_password() {
                       IconEyeOff { size: 18 }
@@ -164,7 +163,7 @@ pub fn Login(props: Props) -> Element {
             if !shown_error.is_empty() {
               div {
                 role: "alert",
-                class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[10px] text-beet-crimson-text text-sm flex items-start gap-2.5 leading-snug",
+                class: "px-3.5 py-2.5 bg-beet-crimson-surface border border-beet-crimson-solid/40 rounded-[8px] text-beet-crimson-text text-sm flex items-start gap-2.5 leading-snug",
                 svg {
                   class: "w-4 h-4 shrink-0 mt-0.5",
                   fill: "none",
@@ -182,7 +181,7 @@ pub fn Login(props: Props) -> Element {
             }
 
             button {
-              class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-sm tracking-wide flex justify-center items-center gap-2 hover:brightness-105 disabled:opacity-75 disabled:cursor-wait disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer group",
+              class: "w-full min-h-[44px] h-11 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-sm tracking-wide flex justify-center items-center gap-2 hover:brightness-105 active:scale-[0.98] disabled:opacity-75 disabled:cursor-wait disabled:pointer-events-none transition-[color,background-color,border-color,filter,transform] cursor-pointer group",
               "type": "submit",
               disabled: is_submitting(),
               aria_busy: if is_submitting() { "true" } else { "false" },
@@ -216,7 +215,7 @@ pub fn Login(props: Props) -> Element {
             div { class: "space-y-3",
               if has_proxy {
                 button {
-                  class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
+                  class: "w-full min-h-[44px] h-11 px-4 rounded-[8px] bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
                   "type": "button",
                   disabled: proxy_busy || is_submitting(),
                   onclick: handle_proxy_login,
@@ -239,7 +238,7 @@ pub fn Login(props: Props) -> Element {
                     input { "type": "hidden", name: "return_to", value: "{back}" }
                   }
                   button {
-                    class: "w-full min-h-[44px] h-11 px-4 rounded-[10px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
+                    class: "w-full min-h-[44px] h-11 px-4 rounded-[8px] bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary font-medium text-sm flex justify-center items-center gap-2 disabled:opacity-60 disabled:pointer-events-none transition-colors cursor-pointer",
                     "type": "submit",
                     disabled: is_submitting() || proxy_busy,
                     "Sign in with {provider}"

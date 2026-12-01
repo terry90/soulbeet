@@ -8,7 +8,7 @@ mod row_action;
 mod testing;
 mod text_input;
 
-pub use button::Button;
+pub use button::{button_classes, Button, ButtonShape, ButtonSize, ButtonVariant};
 pub use checkbox::Checkbox;
 pub use chevron::Chevron;
 pub use choice_list::{Choice, ChoiceList};

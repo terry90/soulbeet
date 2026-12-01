@@ -65,10 +65,10 @@ pub fn Disclosure(props: DisclosureProps) -> Element {
     let label = &props.label;
     let button_class = match props.look {
         DisclosureLook::Subtle => {
-            "inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-[8px] text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high/70 border border-transparent hover:border-beet-border-subtle cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:cursor-wait"
+            "inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-[8px] text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high/70 border border-transparent hover:border-beet-border-subtle cursor-pointer transition-colors disabled:cursor-wait"
         }
         DisclosureLook::Prominent => {
-            "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3.5 rounded-[10px] text-[13px] font-semibold bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text hover:brightness-110 cursor-pointer transition-[filter,background-color] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:cursor-wait"
+            "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3.5 rounded-[8px] text-[13px] font-semibold bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text hover:brightness-110 cursor-pointer transition-[filter,background-color] disabled:cursor-wait"
         }
     };
     rsx! {

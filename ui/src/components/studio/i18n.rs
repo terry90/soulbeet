@@ -170,12 +170,7 @@ pub fn format_mix_window_badge(summary: &ContextualMixSummary) -> Option<String>
         (Some(from), Some(until)) => {
             let from_lbl = format_short_iso_date(from);
             let until_lbl = format_short_iso_date(until);
-            if let Some(exp) = summary.expires_at.as_deref() {
-                let exp_lbl = format_short_iso_date(exp);
-                Some(format!("{from_lbl} – {until_lbl} · AUTO-CLEANS {exp_lbl}"))
-            } else {
-                Some(format!("{from_lbl} – {until_lbl}"))
-            }
+            Some(format!("{from_lbl} - {until_lbl}"))
         }
         _ if summary.offline_priority => Some("OFFLINE PRIORITY".to_string()),
         _ => match summary.kind {
@@ -428,7 +423,7 @@ mod tests {
 
         assert_eq!(
             format_mix_window_badge(&fr_noel).as_deref(),
-            Some("NOV 20 – DEC 27 · AUTO-CLEANS JAN 5")
+            Some("NOV 20 - DEC 27")
         );
     }
 

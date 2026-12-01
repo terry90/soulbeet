@@ -313,7 +313,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
             div { class: "flex items-center justify-end gap-2",
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center justify-center min-h-[40px] py-2 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
+                    class: "inline-flex items-center justify-center min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| on_close.call(()),
                     "Done"
                 }
@@ -324,7 +324,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
             div { class: "flex items-center justify-end gap-2",
                 button {
                     r#type: "button",
-                    class: "h-9 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
+                    class: "inline-flex items-center justify-center min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                     onclick: move |_| on_close.call(()),
                     "Close"
                 }
@@ -336,7 +336,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 button {
                     r#type: "button",
                     disabled: sharing(),
-                    class: "inline-flex items-center justify-center min-h-[40px] py-2 px-3.5 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
+                    class: "inline-flex items-center justify-center min-h-[40px] h-10 px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer disabled:opacity-45",
                     onclick: move |_| {
                         if !*sharing.peek() {
                             on_close.call(());
@@ -347,7 +347,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 button {
                     r#type: "button",
                     disabled: !can_share,
-                    class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                    class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter,opacity] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                     onclick: run_share,
                     if sharing() {
                         IconLoader { size: 14 }
@@ -387,7 +387,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
 
             div { class: "space-y-4",
                 // Target summary card
-                div { class: "flex items-center gap-3 p-3 rounded-[10px] bg-beet-surface border border-beet-border-subtle",
+                div { class: "flex items-center gap-3 p-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle",
                     div { class: "w-10 h-10 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-center shrink-0 text-beet-leaf-text",
                         if is_album {
                             IconDisc3 { size: 18 }
@@ -406,7 +406,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                 }
 
                 if let Some(err) = error() {
-                    div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
+                    div { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-3.5 py-2.5 text-[12px] text-beet-crimson-text break-words",
                         "{err}"
                     }
                 }
@@ -511,7 +511,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             }
                         },
                         Some(Err(e)) => rsx! {
-                            div { class: "rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3.5 text-[12px] text-beet-crimson-text space-y-2",
+                            div { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 p-3.5 text-[12px] text-beet-crimson-text space-y-2",
                                 p { "{friendly_error(e)}" }
                                 button {
                                     r#type: "button",
@@ -533,14 +533,14 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or("This item is not eligible for sharing from your personal library.");
                             rsx! {
-                                div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 p-4 space-y-1.5 text-beet-gold",
+                                div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 p-4 space-y-1.5 text-beet-gold",
                                     p { class: "text-[13px] font-semibold", "{blocked_title}" }
                                     p { class: "text-[12px] leading-relaxed", "{blocked_detail}" }
                                 }
                             }
                         }
                         Some(Ok(check)) if check.recipients.is_empty() => rsx! {
-                            div { class: "rounded-[10px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
+                            div { class: "rounded-[8px] bg-beet-surface border border-beet-border-subtle p-5 text-center space-y-1.5",
                                 p { class: "text-[13px] font-medium text-beet-text-primary",
                                     "No recipients available"
                                 }
@@ -574,7 +574,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                             rsx! {
                                 div { class: "space-y-2.5",
                                     if let Some(notice) = partial_notice {
-                                        div { class: "rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 px-3 py-2 text-[12px] text-beet-gold leading-relaxed",
+                                        div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/40 px-3 py-2 text-[12px] text-beet-gold leading-relaxed",
                                             "{notice}"
                                         }
                                     }
@@ -586,7 +586,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                             button {
                                                 r#type: "button",
                                                 disabled: sharing(),
-                                                class: "inline-flex items-center min-h-[32px] px-2 rounded-[6px] text-[12px] font-medium text-beet-accent-text hover:bg-beet-accent-surface transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                                                class: "inline-flex items-center min-h-[36px] px-2.5 rounded-[8px] text-[12px] font-medium text-beet-accent-text hover:bg-beet-accent-surface transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                                 onclick: move |_| {
                                                     if *sharing.peek() {
                                                         return;
@@ -597,7 +597,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                         selected_ids.set(shareable_ids.iter().cloned().collect());
                                                     }
                                                 },
-                                                if all_selected { "Clear all" } else { "Select all" }
+                                                if all_selected { "Clear All" } else { "Select All" }
                                             }
                                         }
                                     }
@@ -619,7 +619,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                     rsx! {
                                                         div {
                                                             key: "share-recip-{recip.user_id}",
-                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border bg-beet-surface/60 border-beet-border-subtle text-beet-text-tertiary opacity-75 cursor-default",
+                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[8px] border bg-beet-surface/60 border-beet-border-subtle text-beet-text-tertiary opacity-75 cursor-default",
                                                             div { class: "flex items-center gap-2.5 min-w-0",
                                                                 IconCheck { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
                                                                 span { class: "text-[13px] font-medium truncate",
@@ -641,7 +641,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                     rsx! {
                                                         label {
                                                             key: "share-recip-{recip.user_id}",
-                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[10px] border transition-colors cursor-pointer {row_cls}",
+                                                            class: "flex items-center justify-between gap-3 px-3 py-2.5 rounded-[8px] border transition-colors cursor-pointer {row_cls}",
                                                             div { class: "flex items-center gap-2.5 min-w-0",
                                                                 input {
                                                                     r#type: "checkbox",
@@ -663,7 +663,7 @@ pub fn ShareModal(target: ShareModalTarget, on_close: EventHandler<()>) -> Eleme
                                                             }
                                                             div { class: "flex items-center gap-2 shrink-0",
                                                                 if let Some(partial) = partial_label {
-                                                                    span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold/10 border border-beet-gold/30 text-[11px] font-medium text-beet-gold tabular-nums-mono",
+                                                                    span { class: "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/30 text-[11px] font-medium text-beet-gold tabular-nums-mono",
                                                                         "{partial}"
                                                                     }
                                                                 }

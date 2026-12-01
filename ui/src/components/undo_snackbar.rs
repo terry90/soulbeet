@@ -72,7 +72,7 @@ pub fn UndoSnackbar(
             role: "status",
             aria_live: "polite",
             aria_atomic: "true",
-            class: "relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-xl max-w-md w-full {class}",
+            class: "relative overflow-hidden rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-lg max-w-md w-full {class}",
 
             div { class: "flex items-center justify-between gap-3 px-4 py-3",
                 p { class: "text-[13px] font-medium text-beet-text-primary leading-[1.4] min-w-0 flex-1",
@@ -82,7 +82,7 @@ pub fn UndoSnackbar(
                 div { class: "flex items-center gap-1.5 shrink-0",
                     button {
                         r#type: "button",
-                        class: "h-8 px-3 rounded-[8px] tabular-nums-mono text-[12px] font-semibold uppercase tracking-wider text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
+                        class: "min-h-[36px] h-9 px-3 rounded-[8px] tabular-nums-mono text-[12px] font-semibold uppercase tracking-wider text-beet-leaf-text hover:bg-beet-leaf-surface transition-colors duration-150 cursor-pointer",
                         onclick: move |_| {
                             if let Some(prev) = timer_task.take() {
                                 prev.cancel();
@@ -99,7 +99,7 @@ pub fn UndoSnackbar(
                         r#type: "button",
                         aria_label: "Dismiss notification",
                         title: "Dismiss",
-                        class: "w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors duration-150 cursor-pointer",
+                        class: "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors duration-150 cursor-pointer",
                         onclick: move |_| {
                             if let Some(prev) = timer_task.take() {
                                 prev.cancel();

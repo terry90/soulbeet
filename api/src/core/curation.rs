@@ -730,6 +730,16 @@ pub(crate) async fn rate_track_in(
     })
 }
 
+/// Internal outcome of `drop_track_with_outcome_in`, carrying the wire `CurationResult`
+/// alongside server-only metadata (such as a dropped seasonal track's `pack_slug`) without
+/// altering the external HTTP JSON contract.
+pub(crate) struct DropOutcome {
+    pub result: CurationResult,
+    /// Non-empty seasonal `pack_slug` when a pending seasonal discovery track was freshly removed
+    /// by this call (not idempotently already removed).
+    pub dropped_seasonal_pack_slug: Option<String>,
+}
+
 /// Drops a Pending Discovery track (deleting its staged file + recording negative taste signal)
 /// without stamping an artificial 1-star rating, or handles removal of a Permanent Library track
 /// through Soulbeet's Multi-Listener Delete Guard:
@@ -739,6 +749,7 @@ pub(crate) async fn rate_track_in(
 /// - Protected by another listener + `confirm_delete == true`: never deletes the file; unstars &
 ///   sets 1★ for the caller.
 /// - `DeleteVetoUnknown` and all other guard failures are always propagated as `Err`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn drop_track_in(
     guard: &Guard<'_>,
     navi: &dyn CurationNavidrome,
@@ -746,6 +757,20 @@ pub(crate) async fn drop_track_in(
     ctx: &UserCtx,
     req: &DropTrackRequest,
 ) -> Result<CurationResult, Failure> {
+    drop_track_with_outcome_in(guard, navi, queue, ctx, req)
+        .await
+        .map(|outcome| outcome.result)
+}
+
+/// Like `drop_track_in`, returning `DropOutcome` so callers can trigger server-side follow-ups
+/// (such as debounced seasonal pack refill) when a seasonal discovery track is freshly dropped.
+pub(crate) async fn drop_track_with_outcome_in(
+    guard: &Guard<'_>,
+    navi: &dyn CurationNavidrome,
+    queue: &ImportQueue,
+    ctx: &UserCtx,
+    req: &DropTrackRequest,
+) -> Result<DropOutcome, Failure> {
     let user = ctx.id();
 
     // Direct drop by explicit discovery track id (idempotent if already removed/removing).
@@ -760,7 +785,10 @@ pub(crate) async fn drop_track_in(
                 DiscoveryStatus::Removed | DiscoveryStatus::Removing
             ) {
                 let song_id = effective_song_id(&req.song_id, &track);
-                return Ok(dropped_discovery_result(&song_id, &track, None));
+                return Ok(DropOutcome {
+                    result: dropped_discovery_result(&song_id, &track, None),
+                    dropped_seasonal_pack_slug: None,
+                });
             }
             return Err(track_not_pending());
         }
@@ -786,16 +814,19 @@ pub(crate) async fn drop_track_in(
             };
 
             if !req.confirm_delete {
-                return Ok(CurationResult {
-                    song_id: req.song_id.clone(),
-                    action: CurationAction::ConfirmationRequired,
-                    promoted_discovery: false,
-                    starred: None,
-                    rating: None,
-                    deleted_from_disk: false,
-                    archival_upgrade_queued: false,
-                    guard_preview: Some(preview),
-                    message: format!("Confirm removing '{}' from disk", title),
+                return Ok(DropOutcome {
+                    result: CurationResult {
+                        song_id: req.song_id.clone(),
+                        action: CurationAction::ConfirmationRequired,
+                        promoted_discovery: false,
+                        starred: None,
+                        rating: None,
+                        deleted_from_disk: false,
+                        archival_upgrade_queued: false,
+                        guard_preview: Some(preview),
+                        message: format!("Confirm removing '{}' from disk", title),
+                    },
+                    dropped_seasonal_pack_slug: None,
                 });
             }
 
@@ -812,33 +843,39 @@ pub(crate) async fn drop_track_in(
                 .map_err(|e| e.into_failure())?;
             crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
 
-            Ok(CurationResult {
-                song_id: req.song_id.clone(),
-                action: CurationAction::DeletedFromLibrary,
-                promoted_discovery: false,
-                starred: None,
-                rating: None,
-                deleted_from_disk: true,
-                archival_upgrade_queued: false,
-                guard_preview: Some(preview),
-                message: format!("Deleted '{}' from library", title),
+            Ok(DropOutcome {
+                result: CurationResult {
+                    song_id: req.song_id.clone(),
+                    action: CurationAction::DeletedFromLibrary,
+                    promoted_discovery: false,
+                    starred: None,
+                    rating: None,
+                    deleted_from_disk: true,
+                    archival_upgrade_queued: false,
+                    guard_preview: Some(preview),
+                    message: format!("Deleted '{}' from library", title),
+                },
+                dropped_seasonal_pack_slug: None,
             })
         }
         Err(failure) if failure.code == FailureCode::DeleteBlockedByOtherUser => {
             let preview = preview_from_blocked(&req.song_id, &failure);
             if !req.confirm_delete {
-                return Ok(CurationResult {
-                    song_id: req.song_id.clone(),
-                    action: CurationAction::ConfirmationRequired,
-                    promoted_discovery: false,
-                    starred: None,
-                    rating: None,
-                    deleted_from_disk: false,
-                    archival_upgrade_queued: false,
-                    guard_preview: Some(preview),
-                    message:
-                        "File is shared with another listener; confirm to unstar and hide it from your mixes"
-                            .to_string(),
+                return Ok(DropOutcome {
+                    result: CurationResult {
+                        song_id: req.song_id.clone(),
+                        action: CurationAction::ConfirmationRequired,
+                        promoted_discovery: false,
+                        starred: None,
+                        rating: None,
+                        deleted_from_disk: false,
+                        archival_upgrade_queued: false,
+                        guard_preview: Some(preview),
+                        message:
+                            "File is shared with another listener; confirm to unstar and hide it from your mixes"
+                                .to_string(),
+                    },
+                    dropped_seasonal_pack_slug: None,
                 });
             }
 
@@ -866,18 +903,21 @@ pub(crate) async fn drop_track_in(
             };
             crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
 
-            Ok(CurationResult {
-                song_id: req.song_id.clone(),
-                action: CurationAction::ProtectedAndUnstarred,
-                promoted_discovery: false,
-                starred,
-                rating,
-                deleted_from_disk: false,
-                archival_upgrade_queued: false,
-                guard_preview: Some(preview),
-                message:
-                    "File kept because another listener uses it; unstarred and hidden from your mixes"
-                        .to_string(),
+            Ok(DropOutcome {
+                result: CurationResult {
+                    song_id: req.song_id.clone(),
+                    action: CurationAction::ProtectedAndUnstarred,
+                    promoted_discovery: false,
+                    starred,
+                    rating,
+                    deleted_from_disk: false,
+                    archival_upgrade_queued: false,
+                    guard_preview: Some(preview),
+                    message:
+                        "File kept because another listener uses it; unstarred and hidden from your mixes"
+                            .to_string(),
+                },
+                dropped_seasonal_pack_slug: None,
             })
         }
         Err(failure) => Err(failure),
@@ -891,7 +931,7 @@ async fn drop_pending_discovery(
     ctx: &UserCtx,
     song_id: &str,
     track: DiscoveryTrack,
-) -> Result<CurationResult, Failure> {
+) -> Result<DropOutcome, Failure> {
     let user = ctx.id();
     if let Err(not_done) = remove_in(guard.db, queue, &user, &track.id).await {
         let failure = not_done.into_failure();
@@ -903,7 +943,10 @@ async fn drop_pending_discovery(
                     existing.status,
                     DiscoveryStatus::Removed | DiscoveryStatus::Removing
                 ) {
-                    return Ok(dropped_discovery_result(song_id, &existing, None));
+                    return Ok(DropOutcome {
+                        result: dropped_discovery_result(song_id, &existing, None),
+                        dropped_seasonal_pack_slug: None,
+                    });
                 }
             }
         }
@@ -926,7 +969,16 @@ async fn drop_pending_discovery(
     };
 
     crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
-    Ok(dropped_discovery_result(song_id, &track, starred))
+    let dropped_seasonal_pack_slug = track
+        .pack_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok(DropOutcome {
+        result: dropped_discovery_result(song_id, &track, starred),
+        dropped_seasonal_pack_slug,
+    })
 }
 
 #[cfg(test)]
@@ -1986,5 +2038,53 @@ mod tests {
         .await
         .unwrap();
         assert!(starred.archival_upgrade_queued);
+    }
+
+    #[tokio::test]
+    async fn drop_track_with_outcome_surfaces_pack_slug_only_on_fresh_seasonal_drop() {
+        let lib = Library::new().await;
+        let music_root = lib.root.join("music");
+        let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let queue = test_queue();
+        let alice = test_ctx("alice");
+
+        let seasonal_file = lib
+            .root
+            .join("music/alice/Discovery/Seasonal/winter_holiday/01.flac");
+        std::fs::create_dir_all(seasonal_file.parent().unwrap()).unwrap();
+        std::fs::write(&seasonal_file, b"audio").unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug) \
+             VALUES ('dt-seas-1', 'song-seas-1', 'Winter Tune', 'Choir', 'Winter', ?, \
+                     'alice-music', 'Seasonal:winter_holiday', 'Pending', 'winter_holiday')",
+        )
+        .bind(seasonal_file.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let req = DropTrackRequest {
+            song_id: "song-seas-1".into(),
+            discovery_track_id: Some("dt-seas-1".into()),
+            confirm_delete: true,
+            reason: None,
+        };
+        let first = drop_track_with_outcome_in(&guard, &navi, &queue, &alice, &req)
+            .await
+            .unwrap();
+        assert_eq!(first.result.action, CurationAction::DroppedDiscovery);
+        assert_eq!(
+            first.dropped_seasonal_pack_slug.as_deref(),
+            Some("winter_holiday")
+        );
+
+        // Idempotent retry on already-removed track must NOT re-emit pack_slug.
+        let second = drop_track_with_outcome_in(&guard, &navi, &queue, &alice, &req)
+            .await
+            .unwrap();
+        assert_eq!(second.result.action, CurationAction::DroppedDiscovery);
+        assert_eq!(second.dropped_seasonal_pack_slug, None);
     }
 }

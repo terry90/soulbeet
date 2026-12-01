@@ -912,7 +912,7 @@ pub fn LibraryPage() -> Element {
                         role: "tablist",
                         aria_label: "Library sections",
                         "data-scrollable-tabs": "true",
-                        class: "flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap py-1 pr-8 sm:pr-0",
+                        class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar max-w-full",
                         for (tab, label, badge) in [
                             (
                                 LibraryTab::Playlists,
@@ -951,9 +951,9 @@ pub fn LibraryPage() -> Element {
                                 let tab_id = tab.id();
                                 let tab_idx = tab.index();
                                 let cls = if active {
-                                    "bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text"
+                                    "bg-beet-surface-high text-beet-text-primary border border-beet-border-default rounded-[8px]"
                                 } else {
-                                    "bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary"
+                                    "text-beet-text-secondary hover:text-beet-text-primary border border-transparent rounded-[8px]"
                                 };
                                 rsx! {
                                     button {
@@ -964,7 +964,7 @@ pub fn LibraryPage() -> Element {
                                         tabindex: if active { "0" } else { "-1" },
                                         aria_selected: if active { "true" } else { "false" },
                                         aria_controls: active.then(|| format!("library-panel-{tab_id}")),
-                                        class: "inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] py-1.5 px-3 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer {cls}",
+                                        class: "inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] py-1.5 px-3 text-[13px] font-medium transition-colors cursor-pointer {cls}",
                                         onmounted: move |evt| {
                                             tab_elements.write()[tab_idx] = Some(evt.data());
                                         },
@@ -1014,7 +1014,7 @@ pub fn LibraryPage() -> Element {
                         }
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface hover:bg-beet-accent/25 border border-beet-accent/40 text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
+                            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-4 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 hover:bg-beet-accent-solid hover:text-beet-text-primary text-beet-accent-text text-[13px] font-medium transition-colors cursor-pointer",
                             onclick: move |_| import_modal_open.set(true),
                             IconListPlus { size: 15 }
                             span { "Import Playlist" }
@@ -1313,7 +1313,7 @@ pub fn LibraryPage() -> Element {
                                                 IconLoader { size: 14 }
                                                 span { "Loading more…" }
                                             } else {
-                                                span { "Load more albums" }
+                                                span { "Load More Albums" }
                                             }
                                         }
                                     }
@@ -1421,7 +1421,7 @@ pub fn LibraryPage() -> Element {
                                                 disabled: offline_only || !has_navidrome,
                                                 placeholder: "Filter tracks by title, artist, or album...",
                                                 aria_label: "Filter tracks by title, artist, or album",
-                                                class: "w-full min-h-[40px] py-1.5 pl-9 pr-11 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-accent/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition-colors",
+                                                class: "w-full min-h-[40px] py-1.5 pl-9 pr-11 rounded-[8px] bg-beet-surface border border-beet-border-subtle focus:border-beet-leaf-solid/60 focus:outline-none text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary disabled:opacity-40 disabled:cursor-not-allowed transition-colors",
                                                 oninput: move |evt| {
                                                     let val = evt.value();
                                                     tracks_query_input.set(val.clone());
@@ -1460,7 +1460,7 @@ pub fn LibraryPage() -> Element {
                                                 button {
                                                     r#type: "button",
                                                     aria_label: "Clear track filter",
-                                                    title: "Clear filter",
+                                                    title: "Clear Filter",
                                                     class: "absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
                                                     onclick: move |_| {
                                                         let gen = tracks_debounce_gen.peek().wrapping_add(1);
@@ -1625,7 +1625,7 @@ pub fn LibraryPage() -> Element {
                                                     tracks_applied_query.set(String::new());
                                                 },
                                                 IconX { size: 12 }
-                                                span { "Clear filter" }
+                                                span { "Clear Filter" }
                                             }
                                         }
                                     }
@@ -1746,10 +1746,10 @@ pub fn LibraryPage() -> Element {
                                                         span { "Loading more..." }
                                                     } else if let Some(total) = total_count {
                                                         span {
-                                                            "Load more tracks (showing {format_count(library_tracks.len() as u64)} of {format_count(total)})"
+                                                            "Load More Tracks (showing {format_count(library_tracks.len() as u64)} of {format_count(total)})"
                                                         }
                                                     } else {
-                                                        span { "Load more tracks" }
+                                                        span { "Load More Tracks" }
                                                     }
                                                 }
                                             }

@@ -867,9 +867,7 @@ pub fn local_track_to_player_track(
     let disc = discovery_by_song.get(&track.id);
     let is_discovery =
         track.is_discovery || disc.is_some_and(|d| d.status.eq_ignore_ascii_case("pending"));
-    let days_remaining = disc.and_then(|d| {
-        compute_discovery_days_remaining(d.expires_at.as_deref(), d.created_at.as_deref())
-    });
+    let days_remaining = disc.and_then(compute_discovery_days_remaining);
     let reason_label = disc.and_then(|d| extract_reason_label(d.reason_json.as_deref()));
     let codec_badge = format_local_codec_badge(track.suffix.as_deref(), track.bit_rate);
 
@@ -920,10 +918,7 @@ pub fn discovery_to_player_track(
         duration_secs: local_track.and_then(|t| u32::try_from(t.duration_secs.max(0)).ok()),
         is_discovery: disc.status.eq_ignore_ascii_case("pending"),
         discovery_track_id: Some(disc.id.clone()),
-        days_remaining: compute_discovery_days_remaining(
-            disc.expires_at.as_deref(),
-            disc.created_at.as_deref(),
-        ),
+        days_remaining: compute_discovery_days_remaining(disc),
         starred: local_track.is_some_and(|t| t.starred),
         rating: local_track
             .and_then(|t| u8::try_from(t.user_rating.clamp(0, 5)).ok())
@@ -934,11 +929,24 @@ pub fn discovery_to_player_track(
     }
 }
 
-fn compute_discovery_days_remaining(
-    expires_at: Option<&str>,
-    created_at: Option<&str>,
-) -> Option<u32> {
-    if let Some(exp) = expires_at.map(str::trim).filter(|s| !s.is_empty()) {
+fn compute_discovery_days_remaining(disc: &LocalDiscoveryTrack) -> Option<u32> {
+    let is_seasonal = disc
+        .mix_slug
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || disc
+            .profile_slug
+            .as_deref()
+            .is_some_and(|p| p.starts_with("Seasonal:"));
+    if is_seasonal {
+        return None;
+    }
+    if let Some(exp) = disc
+        .expires_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(exp)
             .map(|d| d.with_timezone(&Utc))
             .or_else(|_| {
@@ -950,7 +958,9 @@ fn compute_discovery_days_remaining(
             return u32::try_from(days).ok();
         }
     }
-    created_at.and_then(|c| discovery_days_remaining(c, 14))
+    disc.created_at
+        .as_deref()
+        .and_then(|c| discovery_days_remaining(c, 14))
 }
 
 fn format_local_codec_badge(suffix: Option<&str>, bit_rate: Option<i64>) -> Option<String> {
@@ -6256,6 +6266,107 @@ mod tests {
         assert!(local_track_to_player_track(&make_local("triage-song", false), &cached, &disc_map).is_discovery);
         assert!(!local_track_to_player_track(&make_local("promoted-song", false), &cached, &disc_map).is_discovery);
         assert!(!local_track_to_player_track(&make_local("owned-song", false), &cached, &disc_map).is_discovery);
+    }
+
+    #[test]
+    fn seasonal_discovery_tracks_omit_per_track_expiry_countdown_while_rolling_keeps_it() {
+        let now_iso = Utc::now().to_rfc3339();
+        let future_exp = (Utc::now() + chrono::Duration::days(10)).to_rfc3339();
+        let cached = HashSet::new();
+
+        let seasonal_by_slug = LocalDiscoveryTrack {
+            id: "dt-seasonal-1".to_string(),
+            song_id: Some("song-seasonal-1".to_string()),
+            artist: "Festive Artist".to_string(),
+            title: "Winter Song".to_string(),
+            album: Some("Holiday Pack".to_string()),
+            folder_path: None,
+            profile_slug: Some("Seasonal:winter_holiday".to_string()),
+            mix_slug: Some("winter_holiday".to_string()),
+            status: "Pending".to_string(),
+            created_at: Some(now_iso.clone()),
+            expires_at: Some(future_exp.clone()),
+            reason_json: None,
+            exclude_from_core_taste: true,
+            updated_at: 0,
+        };
+        let seasonal_by_profile = LocalDiscoveryTrack {
+            id: "dt-seasonal-2".to_string(),
+            song_id: Some("song-seasonal-2".to_string()),
+            mix_slug: None,
+            expires_at: None,
+            ..seasonal_by_slug.clone()
+        };
+        let rolling = LocalDiscoveryTrack {
+            id: "dt-rolling-1".to_string(),
+            song_id: Some("song-rolling-1".to_string()),
+            artist: "Indie Band".to_string(),
+            title: "Fresh Cut".to_string(),
+            album: Some("LP".to_string()),
+            folder_path: None,
+            profile_slug: Some("Balanced".to_string()),
+            mix_slug: None,
+            status: "Pending".to_string(),
+            created_at: Some(now_iso),
+            expires_at: None,
+            reason_json: None,
+            exclude_from_core_taste: false,
+            updated_at: 0,
+        };
+
+        assert_eq!(
+            discovery_to_player_track(&seasonal_by_slug, None, &cached).days_remaining,
+            None
+        );
+        assert_eq!(
+            discovery_to_player_track(&seasonal_by_profile, None, &cached).days_remaining,
+            None
+        );
+        assert_eq!(
+            discovery_to_player_track(&rolling, None, &cached).days_remaining,
+            Some(14)
+        );
+
+        let mut disc_map = HashMap::new();
+        disc_map.insert("song-seasonal-1".to_string(), seasonal_by_slug);
+        disc_map.insert("song-rolling-1".to_string(), rolling);
+        let make_local = |id: &str| LocalTrack {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist_id: None,
+            artist_name: "Artist".to_string(),
+            album_id: None,
+            album_name: "Album".to_string(),
+            track_number: None,
+            disc_number: None,
+            duration_secs: 180,
+            year: None,
+            genre: None,
+            bit_rate: None,
+            suffix: Some("flac".to_string()),
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: false,
+            user_rating: 0,
+            play_count: 0,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: true,
+            created_at: None,
+            updated_at: 0,
+        };
+        assert_eq!(
+            local_track_to_player_track(&make_local("song-seasonal-1"), &cached, &disc_map)
+                .days_remaining,
+            None
+        );
+        assert_eq!(
+            local_track_to_player_track(&make_local("song-rolling-1"), &cached, &disc_map)
+                .days_remaining,
+            Some(14)
+        );
     }
 
     #[test]

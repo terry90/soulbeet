@@ -803,7 +803,7 @@ fun LibraryScreen(
                             isOfflineCached = isCached,
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
                             isPendingDiscovery = true,
-                            discoveryExpiryLabel = FormattingUtils.formatExpiryCountdown(disc.expiresAt),
+                            discoveryExpiryLabel = FormattingUtils.formatUrgentExpiryCountdown(disc.expiresAt),
                             userRating = card.track?.userRating?.toInt() ?: 0,
                             onClick = {
                                 onPlayTriageCard(card)

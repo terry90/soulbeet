@@ -349,7 +349,7 @@ pub(crate) fn AdminSetupChecklistCard(
     rsx! {
         section {
             aria_label: "Admin Setup Checklist",
-            class: "rounded-[14px] bg-beet-surface-low border border-beet-border-default p-4 sm:p-5 space-y-4",
+            class: "rounded-[12px] bg-beet-surface-low border border-beet-border-default p-4 sm:p-5 space-y-4",
             div { class: "flex flex-wrap items-start justify-between gap-3",
                 div { class: "space-y-1 min-w-0",
                     div { class: "flex flex-wrap items-center gap-2",
@@ -368,7 +368,7 @@ pub(crate) fn AdminSetupChecklistCard(
                 button {
                     r#type: "button",
                     aria_label: "Dismiss setup checklist",
-                    class: "inline-flex items-center gap-1 px-2.5 h-8 rounded-[8px] text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface transition-colors cursor-pointer shrink-0",
+                    class: "inline-flex items-center gap-1 px-2.5 h-9 rounded-[8px] text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface transition-colors cursor-pointer shrink-0",
                     onclick: move |_| on_dismiss.call(()),
                     IconX { size: 14 }
                     span { "Dismiss" }
@@ -467,7 +467,7 @@ pub(crate) fn AdminSetupChecklistCard(
                 }
                 button {
                     r#type: "button",
-                    class: "inline-flex items-center gap-1.5 px-3 h-8 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+                    class: "inline-flex items-center gap-1.5 px-3 h-9 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                     onclick: move |_| on_import_library.call(()),
                     IconLibrary { size: 14 }
                     span { "Import Existing Library" }
@@ -753,7 +753,7 @@ pub fn HomePage() -> Element {
                                                     "{pl.song_count} {track_word}"
                                                 }
                                                 if let Some(tag) = category.badge_label() {
-                                                    span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[9px] font-semibold tracking-wider text-beet-text-tertiary",
+                                                    span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle tabular-nums-mono text-[11px] font-semibold tracking-wider text-beet-text-tertiary",
                                                         "{tag}"
                                                     }
                                                 }
@@ -820,7 +820,7 @@ pub fn HomePage() -> Element {
 
             // 3. Inline Pending Discovery Triage Callout & Strip
             if !visible_triage.is_empty() {
-                section { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-4 sm:p-5 space-y-3",
+                section { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 sm:p-5 space-y-3",
                     div { class: "flex flex-wrap items-center justify-between gap-2",
                         div { class: "flex items-center gap-2",
                             IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
@@ -828,7 +828,7 @@ pub fn HomePage() -> Element {
                                 "Discovery Triage"
                             }
                             span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                "{visible_triage.len()} AWAITING"
+                                "{visible_triage.len()} PENDING"
                             }
                         }
                         button {
@@ -1005,7 +1005,7 @@ pub fn HomePage() -> Element {
                     div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-solid text-beet-text-primary text-[14px] font-semibold hover:brightness-110 cursor-pointer",
+                            class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[14px] font-semibold transition-colors cursor-pointer",
                             onclick: move |_| import_modal_open.set(true),
                             IconLibrary { size: 16 }
                             span { "Import Existing Library" }

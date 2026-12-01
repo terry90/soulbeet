@@ -100,36 +100,417 @@ async fn register_seasonal_progress_profiles(user_id: &str, work: &[SeasonalWork
 }
 
 #[cfg(feature = "server")]
-async fn collect_seasonal_work(
+const SEASONAL_REFILL_DEBOUNCE: tokio::time::Duration = tokio::time::Duration::from_secs(12);
+
+#[cfg(feature = "server")]
+const SEASONAL_DRY_RUN_COOLDOWN: tokio::time::Duration = tokio::time::Duration::from_secs(10 * 60);
+
+#[cfg(feature = "server")]
+const SEASONAL_ALREADY_RUNNING_MAX_RETRIES: u8 = 3;
+
+#[cfg(feature = "server")]
+#[derive(Debug, Default)]
+pub(crate) struct SeasonalGenerationOutcome {
+    pub total_imported: u32,
+    /// Slugs that needed tracks (`needed > 0`) mapped to how many tracks were newly imported.
+    pub per_slug_imported: HashMap<String, u32>,
+}
+
+#[cfg(feature = "server")]
+#[derive(Debug, Default)]
+struct SeasonalRefillState {
+    pending_slugs: std::collections::HashSet<String>,
+    worker_active: bool,
+    in_flight: bool,
+    dirty: bool,
+    already_running_retries: u8,
+    debounce_until: Option<tokio::time::Instant>,
+    dry_run_at: HashMap<String, tokio::time::Instant>,
+}
+
+#[cfg(feature = "server")]
+struct SeasonalRefillScheduler {
+    states: std::sync::Mutex<HashMap<String, SeasonalRefillState>>,
+    debounce: tokio::time::Duration,
+    dry_run_cooldown: tokio::time::Duration,
+}
+
+#[cfg(feature = "server")]
+impl SeasonalRefillScheduler {
+    fn new(debounce: tokio::time::Duration, dry_run_cooldown: tokio::time::Duration) -> Self {
+        Self {
+            states: std::sync::Mutex::new(HashMap::new()),
+            debounce,
+            dry_run_cooldown,
+        }
+    }
+
+    fn is_on_dry_run_cooldown(
+        &self,
+        state: &SeasonalRefillState,
+        slug: &str,
+        at: tokio::time::Instant,
+    ) -> bool {
+        state
+            .dry_run_at
+            .get(slug)
+            .is_some_and(|&dry_at| at.saturating_duration_since(dry_at) < self.dry_run_cooldown)
+    }
+
+    fn prune_if_idle(
+        &self,
+        states: &mut HashMap<String, SeasonalRefillState>,
+        user_id: &str,
+        now: tokio::time::Instant,
+    ) {
+        if let Some(entry) = states.get_mut(user_id) {
+            entry
+                .dry_run_at
+                .retain(|_, dry_at| now.saturating_duration_since(*dry_at) < self.dry_run_cooldown);
+            if !entry.worker_active
+                && !entry.in_flight
+                && entry.pending_slugs.is_empty()
+                && entry.dry_run_at.is_empty()
+            {
+                states.remove(user_id);
+            }
+        }
+    }
+
+    fn schedule_with_runner<F, Fut>(
+        self: &Arc<Self>,
+        user_id: String,
+        pack_slug: String,
+        runner: F,
+    ) -> bool
+    where
+        F: Fn(String, std::collections::HashSet<String>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<SeasonalGenerationOutcome, Failure>>
+            + Send
+            + 'static,
+    {
+        let slug = pack_slug.trim().to_string();
+        if user_id.trim().is_empty() || slug.is_empty() {
+            return false;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+
+        let now = tokio::time::Instant::now();
+        let deadline = now + self.debounce;
+        let should_spawn = {
+            let mut states = self
+                .states
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = states.entry(user_id.clone()).or_default();
+            if self.is_on_dry_run_cooldown(entry, &slug, deadline) {
+                debug!(
+                    "Seasonal refill for '{}' (user {}) skipped: dry-run cooldown active",
+                    slug, user_id
+                );
+                return false;
+            }
+            entry.pending_slugs.insert(slug);
+            entry.debounce_until = Some(deadline);
+            entry.already_running_retries = 0;
+            if entry.in_flight {
+                entry.dirty = true;
+            }
+            if entry.worker_active {
+                false
+            } else {
+                entry.worker_active = true;
+                true
+            }
+        };
+
+        if should_spawn {
+            let scheduler = Arc::clone(self);
+            handle.spawn(async move {
+                scheduler.run_worker(user_id, runner).await;
+            });
+        }
+        true
+    }
+
+    async fn run_worker<F, Fut>(self: Arc<Self>, user_id: String, runner: F)
+    where
+        F: Fn(String, std::collections::HashSet<String>) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<SeasonalGenerationOutcome, Failure>>
+            + Send
+            + 'static,
+    {
+        struct WorkerResetGuard {
+            scheduler: Arc<SeasonalRefillScheduler>,
+            user_id: String,
+            armed: bool,
+        }
+        impl Drop for WorkerResetGuard {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let mut states = self
+                    .scheduler
+                    .states
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(entry) = states.get_mut(&self.user_id) {
+                    entry.worker_active = false;
+                    entry.in_flight = false;
+                    entry.dirty = false;
+                    entry.debounce_until = None;
+                }
+            }
+        }
+
+        let mut guard = WorkerResetGuard {
+            scheduler: Arc::clone(&self),
+            user_id: user_id.clone(),
+            armed: true,
+        };
+
+        loop {
+            loop {
+                let sleep_until = {
+                    let states = self
+                        .states
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    states.get(&user_id).and_then(|e| e.debounce_until)
+                };
+                match sleep_until {
+                    Some(deadline) => {
+                        let now = tokio::time::Instant::now();
+                        if now < deadline {
+                            tokio::time::sleep_until(deadline).await;
+                        } else {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+
+            let batch_slugs = {
+                let now = tokio::time::Instant::now();
+                let mut states = self
+                    .states
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(entry) = states.get_mut(&user_id) else {
+                    guard.armed = false;
+                    return;
+                };
+                if let Some(deadline) = entry.debounce_until {
+                    if now < deadline {
+                        continue;
+                    }
+                }
+                let raw_slugs = std::mem::take(&mut entry.pending_slugs);
+                let eligible: std::collections::HashSet<String> = raw_slugs
+                    .into_iter()
+                    .filter(|slug| !self.is_on_dry_run_cooldown(entry, slug, now))
+                    .collect();
+                entry.debounce_until = None;
+                entry.dirty = false;
+                if eligible.is_empty() {
+                    entry.worker_active = false;
+                    entry.in_flight = false;
+                    self.prune_if_idle(&mut states, &user_id, now);
+                    guard.armed = false;
+                    return;
+                }
+                entry.in_flight = true;
+                eligible
+            };
+
+            let outcome = runner(user_id.clone(), batch_slugs.clone()).await;
+
+            let should_continue = {
+                let now = tokio::time::Instant::now();
+                let mut states = self
+                    .states
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(entry) = states.get_mut(&user_id) else {
+                    guard.armed = false;
+                    return;
+                };
+                entry.in_flight = false;
+
+                match &outcome {
+                    Ok(gen) => {
+                        entry.already_running_retries = 0;
+                        for (slug, &imported) in &gen.per_slug_imported {
+                            if imported > 0 {
+                                entry.dry_run_at.remove(slug);
+                            } else {
+                                entry.dry_run_at.insert(slug.clone(), now);
+                            }
+                        }
+                    }
+                    Err(f) if f.code == FailureCode::AlreadyRunning => {
+                        if entry.already_running_retries < SEASONAL_ALREADY_RUNNING_MAX_RETRIES {
+                            entry.already_running_retries += 1;
+                            for slug in batch_slugs {
+                                entry.pending_slugs.insert(slug);
+                            }
+                            entry.dirty = true;
+                            let retry_delay = self.debounce.saturating_mul(2);
+                            entry.debounce_until = Some(now + retry_delay);
+                            info!(
+                                "Seasonal refill for user {}: discovery generation already running, scheduling retry {}/{}",
+                                user_id,
+                                entry.already_running_retries,
+                                SEASONAL_ALREADY_RUNNING_MAX_RETRIES
+                            );
+                        } else {
+                            entry.already_running_retries = 0;
+                            info!(
+                                "Seasonal refill for user {}: discovery generation still running after {} retries, deferring to scheduled automation",
+                                user_id, SEASONAL_ALREADY_RUNNING_MAX_RETRIES
+                            );
+                        }
+                    }
+                    Err(f)
+                        if matches!(
+                            f.code,
+                            FailureCode::InvalidInput | FailureCode::FolderRequired
+                        ) =>
+                    {
+                        debug!(
+                            "Seasonal refill for user {} skipped: {}",
+                            user_id, f.message
+                        );
+                    }
+                    Err(f) => {
+                        warn!(
+                            "Seasonal refill for user {} failed: {}",
+                            user_id,
+                            crate::core::logged(f)
+                        );
+                    }
+                }
+
+                let has_eligible_followup = entry.dirty
+                    && entry.pending_slugs.iter().any(|slug| {
+                        let check_at = entry.debounce_until.map_or(now, |d| d.max(now));
+                        !self.is_on_dry_run_cooldown(entry, slug, check_at)
+                    });
+
+                if has_eligible_followup {
+                    true
+                } else {
+                    entry.pending_slugs.clear();
+                    entry.dirty = false;
+                    entry.debounce_until = None;
+                    entry.worker_active = false;
+                    self.prune_if_idle(&mut states, &user_id, now);
+                    guard.armed = false;
+                    false
+                }
+            };
+
+            if !should_continue {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+static SEASONAL_REFILL: LazyLock<Arc<SeasonalRefillScheduler>> = LazyLock::new(|| {
+    Arc::new(SeasonalRefillScheduler::new(
+        SEASONAL_REFILL_DEBOUNCE,
+        SEASONAL_DRY_RUN_COOLDOWN,
+    ))
+});
+
+/// Schedules a debounced background refill for `pack_slug` of `user_id` after a seasonal track
+/// is dropped or an underfilled active seasonal mix is refreshed.
+///
+/// Rapid consecutive drops coalesce inside `SEASONAL_REFILL_DEBOUNCE`, drops arriving while a
+/// refill is in flight set `dirty = true` to run one follow-up pass after finishing, and dry runs
+/// (`0` newly imported tracks) enter a per-slug `SEASONAL_DRY_RUN_COOLDOWN`.
+#[cfg(feature = "server")]
+pub fn schedule_seasonal_refill(user_id: String, pack_slug: String) {
+    SEASONAL_REFILL.schedule_with_runner(user_id, pack_slug, |uid, slugs| async move {
+        generate_seasonal_pack_for_slugs(&uid, &slugs).await
+    });
+}
+
+#[cfg(feature = "server")]
+async fn collect_seasonal_work_for_slugs_in(
+    db: &sqlx::SqlitePool,
     user_id: &str,
     folder_id: &str,
     now: chrono::DateTime<chrono::Utc>,
+    slug_filter: Option<&std::collections::HashSet<String>>,
 ) -> Result<(shared::recommendation::UserCultureProfile, Vec<SeasonalWorkItem>), Failure> {
     let (stored_culture, active_seasonal) =
-        crate::core::contextual::list_calendar_active_seasonal_defs_in(
-            &crate::db::DB,
-            user_id,
-            now,
-        )
-        .await
-        .map_err(|e| run_database_failure(Stage::Input, e))?;
+        crate::core::contextual::list_calendar_active_seasonal_defs_in(db, user_id, now)
+            .await
+            .map_err(|e| run_database_failure(Stage::Input, e))?;
 
     let mut work = Vec::new();
     for (def, state) in active_seasonal {
-        let existing = DiscoveryTrackRow::get_pending_by_folder_and_pack_in(
-            &crate::db::DB,
-            folder_id,
-            &def.slug,
-        )
-        .await
-        .map(|v| v.len())
-        .unwrap_or(0);
+        if let Some(allowed) = slug_filter {
+            if !allowed.contains(&def.slug) {
+                continue;
+            }
+        }
+        let existing =
+            DiscoveryTrackRow::get_pending_by_folder_and_pack_in(db, folder_id, &def.slug)
+                .await
+                .map(|v| v.len())
+                .unwrap_or(0);
         let needed = (def.target_tracks as usize).saturating_sub(existing);
         if needed > 0 {
             work.push((def, state, needed));
         }
     }
     Ok((stored_culture, work))
+}
+
+#[cfg(feature = "server")]
+async fn collect_seasonal_work(
+    user_id: &str,
+    folder_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(shared::recommendation::UserCultureProfile, Vec<SeasonalWorkItem>), Failure> {
+    collect_seasonal_work_for_slugs_in(&crate::db::DB, user_id, folder_id, now, None).await
+}
+
+/// Returns true when a refreshed contextual mix summary represents a calendar-active `Seasonal`
+/// mix for `user_id` (with discovery and seasonal mixes enabled) whose staged pending track count
+/// is below `target_tracks`.
+#[cfg(feature = "server")]
+async fn should_schedule_seasonal_refill_on_refresh_in(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+    summary: &shared::recommendation::ContextualMixSummary,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if summary.kind != shared::recommendation::ContextualMixKind::Seasonal {
+        return false;
+    }
+    let Ok(settings) = UserSettings::get_in(db, user_id).await else {
+        return false;
+    };
+    if !settings.discovery_enabled || !settings.discovery_seasonal_enabled {
+        return false;
+    }
+    let Ok(Some(folder)) = Folder::get_for_user_in(db, user_id).await else {
+        return false;
+    };
+    let filter = std::collections::HashSet::from([summary.slug.clone()]);
+    matches!(
+        collect_seasonal_work_for_slugs_in(db, user_id, &folder.id, now, Some(&filter)).await,
+        Ok((_, work)) if !work.is_empty()
+    )
 }
 
 #[cfg(feature = "server")]
@@ -262,10 +643,18 @@ pub async fn promote_discovery_track(req: TrackActionRequest) -> Result<(), Serv
 
 #[post("/api/discovery/remove", auth: AuthSession)]
 pub async fn remove_discovery_track(req: TrackActionRequest) -> Result<(), ServerFnError> {
-    remove_in(&crate::db::DB, &IMPORT_QUEUE, &auth.0.id(), &req.track_id)
+    let removed = remove_in(&crate::db::DB, &IMPORT_QUEUE, &auth.0.id(), &req.track_id)
         .await
-        .map(|_| ())
-        .map_err(|n| failure_error(n.into_failure()))
+        .map_err(|n| failure_error(n.into_failure()))?;
+    if let Some(pack_slug) = removed
+        .pack_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        schedule_seasonal_refill(auth.0.user_id.clone(), pack_slug.to_string());
+    }
+    Ok(())
 }
 
 #[post("/api/discovery/start-generation", auth: AuthSession)]
@@ -385,17 +774,29 @@ pub async fn refresh_contextual_mix(
     slug: String,
 ) -> Result<shared::recommendation::ContextualMixPlaylist, ServerFnError> {
     crate::core::contextual::invalidate_library_snapshot_cache(&auth.0.user_id);
-    crate::core::contextual::resolve_contextual_mix_playlist_in(
+    let now = chrono::Utc::now();
+    let playlist = crate::core::contextual::resolve_contextual_mix_playlist_in(
         &crate::db::DB,
         &crate::core::index::ServerNavidrome,
         crate::config::CONFIG.navidrome_music_path(),
         &auth.0,
         &slug,
         false,
-        chrono::Utc::now(),
+        now,
     )
     .await
-    .map_err(failure_error)
+    .map_err(failure_error)?;
+    if should_schedule_seasonal_refill_on_refresh_in(
+        &crate::db::DB,
+        &auth.0.user_id,
+        &playlist.summary,
+        now,
+    )
+    .await
+    {
+        schedule_seasonal_refill(auth.0.user_id.clone(), playlist.summary.slug.clone());
+    }
+    Ok(playlist)
 }
 
 #[post("/api/discovery/seasonal/steer", auth: AuthSession)]
@@ -1780,6 +2181,29 @@ async fn scan_reconcile_after_imports(user_id: &str, imported: u32) {
 /// reconciliation if any tracks were imported.
 #[cfg(feature = "server")]
 pub async fn generate_seasonal_packs_for_user(user_id: &str) -> Result<u32, Failure> {
+    generate_seasonal_packs_scoped(user_id, None)
+        .await
+        .map(|outcome| outcome.total_imported)
+}
+
+/// Scoped variant of `generate_seasonal_packs_for_user` that only refills calendar-active
+/// seasonal packs whose slug is in `slugs` and whose pending count is below `target_tracks`.
+#[cfg(feature = "server")]
+pub(crate) async fn generate_seasonal_pack_for_slugs(
+    user_id: &str,
+    slugs: &std::collections::HashSet<String>,
+) -> Result<SeasonalGenerationOutcome, Failure> {
+    if slugs.is_empty() {
+        return Ok(SeasonalGenerationOutcome::default());
+    }
+    generate_seasonal_packs_scoped(user_id, Some(slugs)).await
+}
+
+#[cfg(feature = "server")]
+async fn generate_seasonal_packs_scoped(
+    user_id: &str,
+    slug_filter: Option<&std::collections::HashSet<String>>,
+) -> Result<SeasonalGenerationOutcome, Failure> {
     use crate::core::sources::Searched;
     use crate::services::{download_backend, DEFAULT_DOWNLOAD_BACKEND};
     use shared::navidrome::{GenerationResult, GenerationStatus, ProfilePhase, ProfileProgress};
@@ -1814,9 +2238,11 @@ pub async fn generate_seasonal_packs_for_user(user_id: &str) -> Result<u32, Fail
     }
 
     let now = chrono::Utc::now();
-    let (stored_culture, work) = collect_seasonal_work(user_id, &folder.id, now).await?;
+    let (stored_culture, work) =
+        collect_seasonal_work_for_slugs_in(&crate::db::DB, user_id, &folder.id, now, slug_filter)
+            .await?;
     if work.is_empty() {
-        return Ok(0);
+        return Ok(SeasonalGenerationOutcome::default());
     }
 
     let backend = download_backend(None)
@@ -1857,9 +2283,9 @@ pub async fn generate_seasonal_packs_for_user(user_id: &str) -> Result<u32, Fail
     .await;
 
     match outcome {
-        Ok(imported) => {
-            if imported > 0 {
-                scan_reconcile_after_imports(user_id, imported).await;
+        Ok(gen) => {
+            if gen.total_imported > 0 {
+                scan_reconcile_after_imports(user_id, gen.total_imported).await;
             }
             let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
             if let Some(p) = map.get_mut(user_id) {
@@ -1872,11 +2298,11 @@ pub async fn generate_seasonal_packs_for_user(user_id: &str) -> Result<u32, Fail
                     }
                 }
                 p.result = Some(GenerationResult {
-                    total_imported: imported,
+                    total_imported: gen.total_imported,
                     profiles: Vec::new(),
                 });
             }
-            Ok(imported)
+            Ok(gen)
         }
         Err(e) => {
             let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
@@ -1916,6 +2342,7 @@ async fn generate_seasonal_packs_unlocked(
         work,
     )
     .await
+    .map(|outcome| outcome.total_imported)
 }
 
 #[cfg(feature = "server")]
@@ -1929,7 +2356,7 @@ async fn generate_seasonal_packs_with_work(
     now: chrono::DateTime<chrono::Utc>,
     stored_culture: shared::recommendation::UserCultureProfile,
     work: Vec<SeasonalWorkItem>,
-) -> Result<u32, Failure> {
+) -> Result<SeasonalGenerationOutcome, Failure> {
     use chrono::Datelike;
     use shared::recommendation::{
         ArtistRef, CandidateSet, CultureSteering, DiscoveryProfile, ProfileConfig, TrackRef,
@@ -2081,6 +2508,7 @@ async fn generate_seasonal_packs_with_work(
 
     let download_base = crate::config::CONFIG.download_path().clone();
     let mut total_seasonal_imported = 0u32;
+    let mut per_slug_imported: HashMap<String, u32> = HashMap::new();
 
     for (def, state, needed) in work {
         if let Some(failure) = crate::importer_health::blocking_failure().await {
@@ -2152,6 +2580,7 @@ async fn generate_seasonal_packs_with_work(
                 "Seasonal pack '{}': generator returned 0 candidates for user {}",
                 def.slug, user_id
             );
+            per_slug_imported.insert(def.slug.clone(), 0);
             upsert_progress(
                 user_id,
                 &progress_label,
@@ -2523,6 +2952,8 @@ async fn generate_seasonal_packs_with_work(
         )
         .await;
 
+        per_slug_imported.insert(def.slug.clone(), pack_imported as u32);
+
         if pack_imported > 0 {
             if let Err(e) = ContextualMixStateRow::upsert_playlist_id_in(
                 &crate::db::DB,
@@ -2541,7 +2972,10 @@ async fn generate_seasonal_packs_with_work(
         }
     }
 
-    Ok(total_seasonal_imported)
+    Ok(SeasonalGenerationOutcome {
+        total_imported: total_seasonal_imported,
+        per_slug_imported,
+    })
 }
 
 /// What a run returns once its imports are scanned. A broken importer fails it even after
@@ -4471,5 +4905,485 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(state.navidrome_playlist_id, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn seasonal_refill_coalesces_rapid_drops_into_single_run() {
+        use super::{
+            SeasonalGenerationOutcome, SeasonalRefillScheduler, SEASONAL_DRY_RUN_COOLDOWN,
+            SEASONAL_REFILL_DEBOUNCE,
+        };
+        use std::collections::{HashMap, HashSet};
+        use std::sync::{Arc, Mutex};
+        use tokio::time::Duration;
+
+        type RecordedCalls = Arc<Mutex<Vec<(String, HashSet<String>)>>>;
+
+        let scheduler = Arc::new(SeasonalRefillScheduler::new(
+            SEASONAL_REFILL_DEBOUNCE,
+            SEASONAL_DRY_RUN_COOLDOWN,
+        ));
+        let calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+        let done = Arc::new(tokio::sync::Notify::new());
+
+        let make_runner = |calls: RecordedCalls, done: Arc<tokio::sync::Notify>| {
+            move |uid: String, slugs: HashSet<String>| {
+                let calls = calls.clone();
+                let done = done.clone();
+                async move {
+                    let per_slug_imported: HashMap<String, u32> =
+                        slugs.iter().map(|s| (s.clone(), 1)).collect();
+                    let total_imported = per_slug_imported.values().sum();
+                    calls.lock().unwrap().push((uid, slugs));
+                    done.notify_one();
+                    Ok(SeasonalGenerationOutcome {
+                        total_imported,
+                        per_slug_imported,
+                    })
+                }
+            }
+        };
+
+        // Empty / whitespace slugs are ignored.
+        assert!(!scheduler.schedule_with_runner(
+            "alice".into(),
+            "".into(),
+            make_runner(calls.clone(), done.clone()),
+        ));
+        assert!(!scheduler.schedule_with_runner(
+            "alice".into(),
+            "   ".into(),
+            make_runner(calls.clone(), done.clone()),
+        ));
+
+        // 5 rapid drops spaced 2s apart must coalesce into a single background refill pass.
+        for i in 0..5 {
+            let slug = if i == 4 {
+                "new_years_eve"
+            } else {
+                "winter_holiday"
+            };
+            assert!(scheduler.schedule_with_runner(
+                "alice".into(),
+                slug.into(),
+                make_runner(calls.clone(), done.clone()),
+            ));
+            tokio::time::advance(Duration::from_secs(2)).await;
+        }
+        tokio::task::yield_now().await;
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "refill must not fire before the trailing debounce window completes"
+        );
+
+        // Advance past the trailing 12s debounce from the 5th drop.
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        done.notified().await;
+
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, "alice");
+        assert_eq!(
+            recorded[0].1,
+            HashSet::from(["winter_holiday".to_string(), "new_years_eve".to_string()])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn seasonal_refill_mid_flight_drop_sets_dirty_and_runs_followup_pass() {
+        use super::{
+            SeasonalGenerationOutcome, SeasonalRefillScheduler, SEASONAL_DRY_RUN_COOLDOWN,
+            SEASONAL_REFILL_DEBOUNCE,
+        };
+        use std::collections::{HashMap, HashSet};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let scheduler = Arc::new(SeasonalRefillScheduler::new(
+            SEASONAL_REFILL_DEBOUNCE,
+            SEASONAL_DRY_RUN_COOLDOWN,
+        ));
+        let calls: Arc<Mutex<Vec<HashSet<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let started_first = Arc::new(tokio::sync::Notify::new());
+        let release_first = Arc::new(tokio::sync::Notify::new());
+        let finished_second = Arc::new(tokio::sync::Notify::new());
+        let run_count = Arc::new(AtomicUsize::new(0));
+
+        let runner = {
+            let calls = calls.clone();
+            let started_first = started_first.clone();
+            let release_first = release_first.clone();
+            let finished_second = finished_second.clone();
+            let run_count = run_count.clone();
+            move |_uid: String, slugs: HashSet<String>| {
+                let calls = calls.clone();
+                let started_first = started_first.clone();
+                let release_first = release_first.clone();
+                let finished_second = finished_second.clone();
+                let run_count = run_count.clone();
+                async move {
+                    let pass = run_count.fetch_add(1, Ordering::SeqCst);
+                    calls.lock().unwrap().push(slugs.clone());
+                    if pass == 0 {
+                        started_first.notify_one();
+                        release_first.notified().await;
+                    }
+                    let per_slug_imported: HashMap<String, u32> =
+                        slugs.into_iter().map(|s| (s, 1)).collect();
+                    let total_imported = per_slug_imported.values().sum();
+                    if pass == 1 {
+                        finished_second.notify_one();
+                    }
+                    Ok(SeasonalGenerationOutcome {
+                        total_imported,
+                        per_slug_imported,
+                    })
+                }
+            }
+        };
+
+        assert!(scheduler.schedule_with_runner("alice".into(), "winter_holiday".into(), runner.clone()));
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        started_first.notified().await;
+
+        // Drop another track while the first refill pass is still in flight.
+        assert!(scheduler.schedule_with_runner("alice".into(), "winter_holiday".into(), runner));
+        {
+            let states = scheduler.states.lock().unwrap();
+            let st = states.get("alice").unwrap();
+            assert!(st.in_flight);
+            assert!(st.dirty);
+            assert!(st.pending_slugs.contains("winter_holiday"));
+        }
+
+        // Finish pass 1; worker must automatically execute one follow-up pass.
+        release_first.notify_one();
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        finished_second.notified().await;
+
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0], HashSet::from(["winter_holiday".to_string()]));
+        assert_eq!(recorded[1], HashSet::from(["winter_holiday".to_string()]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn seasonal_refill_dry_run_cooldown_blocks_loop_and_resets_on_success() {
+        use super::{
+            SeasonalGenerationOutcome, SeasonalRefillScheduler, SEASONAL_DRY_RUN_COOLDOWN,
+            SEASONAL_REFILL_DEBOUNCE,
+        };
+        use std::collections::{HashMap, HashSet};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+        use tokio::time::Duration;
+
+        let scheduler = Arc::new(SeasonalRefillScheduler::new(
+            SEASONAL_REFILL_DEBOUNCE,
+            SEASONAL_DRY_RUN_COOLDOWN,
+        ));
+        let calls: Arc<Mutex<Vec<HashSet<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let imported_to_return = Arc::new(AtomicU32::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let done = Arc::new(tokio::sync::Notify::new());
+
+        let make_runner = |hold: bool| {
+            let calls = calls.clone();
+            let imported_to_return = imported_to_return.clone();
+            let started = started.clone();
+            let release = release.clone();
+            let done = done.clone();
+            move |_uid: String, slugs: HashSet<String>| {
+                let calls = calls.clone();
+                let imported_to_return = imported_to_return.clone();
+                let started = started.clone();
+                let release = release.clone();
+                let done = done.clone();
+                async move {
+                    calls.lock().unwrap().push(slugs.clone());
+                    if hold {
+                        started.notify_one();
+                        release.notified().await;
+                    }
+                    let count = imported_to_return.load(Ordering::SeqCst);
+                    let per_slug_imported: HashMap<String, u32> =
+                        slugs.into_iter().map(|s| (s, count)).collect();
+                    let total_imported = per_slug_imported.values().sum();
+                    done.notify_one();
+                    Ok(SeasonalGenerationOutcome {
+                        total_imported,
+                        per_slug_imported,
+                    })
+                }
+            }
+        };
+
+        // Pass 1 returns 0 imported (dry run) while a mid-flight drop arrives for the same slug.
+        // The worker must enter dry-run cooldown and NOT spin into an immediate retry loop.
+        assert!(scheduler.schedule_with_runner(
+            "alice".into(),
+            "winter_holiday".into(),
+            make_runner(true),
+        ));
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        started.notified().await;
+        assert!(scheduler.schedule_with_runner(
+            "alice".into(),
+            "winter_holiday".into(),
+            make_runner(false),
+        ));
+        release.notify_one();
+        done.notified().await;
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE * 2).await;
+        tokio::task::yield_now().await;
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // Subsequent drop within the 10-minute cooldown is suppressed for winter_holiday...
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(!scheduler.schedule_with_runner(
+            "alice".into(),
+            "winter_holiday".into(),
+            make_runner(false),
+        ));
+
+        // ...but an unrelated seasonal pack (new_years_eve) is unaffected by winter_holiday's cooldown.
+        imported_to_return.store(1, Ordering::SeqCst);
+        assert!(scheduler.schedule_with_runner(
+            "alice".into(),
+            "new_years_eve".into(),
+            make_runner(false),
+        ));
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        done.notified().await;
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            calls.lock().unwrap()[1],
+            HashSet::from(["new_years_eve".to_string()])
+        );
+
+        // Once the dry-run cooldown elapses, winter_holiday runs again and succeeds (imported = 1),
+        // resetting its cooldown so an immediate follow-up drop is NOT suppressed.
+        tokio::time::advance(SEASONAL_DRY_RUN_COOLDOWN).await;
+        assert!(scheduler.schedule_with_runner(
+            "alice".into(),
+            "winter_holiday".into(),
+            make_runner(false),
+        ));
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        done.notified().await;
+        assert_eq!(calls.lock().unwrap().len(), 3);
+
+        // Immediate follow-up drop succeeds without waiting for a cooldown.
+        assert!(scheduler.schedule_with_runner(
+            "alice".into(),
+            "winter_holiday".into(),
+            make_runner(false),
+        ));
+        tokio::time::advance(SEASONAL_REFILL_DEBOUNCE).await;
+        done.notified().await;
+        assert_eq!(calls.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn seasonal_work_filters_by_slugs_and_detects_partial_fill() {
+        use super::{
+            collect_seasonal_work_for_slugs_in, should_schedule_seasonal_refill_on_refresh_in,
+        };
+        use crate::core::folder_of;
+        use crate::db::test_db;
+        use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+        use shared::recommendation::{
+            CalendarWindow, ContextualMixKind, ContextualMixSummary, UpsertContextualMixRequest,
+        };
+        use std::collections::HashSet;
+
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                discovery_seasonal_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // Add a second custom seasonal mix active on Dec 15 alongside winter_holiday.
+        let alice_ctx = crate::core::test_ctx("alice");
+        crate::core::contextual::upsert_mix_definition_in(
+            &db,
+            &alice_ctx,
+            UpsertContextualMixRequest {
+                slug: "december_jazz".into(),
+                kind: ContextualMixKind::Seasonal,
+                custom_name: Some("December Jazz".into()),
+                custom_description: None,
+                global: false,
+                enabled: Some(true),
+                theme_tags: vec!["jazz".into()],
+                international_queries: vec!["Winter Jazz".into()],
+                calendar_window: Some(CalendarWindow::new(12, 1, 12, 31, 5)),
+                hour_window: None,
+                days_of_week: vec![],
+                weather_conditions: vec![],
+                always_surfaced: false,
+                countries: vec![],
+                owned_ratio: 0.0,
+                default_local_ratio: None,
+                exclude_from_core_taste: true,
+                offline_priority: false,
+                target_tracks: 5,
+                sync_to_navidrome: true,
+                selection_rules: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let dec_15 = "2026-12-15T12:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+
+        // Partially fill december_jazz with 2 of 5 tracks.
+        for idx in 0..2 {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                    (id, title, artist, album, path, folder_id, profile, status, pack_slug) \
+                 VALUES (?, ?, 'Miles', 'Winter', ?, ?, 'Seasonal:december_jazz', 'Pending', 'december_jazz')",
+            )
+            .bind(format!("dj-{idx}"))
+            .bind(format!("Track {idx}"))
+            .bind(format!("/music/alice/Discovery/Seasonal/december_jazz/{idx}.flac"))
+            .bind(&folder_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        // Unfiltered work sees both winter_holiday (needed 25) and december_jazz (partial fill: needed 3).
+        let (_, all_work) =
+            collect_seasonal_work_for_slugs_in(&db, "alice", &folder_id, dec_15, None)
+                .await
+                .unwrap();
+        let all_needed: std::collections::HashMap<String, usize> = all_work
+            .iter()
+            .map(|(def, _, needed)| (def.slug.clone(), *needed))
+            .collect();
+        assert_eq!(all_needed.get("winter_holiday"), Some(&25));
+        assert_eq!(all_needed.get("december_jazz"), Some(&3));
+
+        // Scoped slug filter only collects december_jazz, ignoring winter_holiday and inactive halloween.
+        let scoped = HashSet::from(["december_jazz".to_string(), "halloween".to_string()]);
+        let (_, filtered_work) =
+            collect_seasonal_work_for_slugs_in(&db, "alice", &folder_id, dec_15, Some(&scoped))
+                .await
+                .unwrap();
+        assert_eq!(filtered_work.len(), 1);
+        assert_eq!(filtered_work[0].0.slug, "december_jazz");
+        assert_eq!(filtered_work[0].2, 3);
+
+        // Refresh hook returns true for partially filled active seasonal mix...
+        let make_summary = |slug: &str, kind: ContextualMixKind, target_tracks: u32| {
+            ContextualMixSummary {
+                slug: slug.into(),
+                kind,
+                i18n_key: format!("mix.seasonal.{slug}"),
+                custom_name: None,
+                custom_description: None,
+                built_in: false,
+                country_code: None,
+                local_pct: None,
+                owned_pct: 0,
+                offline_priority: false,
+                exclude_from_core_taste: true,
+                steering: None,
+                active_from: None,
+                active_until: None,
+                expires_at: None,
+                navidrome_playlist_id: None,
+                weather_badge: None,
+                track_count: 2,
+                target_tracks,
+            }
+        };
+        assert!(
+            should_schedule_seasonal_refill_on_refresh_in(
+                &db,
+                "alice",
+                &make_summary("december_jazz", ContextualMixKind::Seasonal, 5),
+                dec_15,
+            )
+            .await
+        );
+        // ...false for inactive seasonal mix...
+        assert!(
+            !should_schedule_seasonal_refill_on_refresh_in(
+                &db,
+                "alice",
+                &make_summary("halloween", ContextualMixKind::Seasonal, 20),
+                dec_15,
+            )
+            .await
+        );
+        // ...false for non-seasonal mix...
+        assert!(
+            !should_schedule_seasonal_refill_on_refresh_in(
+                &db,
+                "alice",
+                &make_summary("december_jazz", ContextualMixKind::Moment, 5),
+                dec_15,
+            )
+            .await
+        );
+
+        // Fill december_jazz to 5/5: refresh hook must now return false.
+        for idx in 2..5 {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                    (id, title, artist, album, path, folder_id, profile, status, pack_slug) \
+                 VALUES (?, ?, 'Miles', 'Winter', ?, ?, 'Seasonal:december_jazz', 'Pending', 'december_jazz')",
+            )
+            .bind(format!("dj-{idx}"))
+            .bind(format!("Track {idx}"))
+            .bind(format!("/music/alice/Discovery/Seasonal/december_jazz/{idx}.flac"))
+            .bind(&folder_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        assert!(
+            !should_schedule_seasonal_refill_on_refresh_in(
+                &db,
+                "alice",
+                &make_summary("december_jazz", ContextualMixKind::Seasonal, 5),
+                dec_15,
+            )
+            .await
+        );
+
+        // With discovery_seasonal_enabled = false, even an underfilled active pack returns false.
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_seasonal_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            !should_schedule_seasonal_refill_on_refresh_in(
+                &db,
+                "alice",
+                &make_summary("winter_holiday", ContextualMixKind::Seasonal, 25),
+                dec_15,
+            )
+            .await
+        );
     }
 }

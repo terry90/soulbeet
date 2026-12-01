@@ -238,7 +238,14 @@ fn calendar_window_expiry(
     created: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     let (_, _, exp) = window.cycle_dates(created.year(), created.month(), created.day())?;
-    parse_expiry_timestamp(&exp)
+    let ts = parse_expiry_timestamp(&exp)?;
+    // Date-only expiries parse at 00:00:00Z; when cleanup_grace_days == 0, advance to the
+    // following midnight so tracks staged on the final active day do not expire same-day.
+    if window.cleanup_grace_days == 0 {
+        Some(ts + Duration::days(1))
+    } else {
+        Some(ts)
+    }
 }
 
 /// Preloaded seasonal mix expiry metadata for one user, combining persisted
@@ -295,23 +302,38 @@ impl SeasonalExpiryLookup {
         slug: &str,
         created: Option<DateTime<Utc>>,
     ) -> Option<DateTime<Utc>> {
-        if let Some(&ts) = self.state_expiries.get(slug) {
-            return Some(ts);
-        }
-        let created = created?;
-        if let Some(window) = self.windows.get(slug) {
-            if let Some(ts) = calendar_window_expiry(window, created) {
-                return Some(ts);
+        let state_ts = self.state_expiries.get(slug).copied();
+        let Some(created) = created else {
+            return state_ts;
+        };
+        let window_ts = self
+            .windows
+            .get(slug)
+            .and_then(|window| calendar_window_expiry(window, created));
+
+        // Guard against stale previous-year contextual_mix_states.expires_at values (at or
+        // before track.created_at), against extending leftover prior-year tracks (>180d gap)
+        // when a new season begins, and against post-midnight final-day imports jumping +1 year
+        // in calendar_window_expiry (>180d gap).
+        let max_cycle_horizon = created + Duration::days(180);
+        let fresh_state_ts = state_ts.filter(|&ts| ts > created && ts <= max_cycle_horizon);
+        let in_cycle_window_ts = window_ts.filter(|&w| w <= max_cycle_horizon);
+        match (fresh_state_ts, in_cycle_window_ts) {
+            (Some(s), Some(w)) => Some(s.max(w)),
+            (Some(s), None) => Some(s),
+            (None, Some(w)) => Some(w),
+            (None, None) => {
+                window_ts.or_else(|| Some(created + Duration::days(SEASONAL_FALLBACK_LIFETIME_DAYS)))
             }
         }
-        Some(created + Duration::days(SEASONAL_FALLBACK_LIFETIME_DAYS))
     }
 }
 
 /// The moment the automation expires `track`, accounting for seasonal packs via `seasonal`:
-/// - When `track.pack_slug` is set, uses `contextual_mix_states.expires_at`, then the mix
-///   definition's `CalendarWindow` computed for the track's creation cycle, falling back to 30
-///   days if the slug is unknown.
+/// - When `track.pack_slug` is set, compares `contextual_mix_states.expires_at` (ignoring stale
+///   timestamps at or before `track.created_at`) against the mix definition's `CalendarWindow`
+///   end + `cleanup_grace_days` for the track's creation cycle, taking the later of the two when
+///   both are valid, and falling back to 30 days if the slug is unknown.
 /// - Otherwise uses `track.created_at` plus its rolling profile's lifetime in days (default 7).
 pub(crate) fn expires_at_with_seasonal(
     track: &DiscoveryTrack,
@@ -1636,5 +1658,185 @@ mod tests {
         assert!(!future_path.exists());
         assert_eq!(lib.track_status("t-seas-unknown").await, "Removed");
         assert!(!unknown_path.exists());
+    }
+
+    #[tokio::test]
+    async fn stale_seasonal_state_expiry_never_prematurely_expires_active_tracks() {
+        let lib = Library::new().await;
+        let folder = Folder::get_by_id_in(&lib.db, "alice-music")
+            .await
+            .unwrap()
+            .unwrap();
+        let make_file = |rel: &str| {
+            let p = lib
+                .root
+                .join("music/alice/Discovery/Seasonal")
+                .join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"audio").unwrap();
+            p
+        };
+
+        // 1. Newly staged winter_holiday track (Nov 25, 2026) while contextual_mix_states still
+        //    holds last year's stale expires_at (2026-01-05 <= created_at). Must use computed
+        //    window end + cleanup_grace_days (2027-01-05) and NOT expire on Dec 5, 2026.
+        let stale_prev_year_path = make_file("winter_holiday/01.flac");
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, title, artist, album, path, folder_id, profile, status, created_at, pack_slug) \
+             VALUES ('t-stale-prev', 'Snowfall', 'Choir', 'Winter', ?, 'alice-music', \
+                     'Seasonal:winter_holiday', 'Pending', '2026-11-25 12:00:00', 'winter_holiday')",
+        )
+        .bind(stale_prev_year_path.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &lib.db,
+            "alice",
+            "winter_holiday",
+            None,
+            Some("2026-01-05"),
+        )
+        .await
+        .unwrap();
+
+        // 2. Active new_years_eve track (Dec 29, 2026) whose state.expires_at is slightly after
+        //    created_at (2026-12-31) but earlier than the calendar window end + grace (2027-01-08).
+        //    Must prefer the later calendar window expiry (2027-01-08).
+        let stale_early_path = make_file("new_years_eve/01.flac");
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, title, artist, album, path, folder_id, profile, status, created_at, pack_slug) \
+             VALUES ('t-stale-early', 'Countdown', 'Disco', 'NYE', ?, 'alice-music', \
+                     'Seasonal:new_years_eve', 'Pending', '2026-12-29 12:00:00', 'new_years_eve')",
+        )
+        .bind(stale_early_path.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &lib.db,
+            "alice",
+            "new_years_eve",
+            None,
+            Some("2026-12-31"),
+        )
+        .await
+        .unwrap();
+
+        // 3. Unknown seasonal slug (no CalendarWindow) with stale state.expires_at <= created_at:
+        //    must ignore the stale timestamp and fall back to 30 days (2026-12-25 12:00:00Z).
+        let stale_unknown_path = make_file("custom_stale/01.flac");
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, title, artist, album, path, folder_id, profile, status, created_at, pack_slug) \
+             VALUES ('t-stale-unknown', 'Frost', 'Synth', 'Custom', ?, 'alice-music', \
+                     'Seasonal:custom_stale', 'Pending', '2026-11-25 12:00:00', 'custom_stale')",
+        )
+        .bind(stale_unknown_path.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &lib.db,
+            "alice",
+            "custom_stale",
+            None,
+            Some("2025-12-31"),
+        )
+        .await
+        .unwrap();
+
+        // 4. Valid state.expires_at LATER than calendar window expiry: takes the later of the two.
+        let extended_path = make_file("cozy_winter/01.flac");
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, title, artist, album, path, folder_id, profile, status, created_at, pack_slug) \
+             VALUES ('t-extended', 'Hearth', 'Folk', 'Cozy', ?, 'alice-music', \
+                     'Seasonal:cozy_winter', 'Pending', '2027-01-04 12:00:00', 'cozy_winter')",
+        )
+        .bind(extended_path.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        // cozy_winter window ends Feb 6 + 5 grace = Feb 11, 2027; state extends it to Feb 20, 2027.
+        ContextualMixStateRow::upsert_playlist_id_in(
+            &lib.db,
+            "alice",
+            "cozy_winter",
+            None,
+            Some("2027-02-20"),
+        )
+        .await
+        .unwrap();
+
+        let expirable = HashSet::from([
+            "t-stale-prev".to_string(),
+            "t-stale-early".to_string(),
+            "t-stale-unknown".to_string(),
+            "t-extended".to_string(),
+        ]);
+        let (queue, _stub) = stub_queue();
+        let lifetimes = HashMap::new();
+
+        // Dec 5, 2026: nothing expires even though winter_holiday and custom_stale have stale
+        // previous-year expires_at timestamps.
+        let dec_5 = "2026-12-05T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &lifetimes, dec_5, &expirable).await,
+            Ok(0)
+        );
+        assert!(stale_prev_year_path.exists());
+        assert!(stale_early_path.exists());
+        assert!(stale_unknown_path.exists());
+
+        // Jan 1, 2027: custom_stale passed its 30-day fallback (Dec 25), while winter_holiday
+        // (until Jan 5) and new_years_eve (until Jan 8) stay protected despite stale state rows.
+        let jan_1 = "2027-01-01T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &lifetimes, jan_1, &expirable).await,
+            Ok(1)
+        );
+        assert_eq!(lib.track_status("t-stale-unknown").await, "Removed");
+        assert!(!stale_unknown_path.exists());
+        assert_eq!(lib.track_status("t-stale-prev").await, "Pending");
+        assert_eq!(lib.track_status("t-stale-early").await, "Pending");
+
+        // Jan 5, 2027: winter_holiday hits end-of-season + grace and cleans up; new_years_eve stays.
+        let jan_5 = "2027-01-05T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &lifetimes, jan_5, &expirable).await,
+            Ok(1)
+        );
+        assert_eq!(lib.track_status("t-stale-prev").await, "Removed");
+        assert!(!stale_prev_year_path.exists());
+        assert_eq!(lib.track_status("t-stale-early").await, "Pending");
+
+        // Jan 8, 2027: new_years_eve hits end-of-season + grace and cleans up.
+        let jan_8 = "2027-01-08T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &lifetimes, jan_8, &expirable).await,
+            Ok(1)
+        );
+        assert_eq!(lib.track_status("t-stale-early").await, "Removed");
+        assert!(!stale_early_path.exists());
+
+        // Feb 12, 2027: past cozy_winter window end (Feb 11), but extended state expiry (Feb 20)
+        // keeps it until Feb 20.
+        let feb_12 = "2027-02-12T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &lifetimes, feb_12, &expirable).await,
+            Ok(0)
+        );
+        assert_eq!(lib.track_status("t-extended").await, "Pending");
+
+        let feb_20 = "2027-02-20T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &lifetimes, feb_20, &expirable).await,
+            Ok(1)
+        );
+        assert_eq!(lib.track_status("t-extended").await, "Removed");
+        assert!(!extended_path.exists());
     }
 }

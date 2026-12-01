@@ -615,14 +615,14 @@ pub fn DiscoverPage() -> Element {
                     div {
                         role: "group",
                         aria_label: "Triage layout",
-                        class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-surface-low border border-beet-border-subtle",
+                        class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle",
                         button {
                             r#type: "button",
                             aria_pressed: if triage_layout() == TriageLayout::Deck { "true" } else { "false" },
                             class: if triage_layout() == TriageLayout::Deck {
-                                "h-9 px-3.5 rounded-full bg-beet-surface-high text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] bg-beet-surface-high text-beet-text-primary border border-beet-border-default text-[12px] font-medium transition-colors cursor-pointer"
                             } else {
-                                "h-9 px-3.5 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary border border-transparent text-[12px] font-medium transition-colors cursor-pointer"
                             },
                             onclick: move |_| triage_layout.set(TriageLayout::Deck),
                             "Card Deck"
@@ -631,9 +631,9 @@ pub fn DiscoverPage() -> Element {
                             r#type: "button",
                             aria_pressed: if triage_layout() == TriageLayout::List { "true" } else { "false" },
                             class: if triage_layout() == TriageLayout::List {
-                                "h-9 px-3.5 rounded-full bg-beet-surface-high text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] bg-beet-surface-high text-beet-text-primary border border-beet-border-default text-[12px] font-medium transition-colors cursor-pointer"
                             } else {
-                                "h-9 px-3.5 rounded-full text-beet-text-tertiary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary border border-transparent text-[12px] font-medium transition-colors cursor-pointer"
                             },
                             onclick: move |_| triage_layout.set(TriageLayout::List),
                             "List"
@@ -669,9 +669,9 @@ pub fn DiscoverPage() -> Element {
                             n => format!("{n} days left"),
                         });
                         let verdict_grid_class = if deck_len > 1 {
-                            "grid grid-cols-3 sm:flex items-center gap-2.5 shrink-0"
+                            "grid grid-cols-3 sm:flex items-center gap-3 shrink-0"
                         } else {
-                            "grid grid-cols-2 sm:flex items-center gap-2.5 shrink-0"
+                            "grid grid-cols-2 sm:flex items-center gap-3 shrink-0"
                         };
                         rsx! {
                             div { class: "rounded-[16px] bg-beet-surface border border-beet-border-default p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4",
@@ -735,7 +735,7 @@ pub fn DiscoverPage() -> Element {
                                     button {
                                         r#type: "button",
                                         title: "Drop track (5s undo)",
-                                        class: "inline-flex items-center justify-center gap-1.5 h-11 px-3 sm:px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/25 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[13px] font-semibold cursor-pointer transition-colors",
+                                        class: "inline-flex items-center justify-center gap-1.5 h-11 px-3 sm:px-4 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/25 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[13px] font-semibold cursor-pointer transition-colors",
                                         onclick: move |_| studio.drop_track(auth, player, t_drop.clone()),
                                         IconThumbsDown { size: 15 }
                                         span { "Drop" }
@@ -853,7 +853,7 @@ pub fn DiscoverPage() -> Element {
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "text-[12px] text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",
+                                    class: "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-[12px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
                                     onclick: move |_| editing_culture.set(false),
                                     "Cancel"
                                 }
@@ -869,7 +869,7 @@ pub fn DiscoverPage() -> Element {
                                         maxlength: "2",
                                         placeholder: "FR, US, JP…",
                                         value: "{country_input}",
-                                        class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default text-[13px] text-beet-text-primary uppercase outline-none",
+                                        class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary uppercase",
                                         oninput: move |evt| country_input.set(evt.value()),
                                     }
                                 }
@@ -881,7 +881,7 @@ pub fn DiscoverPage() -> Element {
                                         r#type: "text",
                                         placeholder: "fr, en",
                                         value: "{langs_input}",
-                                        class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default text-[13px] text-beet-text-primary outline-none",
+                                        class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary",
                                         oninput: move |evt| langs_input.set(evt.value()),
                                     }
                                 }
@@ -896,7 +896,7 @@ pub fn DiscoverPage() -> Element {
                                     maxlength: "100",
                                     placeholder: "Auto (by IP) or city, e.g. Lyon",
                                     value: "{weather_city_input}",
-                                    class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default text-[13px] text-beet-text-primary outline-none",
+                                    class: "w-full h-9 px-3 rounded-[8px] bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[13px] text-beet-text-primary",
                                     oninput: move |evt| weather_city_input.set(evt.value()),
                                 }
                                 p { class: "text-[11px] text-beet-text-tertiary",
@@ -977,19 +977,19 @@ pub fn DiscoverPage() -> Element {
                     }
 
                     form {
-                        class: "flex items-center gap-2",
+                        class: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5",
                         onsubmit: launch_seed_radio,
                         input {
                             r#type: "text",
                             value: "{radio_artist}",
                             placeholder: "Artist name (e.g. Daft Punk, Khruangbin…)",
-                            class: "flex-1 h-10 px-3.5 rounded-full bg-beet-sunken border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
+                            class: "flex-1 min-w-0 h-10 px-3.5 rounded-full bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                             oninput: move |evt| radio_artist.set(evt.value()),
                         }
                         button {
                             r#type: "submit",
                             disabled: radio_loading() || radio_artist().trim().is_empty(),
-                            class: "inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer shrink-0",
+                            class: "inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer shrink-0",
                             if radio_loading() {
                                 IconLoader { size: 14 }
                                 span { "Starting…" }

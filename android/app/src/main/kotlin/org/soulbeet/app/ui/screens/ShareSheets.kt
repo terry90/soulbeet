@@ -442,7 +442,7 @@ internal fun ShareBottomSheet(
                                                 border = BorderStroke(1.dp, colors.borderDefault),
                                             ) {
                                                 Text(
-                                                    text = "Already in library",
+                                                    text = "IN LIBRARY",
                                                     style = type.monoXs,
                                                     color = colors.textSecondary,
                                                     maxLines = 1,

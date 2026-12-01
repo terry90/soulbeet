@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use shared::changelog::{Release, Section, Span, Text};
 
-use crate::Modal;
+use crate::{Button, ButtonSize, ButtonVariant, Modal};
 
 /// What the section waiting for the next release shows instead of a version.
 pub const NEXT_RELEASE: &str = "Coming in the next release";
@@ -52,8 +52,10 @@ pub fn WhatsNew(props: WhatsNewProps) -> Element {
                             }
                         }
                     }
-                    button {
-                        class: "ml-auto px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer",
+                    Button {
+                        variant: ButtonVariant::Primary,
+                        size: ButtonSize::Md,
+                        class: "ml-auto",
                         onclick: move |_| on_close.call(()),
                         "Got it"
                     }

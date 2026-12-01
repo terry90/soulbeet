@@ -721,6 +721,8 @@ pub struct WebStudioContext {
     pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
     pub contextual_mixes_gen: Signal<u64>,
     pub contextual_mixes_refresh_tick: Signal<u64>,
+    pub mix_refresh_tick: Signal<u64>,
+    pub committed_drops: Signal<Vec<(u64, String, Option<String>)>>,
     pub culture_profile: Signal<UserCultureProfile>,
     pub curation_overrides: Signal<HashMap<String, TrackCurationOverride>>,
     pub lyrics: Signal<Vec<TrackLyrics>>,
@@ -742,6 +744,43 @@ pub struct WebStudioContext {
 
 pub fn use_studio() -> WebStudioContext {
     use_context::<WebStudioContext>()
+}
+
+/// Returns `true` when a `DiscoveryTrack` belongs to a seasonal pack (which uses a
+/// seasonal window rather than a per-track rolling expiry countdown).
+pub(crate) fn is_seasonal_discovery_track(dt: &DiscoveryTrack) -> bool {
+    dt.pack_slug
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || dt.profile.starts_with("Seasonal:")
+}
+
+/// Computes remaining days for a `DiscoveryTrack`, returning `None` for seasonal pack
+/// tracks and delegating to `discovery_days_remaining` for rolling discovery profiles.
+pub(crate) fn discovery_track_days_remaining(
+    dt: &DiscoveryTrack,
+    lifetimes: &HashMap<String, u32>,
+) -> Option<u32> {
+    if is_seasonal_discovery_track(dt) {
+        return None;
+    }
+    let lifetime = lifetimes.get(&dt.profile).copied().unwrap_or(14);
+    discovery_days_remaining(&dt.created_at, lifetime)
+}
+
+/// Returns `true` when `track` is optimistically hidden by the 5s pending-drop queue
+/// (matching either its `song_id` or its `discovery_track_id`), using the same key
+/// matching semantics as `visible_triage_tracks`.
+pub(crate) fn is_player_track_hidden_by_pending_drop(
+    pending: &PendingDropQueue,
+    track: &PlayerTrack,
+) -> bool {
+    (!track.id.is_empty() && pending.is_hidden(&track.id))
+        || track
+            .discovery_track_id
+            .as_deref()
+            .filter(|d| !d.is_empty())
+            .is_some_and(|did| pending.is_hidden(did))
 }
 
 impl WebStudioContext {
@@ -840,14 +879,6 @@ impl WebStudioContext {
         dl_count + self.acquire_needs_attention_count()
     }
 
-    pub fn discovery_lifetime_for(&self, profile: &str) -> u32 {
-        self.discovery_lifetimes
-            .read()
-            .get(profile)
-            .copied()
-            .unwrap_or(14)
-    }
-
     /// Pending discovery tracks excluding any items optimistically hidden in the 5s Undo queue
     /// or optimistically kept while awaiting server confirmation.
     pub fn visible_triage_tracks(&self) -> Vec<DiscoveryTrack> {
@@ -908,9 +939,7 @@ impl WebStudioContext {
             if track.discovery_track_id.is_none() {
                 track.discovery_track_id = Some(disc_id.clone());
             }
-            if track.days_remaining.is_none() {
-                track.days_remaining = *days_rem;
-            }
+            track.days_remaining = *days_rem;
         }
     }
 
@@ -942,9 +971,7 @@ impl WebStudioContext {
                 if track.discovery_track_id.is_none() {
                     track.discovery_track_id = Some(disc_id.clone());
                 }
-                if track.days_remaining.is_none() {
-                    track.days_remaining = *days_rem;
-                }
+                track.days_remaining = *days_rem;
             }
         }
     }
@@ -1130,6 +1157,31 @@ impl WebStudioContext {
         self.contextual_mixes_refresh_tick.set(next);
     }
 
+    /// Records a committed drop so active mix detail views prune the dropped track
+    /// immediately without flicker, silently refetch the mix (and auto-refilled tracks),
+    /// and update root-scoped contextual mix summaries.
+    pub fn notify_mix_drop_committed(
+        &mut self,
+        song_id: &str,
+        discovery_track_id: Option<&str>,
+    ) {
+        let next = self.mix_refresh_tick.peek().wrapping_add(1);
+        {
+            let mut log = self.committed_drops.write();
+            log.push((
+                next,
+                song_id.to_string(),
+                discovery_track_id.map(str::to_string),
+            ));
+            if log.len() > 16 {
+                let excess = log.len() - 16;
+                log.drain(0..excess);
+            }
+        }
+        self.mix_refresh_tick.set(next);
+        self.refresh_contextual_mixes();
+    }
+
     /// Resolves an artist name in Navidrome and opens `/artist/:id`, falling back to Search.
     pub fn navigate_to_artist(&mut self, nav: dioxus::router::Navigator, artist_name: String) {
         let trimmed = artist_name.trim().to_string();
@@ -1218,7 +1270,7 @@ impl WebStudioContext {
     }
 
     pub fn track_from_discovery(&self, dt: &DiscoveryTrack) -> PlayerTrack {
-        let lifetime_days = self.discovery_lifetime_for(&dt.profile);
+        let days_remaining = discovery_track_days_remaining(dt, &self.discovery_lifetimes.read());
         let nav = self.navidrome_info();
         let song_id = dt.song_id.clone().unwrap_or_default();
         let cover_art_url = nav
@@ -1240,7 +1292,7 @@ impl WebStudioContext {
             duration_secs: None,
             is_discovery: true,
             discovery_track_id: Some(dt.id.clone()),
-            days_remaining: discovery_days_remaining(&dt.created_at, lifetime_days),
+            days_remaining,
             starred: false,
             rating: dt.rating.unwrap_or(0).min(5),
             codec_badge: None,
@@ -2117,6 +2169,10 @@ impl WebStudioContext {
             match auth.call(api::curation_drop(req)).await {
                 Ok(_) => {
                     studio.prune_triage_entry(&item.song_id, item.discovery_track_id.as_deref());
+                    studio.notify_mix_drop_committed(
+                        &item.song_id,
+                        item.discovery_track_id.as_deref(),
+                    );
                     studio.pending_drops.write().finish_committed(&item);
                 }
                 Err(e) => {
@@ -2192,6 +2248,10 @@ impl WebStudioContext {
                                     player.next();
                                 }
                             }
+                            studio.notify_mix_drop_committed(
+                                &track.id,
+                                track.discovery_track_id.as_deref(),
+                            );
                             studio.show_toast(
                                 "File kept for other listeners: unstarred & hidden from your mixes",
                             );
@@ -2234,6 +2294,10 @@ impl WebStudioContext {
                                 if !track.id.is_empty() {
                                     player.remove_track_from_queue(&track.id);
                                 }
+                                studio.notify_mix_drop_committed(
+                                    &track.id,
+                                    track.discovery_track_id.as_deref(),
+                                );
                                 studio.show_toast(res.message);
                             }
                             CurationAction::DeletedFromLibrary => {
@@ -2242,6 +2306,10 @@ impl WebStudioContext {
                                     studio.starred_tracks.write().retain(|t| t.id != track.id);
                                     player.remove_track_from_queue(&track.id);
                                 }
+                                studio.notify_mix_drop_committed(
+                                    &track.id,
+                                    track.discovery_track_id.as_deref(),
+                                );
                                 studio.show_toast(res.message);
                             }
                             CurationAction::ProtectedAndUnstarred => {
@@ -2263,6 +2331,10 @@ impl WebStudioContext {
                                         player.next();
                                     }
                                 }
+                                studio.notify_mix_drop_committed(
+                                    &track.id,
+                                    track.discovery_track_id.as_deref(),
+                                );
                                 studio.show_toast(res.message);
                             }
                             _ => {
@@ -2363,10 +2435,12 @@ impl WebStudioContext {
                             *slot = pl.summary.clone();
                         }
                     }
+                    let pending_drops = studio.pending_drops.peek().clone();
                     let tracks: Vec<PlayerTrack> = pl
                         .tracks
                         .iter()
                         .map(|t| studio.track_from_contextual(t))
+                        .filter(|t| !is_player_track_hidden_by_pending_drop(&pending_drops, t))
                         .collect();
                     if tracks.is_empty() {
                         studio.show_toast(
@@ -2905,6 +2979,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
     let contextual_mixes_gen = use_signal(|| 0u64);
     let contextual_mixes_refresh_tick = use_signal(|| 0u64);
+    let mix_refresh_tick = use_signal(|| 0u64);
+    let committed_drops = use_signal(Vec::<(u64, String, Option<String>)>::new);
     let culture_profile = use_signal(UserCultureProfile::default);
     let curation_overrides = use_signal::<HashMap<String, TrackCurationOverride>>(HashMap::new);
     let lyrics = use_signal(Vec::<TrackLyrics>::new);
@@ -2964,6 +3040,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
         contextual_mixes,
         contextual_mixes_gen,
         contextual_mixes_refresh_tick,
+        mix_refresh_tick,
+        committed_drops,
         culture_profile,
         curation_overrides,
         lyrics,
@@ -3484,8 +3562,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         for dt in triage.iter() {
             if let Some(sid) = dt.song_id.as_deref().filter(|s| !s.is_empty()) {
                 if !kept.contains(&dt.id) && !kept.contains(sid) {
-                    let lifetime = lifetimes.get(&dt.profile).copied().unwrap_or(14);
-                    let days = discovery_days_remaining(&dt.created_at, lifetime);
+                    let days = discovery_track_days_remaining(dt, &lifetimes);
                     next_map.insert(sid.to_string(), (dt.id.clone(), days));
                 }
             }
@@ -3512,7 +3589,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 && next_map.get(&t.id).is_some_and(|(_, days)| {
                     !t.is_discovery
                         || t.discovery_track_id.is_none()
-                        || (t.days_remaining.is_none() && days.is_some())
+                        || t.days_remaining != *days
                 })
         };
         let needs_update = {
@@ -3531,9 +3608,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     if t.discovery_track_id.is_none() {
                         t.discovery_track_id = Some(disc_id.clone());
                     }
-                    if t.days_remaining.is_none() {
-                        t.days_remaining = *days;
-                    }
+                    t.days_remaining = *days;
                 }
             };
             if let Some(ref mut cur) = st.current_track {
@@ -5751,5 +5826,90 @@ mod tests {
 
         assert_eq!(restored_id.as_deref(), Some("track-paused-1"));
         assert!(take_pending_restore(&cell).is_none());
+    }
+
+    #[test]
+    fn seasonal_discovery_tracks_have_no_per_track_countdown_while_rolling_profiles_keep_it() {
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let mut lifetimes = HashMap::new();
+        lifetimes.insert("Conservative".to_string(), 21);
+        lifetimes.insert("Balanced".to_string(), 14);
+        lifetimes.insert("Adventurous".to_string(), 10);
+
+        let make_dt = |id: &str, profile: &str, pack_slug: Option<&str>| DiscoveryTrack {
+            id: id.to_string(),
+            song_id: Some(format!("song-{id}")),
+            title: "Track".to_string(),
+            artist: "Artist".to_string(),
+            album: "Album".to_string(),
+            path: "/music/Discovery/track.flac".to_string(),
+            folder_id: "folder-1".to_string(),
+            profile: profile.to_string(),
+            rating: None,
+            status: shared::navidrome::DiscoveryStatus::Pending,
+            created_at: now_iso.clone(),
+            exclude_from_core_taste: pack_slug.is_some(),
+            reason: None,
+            culture_bucket: None,
+            pack_slug: pack_slug.map(str::to_string),
+        };
+
+        let seasonal_by_slug = make_dt("s1", "Seasonal:winter_holiday", Some("winter_holiday"));
+        let seasonal_by_slug_only = make_dt("s2", "CustomPack", Some("summer"));
+        let seasonal_by_profile_only = make_dt("s3", "Seasonal:halloween", None);
+        let rolling_balanced = make_dt("r1", "Balanced", None);
+        let rolling_conservative = make_dt("r2", "Conservative", Some("  "));
+        let rolling_default = make_dt("r3", "UnknownRolling", None);
+
+        assert!(is_seasonal_discovery_track(&seasonal_by_slug));
+        assert!(is_seasonal_discovery_track(&seasonal_by_slug_only));
+        assert!(is_seasonal_discovery_track(&seasonal_by_profile_only));
+        assert!(!is_seasonal_discovery_track(&rolling_balanced));
+        assert!(!is_seasonal_discovery_track(&rolling_conservative));
+
+        assert_eq!(discovery_track_days_remaining(&seasonal_by_slug, &lifetimes), None);
+        assert_eq!(discovery_track_days_remaining(&seasonal_by_slug_only, &lifetimes), None);
+        assert_eq!(discovery_track_days_remaining(&seasonal_by_profile_only, &lifetimes), None);
+        assert_eq!(discovery_track_days_remaining(&rolling_balanced, &lifetimes), Some(14));
+        assert_eq!(discovery_track_days_remaining(&rolling_conservative, &lifetimes), Some(21));
+        assert_eq!(discovery_track_days_remaining(&rolling_default, &lifetimes), Some(14));
+    }
+
+    #[test]
+    fn player_track_pending_drop_predicate_hides_and_restores_by_song_or_discovery_id() {
+        let mut queue = PendingDropQueue::new();
+        let track = PlayerTrack {
+            id: "song-99".into(),
+            title: "Winter Song".into(),
+            artist: "Festive Act".into(),
+            is_discovery: true,
+            discovery_track_id: Some("dt-99".into()),
+            ..Default::default()
+        };
+        let disc_only = PlayerTrack {
+            id: String::new(),
+            discovery_track_id: Some("dt-99".into()),
+            ..track.clone()
+        };
+        let unrelated = PlayerTrack {
+            id: "song-100".into(),
+            discovery_track_id: Some("dt-100".into()),
+            ..track.clone()
+        };
+
+        assert!(!is_player_track_hidden_by_pending_drop(&queue, &track));
+        queue.stage_drop(
+            track.id.clone(),
+            track.discovery_track_id.clone(),
+            track.title.clone(),
+            track.artist.clone(),
+        );
+        assert!(is_player_track_hidden_by_pending_drop(&queue, &track));
+        assert!(is_player_track_hidden_by_pending_drop(&queue, &disc_only));
+        assert!(!is_player_track_hidden_by_pending_drop(&queue, &unrelated));
+
+        assert!(queue.undo_active().is_some());
+        assert!(!is_player_track_hidden_by_pending_drop(&queue, &track));
+        assert!(!is_player_track_hidden_by_pending_drop(&queue, &disc_only));
     }
 }

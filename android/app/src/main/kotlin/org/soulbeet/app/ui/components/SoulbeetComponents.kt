@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
@@ -41,6 +40,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.outlined.ArrowCircleDown
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.StarOutline
@@ -600,15 +600,15 @@ fun TrackRow(
                         if (userRating > 0) {
                             CompactStarBadge(rating = userRating)
                         }
-                        if (isPendingDiscovery) {
+                        if (isPendingDiscovery && !discoveryExpiryLabel.isNullOrBlank()) {
                             Surface(
-                                color = colors.accentSurface,
+                                color = colors.goldSurface,
                                 shape = SoulbeetShapes.full,
                             ) {
                                 Text(
-                                    text = discoveryExpiryLabel?.let { "DISC · $it" } ?: "DISCOVERY",
+                                    text = discoveryExpiryLabel,
                                     style = type.monoXs,
-                                    color = colors.accentText,
+                                    color = colors.gold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
@@ -659,13 +659,13 @@ fun TrackRow(
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Close,
+                                imageVector = Icons.Filled.ThumbDown,
                                 contentDescription = "Drop Discovery track",
                                 tint = colors.crimsonText,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         IconButton(
                             onClick = onKeepClick,
                             modifier = Modifier.size(48.dp),
@@ -807,6 +807,111 @@ fun TrackRow(
         }
         if (isAcquiring) {
             SeamLightBar(active = true)
+        }
+    }
+}
+
+/**
+ * Symmetric Discovery curation row: equal-weight Drop and Keep pills flanking a
+ * mathematically centered 48dp Like/Favorite circle.
+ */
+@Composable
+fun DiscoveryCurationRow(
+    onDrop: () -> Unit,
+    onStarAndKeep: () -> Unit,
+    onKeep: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isStarred: Boolean = false,
+    starContentDescription: String = if (isStarred) "Remove from favorites" else "Favorite and Keep",
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val disabledAlpha = if (enabled) 1f else 0.5f
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            onClick = onDrop,
+            enabled = enabled,
+            color = colors.crimsonSurface,
+            border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
+            shape = SoulbeetShapes.full,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .alpha(disabledAlpha),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ThumbDown,
+                    contentDescription = null,
+                    tint = colors.crimsonText,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Drop",
+                    style = type.body,
+                    color = colors.crimsonText,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Surface(
+            onClick = onStarAndKeep,
+            enabled = enabled,
+            color = colors.accentSurface,
+            border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
+            shape = CircleShape,
+            modifier = Modifier
+                .size(48.dp)
+                .alpha(disabledAlpha),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    contentDescription = starContentDescription,
+                    tint = colors.accentText,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        Button(
+            onClick = onKeep,
+            enabled = enabled,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = colors.leafSolid,
+                contentColor = colors.leafInk,
+                disabledContainerColor = colors.leafSolid.copy(alpha = 0.5f),
+                disabledContentColor = colors.leafInk.copy(alpha = 0.5f),
+            ),
+            shape = SoulbeetShapes.full,
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Keep",
+                style = type.body,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1159,7 +1264,6 @@ fun SheetNoticeBanner(
             1.dp,
             if (isError) colors.crimsonText.copy(alpha = 0.5f) else colors.borderDefault,
         ),
-        shadowElevation = 6.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1561,7 +1665,7 @@ fun MultiListenerGuardSheet(
                         }
                     }
                     Text(
-                        text = "File kept on disk for other household listeners — confirming will unstar and rate 1★ to hide it from your mixes.",
+                        text = "File kept on disk for other household listeners: confirming will unstar and rate 1★ to hide it from your mixes.",
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -1597,7 +1701,7 @@ fun MultiListenerGuardSheet(
                     }
                     Text(
                         text = preview.blockReason
-                            ?: "File is kept safe on disk — confirming will unstar and rate 1★ to hide it from your mixes.",
+                            ?: "File is kept safe on disk: confirming will unstar and rate 1★ to hide it from your mixes.",
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )

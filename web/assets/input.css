@@ -379,7 +379,7 @@ input[type="search"]::-webkit-search-results-decoration {
 /* Accessible WCAG 2.2 focus-visible ring across interactive elements.
    Excludes programmatic focus containers (`tabindex="-1"`, e.g. modal bodies) and keeps
    a transparent outline so Windows forced-colors mode still paints a visible ring. */
-:where(button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+:where(button, a, summary, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
     outline: 2px solid transparent;
     outline-offset: 2px;
     box-shadow: var(--beet-focus-ring);

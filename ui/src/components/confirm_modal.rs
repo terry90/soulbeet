@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::Modal;
+use crate::{Button, ButtonSize, ButtonVariant, Modal};
 
 #[derive(Props, PartialEq, Clone)]
 pub struct ConfirmModalProps {
@@ -15,10 +15,10 @@ pub struct ConfirmModalProps {
 
 #[component]
 pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
-    let confirm_class = if props.danger {
-        "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-crimson-surface border border-beet-crimson-solid/40 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white transition-colors cursor-pointer"
+    let confirm_variant = if props.danger {
+        ButtonVariant::DangerSolid
     } else {
-        "px-4 py-2 text-sm font-semibold rounded-[10px] bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 transition-[color,background-color,border-color,filter] cursor-pointer"
+        ButtonVariant::Primary
     };
 
     rsx! {
@@ -27,19 +27,63 @@ pub fn ConfirmModal(props: ConfirmModalProps) -> Element {
             header: rsx! {
                 h2 { class: "text-base font-semibold text-beet-text-primary font-display", "Confirm" }
             },
-            p { class: "text-beet-text-secondary text-sm leading-relaxed mb-5", "{props.message}" }
-            div { class: "flex justify-end gap-2.5",
-                button {
-                    class: "px-4 py-2 text-sm font-medium rounded-[10px] bg-beet-surface border border-beet-border-default text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                    onclick: move |_| props.on_cancel.call(()),
-                    "Cancel"
+            footer: rsx! {
+                div { class: "flex justify-end gap-2.5",
+                    Button {
+                        variant: ButtonVariant::Secondary,
+                        size: ButtonSize::Md,
+                        onclick: move |_| props.on_cancel.call(()),
+                        "Cancel"
+                    }
+                    Button {
+                        variant: confirm_variant,
+                        size: ButtonSize::Md,
+                        onclick: move |_| props.on_confirm.call(()),
+                        "{props.confirm_label}"
+                    }
                 }
-                button {
-                    class: confirm_class,
-                    onclick: move |_| props.on_confirm.call(()),
-                    "{props.confirm_label}"
-                }
-            }
+            },
+            p { class: "text-beet-text-secondary text-sm leading-relaxed", "{props.message}" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render(danger: bool) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            |danger: bool| {
+                rsx! {
+                    ConfirmModal {
+                        message: "Remove this item?".to_string(),
+                        confirm_label: "Delete".to_string(),
+                        danger,
+                        on_confirm: |_| {},
+                        on_cancel: |_| {},
+                    }
+                }
+            },
+            danger,
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn actions_render_in_modal_footer_with_canonical_button_variants() {
+        let normal = render(false);
+        let between = &normal[normal.find("Remove this item?").unwrap()..normal.find("Cancel").unwrap()];
+        assert!(between.contains("</div><div class=\"p-4 border-t"), "{normal}");
+        assert!(normal.contains("bg-beet-surface-high"), "{normal}");
+        assert!(normal.contains("bg-beet-leaf-solid"), "{normal}");
+        assert!(!normal.contains("rounded-[10px]"), "{normal}");
+        assert!(!normal.contains("text-white"), "{normal}");
+
+        let danger = render(true);
+        assert!(danger.contains("bg-beet-crimson-solid"), "{danger}");
+        assert!(danger.contains("text-beet-text-primary"), "{danger}");
+        assert!(!danger.contains("text-white"), "{danger}");
     }
 }

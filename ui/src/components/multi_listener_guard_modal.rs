@@ -54,10 +54,10 @@ pub fn protection_kind_label(kind: ListenerProtectionKind) -> &'static str {
 /// Accessible multi-listener deletion guard dialog powered by [`DeleteGuardPreview`].
 ///
 /// Handles all 4 curation guard states cleanly:
-/// 1. `PendingDiscovery` — drops staged track from discovery queue (`Drop Track`).
-/// 2. `PermanentDelete` — sole-owner permanent removal from disk (`Delete Permanently`).
-/// 3. `ListenerProtected` — lists protecting listeners and preserves disk file (`Unstar & Hide From My Mixes`).
-/// 4. `HardBlocked` — displays blocking reason calmly with a single `Close` button.
+/// 1. `PendingDiscovery`: drops staged track from discovery queue (`Drop Track`).
+/// 2. `PermanentDelete`: sole-owner permanent removal from disk (`Delete Permanently`).
+/// 3. `ListenerProtected`: lists protecting listeners and preserves disk file (`Unstar & Hide From My Mixes`).
+/// 4. `HardBlocked`: displays blocking reason calmly with a single `Close` button.
 #[component]
 pub fn MultiListenerGuardModal(
     preview: DeleteGuardPreview,
@@ -98,7 +98,7 @@ pub fn MultiListenerGuardModal(
     };
 
     let confirm_class = if is_destructive {
-        "h-9 px-4 rounded-[8px] bg-beet-crimson-solid text-white text-[13px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] duration-150 cursor-pointer"
+        "h-9 px-4 rounded-[8px] bg-beet-crimson-solid text-beet-text-primary text-[13px] font-semibold hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] duration-150 cursor-pointer"
     } else {
         "h-9 px-4 rounded-[8px] bg-beet-surface-highest border border-beet-border-default text-beet-text-primary hover:bg-beet-crimson-surface hover:text-beet-crimson-text hover:border-beet-crimson-text/30 disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none text-[13px] font-semibold transition-colors duration-150 cursor-pointer"
     };
@@ -202,7 +202,7 @@ pub fn MultiListenerGuardModal(
                                     span { class: "text-[13px] text-beet-text-primary",
                                         "{item.summary}"
                                     }
-                                    span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
+                                    span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
                                         "{protection_kind_label(item.kind)}"
                                     }
                                 }
@@ -229,7 +229,7 @@ pub fn MultiListenerGuardModal(
                                         span { class: "text-[13px] text-beet-text-primary",
                                             "{item.summary}"
                                         }
-                                        span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
+                                        span { class: "shrink-0 px-2 py-0.5 rounded-full bg-beet-surface-highest text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider",
                                             "{protection_kind_label(item.kind)}"
                                         }
                                     }

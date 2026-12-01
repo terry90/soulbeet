@@ -47,7 +47,7 @@ pub fn ChoiceList(props: ChoiceListProps) -> Element {
                     rsx! {
                         // relative keeps the sr-only radio inside its option, so
                         // focusing it scrolls this option into view.
-                        label { class: "relative flex items-start gap-2.5 p-3 rounded-[10px] border cursor-pointer transition-colors has-focus-visible:border-beet-leaf-solid/60 {row}",
+                        label { class: "relative flex items-start gap-2.5 p-3 rounded-[8px] border cursor-pointer transition-colors has-focus-visible:border-beet-leaf-solid/60 {row}",
                             input {
                                 class: "sr-only",
                                 r#type: "radio",

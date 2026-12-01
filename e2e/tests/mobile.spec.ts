@@ -10,6 +10,7 @@ import {
   searchTrackSources,
 } from '../helpers/app.js';
 import { expectFileAppears, importedTrackPath } from '../helpers/files.js';
+import { assertNoExcessiveTextCropping } from '../helpers/text-truncation-guard.js';
 import { foglight } from '../fixtures/dataset.js';
 
 test.describe.configure({ timeout: 180_000 });
@@ -75,4 +76,10 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
     () => document.documentElement.scrollWidth - window.innerWidth,
   );
   expect(overflow).toBeLessThanOrEqual(0);
+
+  // UX guard: fail if any primary title, heading, tab, or action button is severely cropped on mobile.
+  await assertNoExcessiveTextCropping(page, 'mobile-settings');
+  await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Discover', exact: true }).tap();
+  await expect(page.getByRole('heading', { name: 'Discover', exact: true })).toBeVisible();
+  await assertNoExcessiveTextCropping(page, 'mobile-discover');
 });

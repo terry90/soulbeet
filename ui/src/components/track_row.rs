@@ -4,10 +4,10 @@ use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
 
 use crate::{
-    IconCheck, IconChevronDown, IconChevronUp, IconDisc3, IconHeart, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconPlus, IconRefreshCw,
-    IconShare2, IconSlidersHorizontal, IconSparkles, IconStar, IconTrash2, IconUser, IconWifiOff,
-    IconX, StarStrip, StarStripSize,
+    IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo,
+    IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconPlus,
+    IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown,
+    IconTrash2, IconUser, IconWifiOff, StarStrip, StarStripSize,
 };
 
 /// Visual acquisition stage badge for an unowned catalog track undergoing
@@ -135,11 +135,26 @@ pub fn format_duration(total_secs: u32) -> String {
     }
 }
 
-/// Formats the compact discovery expiry badge (`DISC · 9D` or `DISC`).
-pub fn format_discovery_badge(days_remaining: Option<u32>) -> String {
+/// Threshold (in days) at or below which a discovery track's expiry countdown
+/// is considered urgent and surfaced inline.
+pub const URGENT_DISCOVERY_EXPIRY_DAYS: u32 = 3;
+
+/// Returns a human-readable urgent expiry label (`"Expires today"` or `"{d}d left"`)
+/// only when a discovery track has `<= URGENT_DISCOVERY_EXPIRY_DAYS` remaining.
+pub fn format_urgent_discovery_expiry(days_remaining: Option<u32>) -> Option<String> {
     match days_remaining {
-        Some(days) => format!("DISC · {days}D"),
-        None => "DISC".to_string(),
+        Some(0) => Some("Expires today".to_string()),
+        Some(days) if days <= URGENT_DISCOVERY_EXPIRY_DAYS => Some(format!("{days}d left")),
+        _ => None,
+    }
+}
+
+/// Formats the discovery provenance badge (`"Discovery · 2d left"` when urgent,
+/// otherwise calm `"Discovery"`).
+pub fn format_discovery_badge(days_remaining: Option<u32>) -> String {
+    match format_urgent_discovery_expiry(days_remaining) {
+        Some(urgent) => format!("Discovery · {urgent}"),
+        None => "Discovery".to_string(),
     }
 }
 
@@ -419,11 +434,15 @@ pub fn TrackRow(
                             aria_label: "Available offline",
                         }
                     }
-                    // Pending Discovery expiry pill (hidden on < sm title line so titles never crush on 390px)
+                    // Urgent expiry pill only (<= 3 days left) so normal list rows stay calm and uncramped.
                     if let TrackRowState::PendingDiscovery { days_remaining, .. } = &state {
-                        span { class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold tracking-wider shrink-0",
-                            IconSparkles { size: 10 }
-                            "{format_discovery_badge(*days_remaining)}"
+                        if let Some(urgent) = format_urgent_discovery_expiry(*days_remaining) {
+                            span {
+                                title: format!("Temporary discovery track ({urgent})"),
+                                class: "hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
+                                IconClock { size: 10 }
+                                "{urgent}"
+                            }
                         }
                     }
                 }
@@ -432,7 +451,7 @@ pub fn TrackRow(
                     if let Some(artist_cb) = on_artist_click {
                         button {
                             r#type: "button",
-                            class: "truncate hover:text-beet-text-primary hover:underline cursor-pointer text-left max-w-full",
+                            class: "shrink-0 max-w-[65%] sm:max-w-[45%] truncate hover:text-beet-text-primary hover:underline cursor-pointer text-left",
                             onclick: move |evt: MouseEvent| {
                                 evt.stop_propagation();
                                 artist_cb.call(artist_for_sub.clone());
@@ -440,18 +459,18 @@ pub fn TrackRow(
                             "{artist}"
                         }
                     } else {
-                        span { class: "truncate", "{artist}" }
+                        span { class: "shrink-0 max-w-[65%] sm:max-w-[45%] truncate", "{artist}" }
                     }
 
                     if let Some(ref alb) = album_for_sub {
-                        span { class: "text-beet-text-disabled shrink-0 hidden sm:inline", "·" }
+                        span { class: "text-beet-text-disabled shrink-0 hidden md:inline", "·" }
                         if let Some(album_cb) = on_album_click {
                             {
                                 let alb_click = alb.clone();
                                 rsx! {
                                     button {
                                         r#type: "button",
-                                        class: "hidden sm:inline truncate hover:text-beet-text-primary hover:underline cursor-pointer text-left min-w-0",
+                                        class: "hidden md:inline truncate hover:text-beet-text-primary hover:underline cursor-pointer text-left min-w-0",
                                         onclick: move |evt: MouseEvent| {
                                             evt.stop_propagation();
                                             album_cb.call(alb_click.clone());
@@ -461,7 +480,7 @@ pub fn TrackRow(
                                 }
                             }
                         } else {
-                            span { class: "hidden sm:inline truncate min-w-0", "{alb}" }
+                            span { class: "hidden md:inline truncate min-w-0", "{alb}" }
                         }
                     }
 
@@ -471,11 +490,16 @@ pub fn TrackRow(
                         ..
                     } = &state
                     {
-                        span { class: "sm:hidden inline-flex items-center px-1.5 py-0.5 rounded bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[10px] font-semibold shrink-0",
-                            "{format_discovery_badge(*days_remaining)}"
+                        if let Some(urgent) = format_urgent_discovery_expiry(*days_remaining) {
+                            span {
+                                title: format!("Temporary discovery track ({urgent})"),
+                                class: "sm:hidden inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-beet-gold-surface border border-beet-gold/35 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0 leading-none",
+                                IconClock { size: 10 }
+                                "{urgent}"
+                            }
                         }
                         if let Some(reason) = reason_label.as_deref().filter(|r| !r.trim().is_empty()) {
-                            span { class: "hidden lg:inline-flex items-center gap-1 text-[11px] tabular-nums-mono text-beet-accent-text/90 truncate",
+                            span { class: "hidden 2xl:inline-flex items-center gap-1 text-[11px] tabular-nums-mono text-beet-accent-text/90 truncate min-w-0",
                                 "· {reason}"
                             }
                         }
@@ -487,7 +511,7 @@ pub fn TrackRow(
             div { class: "flex items-center gap-1.5 sm:gap-2 shrink-0",
                 // Optional codec/bitrate telemetry badge
                 if let Some(badge) = codec_badge.as_deref().filter(|b| !b.trim().is_empty()) {
-                    span { class: "hidden md:inline-flex items-center px-2 py-0.5 rounded-md bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold tracking-wider",
+                    span { class: "hidden md:inline-flex items-center px-2 py-0.5 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[11px] font-semibold tracking-wider",
                         "{badge}"
                     }
                 }
@@ -495,7 +519,7 @@ pub fn TrackRow(
                 // Compact rating badge only when rated > 0 (full 5-star strip lives in Inspector & `...` menu)
                 if current_rating > 0 {
                     span {
-                        class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[10px] font-semibold shrink-0",
+                        class: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[6px] bg-beet-gold-surface border border-beet-gold/30 text-beet-gold tabular-nums-mono text-[11px] font-semibold shrink-0",
                         title: format!("Rated {current_rating} out of 5 stars"),
                         IconStar { size: 10, filled: true }
                         span { "{current_rating}" }
@@ -533,33 +557,33 @@ pub fn TrackRow(
                     }
                     TrackRowState::PendingDiscovery { .. } => {
                         rsx! {
-                            div { class: "flex items-center gap-[8px]",
+                            div { class: "flex items-center gap-3",
+                                if let Some(drop_cb) = on_drop {
+                                    button {
+                                        r#type: "button",
+                                        aria_label: format!("Drop {title} from discovery"),
+                                        title: "Drop from discovery",
+                                        class: "inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 sm:px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
+                                        onclick: move |evt| {
+                                            evt.stop_propagation();
+                                            drop_cb.call(());
+                                        },
+                                        IconThumbsDown { size: 14 }
+                                        span { class: "hidden sm:inline", "Drop" }
+                                    }
+                                }
                                 if let Some(keep_cb) = on_keep {
                                     button {
                                         r#type: "button",
                                         aria_label: format!("Keep {title} in library"),
                                         title: "Keep in permanent library",
-                                        class: "inline-flex items-center justify-center gap-1 min-h-[36px] min-w-[36px] py-1.5 px-2.5 sm:min-h-[32px] sm:py-1 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[11px] sm:text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
+                                        class: "inline-flex items-center justify-center gap-1.5 w-10 h-10 sm:w-auto sm:h-8 sm:px-3 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text hover:bg-beet-leaf-solid hover:text-beet-leaf-ink text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
                                         onclick: move |evt| {
                                             evt.stop_propagation();
                                             keep_cb.call(());
                                         },
                                         IconCheck { size: 14 }
                                         span { class: "hidden sm:inline", "Keep" }
-                                    }
-                                }
-                                if let Some(drop_cb) = on_drop {
-                                    button {
-                                        r#type: "button",
-                                        aria_label: format!("Drop {title} from discovery"),
-                                        title: "Drop from discovery",
-                                        class: "inline-flex items-center justify-center gap-1 min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:w-auto sm:min-w-[32px] sm:min-h-[32px] sm:h-[32px] sm:px-2.5 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white text-[12px] font-semibold transition-colors duration-150 cursor-pointer",
-                                        onclick: move |evt| {
-                                            evt.stop_propagation();
-                                            drop_cb.call(());
-                                        },
-                                        IconX { size: 14 }
-                                        span { class: "hidden sm:inline", "Drop" }
                                     }
                                 }
                             }
@@ -614,7 +638,7 @@ pub fn TrackRow(
                                             r#type: "button",
                                             title: "{tip}",
                                             aria_label: format!("Retry acquiring {title}"),
-                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
+                                            class: "inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[32px] px-3 rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary tabular-nums-mono text-[11px] font-semibold tracking-wider transition-colors duration-150 cursor-pointer",
                                             onclick: move |evt| {
                                                 evt.stop_propagation();
                                                 acquire_cb.call(());
@@ -753,7 +777,7 @@ pub fn TrackRow(
 
                                         if let Some(rate_cb) = on_rate {
                                             div { class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
-                                                span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                                span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
                                                     "Rate"
                                                 }
                                                 StarStrip {
@@ -806,7 +830,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconListPlus { size: 14, class: "text-beet-text-secondary".to_string() }
-                                                span { "Add to playlist..." }
+                                                span { "Add to Playlist" }
                                             }
                                         }
 
@@ -821,7 +845,7 @@ pub fn TrackRow(
                                                         close_menu();
                                                     },
                                                     IconShare2 { size: 14, class: "text-beet-leaf-text".to_string() }
-                                                    span { "Share with user..." }
+                                                    span { "Share with User" }
                                                 }
                                             }
                                         }
@@ -910,7 +934,7 @@ pub fn TrackRow(
                                                     close_menu();
                                                 },
                                                 IconTrash2 { size: 14 }
-                                                span { "Remove from playlist" }
+                                                span { "Remove from Playlist" }
                                             }
                                         }
                                     }
@@ -959,9 +983,16 @@ mod tests {
 
     #[test]
     fn formats_discovery_badges_consistently() {
-        assert_eq!(format_discovery_badge(Some(9)), "DISC · 9D");
-        assert_eq!(format_discovery_badge(Some(0)), "DISC · 0D");
-        assert_eq!(format_discovery_badge(None), "DISC");
+        assert_eq!(format_urgent_discovery_expiry(Some(9)), None);
+        assert_eq!(format_urgent_discovery_expiry(Some(4)), None);
+        assert_eq!(format_urgent_discovery_expiry(Some(3)), Some("3d left".to_string()));
+        assert_eq!(format_urgent_discovery_expiry(Some(0)), Some("Expires today".to_string()));
+        assert_eq!(format_urgent_discovery_expiry(None), None);
+
+        assert_eq!(format_discovery_badge(Some(9)), "Discovery");
+        assert_eq!(format_discovery_badge(Some(2)), "Discovery · 2d left");
+        assert_eq!(format_discovery_badge(Some(0)), "Discovery · Expires today");
+        assert_eq!(format_discovery_badge(None), "Discovery");
     }
 
     #[test]

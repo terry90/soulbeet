@@ -31,9 +31,6 @@ use crate::web_player::{use_studio, ManualChoiceModalState};
 const DEFAULT_VISIBLE_BATCHES: usize = 5;
 const EXPANDED_ITEMS_PAGE_SIZE: u32 = 50;
 const SHARE_HISTORY_PAGE_SIZE: usize = 50;
-const FOCUS_RING: &str =
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
-const FOCUS_RING_OFFSET: &str = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid focus-visible:ring-offset-2 focus-visible:ring-offset-beet-canvas";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ActivityTab {
@@ -476,7 +473,7 @@ fn LibraryImportItemRow(
                         r#type: "button",
                         disabled: busy,
                         aria_busy: busy,
-                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} {FOCUS_RING} shrink-0",
+                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                         onclick: move |_| on_choose.call(ImportChoice::AsIs),
                         "Retry as-is"
                     }
@@ -485,7 +482,7 @@ fn LibraryImportItemRow(
                         r#type: "button",
                         disabled: busy,
                         aria_busy: busy,
-                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} {FOCUS_RING} shrink-0",
+                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary enabled:hover:bg-beet-surface-highest enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                         onclick: move |_| on_choose.call(ImportChoice::Auto),
                         "Retry"
                     }
@@ -493,7 +490,7 @@ fn LibraryImportItemRow(
                         r#type: "button",
                         disabled: busy,
                         aria_busy: busy,
-                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary enabled:hover:bg-beet-surface-high enabled:hover:text-beet-text-primary enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} {FOCUS_RING} shrink-0",
+                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary enabled:hover:bg-beet-surface-high enabled:hover:text-beet-text-primary enabled:hover:border-beet-border-strong transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                         onclick: move |_| on_choose.call(ImportChoice::AsIs),
                         "Import as-is"
                     }
@@ -502,7 +499,7 @@ fn LibraryImportItemRow(
                     r#type: "button",
                     disabled: busy,
                     aria_busy: busy,
-                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] font-medium text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default transition-colors disabled:opacity-50 {action_cursor} {FOCUS_RING} shrink-0",
+                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface border border-beet-border-subtle text-[13px] font-medium text-beet-text-secondary enabled:hover:text-beet-text-primary enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default transition-colors disabled:opacity-50 {action_cursor} shrink-0",
                     onclick: move |_| {
                         picker_notice.set(None);
                         on_resolve.call((
@@ -535,7 +532,7 @@ fn LibraryImportItemRow(
 
             details { class: "group/tech pt-1 text-[12px]",
                 summary {
-                    class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px] {FOCUS_RING}",
+                    class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
                     Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
                     span { "Technical details" }
                 }
@@ -1149,7 +1146,7 @@ pub fn ActivityPage() -> Element {
                                     tabindex: if selected { "0" } else { "-1" },
                                     aria_selected: if selected { "true" } else { "false" },
                                     aria_controls: selected.then(|| format!("activity-panel-{}", tab.id())),
-                                    class: "flex-1 sm:flex-initial shrink-0 inline-flex items-center justify-center gap-1 sm:gap-2 h-9 px-2 sm:px-3 rounded-[8px] border text-[12px] sm:text-[13px] font-medium transition-colors cursor-pointer {tab_cls} {FOCUS_RING}",
+                                    class: "flex-1 sm:flex-initial shrink-0 inline-flex items-center justify-center gap-1 sm:gap-2 h-9 px-2 sm:px-3 rounded-[8px] border text-[12px] sm:text-[13px] font-medium transition-colors cursor-pointer {tab_cls}",
                                     onclick: move |_| active_tab.set(tab),
                                     onkeydown: move |evt: Event<KeyboardData>| {
                                         let next_idx = match evt.key() {
@@ -1278,7 +1275,7 @@ pub fn ActivityPage() -> Element {
                                                                 r#type: "button",
                                                                 aria_label: format!("Dismiss failed acquisition for {}", item.title),
                                                                 title: "Dismiss failed row",
-                                                                class: "w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0 {FOCUS_RING}",
+                                                                class: "w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-crimson-surface transition-colors cursor-pointer shrink-0",
                                                                 onclick: move |_| {
                                                                     studio.dismiss_acquire_state(&key_for_dismiss);
                                                                 },
@@ -1321,7 +1318,7 @@ pub fn ActivityPage() -> Element {
                                 div { class: "flex flex-wrap items-center gap-2",
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer {FOCUS_RING_OFFSET}",
+                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer",
                                         onclick: move |_| import_modal_open.set(true),
                                         IconLibrary { size: 14 }
                                         span { "Import Existing Library" }
@@ -1329,9 +1326,12 @@ pub fn ActivityPage() -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: library_batches_loading(),
-                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                         onclick: move |_| load_library_batches.call(()),
-                                        IconRefreshCw { size: 14 }
+                                        IconRefreshCw {
+                                            size: 14,
+                                            class: if library_batches_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                        }
                                         span { "Refresh" }
                                     }
                                 }
@@ -1408,7 +1408,7 @@ pub fn ActivityPage() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: is_mutating,
-                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_pause.clone(), "pause")),
                                                                     IconPause { size: 14 }
                                                                     span { "Pause" }
@@ -1416,7 +1416,7 @@ pub fn ActivityPage() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: is_mutating,
-                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] font-medium text-beet-crimson-text hover:border-beet-crimson-text/50 hover:brightness-110 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] font-medium text-beet-crimson-text hover:border-beet-crimson-text/50 hover:brightness-110 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_cancel.clone(), "cancel")),
                                                                     IconX { size: 14 }
                                                                     span { "Cancel" }
@@ -1425,7 +1425,7 @@ pub fn ActivityPage() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: is_mutating,
-                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-[filter] {FOCUS_RING_OFFSET}",
+                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-[filter]",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_resume.clone(), "resume")),
                                                                     IconPlay { size: 14 }
                                                                     span { "Resume" }
@@ -1433,7 +1433,7 @@ pub fn ActivityPage() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: is_mutating,
-                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] font-medium text-beet-crimson-text hover:border-beet-crimson-text/50 hover:brightness-110 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 text-[13px] font-medium text-beet-crimson-text hover:border-beet-crimson-text/50 hover:brightness-110 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| handle_batch_control.call((batch_id_cancel.clone(), "cancel")),
                                                                     IconX { size: 14 }
                                                                     span { "Cancel" }
@@ -1519,7 +1519,7 @@ pub fn ActivityPage() -> Element {
                                                                         button {
                                                                             r#type: "button",
                                                                             aria_expanded: if active { "true" } else { "false" },
-                                                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] border text-[13px] font-medium cursor-pointer transition-colors {btn_cls} {FOCUS_RING}",
+                                                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] border text-[13px] font-medium cursor-pointer transition-colors {btn_cls}",
                                                                             onclick: move |_| {
                                                                                 if active {
                                                                                     collapse_expanded_batch.call(());
@@ -1527,7 +1527,7 @@ pub fn ActivityPage() -> Element {
                                                                                     load_expanded_items.call((batch_id_needs.clone(), LibraryImportItemStatus::NeedsDecision));
                                                                                 }
                                                                             },
-                                                                            span { "Review attention ({batch.needs_decision_units})" }
+                                                                            span { "Review Attention ({batch.needs_decision_units})" }
                                                                             Chevron { class: "{chevron_cls}" }
                                                                         }
                                                                     }
@@ -1550,7 +1550,7 @@ pub fn ActivityPage() -> Element {
                                                                         button {
                                                                             r#type: "button",
                                                                             aria_expanded: if active { "true" } else { "false" },
-                                                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] border text-[13px] font-medium cursor-pointer transition-colors {btn_cls} {FOCUS_RING}",
+                                                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] border text-[13px] font-medium cursor-pointer transition-colors {btn_cls}",
                                                                             onclick: move |_| {
                                                                                 if active {
                                                                                     collapse_expanded_batch.call(());
@@ -1558,7 +1558,7 @@ pub fn ActivityPage() -> Element {
                                                                                     load_expanded_items.call((batch_id_failed.clone(), LibraryImportItemStatus::Failed));
                                                                                 }
                                                                             },
-                                                                            span { "Review failed ({batch.failed_units})" }
+                                                                            span { "Review Failed ({batch.failed_units})" }
                                                                             Chevron { class: "{chevron_cls}" }
                                                                         }
                                                                     }
@@ -1616,13 +1616,13 @@ pub fn ActivityPage() -> Element {
                                                                         button {
                                                                             r#type: "button",
                                                                             disabled: expanded_loading_more() || expanded_loading(),
-                                                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                                                             onclick: move |_| load_more_expanded_items.call(()),
                                                                             if expanded_loading_more() {
                                                                                 IconLoader { size: 14 }
                                                                                 span { "Loading..." }
                                                                             } else {
-                                                                                span { "Load more items" }
+                                                                                span { "Load More Items" }
                                                                             }
                                                                         }
                                                                     }
@@ -1633,7 +1633,7 @@ pub fn ActivityPage() -> Element {
 
                                                     details { class: "group/tech pt-1 text-[12px]",
                                                         summary {
-                                                            class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px] {FOCUS_RING}",
+                                                            class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-2 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
                                                             Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
                                                             span { "Technical details" }
                                                         }
@@ -1663,15 +1663,15 @@ pub fn ActivityPage() -> Element {
                                         div { class: "pt-1 flex justify-start",
                                             button {
                                                 r#type: "button",
-                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors {FOCUS_RING}",
+                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
                                                 onclick: move |_| {
                                                     let cur = *show_all_batches.peek();
                                                     show_all_batches.set(!cur);
                                                 },
                                                 if show_all_batches() {
-                                                    "Show fewer"
+                                                    "Show Fewer"
                                                 } else {
-                                                    "Show all {total_batches} imports"
+                                                    "Show All {total_batches} Imports"
                                                 }
                                             }
                                         }
@@ -1698,7 +1698,7 @@ pub fn ActivityPage() -> Element {
                                         button {
                                             r#type: "button",
                                             disabled: clearing_imports(),
-                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                            class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                             onclick: move |_| {
                                                 if clearing_imports() {
                                                     return;
@@ -1728,9 +1728,12 @@ pub fn ActivityPage() -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: refreshing_imports(),
-                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                         onclick: move |_| load_import_jobs.call(()),
-                                        IconRefreshCw { size: 14 }
+                                        IconRefreshCw {
+                                            size: 14,
+                                            class: if refreshing_imports() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                        }
                                         span { "Refresh" }
                                     }
                                 }
@@ -1774,7 +1777,7 @@ pub fn ActivityPage() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: is_resolving,
-                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-leaf-surface border border-beet-border-default hover:border-beet-leaf-solid/35 text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                                    class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-leaf-surface border border-beet-border-default hover:border-beet-leaf-solid/35 text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                                                     onclick: move |_| {
                                                                         if resolving_job.peek().is_some() {
                                                                             return;
@@ -1822,7 +1825,7 @@ pub fn ActivityPage() -> Element {
                                                                                 r#type: "button",
                                                                                 disabled: is_resolving,
                                                                                 title: "{cand.label}",
-                                                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-accent-surface border border-beet-border-default hover:border-beet-accent/40 text-[13px] text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {FOCUS_RING}",
+                                                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-accent-surface border border-beet-border-default hover:border-beet-accent/40 text-[13px] text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                                                                                 onclick: move |_| resolve_import_job.call((jid.clone(), Some(idx))),
                                                                                 span { class: "font-medium truncate max-w-[160px]", "{cand.source}" }
                                                                                 span { class: "tabular-nums-mono text-[12px] text-beet-text-secondary", "{cand.quality}" }
@@ -1838,7 +1841,7 @@ pub fn ActivityPage() -> Element {
                                                                 button {
                                                                     r#type: "button",
                                                                     disabled: is_resolving,
-                                                                    class: "inline-flex items-center h-9 px-3 rounded-[8px] bg-beet-surface hover:bg-beet-crimson-surface border border-beet-border-subtle hover:border-beet-crimson-text/30 text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed {FOCUS_RING}",
+                                                                    class: "inline-flex items-center h-9 px-3 rounded-[8px] bg-beet-surface hover:bg-beet-crimson-surface border border-beet-border-subtle hover:border-beet-crimson-text/30 text-[13px] font-medium text-beet-text-secondary hover:text-beet-crimson-text transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
                                                                     onclick: move |_| resolve_import_job.call((jid_skip.clone(), None)),
                                                                     "Skip"
                                                                 }
@@ -1878,9 +1881,12 @@ pub fn ActivityPage() -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: refreshing_upgrades(),
-                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors shrink-0 {FOCUS_RING}",
+                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors shrink-0",
                                         onclick: refresh_upgrades,
-                                        IconRefreshCw { size: 14 }
+                                        IconRefreshCw {
+                                            size: 14,
+                                            class: if refreshing_upgrades() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                        }
                                         span { "Refresh" }
                                     }
                                 }
@@ -1961,7 +1967,7 @@ pub fn ActivityPage() -> Element {
                                                             button {
                                                                 r#type: "button",
                                                                 disabled: is_retrying_upgrade,
-                                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-leaf-surface border border-beet-border-default hover:border-beet-leaf-solid/35 text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high hover:bg-beet-leaf-surface border border-beet-border-default hover:border-beet-leaf-solid/35 text-[13px] font-medium text-beet-text-primary hover:text-beet-leaf-text cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                                                 onclick: move |_| {
                                                                     if retrying_upgrade_id.peek().is_some() {
                                                                         return;
@@ -2031,7 +2037,7 @@ pub fn ActivityPage() -> Element {
                                     div {
                                         role: "group",
                                         aria_label: "Share direction filter",
-                                        class: "inline-flex items-center gap-1 h-9 p-1 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
+                                        class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle",
                                         for (dir, label) in [
                                             (ShareDirection::All, "All"),
                                             (ShareDirection::Incoming, "Received"),
@@ -2049,7 +2055,7 @@ pub fn ActivityPage() -> Element {
                                                         key: "share-dir-{label}",
                                                         r#type: "button",
                                                         aria_pressed: if active { "true" } else { "false" },
-                                                        class: "h-7 px-3 rounded-[6px] border text-[12px] font-medium transition-colors cursor-pointer {cls} {FOCUS_RING}",
+                                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                                         onclick: move |_| share_direction.set(dir),
                                                         "{label}"
                                                     }
@@ -2060,9 +2066,12 @@ pub fn ActivityPage() -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: share_loading(),
-                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0 {FOCUS_RING}",
+                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0",
                                         onclick: move |_| load_share_history.call(share_direction()),
-                                        IconRefreshCw { size: 14 }
+                                        IconRefreshCw {
+                                            size: 14,
+                                            class: if share_loading() { "animate-spin motion-reduce:animate-none".to_string() } else { String::new() },
+                                        }
                                         span { "Refresh" }
                                     }
                                 }
@@ -2191,13 +2200,13 @@ pub fn ActivityPage() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         disabled: share_loading_more() || share_loading(),
-                                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors {FOCUS_RING}",
+                                                        class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
                                                         onclick: move |_| load_more_shares.call(()),
                                                         if share_loading_more() {
                                                             IconLoader { size: 14 }
                                                             span { "Loading..." }
                                                         } else {
-                                                            span { "Load more shares" }
+                                                            span { "Load More Shares" }
                                                         }
                                                     }
                                                 }

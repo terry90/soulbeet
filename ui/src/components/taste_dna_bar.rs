@@ -198,7 +198,7 @@ pub fn TasteDnaBar(
                 if let Some(edit_cb) = on_edit {
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium transition-colors duration-150 cursor-pointer shrink-0",
+                        class: "inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium transition-colors duration-150 cursor-pointer shrink-0",
                         onclick: move |_| edit_cb.call(()),
                         IconSlidersHorizontal { size: 14 }
                         span { "Tune Mix" }

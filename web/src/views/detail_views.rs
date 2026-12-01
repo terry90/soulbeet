@@ -379,12 +379,12 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                             div {
                                                 role: "menu",
                                                 aria_label: "Playlist options",
-                                                class: "absolute right-0 top-12 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                                                 if is_static_editable {
                                                     button {
                                                         r#type: "button",
                                                         role: "menuitem",
-                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                        class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
                                                         onclick: move |_| {
                                                             menu_open.set(false);
                                                             studio.open_edit_playlist(
@@ -402,7 +402,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                     r#type: "button",
                                                     role: "menuitem",
                                                     disabled: busy_mutation(),
-                                                    class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                    class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                     onclick: move |_| {
                                                         menu_open.set(false);
                                                         if busy_mutation() {
@@ -442,7 +442,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                     button {
                                                         r#type: "button",
                                                         role: "menuitem",
-                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
+                                                        class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
                                                         onclick: move |_| {
                                                             menu_open.set(false);
                                                             confirm_delete_open.set(true);
@@ -955,12 +955,12 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                     div {
                                                         role: "menu",
                                                         aria_label: "Album options",
-                                                        class: "absolute right-0 top-12 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                        class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
                                                         button {
                                                             r#type: "button",
                                                             role: "menuitem",
                                                             disabled: display_tracks.is_empty(),
-                                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                             onclick: move |_| {
                                                                 album_menu_open.set(false);
                                                                 for t in tracks_for_queue.iter() {
@@ -975,7 +975,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                             r#type: "button",
                                                             role: "menuitem",
                                                             disabled: alb_ids.is_empty(),
-                                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                             onclick: move |_| {
                                                                 album_menu_open.set(false);
                                                                 studio.open_add_to_playlist(alb_name.clone(), alb_ids.clone());
@@ -987,7 +987,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                             r#type: "button",
                                                             role: "menuitem",
                                                             disabled: display_tracks.is_empty(),
-                                                            class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                             onclick: move |_| {
                                                                 album_menu_open.set(false);
                                                                 studio.open_share_modal(ShareModalTarget::Album {
@@ -1004,7 +1004,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                             r#type: "button",
                                                             role: "menuitem",
                                                             disabled: offline_only,
-                                                            class: "sm:hidden w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-accent-text hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            class: "sm:hidden w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-accent-text hover:bg-beet-surface-highest text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
                                                             onclick: move |_| {
                                                                 album_menu_open.set(false);
                                                                 open_editions.call((

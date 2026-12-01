@@ -134,7 +134,7 @@ use soulbeet::navidrome::{SUBSONIC_API_VERSION, SUBSONIC_CLIENT_NAME};
 use super::{failure_error, server_error};
 #[cfg(feature = "server")]
 use crate::core::curation::{
-    drop_track_in, guard_preview_in, keep_track_in, rate_track_in, star_track_in,
+    drop_track_with_outcome_in, guard_preview_in, keep_track_in, rate_track_in, star_track_in,
     LiveCurationNavidrome,
 };
 #[cfg(feature = "server")]
@@ -572,13 +572,17 @@ pub async fn curation_drop(req: DropTrackRequest) -> Result<CurationResult, Serv
         }
     }
     let guard = Guard::live();
-    let result = drop_track_in(&guard, &LiveCurationNavidrome, &IMPORT_QUEUE, &auth.0, &req)
-        .await
-        .map_err(failure_error)?;
-    if let Some(key) = idempotency_key {
-        store_idempotent_curation(&auth.0.user_id, "drop", key, &result);
+    let outcome =
+        drop_track_with_outcome_in(&guard, &LiveCurationNavidrome, &IMPORT_QUEUE, &auth.0, &req)
+            .await
+            .map_err(failure_error)?;
+    if let Some(pack_slug) = outcome.dropped_seasonal_pack_slug {
+        crate::server_fns::discovery::schedule_seasonal_refill(auth.0.user_id.clone(), pack_slug);
     }
-    Ok(result)
+    if let Some(key) = idempotency_key {
+        store_idempotent_curation(&auth.0.user_id, "drop", key, &outcome.result);
+    }
+    Ok(outcome.result)
 }
 
 /// Previews Soulbeet's Multi-Listener Delete Guard verdict for `song_id` without mutating state.

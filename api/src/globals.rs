@@ -438,10 +438,17 @@ async fn run_recommendations() {
     }
 }
 
+/// Returns true when a calendar-active seasonal mix has fewer staged pending tracks than its
+/// configured `target_tracks` and therefore needs initial generation or top-up.
+#[cfg(feature = "server")]
+pub(crate) fn seasonal_pack_needs_fill(pending_count: usize, target_tracks: u32) -> bool {
+    pending_count < target_tracks as usize
+}
+
 /// Runs once shortly after startup: for every user with discovery enabled, a discovery folder,
-/// and a configured download backend, checks whether any calendar-active seasonal mix has 0
-/// pending staged tracks and kicks off seasonal pack generation ASAP (guarded by the per-user
-/// generation lock and an in-memory retry cooldown).
+/// and a configured download backend, checks whether any calendar-active seasonal mix has fewer
+/// pending staged tracks than `target_tracks` and kicks off seasonal pack generation ASAP
+/// (guarded by the per-user generation lock and an in-memory retry cooldown).
 #[cfg(feature = "server")]
 async fn run_seasonal_asap_check() {
     use crate::models::discovery_playlist::DiscoveryTrackRow;
@@ -501,7 +508,7 @@ async fn run_seasonal_asap_check() {
             continue;
         };
 
-        let mut empty_slugs = Vec::new();
+        let mut underfilled_slugs = Vec::new();
         for (def, _) in &active_seasonal {
             let count = DiscoveryTrackRow::get_pending_by_folder_and_pack_in(
                 &crate::db::DB,
@@ -511,11 +518,11 @@ async fn run_seasonal_asap_check() {
             .await
             .map(|v| v.len())
             .unwrap_or(0);
-            if count == 0 {
-                empty_slugs.push(def.slug.as_str());
+            if seasonal_pack_needs_fill(count, def.target_tracks) {
+                underfilled_slugs.push(def.slug.as_str());
             }
         }
-        if empty_slugs.is_empty() {
+        if underfilled_slugs.is_empty() {
             continue;
         }
 
@@ -525,8 +532,8 @@ async fn run_seasonal_asap_check() {
         }
 
         info!(
-            "Seasonal ASAP check: building active empty seasonal mix(es) [{}] for user {}",
-            empty_slugs.join(", "),
+            "Seasonal ASAP check: building/refilling active seasonal mix(es) [{}] for user {}",
+            underfilled_slugs.join(", "),
             user.username
         );
         match crate::server_fns::discovery::generate_seasonal_packs_for_user(&user.id).await {
@@ -734,5 +741,14 @@ mod tests {
             Some(now),
             now + SEASONAL_RETRY_COOLDOWN
         ));
+    }
+
+    #[test]
+    fn seasonal_asap_check_detects_empty_and_partially_filled_packs() {
+        assert!(seasonal_pack_needs_fill(0, 25));
+        assert!(seasonal_pack_needs_fill(1, 25));
+        assert!(seasonal_pack_needs_fill(24, 25));
+        assert!(!seasonal_pack_needs_fill(25, 25));
+        assert!(!seasonal_pack_needs_fill(30, 25));
     }
 }

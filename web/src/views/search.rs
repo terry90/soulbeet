@@ -1571,7 +1571,7 @@ pub fn SearchPage() -> Element {
                                     open_source_picker(q);
                                 },
                                 IconSlidersHorizontal { size: 13 }
-                                span { "Pick source" }
+                                span { "Pick Source" }
                             }
                             button {
                                 r#type: "button",
@@ -2911,7 +2911,7 @@ pub fn SearchPage() -> Element {
                                         open_source_picker(q);
                                     },
                                     IconSlidersHorizontal { size: 12 }
-                                    span { "Pick source" }
+                                    span { "Pick Source" }
                                 }
                             }
                         }
@@ -3394,7 +3394,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                 button {
                     r#type: "button",
                     title: "{tip}",
-                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide transition-colors cursor-pointer shrink-0",
+                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/40 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
                     onclick: move |evt: MouseEvent| {
                         evt.stop_propagation();
                         if let Some((search_id, groups)) = manual_choice.clone() {
@@ -3409,7 +3409,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                         }
                     },
                     IconSlidersHorizontal { size: 12 }
-                    span { "Pick source" }
+                    span { "Pick Source" }
                 }
             }
         }
@@ -3421,7 +3421,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                 button {
                     r#type: "button",
                     title: "{tip}",
-                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:brightness-110 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide transition-colors cursor-pointer shrink-0",
+                    class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-crimson-surface border border-beet-crimson-text/35 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-beet-text-primary text-[11px] font-semibold transition-colors cursor-pointer shrink-0",
                     onclick: move |evt: MouseEvent| {
                         evt.stop_propagation();
                         props.on_acquire.call(());
@@ -3443,7 +3443,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
                 },
                 IconPlay { size: 11, filled: true }
                 if !props.compact {
-                    span { class: "hidden sm:inline", "Play" }
+                    span { class: "hidden sm:inline", "Acquire" }
                 }
             }
         },
@@ -3557,7 +3557,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                 }
 
                 // Action buttons: Editions (when MBID available) + Search sources + Download Album
-                div { class: "flex items-center gap-1 shrink-0",
+                div { class: "flex items-center gap-2 shrink-0",
                     if let Some(on_editions) = props.on_editions {
                         button {
                             r#type: "button",
@@ -3742,13 +3742,13 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
             role: "dialog",
             aria_modal: "true",
             aria_label: "Select album edition",
-            class: "w-full max-w-2xl rounded-[16px] bg-beet-surface border border-beet-border-default shadow-2xl overflow-hidden flex flex-col max-h-[85vh]",
+            class: "w-full max-w-2xl rounded-[16px] bg-beet-surface-low border border-beet-border-subtle shadow-2xl overflow-hidden flex flex-col max-h-[85vh]",
             onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
             // Header
-            div { class: "px-5 py-4 border-b border-beet-border-subtle flex items-start justify-between gap-4 bg-beet-surface-low",
+            div { class: "px-5 py-4 border-b border-beet-border-subtle flex items-start justify-between gap-4 bg-beet-sunken/40",
                 div { class: "min-w-0",
-                    span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text inline-block",
+                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text inline-block",
                         "SELECT EDITION"
                     }
                     h2 { class: "text-[18px] font-bold tracking-[-0.015em] text-beet-text-primary mt-1.5 truncate",
@@ -3766,9 +3766,9 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                     r#type: "button",
                     aria_label: "Close edition picker",
                     title: "Close",
-                    class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
+                    class: "min-w-[36px] min-h-[36px] w-9 h-9 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer shrink-0",
                     onclick: move |_| props.on_close.call(()),
-                    IconX { size: 16 }
+                    IconX { size: 18 }
                 }
             }
 
@@ -3784,7 +3784,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                         "{err}"
                     }
                 } else if props.editions.is_empty() {
-                    div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-1",
+                    div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-1",
                         p { class: "text-[14px] font-medium text-beet-text-primary",
                             "No alternate audio editions found"
                         }
@@ -3812,7 +3812,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
                                 let card_cls = if is_selected {
                                     "bg-beet-leaf-surface/55 border-beet-leaf-solid/50"
                                 } else {
-                                    "bg-beet-surface-low hover:bg-beet-surface-high border-beet-border-subtle hover:border-beet-border-default"
+                                    "bg-beet-surface hover:bg-beet-surface-high border-beet-border-subtle hover:border-beet-border-default"
                                 };
                                 rsx! {
                                     button {
@@ -3871,7 +3871,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
             }
 
             // Footer
-            div { class: "px-5 py-3 border-t border-beet-border-subtle bg-beet-surface-low flex flex-wrap items-center justify-between gap-2 text-[11px] text-beet-text-tertiary",
+            div { class: "px-5 py-3 border-t border-beet-border-subtle bg-beet-sunken/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-beet-text-tertiary",
                 span { class: "tabular-nums-mono uppercase tracking-wide",
                     if edition_count == 1 {
                         "1 AUDIO EDITION"
@@ -3900,22 +3900,62 @@ pub(crate) struct AlbumEditionsPickerModalProps {
     pub on_close: EventHandler<()>,
 }
 
-/// Modal wrapper around `AlbumEditionsPickerPanel`.
+/// Modal wrapper around `AlbumEditionsPickerPanel` using native `<dialog>`
+/// for browser focus trapping, `inert` background, Escape handling, and focus return.
 #[component]
 pub(crate) fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> Element {
+    let dialog_id = "album-editions-picker-dialog";
+    let shown = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
+    let open = {
+        let shown = shown.clone();
+        move |_| {
+            shown.set(true);
+            document::eval(&format!(
+                r#"const dialog = document.getElementById("{dialog_id}");
+                if (dialog && !dialog.open) {{
+                    window["{dialog_id}-return"] = document.activeElement;
+                    dialog.showModal();
+                }}"#
+            ));
+        }
+    };
+    {
+        let shown = shown.clone();
+        use_drop(move || {
+            if shown.get() {
+                document::eval(&format!(
+                    r#"const dialog = document.getElementById("{dialog_id}");
+                    if (dialog && dialog.open) dialog.close();
+                    const back = window["{dialog_id}-return"];
+                    delete window["{dialog_id}-return"];
+                    back?.focus({{ preventScroll: true }});"#
+                ));
+            }
+        });
+    }
+
     rsx! {
-        div {
-            class: "fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4",
-            onclick: move |_| props.on_close.call(()),
-            AlbumEditionsPickerPanel {
-                album_title: props.album_title,
-                album_artist: props.album_artist,
-                active_edition_id: props.active_edition_id,
-                editions: props.editions,
-                loading: props.loading,
-                error: props.error,
-                on_select: props.on_select,
-                on_close: props.on_close,
+        dialog {
+            id: "{dialog_id}",
+            class: "m-0 h-full w-full max-h-none max-w-none bg-transparent text-beet-text-primary backdrop:bg-beet-sunken/75 backdrop:backdrop-blur-md",
+            onmounted: open,
+            oncancel: move |evt| {
+                evt.prevent_default();
+                props.on_close.call(());
+            },
+            div {
+                class: "flex h-full w-full items-center justify-center p-4",
+                onclick: move |_| props.on_close.call(()),
+                AlbumEditionsPickerPanel {
+                    album_title: props.album_title,
+                    album_artist: props.album_artist,
+                    active_edition_id: props.active_edition_id,
+                    editions: props.editions,
+                    loading: props.loading,
+                    error: props.error,
+                    on_select: props.on_select,
+                    on_close: props.on_close,
+                }
             }
         }
     }

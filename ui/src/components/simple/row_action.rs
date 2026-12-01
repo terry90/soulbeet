@@ -42,13 +42,13 @@ pub fn RowAction(props: RowActionProps) -> Element {
             "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text font-semibold enabled:hover:brightness-110"
         }
         RowActionVariant::Danger => {
-            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text font-medium enabled:hover:bg-beet-crimson-solid enabled:hover:text-white enabled:hover:border-beet-crimson-solid"
+            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text font-medium enabled:hover:bg-beet-crimson-solid enabled:hover:text-beet-text-primary enabled:hover:border-beet-crimson-solid"
         }
     };
     rsx! {
         button {
             r#type: "button",
-            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3.5 rounded-[10px] border text-[13px] transition-[color,background-color,border-color,filter] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:opacity-50 {tone} {cursor}",
+            class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] h-9 px-3.5 rounded-[8px] border text-[13px] transition-[color,background-color,border-color,filter] duration-150 disabled:opacity-50 {tone} {cursor}",
             disabled: props.busy || props.disabled,
             aria_busy: props.busy,
             onclick: move |evt: Event<MouseData>| {
