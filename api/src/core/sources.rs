@@ -86,22 +86,50 @@ pub(crate) async fn owned_search(
 }
 
 /// Starts a search on the named backend, or the default one, for `query`
-/// with its album's tracklist, and records it in the ledger as `ctx`'s.
+/// with its album's tracklist (or raw direct query when `query.direct` is set),
+/// and records it in the ledger as `ctx`'s.
 pub async fn start(ctx: &UserCtx, query: DownloadQuery) -> Result<String, Failure> {
     let mut query = query;
-    metadata::hydrate_album_tracks(&mut query).await?;
 
     // Stored by the id the backend is looked up by, so a poll finds it again.
     let backend_id = query
         .backend
         .clone()
         .unwrap_or_else(|| DEFAULT_DOWNLOAD_BACKEND.to_string());
+
+    let spec = if let Some(ref direct) = query.direct {
+        let trimmed = direct.query.trim();
+        if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
+            return Err(Failure::new(
+                FailureCode::InvalidInput,
+                Stage::Input,
+                RetryAdvice::NotRetryable,
+                "Direct search query must contain at least one letter or number",
+            ));
+        }
+        if !shared::backends::supports_direct_search(&backend_id) {
+            return Err(Failure::new(
+                FailureCode::InvalidInput,
+                Stage::SourceSearch,
+                RetryAdvice::NotRetryable,
+                format!(
+                    "{} does not support catalog-free direct search",
+                    shared::backends::name(&backend_id)
+                ),
+            ));
+        }
+        SearchSpec::direct(trimmed.to_string(), direct.scope)
+    } else {
+        metadata::hydrate_album_tracks(&mut query).await?;
+        SearchSpec::of(query.album.clone(), query.tracks.clone())
+    };
+
     let backend = download_backend(Some(&backend_id))
         .await
         .map_err(|e| backend_unavailable(Stage::SourceSearch, &e))?;
 
     let search_id = backend
-        .start_search(&SearchSpec::of(query.album.clone(), query.tracks.clone()))
+        .start_search(&spec)
         .await
         .map_err(|e| e.failure(Stage::SourceSearch, e.to_string()))?;
     LEDGER
@@ -934,6 +962,7 @@ async fn run_usable_in_line(
             text: spec.text,
             keep_below_floor: spec.keep_below_floor,
             priority: SearchPriority::Background,
+            direct_scope: None,
         };
         let mut found = if usable.primary.is_empty() {
             Found::default()
@@ -1041,6 +1070,7 @@ async fn run_in_line(
             text: spec.text,
             keep_below_floor: spec.keep_below_floor,
             priority: SearchPriority::Interactive,
+            direct_scope: None,
         };
         let name = DEFAULT_DOWNLOAD_BACKEND;
         let (mut groups, stop) = match start_backend_search(name, &backend, &search).await {

@@ -6,12 +6,36 @@ use std::collections::BTreeMap;
 
 pub use crate::slskd::SearchPriority;
 
+/// Scope for a catalog-free direct search across P2P and archive backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectSearchScope {
+    /// Return peer folders / releases with all importable audio files.
+    /// On Direct Connect, loads partial filelists for the top matched folders.
+    #[default]
+    Folders,
+    /// Return matching audio files without loading full album filelists.
+    Files,
+}
+
+/// A catalog-free direct search request (no Deezer or MusicBrainz entry required).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectSearch {
+    pub query: String,
+    #[serde(default)]
+    pub scope: DirectSearchScope,
+}
+
 #[derive(Serialize, Clone, PartialEq, Deserialize, Debug, Default)]
 pub struct DownloadQuery {
     pub album: Option<Album>,
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub backend: Option<String>,
+    /// When set, bypasses catalog metadata hydration and searches backends directly
+    /// with the raw query text in the requested scope.
+    #[serde(default)]
+    pub direct: Option<DirectSearch>,
 }
 
 impl DownloadQuery {
@@ -20,7 +44,24 @@ impl DownloadQuery {
             album: None,
             tracks,
             backend: None,
+            direct: None,
         }
+    }
+
+    pub fn direct(query: impl Into<String>, scope: DirectSearchScope) -> Self {
+        Self {
+            album: None,
+            tracks: Vec::new(),
+            backend: None,
+            direct: Some(DirectSearch {
+                query: query.into(),
+                scope,
+            }),
+        }
+    }
+
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some()
     }
 
     pub fn album(mut self, album: Album) -> Self {
@@ -113,6 +154,10 @@ pub struct SearchSpec {
     /// Pacing priority for rate-limited backends such as slskd.
     #[serde(default)]
     pub priority: SearchPriority,
+    /// When set, runs a catalog-free direct search using `text` without requiring
+    /// `album` or `tracks` to match against.
+    #[serde(default)]
+    pub direct_scope: Option<DirectSearchScope>,
 }
 
 impl SearchSpec {
@@ -124,6 +169,19 @@ impl SearchSpec {
             text: None,
             keep_below_floor: false,
             priority: SearchPriority::Interactive,
+            direct_scope: None,
+        }
+    }
+
+    /// A catalog-free direct search for raw `text` in the requested folder or file scope.
+    pub fn direct(text: impl Into<String>, scope: DirectSearchScope) -> Self {
+        Self {
+            album: None,
+            tracks: Vec::new(),
+            text: Some(text.into()),
+            keep_below_floor: false,
+            priority: SearchPriority::Interactive,
+            direct_scope: Some(scope),
         }
     }
 
@@ -1238,6 +1296,29 @@ mod tests {
                 ..FileFacts::default()
             }
         );
+    }
+
+    #[test]
+    fn direct_query_and_spec_round_trip_and_preserve_legacy_wire_format() {
+        let legacy: DownloadQuery =
+            serde_json::from_str(r#"{"album":null,"tracks":[]}"#).unwrap();
+        assert!(!legacy.is_direct());
+        assert_eq!(legacy.direct, None);
+
+        let direct = DownloadQuery::direct("Les Rallizes 77 Live", DirectSearchScope::Folders)
+            .backend("airdcpp");
+        assert!(direct.is_direct());
+        let json = serde_json::to_string(&direct).unwrap();
+        let parsed: DownloadQuery = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, direct);
+
+        let legacy_spec: SearchSpec =
+            serde_json::from_str(r#"{"album":null,"tracks":[]}"#).unwrap();
+        assert_eq!(legacy_spec.direct_scope, None);
+
+        let direct_spec = SearchSpec::direct("Les Rallizes 77 Live", DirectSearchScope::Files);
+        assert_eq!(direct_spec.direct_scope, Some(DirectSearchScope::Files));
+        assert_eq!(direct_spec.text.as_deref(), Some("Les Rallizes 77 Live"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{Client, Method, Response};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use shared::{
-    download::{EnqueueStatus, SearchSpec, SearchStats, SourcePresence},
+    download::{DirectSearchScope, EnqueueStatus, SearchSpec, SearchStats, SourcePresence},
     failure::{
         Cause, Failure, FailureCode, RetryAdvice, Service, Stage, UserAction, UserActionCode,
     },
@@ -97,6 +97,8 @@ struct SearchContext {
     cancelled: bool,
     /// Priority class preserved across unanswered wildcard retries.
     priority: SearchPriority,
+    /// When set, runs catalog-free direct search response processing in this scope.
+    direct_scope: Option<DirectSearchScope>,
 }
 
 /// What one poll of a search found: the processed albums and what the search
@@ -771,46 +773,78 @@ impl SoulseekClient {
             text,
             keep_below_floor,
             priority,
+            direct_scope,
         } = spec;
-        let parts = search_parts(album.as_ref(), &tracks)?;
-        let (query, retry_texts, edition_fallback) = match text.as_deref().map(str::trim) {
-            Some(text) if !text.is_empty() => {
-                (text.to_string(), wildcard::retry_texts(&[text]), None)
-            }
-            _ => {
-                let fallback = if tracks.len() != 1 {
-                    album.as_ref().and_then(|alb| {
-                        let stripped = strip_album_edition_suffix(&alb.title)?;
-                        let artist = alb.artist.trim();
-                        let clean_query = if artist.is_empty() {
-                            stripped.clone()
-                        } else {
-                            format!("{artist} {stripped}")
-                        };
-                        (clean_query != parts.join(" ")).then_some((clean_query, stripped))
-                    })
-                } else {
-                    None
-                };
-                let retry_parts = match fallback.as_ref() {
-                    Some((_, stripped)) => vec![parts[0], stripped.as_str()],
-                    None => vec![parts[0], parts[1]],
-                };
-                (
-                    parts.join(" "),
-                    wildcard::retry_texts(&retry_parts),
-                    fallback,
-                )
-            }
-        };
 
-        let wanted: Vec<WantedTrack> = tracks
-            .iter()
-            .map(|t| WantedTrack {
-                title: t.title.clone(),
-                duration_s: t.duration_secs(),
-            })
-            .collect();
+        let (query, retry_texts, edition_fallback, context_album, context_artist, wanted) =
+            if direct_scope.is_some() {
+                let trimmed = text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or(SoulseekError::NoSearchTarget { tracks: 0 })?;
+                (
+                    trimmed.to_string(),
+                    wildcard::retry_texts(&[trimmed]),
+                    None,
+                    None,
+                    String::new(),
+                    Vec::new(),
+                )
+            } else {
+                let parts = search_parts(album.as_ref(), &tracks)?;
+                let (query, retry_texts, edition_fallback) = match text.as_deref().map(str::trim) {
+                    Some(text) if !text.is_empty() => {
+                        (text.to_string(), wildcard::retry_texts(&[text]), None)
+                    }
+                    _ => {
+                        let fallback = if tracks.len() != 1 {
+                            album.as_ref().and_then(|alb| {
+                                let stripped = strip_album_edition_suffix(&alb.title)?;
+                                let artist = alb.artist.trim();
+                                let clean_query = if artist.is_empty() {
+                                    stripped.clone()
+                                } else {
+                                    format!("{artist} {stripped}")
+                                };
+                                (clean_query != parts.join(" ")).then_some((clean_query, stripped))
+                            })
+                        } else {
+                            None
+                        };
+                        let retry_parts = match fallback.as_ref() {
+                            Some((_, stripped)) => vec![parts[0], stripped.as_str()],
+                            None => vec![parts[0], parts[1]],
+                        };
+                        (
+                            parts.join(" "),
+                            wildcard::retry_texts(&retry_parts),
+                            fallback,
+                        )
+                    }
+                };
+
+                let wanted: Vec<WantedTrack> = tracks
+                    .iter()
+                    .map(|t| WantedTrack {
+                        title: t.title.clone(),
+                        duration_s: t.duration_secs(),
+                    })
+                    .collect();
+                let context_album = album.as_ref().map(|a| a.title.clone());
+                let context_artist = album
+                    .as_ref()
+                    .map(|a| a.artist.clone())
+                    .unwrap_or_else(|| tracks[0].artist.clone());
+                (
+                    query,
+                    retry_texts,
+                    edition_fallback,
+                    context_album,
+                    context_artist,
+                    wanted,
+                )
+            };
 
         info!(
             "Starting {:?} search for: '{}' with timeout {}ms",
@@ -823,11 +857,8 @@ impl SoulseekClient {
         self.active_searches.lock().await.insert(
             search_id.clone(),
             SearchContext {
-                album: album.as_ref().map(|a| a.title.clone()),
-                artist: album
-                    .as_ref()
-                    .map(|a| a.artist.clone())
-                    .unwrap_or_else(|| tracks[0].artist.clone()),
+                album: context_album,
+                artist: context_artist,
                 tracks: wanted,
                 query_text: query,
                 edition_fallback,
@@ -842,6 +873,7 @@ impl SoulseekClient {
                 stopped_at: None,
                 cancelled: false,
                 priority,
+                direct_scope,
             },
         );
 
@@ -1070,13 +1102,20 @@ impl SoulseekClient {
             below_floor,
             rejection_counts,
             top_rejected,
-        } = processing::process_search_responses(
-            &responses,
-            &context.artist,
-            context.album.as_deref(),
-            &context.tracks,
-            context.keep_below_floor,
-        );
+        } = match context.direct_scope {
+            Some(scope) => processing::process_direct_search_responses(
+                &responses,
+                &context.query_text,
+                scope,
+            ),
+            None => processing::process_search_responses(
+                &responses,
+                &context.artist,
+                context.album.as_deref(),
+                &context.tracks,
+                context.keep_below_floor,
+            ),
+        };
         albums.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -4729,5 +4768,96 @@ mod tests {
             .filter(|r| r.method == "POST" && r.target == "/api/v0/searches")
             .count();
         assert_eq!(post_count, 2);
+    }
+
+    #[tokio::test]
+    async fn direct_search_starts_and_polls_without_catalog_metadata_and_preserves_no_target_guard()
+    {
+        let direct_responses = serde_json::json!([{
+            "username": "archivist",
+            "hasFreeUploadSlot": true,
+            "uploadSpeed": 1_500_000,
+            "queueLength": 0,
+            "lockedFileCount": 0,
+            "files": [
+                {"filename": r"@@arch\Music\Les Rallizes Denudes - 77 Live\Disc 1\01 - Enter the Mirror.flac", "size": 30_000_000, "bitRate": 960, "length": 340},
+                {"filename": r"@@arch\Music\Les Rallizes Denudes - 77 Live\Disc 2\01 - The Last One.flac", "size": 35_000_000, "bitRate": 970, "length": 510},
+                {"filename": r"@@arch\Music\Other Artist - Other Album\01 - Unrelated.flac", "size": 20_000_000, "bitRate": 900, "length": 200}
+            ]
+        }])
+        .to_string();
+
+        let (url, seen) = serve(vec![
+            started("s-direct"),
+            ok(r#"{"isComplete":true,"responseCount":1,"state":"Completed, TimedOut"}"#),
+            ok(&direct_responses),
+            no_content(), // DELETE s-direct
+        ]);
+        let client = client_at(&url);
+
+        // Blank or missing text in direct mode fails without contacting slskd.
+        let blank_direct = SearchSpec::direct("   ", DirectSearchScope::Files);
+        assert!(matches!(
+            client
+                .start_search(blank_direct, Duration::seconds(120))
+                .await,
+            Err(SoulseekError::NoSearchTarget { tracks: 0 })
+        ));
+        let none_text_direct = SearchSpec {
+            text: None,
+            direct_scope: Some(DirectSearchScope::Folders),
+            ..SearchSpec::of(None, vec![])
+        };
+        assert!(matches!(
+            client
+                .start_search(none_text_direct, Duration::seconds(120))
+                .await,
+            Err(SoulseekError::NoSearchTarget { tracks: 0 })
+        ));
+        // Non-direct search with text but no album/tracks still returns NoSearchTarget.
+        let non_direct_no_target = SearchSpec {
+            text: Some("Les Rallizes 77 Live".into()),
+            direct_scope: None,
+            ..SearchSpec::of(None, vec![])
+        };
+        assert!(matches!(
+            client
+                .start_search(non_direct_no_target, Duration::seconds(120))
+                .await,
+            Err(SoulseekError::NoSearchTarget { tracks: 0 })
+        ));
+        assert_eq!(seen.lock().unwrap().len(), 0);
+
+        // Direct search with text succeeds without album or tracks and polls through direct processing.
+        let spec = SearchSpec::direct("  Les Rallizes 77 Live ", DirectSearchScope::Folders);
+        let search_id = client
+            .start_search(spec, Duration::seconds(120))
+            .await
+            .unwrap();
+        assert_eq!(search_id, "s-direct");
+        {
+            let active = client.active_searches.lock().await;
+            let ctx = &active["s-direct"];
+            assert_eq!(ctx.direct_scope, Some(DirectSearchScope::Folders));
+            assert_eq!(ctx.query_text, "Les Rallizes 77 Live");
+            assert_eq!(ctx.artist, "");
+            assert_eq!(ctx.album, None);
+            assert!(ctx.tracks.is_empty());
+            assert_eq!(ctx.edition_fallback, None);
+            assert!(!ctx.retry_texts.is_empty());
+        }
+
+        let poll = client.poll_search(search_id).await.unwrap();
+        assert_eq!(poll.state, SearchState::Completed);
+        assert_eq!(poll.stats.query_text, "Les Rallizes 77 Live");
+        assert_eq!(poll.albums.len(), 1);
+        let group = &poll.albums[0];
+        assert_eq!(group.album_title, "Les Rallizes Denudes - 77 Live");
+        assert_eq!(group.artist, None);
+        assert_eq!(group.expected_count, None);
+        assert_eq!(group.track_count, 2);
+
+        let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+        assert_eq!(body["searchText"], "Les Rallizes 77 Live");
     }
 }

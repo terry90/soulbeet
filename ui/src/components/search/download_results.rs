@@ -496,6 +496,13 @@ pub struct Props {
     /// so retrying only re-submits the items that actually failed.
     #[props(default)]
     pub deselect_keys: Option<Signal<Vec<String>>>,
+    /// When true, renders in-flow inside Direct search mode (full width, no redundant
+    /// "Download Options" / Back header, and "All Results" filter label).
+    #[props(default)]
+    pub embedded: bool,
+    /// Optional subtle note shown beside the download action button (e.g. import mode hint).
+    #[props(default)]
+    pub footer_note: Option<String>,
     pub is_searching: bool,
     pub is_downloading: Signal<bool>,
     #[props(into)]
@@ -998,7 +1005,9 @@ pub fn DownloadResults(props: Props) -> Element {
 
     let filter_entries = backend_filter_entries(&results, &props.backend_statuses);
     let show_backend_filters = filter_entries.len() > 1;
-    let active_filter = active_backend_filter();
+    let active_filter = active_backend_filter().filter(|bid| {
+        show_backend_filters && filter_entries.iter().any(|(id, ..)| id == bid)
+    });
     let current_sort = active_sort();
 
     let mut visible_results: Vec<DownloadableGroup> = match active_filter.as_deref() {
@@ -1035,30 +1044,48 @@ pub fn DownloadResults(props: Props) -> Element {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let container_width = if props.embedded {
+        "w-full"
+    } else {
+        "w-full max-w-3xl mx-auto"
+    };
+    let all_filter_label = if props.embedded {
+        format!("All Results ({})", results.len())
+    } else {
+        format!("All Sources ({})", results.len())
+    };
+    let footer_note = props
+        .footer_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     rsx! {
-        div { class: "bg-beet-surface border border-beet-border-subtle text-beet-text-primary p-4 sm:p-6 rounded-[16px] w-full max-w-3xl mx-auto font-display relative space-y-5",
-            // Header
-            div { class: "relative flex items-center justify-center min-h-[40px]",
-                button {
-                    r#type: "button",
-                    class: "absolute left-0 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] w-[40px] h-[40px] inline-flex items-center justify-center rounded-full hover:bg-beet-surface-high text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
-                    aria_label: "Back",
-                    onclick: move |_| props.on_back.call(()),
-                    svg {
-                        class: "w-5 h-5",
-                        fill: "none",
-                        stroke: "currentColor",
-                        view_box: "0 0 24 24",
-                        path {
-                            stroke_linecap: "round",
-                            stroke_linejoin: "round",
-                            stroke_width: "2",
-                            d: "M15 19l-7-7 7-7",
+        div { class: "bg-beet-surface border border-beet-border-subtle text-beet-text-primary p-4 sm:p-6 rounded-[16px] {container_width} font-display relative space-y-5",
+            // Header (omitted when embedded in-flow inside Direct search mode)
+            if !props.embedded {
+                div { class: "relative flex items-center justify-center min-h-[40px]",
+                    button {
+                        r#type: "button",
+                        class: "absolute left-0 top-1/2 -translate-y-1/2 min-w-[40px] min-h-[40px] w-[40px] h-[40px] inline-flex items-center justify-center rounded-full hover:bg-beet-surface-high text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
+                        aria_label: "Back",
+                        onclick: move |_| props.on_back.call(()),
+                        svg {
+                            class: "w-5 h-5",
+                            fill: "none",
+                            stroke: "currentColor",
+                            view_box: "0 0 24 24",
+                            path {
+                                stroke_linecap: "round",
+                                stroke_linejoin: "round",
+                                stroke_width: "2",
+                                d: "M15 19l-7-7 7-7",
+                            }
                         }
                     }
-                }
-                h3 { class: "text-[20px] font-bold text-center text-beet-text-primary",
-                    "Download Options"
+                    h3 { class: "text-[20px] font-bold text-center text-beet-text-primary",
+                        "Download Options"
+                    }
                 }
             }
 
@@ -1077,7 +1104,7 @@ pub fn DownloadResults(props: Props) -> Element {
                                 r#type: "button",
                                 class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {all_cls}",
                                 onclick: move |_| active_backend_filter.set(None),
-                                "All Sources ({results.len()})"
+                                "{all_filter_label}"
                             }
                         }
                     }
@@ -1208,38 +1235,47 @@ pub fn DownloadResults(props: Props) -> Element {
             }
 
             // Sticky Studio "Start download" button (respects right drawer width & mobile bottom chrome)
-            div { class: "sticky bottom-4 z-30 flex items-center justify-end gap-2.5 pointer-events-none pt-3",
-                if selected_backend_count > 1 {
-                    span { class: "pointer-events-auto text-[11px] tabular-nums-mono font-medium px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary shadow",
-                        "{selected_backend_count} sources"
+            div { class: "sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 pointer-events-none pt-3",
+                if let Some(note) = footer_note {
+                    p { class: "pointer-events-auto text-[12px] text-beet-text-tertiary leading-snug max-w-xl",
+                        "{note}"
                     }
+                } else {
+                    div {}
                 }
-                button {
-                    r#type: "button",
-                    class: "pointer-events-auto inline-flex items-center justify-center gap-2 min-h-[44px] h-12 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] shadow-lg hover:brightness-105 transition-[color,background-color,border-color,filter] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                    aria_label: "Start download",
-                    disabled: selected_count == 0 || !has_folder() || *is_downloading.read(),
-                    onclick: handle_download,
-                    if *is_downloading.read() {
-                        div { class: "animate-spin rounded-full h-5 w-5 border-2 border-beet-leaf-ink/30 border-t-beet-leaf-ink" }
-                        span { "Starting…" }
-                    } else {
-                        svg {
-                            class: "w-5 h-5",
-                            fill: "none",
-                            stroke: "currentColor",
-                            view_box: "0 0 24 24",
-                            path {
-                                stroke_linecap: "round",
-                                stroke_linejoin: "round",
-                                stroke_width: "2",
-                                d: "M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4",
-                            }
+                div { class: "flex items-center gap-2.5 ml-auto",
+                    if selected_backend_count > 1 {
+                        span { class: "pointer-events-auto text-[11px] tabular-nums-mono font-medium px-2.5 py-1 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary shadow",
+                            "{selected_backend_count} sources"
                         }
-                        if selected_count > 0 {
-                            span { "Download ({selected_count})" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: "pointer-events-auto inline-flex items-center justify-center gap-2 min-h-[44px] h-12 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink font-semibold text-[14px] shadow-lg hover:brightness-105 transition-[color,background-color,border-color,filter] disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
+                        aria_label: "Start download",
+                        disabled: selected_count == 0 || !has_folder() || *is_downloading.read(),
+                        onclick: handle_download,
+                        if *is_downloading.read() {
+                            div { class: "animate-spin rounded-full h-5 w-5 border-2 border-beet-leaf-ink/30 border-t-beet-leaf-ink" }
+                            span { "Starting…" }
                         } else {
-                            span { "Start download" }
+                            svg {
+                                class: "w-5 h-5",
+                                fill: "none",
+                                stroke: "currentColor",
+                                view_box: "0 0 24 24",
+                                path {
+                                    stroke_linecap: "round",
+                                    stroke_linejoin: "round",
+                                    stroke_width: "2",
+                                    d: "M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4",
+                                }
+                            }
+                            if selected_count > 0 {
+                                span { "Download ({selected_count})" }
+                            } else {
+                                span { "Start download" }
+                            }
                         }
                     }
                 }
@@ -2047,12 +2083,12 @@ mod tests {
         let render_clean = |dom: &VirtualDom| dioxus_ssr::render(dom).replace("<!-- -->", "");
 
         // Click listeners in Dioxus template build order:
-        // 0: Back, 1: Start download, 2: group header, 3: Select All, 4..=5: TrackItems, 6..=10: 5 sort pills
+        // 0: Start download, 1: group header, 2: Select All, 3..=4: TrackItems, 5: Back, 6..=10: 5 sort pills
         assert_eq!(clicks.len(), 11, "unexpected click listeners: {clicks:?}");
-        assert_eq!(dl_btn, clicks[1], "expected Start download at clicks[1]");
+        assert_eq!(dl_btn, clicks[0], "expected Start download at clicks[0]");
 
         // Click "Select All"
-        click(&mut dom, clicks[3]);
+        click(&mut dom, clicks[2]);
         let after_select = render_clean(&dom);
         assert!(
             after_select.contains("Download (2)"),
@@ -2087,5 +2123,65 @@ mod tests {
             ]
         );
         assert_eq!(log[1], vec!["02 - Come Over.flac".to_string()]);
+    }
+
+    #[test]
+    fn embedded_mode_omits_header_uses_all_results_and_renders_footer_note() {
+        let slsk_item = item("slskd", facts("flac"));
+        let mut dc_item = item("airdcpp", facts("flac"));
+        dc_item.source = "dc-peer".into();
+        let groups = vec![
+            DownloadableGroup {
+                source: "slsk-peer".into(),
+                group_id: "g1".into(),
+                title: "77 Live [FLAC]".into(),
+                artist: None,
+                item_count: 1,
+                expected_count: None,
+                total_size: 40_000_000,
+                items: vec![slsk_item],
+                quality: "FLAC".into(),
+                score: 0.9,
+            },
+            DownloadableGroup {
+                source: "dc-peer".into(),
+                group_id: "g2".into(),
+                title: "77 Live (DC) [FLAC]".into(),
+                artist: None,
+                item_count: 1,
+                expected_count: None,
+                total_size: 42_000_000,
+                items: vec![dc_item],
+                quality: "FLAC".into(),
+                score: 0.95,
+            },
+        ];
+
+        let mut dom = VirtualDom::new_with_props(
+            |groups: Vec<DownloadableGroup>| {
+                let is_downloading = use_signal(|| false);
+                rsx! {
+                    DownloadResults {
+                        results: groups,
+                        unanswered_note: None,
+                        embedded: true,
+                        footer_note: Some("Queues as album import.".to_string()),
+                        is_searching: false,
+                        is_downloading,
+                        on_download: move |_| {},
+                        on_back: move |_| {},
+                    }
+                }
+            },
+            groups,
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom).replace("<!-- -->", "");
+        assert!(!html.contains("Download Options"), "embedded mode should omit header: {html}");
+        assert!(html.contains("All Results (2)"), "embedded mode should show All Results: {html}");
+        assert!(
+            html.contains("Queues as album import."),
+            "embedded mode should render footer_note: {html}"
+        );
     }
 }

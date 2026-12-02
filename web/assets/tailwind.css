@@ -729,6 +729,9 @@
   .h-\[24px\] {
     height: 24px;
   }
+  .h-\[30px\] {
+    height: 30px;
+  }
   .h-\[32px\] {
     height: 32px;
   }
@@ -1412,6 +1415,9 @@
   }
   .rounded {
     border-radius: 0.25rem;
+  }
+  .rounded-\[4px\] {
+    border-radius: 4px;
   }
   .rounded-\[6px\] {
     border-radius: 6px;
@@ -3516,6 +3522,14 @@
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:bg-beet-surface-highest\/60:hover {
         background-color: color-mix(in oklab, var(--color-beet-surface-highest) 60%, transparent);
+      }
+    }
+    .hover\:bg-beet-surface-highest\/90:hover {
+      background-color: color-mix(in srgb, #321a4f 90%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:bg-beet-surface-highest\/90:hover {
+        background-color: color-mix(in oklab, var(--color-beet-surface-highest) 90%, transparent);
       }
     }
     .hover\:bg-beet-surface-low:hover {

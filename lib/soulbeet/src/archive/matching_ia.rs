@@ -13,6 +13,7 @@ use crate::matching::diagnostics::{
     RejectionCollector, REASON_BELOW_THRESHOLD, REASON_DURATION_DELTA, REASON_TITLE_MISMATCH,
     REASON_VERSION_VETO,
 };
+use crate::matching::direct::{direct_text_score, direct_tokens, file_display_name};
 use crate::matching::duration::{duration_score, DURATION_WEIGHT};
 use crate::matching::path::WantedTrack;
 use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
@@ -20,7 +21,9 @@ use crate::matching::text::{clean_name, containment_sim, dice_sim, jaccard_sim, 
 use crate::matching::version::version_veto;
 use regex::Regex;
 use shared::archive::{ArchiveFile, BACKEND_ID};
-use shared::download::{format_score, DownloadableGroup, DownloadableItem, FileFacts, SearchSpec};
+use shared::download::{
+    format_score, DirectSearchScope, DownloadableGroup, DownloadableItem, FileFacts, SearchSpec,
+};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -69,10 +72,27 @@ pub(crate) struct Wanted {
     pub tracks: Vec<WantedTrack>,
     /// The MusicBrainz release the search names.
     pub release: Option<String>,
+    /// Catalog-free direct search query and scope, when `SearchSpec::direct_scope` is set.
+    pub direct: Option<(String, DirectSearchScope)>,
 }
 
 impl Wanted {
     pub(crate) fn of(spec: &SearchSpec) -> Result<Wanted, ArchiveError> {
+        if let Some(scope) = spec.direct_scope {
+            let query = spec
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or(ArchiveError::NoSearchTarget { tracks: 0 })?;
+            return Ok(Wanted {
+                artist: String::new(),
+                album: None,
+                tracks: Vec::new(),
+                release: None,
+                direct: Some((query.to_string(), scope)),
+            });
+        }
         let tracks = spec
             .tracks
             .iter()
@@ -88,12 +108,14 @@ impl Wanted {
                 album: nonempty(&album.title),
                 tracks,
                 release: album.mbid.clone(),
+                direct: None,
             }),
             (None, [track]) => Ok(Wanted {
                 artist: track.artist.trim().to_string(),
                 album: track.album_title.as_deref().and_then(nonempty),
                 tracks,
                 release: track.release_mbid.clone(),
+                direct: None,
             }),
             (None, tracks) => Err(ArchiveError::NoSearchTarget {
                 tracks: tracks.len(),
@@ -158,12 +180,76 @@ fn has_audio(doc: &Doc) -> bool {
     })
 }
 
+fn doc_direct_text(doc: &Doc) -> String {
+    format!(
+        "{} {} {}",
+        doc.title.get().unwrap_or_default(),
+        doc.creator.0.join(" "),
+        doc.identifier
+    )
+}
+
+fn direct_file_title(file: &Original) -> String {
+    file.title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| file_display_name(&file.name))
+}
+
+fn direct_file_text(file: &Original) -> String {
+    match file
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(title) => format!("{} {}", file.name, title),
+        None => file.name.clone(),
+    }
+}
+
+fn dominant_quality(items: &[DownloadableItem]) -> String {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for i in items {
+        *counts.entry(i.quality.as_str()).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(q, _)| q.to_string())
+        .unwrap_or_default()
+}
+
 /// The items worth reading the files of, best first: release-id hits, then the rest by how well
 /// their title names the album or the track. An item is left out when the backend never offers
 /// its files, when it has no audio, or when its creator is not the wanted artist (a release-id
 /// hit is kept whatever its creator, since names are romanised differently).
 pub(crate) fn shortlist(found: Vec<Found>, wanted: &Wanted) -> Vec<Found> {
     let mut seen = std::collections::HashSet::new();
+    if let Some((query, scope)) = &wanted.direct {
+        let tokens = direct_tokens(query);
+        if tokens.is_empty() {
+            return Vec::new();
+        }
+        let mut kept: Vec<(f64, Found)> = found
+            .into_iter()
+            .filter(|f| seen.insert(f.doc.identifier.clone()))
+            .filter(|f| !f.doc.withheld() && has_audio(&f.doc))
+            .filter_map(|f| {
+                let score = direct_text_score(&tokens, &doc_direct_text(&f.doc));
+                if score > 0.0 || *scope == DirectSearchScope::Files {
+                    Some((score, f))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // Stable: equal items keep archive.org's order, most downloaded first.
+        kept.sort_by(|(a, _), (b, _)| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        return kept.into_iter().take(SHORTLIST).map(|(_, f)| f).collect();
+    }
     let named = wanted
         .album
         .clone()
@@ -421,6 +507,124 @@ fn score_miss_reason(
     REASON_BELOW_THRESHOLD
 }
 
+fn direct_group(
+    found: &Found,
+    sorted: &Sorted,
+    query: &str,
+    scope: DirectSearchScope,
+) -> Option<DownloadableGroup> {
+    let tokens = direct_tokens(query);
+    let files = &sorted.offered;
+    if tokens.is_empty() || files.is_empty() {
+        return None;
+    }
+
+    let doc = &found.doc;
+    let item_title = doc.title.get().unwrap_or(&doc.identifier).to_string();
+    let doc_title = doc.title.get().unwrap_or_default();
+    let creators = &doc.creator.0;
+    let creator_text = creators.join(" ");
+    let item_text = doc_direct_text(doc);
+    let item_score = direct_text_score(&tokens, &item_text);
+
+    let of = ItemOf {
+        found,
+        item_title: &item_title,
+        audio_files: sorted.audio,
+        collections: doc.collections(),
+    };
+
+    let (items, group_match): (Vec<DownloadableItem>, f64) = match scope {
+        DirectSearchScope::Folders => {
+            let mut best_combined = item_score;
+            let mut any_file_match = false;
+            let per_file: Vec<(&Original, f64)> = files
+                .iter()
+                .map(|file| {
+                    let ftext = direct_file_text(file);
+                    let fscore = direct_text_score(&tokens, &ftext);
+                    if fscore > 0.0 {
+                        any_file_match = true;
+                    }
+                    let combined = direct_text_score(&tokens, &format!("{item_text} {ftext}"));
+                    if combined > best_combined {
+                        best_combined = combined;
+                    }
+                    (file, combined.max(item_score))
+                })
+                .collect();
+            if item_score == 0.0 && !any_file_match {
+                return None;
+            }
+            let items = per_file
+                .into_iter()
+                .map(|(file, score)| {
+                    let title = direct_file_title(file);
+                    of.item(file, &title, score, false)
+                })
+                .collect();
+            (items, best_combined)
+        }
+        DirectSearchScope::Files => {
+            let doc_container = format!("{creator_text} {doc_title}");
+            let mut candidates: Vec<(&Original, f64, f64)> = files
+                .iter()
+                .filter_map(|file| {
+                    let ftext = direct_file_text(file);
+                    let full = format!("{doc_container} {ftext}");
+                    let combined = crate::matching::direct::direct_file_match(
+                        &tokens,
+                        &doc_container,
+                        &ftext,
+                        &full,
+                    )?;
+                    let name_score = direct_text_score(&tokens, &ftext);
+                    Some((file, combined, name_score))
+                })
+                .collect();
+            if candidates.is_empty() {
+                return None;
+            }
+            candidates.sort_by(|(_, ca, na), (_, cb, nb)| {
+                cb.partial_cmp(ca)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| nb.partial_cmp(na).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            let items: Vec<DownloadableItem> = candidates
+                .into_iter()
+                .map(|(file, combined, _)| {
+                    let title = direct_file_title(file);
+                    of.item(file, &title, combined, false)
+                })
+                .collect();
+            let mean_match = items.iter().map(|i| i.match_score).sum::<f64>() / items.len() as f64;
+            (items, mean_match)
+        }
+    };
+
+    if items.is_empty() {
+        return None;
+    }
+    let mean_quality = items.iter().map(|i| i.quality_score).sum::<f64>() / items.len() as f64;
+    let quality = dominant_quality(&items);
+    let artist = (!creators.is_empty())
+        .then(|| creators.join(", "))
+        .filter(|a| !a.trim().is_empty());
+
+    Some(DownloadableGroup {
+        source: doc.identifier.clone(),
+        group_id: doc.identifier.clone(),
+        title: item_title,
+        artist,
+        item_count: items.len(),
+        expected_count: None,
+        total_size: items.iter().filter_map(|i| i.size).sum(),
+        score: group_score(group_match, 1.0, mean_quality),
+        quality,
+        items,
+    })
+}
+
 /// One item as a group of the wanted tracks it has, how many of its offered files scored
 /// under the floor, and bounded rejection diagnostics. A file under the floor is left out, or
 /// kept and flagged `below_floor` when `keep_below_floor`; so is the whole group for an album
@@ -431,6 +635,13 @@ pub(crate) fn group_with_diagnostics(
     wanted: &Wanted,
     keep_below_floor: bool,
 ) -> (Option<DownloadableGroup>, u32, RejectionCollector) {
+    if let Some((query, scope)) = &wanted.direct {
+        return (
+            direct_group(found, sorted, query, *scope),
+            0,
+            RejectionCollector::default(),
+        );
+    }
     let doc = &found.doc;
     let item_title = doc.title.get().unwrap_or(&doc.identifier).to_string();
     let creators = &doc.creator.0;
@@ -514,14 +725,7 @@ pub(crate) fn group_with_diagnostics(
         .collect();
     let mean_match = picked.iter().map(|p| p.2).sum::<f64>() / picked.len() as f64;
     let mean_quality = items.iter().map(|i| i.quality_score).sum::<f64>() / items.len() as f64;
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for i in &items {
-        *counts.entry(i.quality.as_str()).or_default() += 1;
-    }
-    let quality = (counts.into_iter())
-        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
-        .map(|(q, _)| q.to_string())
-        .unwrap_or_default();
+    let quality = dominant_quality(&items);
     let artist = (!creators.is_empty()).then(|| creators.join(", "));
     (
         Some(DownloadableGroup {
@@ -687,6 +891,7 @@ mod tests {
                 })
                 .collect(),
             release: Some(release.id),
+            direct: None,
         }
     }
 
@@ -870,6 +1075,7 @@ mod tests {
             album: Some("Retrospective".into()),
             tracks: tagged(&sorted),
             release: None,
+            direct: None,
         };
         assert_eq!(sorted.offered[15].track, Some(23));
         let item = found(
@@ -902,6 +1108,7 @@ mod tests {
             album: Some("Discovery".into()),
             tracks: tagged(&all),
             release: None,
+            direct: None,
         };
         assert_eq!(wanted.tracks.len(), 14);
         let five = Sorted {
@@ -927,6 +1134,7 @@ mod tests {
             album: Some("Discovery".into()),
             tracks: vec![],
             release: Some("c7ba938a-d3b3-4eee-9fc9-8c51eec86f0a".into()),
+            direct: None,
         };
         let mut items: Vec<Found> = docs(S10).into_iter().map(|d| found(d, false)).collect();
         // A release-id hit by another name is kept, and comes first.
@@ -1008,5 +1216,135 @@ mod tests {
                 title: "Letting You"
             }
         );
+    }
+
+    #[test]
+    fn direct_wanted_validates_text_and_preserves_catalog_no_target_error() {
+        assert!(matches!(
+            Wanted::of(&SearchSpec::of(None, vec![])),
+            Err(ArchiveError::NoSearchTarget { tracks: 0 })
+        ));
+        let empty_direct = SearchSpec {
+            direct_scope: Some(DirectSearchScope::Folders),
+            text: None,
+            ..SearchSpec::default()
+        };
+        assert!(matches!(
+            Wanted::of(&empty_direct),
+            Err(ArchiveError::NoSearchTarget { tracks: 0 })
+        ));
+        let blank_direct = SearchSpec::direct("   \t ", DirectSearchScope::Files);
+        assert!(matches!(
+            Wanted::of(&blank_direct),
+            Err(ArchiveError::NoSearchTarget { tracks: 0 })
+        ));
+        let valid = Wanted::of(&SearchSpec::direct(
+            "  The Slip  ",
+            DirectSearchScope::Folders,
+        ))
+        .unwrap();
+        assert_eq!(
+            valid.direct,
+            Some(("The Slip".to_string(), DirectSearchScope::Folders))
+        );
+        assert!(valid.release.is_none());
+        assert!(valid.tracks.is_empty());
+    }
+
+    #[test]
+    fn direct_shortlist_skips_artist_gate_and_scores_title_creator_identifier() {
+        let wanted = Wanted::of(&SearchSpec::direct(
+            "nine inch nails slip",
+            DirectSearchScope::Folders,
+        ))
+        .unwrap();
+        let items = vec![
+            found(doc(S4, "saw01x2"), false),
+            found(doc(S4, "nine_inch_nails_the_slip"), false),
+            found(doc(S10, "discovery-daftpunk"), false), // ZIP only, no audio
+            found(doc(S10, "dp-discovery"), false),       // unrelated audio
+        ];
+        let kept = shortlist(items, &wanted);
+        let ids: Vec<&str> = kept.iter().map(|f| f.doc.identifier.as_str()).collect();
+        assert_eq!(ids, vec!["nine_inch_nails_the_slip"]);
+    }
+
+    #[test]
+    fn direct_folders_and_files_emit_expected_groups_without_version_veto() {
+        let sorted = originals(&files(THE_SLIP_FILES));
+        let item = found(doc(S4, "nine_inch_nails_the_slip"), false);
+
+        // Folders scope: keeps all 10 original FLACs when the item matches.
+        let folders_wanted = Wanted::of(&SearchSpec::direct(
+            "Nine Inch Nails The Slip",
+            DirectSearchScope::Folders,
+        ))
+        .unwrap();
+        let (folder_group, below, _) =
+            group_with_diagnostics(&item, &sorted, &folders_wanted, false);
+        let folder_group = folder_group.unwrap();
+        assert_eq!(below, 0);
+        assert_eq!(folder_group.expected_count, None);
+        assert_eq!(folder_group.title, "The Slip");
+        assert_eq!(folder_group.artist.as_deref(), Some("Nine Inch Nails"));
+        assert_eq!(folder_group.item_count, 10);
+        assert_eq!(folder_group.items.len(), 10);
+        assert_eq!(folder_group.quality, "flac");
+        for entry in &folder_group.items {
+            assert!(!entry.below_floor);
+            let data: ArchiveFile =
+                serde_json::from_str(entry.backend_data.as_deref().unwrap()).unwrap();
+            assert_eq!(data.identifier, "nine_inch_nails_the_slip");
+            assert_eq!(entry.id, format!("{}/{}", data.identifier, data.name));
+        }
+
+        // Folders scope also keeps all offered files when only a single file matches.
+        let track_folder_wanted =
+            Wanted::of(&SearchSpec::direct("Discipline", DirectSearchScope::Folders)).unwrap();
+        let (track_folder_group, _, _) =
+            group_with_diagnostics(&item, &sorted, &track_folder_wanted, false);
+        assert_eq!(track_folder_group.unwrap().items.len(), 10);
+
+        // Files scope keeps only matching file(s) and skips version vetoes.
+        let mut with_live = Sorted {
+            offered: sorted.offered.clone(),
+            audio: sorted.audio + 1,
+            not_audio: sorted.not_audio,
+        };
+        with_live.offered.push(Original {
+            name: "11_discipline_live.flac".into(),
+            extension: "flac".into(),
+            format: "Flac".into(),
+            size: 12345,
+            md5: "1be92843604f79e3070a0cccd3145081".into(),
+            length_s: Some(260.0),
+            title: None,
+            artist: None,
+            album: None,
+            track: None,
+        });
+        let files_wanted = Wanted::of(&SearchSpec::direct(
+            "Nine Inch Nails Discipline",
+            DirectSearchScope::Files,
+        ))
+        .unwrap();
+        let (file_group, below, _) =
+            group_with_diagnostics(&item, &with_live, &files_wanted, false);
+        let file_group = file_group.unwrap();
+        assert_eq!(below, 0);
+        assert_eq!(file_group.expected_count, None);
+        assert_eq!(file_group.items.len(), 2);
+        let names: Vec<String> = file_group
+            .items
+            .iter()
+            .map(|i| {
+                let data: ArchiveFile =
+                    serde_json::from_str(i.backend_data.as_deref().unwrap()).unwrap();
+                data.name
+            })
+            .collect();
+        assert_eq!(names, vec!["04_discipline.flac", "11_discipline_live.flac"]);
+        // Untagged file falls back to file_display_name.
+        assert_eq!(file_group.items[1].title, "11_discipline_live");
     }
 }

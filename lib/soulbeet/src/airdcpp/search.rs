@@ -12,6 +12,9 @@ use super::Timing;
 use crate::audio::is_audio_path;
 use crate::backend_error::BackendError;
 use crate::matching::assign::assign_tracks;
+use crate::matching::direct::{
+    direct_text_score, direct_tokens, file_display_name, folder_display_name,
+};
 use crate::matching::path::{is_disc_folder, rank_match, Ranked, WantedTrack};
 use crate::matching::score::{group_score, MIN_SCORE_THRESHOLD};
 use crate::matching::version::{folder_version_veto, path_version_veto};
@@ -20,8 +23,8 @@ use reqwest::Method;
 use serde_json::json;
 use shared::airdcpp::{is_tiger_hash, ItemData, Source, BACKEND_ID};
 use shared::download::{
-    format_score, DownloadableGroup, DownloadableItem, FileFacts, SearchResult, SearchSpec,
-    SearchState, SearchStats,
+    format_score, DirectSearchScope, DownloadableGroup, DownloadableItem, FileFacts, SearchResult,
+    SearchSpec, SearchState, SearchStats,
 };
 use shared::search_norm::fold_latin_ascii;
 use std::collections::{HashMap, HashSet};
@@ -163,6 +166,13 @@ impl ListSlots {
     }
 }
 
+/// What a direct (catalog-free) search matches against.
+#[derive(Debug, Clone)]
+pub(crate) struct DirectWanted {
+    pub tokens: Vec<String>,
+    pub scope: DirectSearchScope,
+}
+
 /// What a search is for.
 #[derive(Debug, Clone)]
 pub(crate) struct Wanted {
@@ -170,10 +180,29 @@ pub(crate) struct Wanted {
     pub album: Option<String>,
     pub tracks: Vec<WantedTrack>,
     pub keep_below_floor: bool,
+    pub direct: Option<DirectWanted>,
 }
 
 impl Wanted {
     fn of(spec: &SearchSpec) -> Result<Wanted, AirdcppError> {
+        if let Some(scope) = spec.direct_scope {
+            let text = spec
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or(AirdcppError::NoSearchTarget { tracks: 0 })?;
+            return Ok(Wanted {
+                artist: String::new(),
+                album: None,
+                tracks: Vec::new(),
+                keep_below_floor: spec.keep_below_floor,
+                direct: Some(DirectWanted {
+                    tokens: direct_tokens(text),
+                    scope,
+                }),
+            });
+        }
         let artist = match (&spec.album, spec.tracks.as_slice()) {
             (Some(album), _) => album.artist.clone(),
             (None, [track]) => track.artist.clone(),
@@ -193,12 +222,17 @@ impl Wanted {
                 })
                 .collect(),
             keep_below_floor: spec.keep_below_floor,
+            direct: None,
         })
     }
 
-    /// An album search loads its folders' file lists; a track search reads the files found.
+    /// An album search (or direct folder search) loads its folders' file lists; a track search
+    /// (or direct file search) reads the files found.
     fn is_album(&self) -> bool {
-        self.album.is_some() && self.tracks.len() != 1
+        match &self.direct {
+            Some(direct) => direct.scope == DirectSearchScope::Folders,
+            None => self.album.is_some() && self.tracks.len() != 1,
+        }
     }
 }
 
@@ -376,6 +410,8 @@ struct Folder {
     path: String,
     files: Vec<Hit>,
     free_slot: Option<bool>,
+    /// Whether the hub search returned a directory hit for this folder.
+    directory_hit: bool,
     /// Audio files its file list holds; None while only the search's files are known.
     listed_audio: Option<u32>,
 }
@@ -405,13 +441,16 @@ fn folders(hits: Vec<Hit>) -> Vec<Folder> {
                         path,
                         files: vec![],
                         free_slot: hit.free_slot,
+                        directory_hit: hit.directory,
                         listed_audio: None,
                     },
                 ));
                 &mut by_key.last_mut().unwrap().1
             }
         };
-        if !hit.directory && !folder.files.iter().any(|f| f.path == hit.path) {
+        if hit.directory {
+            folder.directory_hit = true;
+        } else if !folder.files.iter().any(|f| f.path == hit.path) {
             folder.free_slot = folder.free_slot.or(hit.free_slot);
             folder.files.push(hit);
         }
@@ -419,8 +458,21 @@ fn folders(hits: Vec<Hit>) -> Vec<Folder> {
     by_key.into_iter().map(|(_, f)| f).collect()
 }
 
-/// How well a folder's path names the artist and the album.
+/// How well a folder (or any of its hit files) matches direct search tokens.
+fn direct_folder_score(folder: &Folder, tokens: &[String]) -> f64 {
+    let path_score = direct_text_score(tokens, &folder.path);
+    folder
+        .files
+        .iter()
+        .map(|f| direct_text_score(tokens, &f.path))
+        .fold(path_score, f64::max)
+}
+
+/// How well a folder's path names the artist and the album (or matches direct tokens).
 fn folder_score(folder: &Folder, wanted: &Wanted) -> f64 {
+    if let Some(direct) = &wanted.direct {
+        return direct_folder_score(folder, &direct.tokens);
+    }
     let ranked = rank_match(
         &format!("{}/x", folder.path),
         Some(&wanted.artist),
@@ -431,27 +483,61 @@ fn folder_score(folder: &Folder, wanted: &Wanted) -> f64 {
     ranked[0].result.total_score
 }
 
+fn free_slot_rank(free_slot: Option<bool>) -> u8 {
+    match free_slot {
+        Some(true) => 2,
+        None => 1,
+        Some(false) => 0,
+    }
+}
+
 /// The folders whose file lists are loaded: the best named first, a few per nick.
 fn to_list(folders: &[Folder], wanted: &Wanted) -> Vec<usize> {
-    let wanted_artist = (!wanted.artist.trim().is_empty()).then_some(wanted.artist.as_str());
-    let wanted_tracks: Vec<&str> = wanted.tracks.iter().map(|t| t.title.as_str()).collect();
-    let mut order: Vec<(usize, f64)> = (folders.iter().enumerate())
-        .filter(|(_, f)| {
-            wanted.keep_below_floor
-                || !folder_version_veto(
-                    &f.path,
-                    wanted_artist,
-                    wanted.album.as_deref(),
-                    &wanted_tracks,
-                )
-        })
-        .map(|(i, f)| (i, folder_score(f, wanted)))
-        .filter(|(_, score)| *score > 0.0)
-        .collect();
-    order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let order: Vec<usize> = if let Some(direct) = &wanted.direct {
+        if direct.scope != DirectSearchScope::Folders {
+            return Vec::new();
+        }
+        let mut ranked: Vec<(usize, f64)> = folders
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !f.path.is_empty())
+            .map(|(i, f)| (i, direct_folder_score(f, &direct.tokens)))
+            .filter(|(_, score)| *score > 0.0)
+            .collect();
+        ranked.sort_by(|&(ai, ascore), &(bi, bscore)| {
+            bscore
+                .partial_cmp(&ascore)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    free_slot_rank(folders[bi].free_slot)
+                        .cmp(&free_slot_rank(folders[ai].free_slot))
+                })
+                .then_with(|| folders[bi].directory_hit.cmp(&folders[ai].directory_hit))
+                .then_with(|| folders[bi].files.len().cmp(&folders[ai].files.len()))
+        });
+        ranked.into_iter().map(|(i, _)| i).collect()
+    } else {
+        let wanted_artist = (!wanted.artist.trim().is_empty()).then_some(wanted.artist.as_str());
+        let wanted_tracks: Vec<&str> = wanted.tracks.iter().map(|t| t.title.as_str()).collect();
+        let mut ranked: Vec<(usize, f64)> = (folders.iter().enumerate())
+            .filter(|(_, f)| {
+                wanted.keep_below_floor
+                    || !folder_version_veto(
+                        &f.path,
+                        wanted_artist,
+                        wanted.album.as_deref(),
+                        &wanted_tracks,
+                    )
+            })
+            .map(|(i, f)| (i, folder_score(f, wanted)))
+            .filter(|(_, score)| *score > 0.0)
+            .collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        ranked.into_iter().map(|(i, _)| i).collect()
+    };
     let mut per_nick: HashMap<&str, usize> = HashMap::new();
     let mut chosen = Vec::new();
-    for (i, _) in order {
+    for i in order {
         let taken = per_nick.entry(folders[i].nick.as_str()).or_default();
         if *taken < LISTS_PER_NICK {
             *taken += 1;
@@ -482,9 +568,206 @@ fn estimated_kbps(size: u64, extension: &str, duration_s: Option<u32>) -> Option
     u32::try_from(size * 8 / 1000 / seconds).ok()
 }
 
+fn slot_bonus(free_slot: Option<bool>) -> f64 {
+    match free_slot {
+        Some(true) => 0.08,
+        Some(false) => -0.05,
+        None => 0.0,
+    }
+}
+
+fn sources_bonus(same_tth: u32) -> f64 {
+    // Extra peers holding the same TTH enable faster segmented downloads (up to +0.07 at 5+).
+    ((same_tth.saturating_sub(1) as f64) / 4.0).min(1.0) * 0.07
+}
+
+fn hit_quality(folder: &Folder, file: &Hit, kbps: Option<u32>) -> f64 {
+    let ext = extension_of(&file.path).unwrap_or_default();
+    (format_score(&ext, kbps) + slot_bonus(folder.free_slot) + sources_bonus(file.same_tth))
+        .clamp(0.0, 1.0)
+}
+
+/// Case-insensitive natural path ordering (`CD1/2` before `CD1/10`).
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ac), Some(bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut an = String::new();
+                while let Some(&c) = ai.peek() {
+                    if c.is_ascii_digit() {
+                        an.push(c);
+                        ai.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut bn = String::new();
+                while let Some(&c) = bi.peek() {
+                    if c.is_ascii_digit() {
+                        bn.push(c);
+                        bi.next();
+                    } else {
+                        break;
+                    }
+                }
+                let a_trim = an.trim_start_matches('0');
+                let b_trim = bn.trim_start_matches('0');
+                let ord = a_trim
+                    .len()
+                    .cmp(&b_trim.len())
+                    .then_with(|| a_trim.cmp(b_trim));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(ac), Some(bc)) => {
+                let ord = ac.to_ascii_lowercase().cmp(&bc.to_ascii_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
+
+/// Direct (catalog-free) grouping for a folder: skips track assignment and version vetoes.
+fn direct_group(folder: &Folder, direct: &DirectWanted) -> (Option<DownloadableGroup>, u32) {
+    let mut valid: Vec<&Hit> = folder
+        .files
+        .iter()
+        .filter(|file| {
+            is_audio_path(Path::new(&file.path)) && is_tiger_hash(&file.tth) && file.size > 0
+        })
+        .collect();
+    if valid.is_empty() {
+        return (None, 0);
+    }
+
+    let mut below = 0u32;
+    let kept: Vec<(&Hit, f64)> = match direct.scope {
+        DirectSearchScope::Folders => {
+            let folder_match = direct_text_score(&direct.tokens, &folder.path);
+            let max_file_match = folder
+                .files
+                .iter()
+                .map(|file| direct_text_score(&direct.tokens, &file.path))
+                .fold(0.0_f64, f64::max);
+            if folder_match == 0.0 && max_file_match == 0.0 {
+                return (None, valid.len() as u32);
+            }
+            valid.sort_by(|a, b| natural_cmp(&a.path, &b.path));
+            valid
+                .into_iter()
+                .map(|file| {
+                    let score = direct_text_score(&direct.tokens, &file.path).max(folder_match);
+                    (file, score)
+                })
+                .collect()
+        }
+        DirectSearchScope::Files => {
+            valid.sort_by(|a, b| natural_cmp(&a.path, &b.path));
+            let mut out = Vec::new();
+            for file in valid {
+                let fname = file_display_name(&file.path);
+                if let Some(score) = crate::matching::direct::direct_file_match(
+                    &direct.tokens,
+                    &folder.path,
+                    &fname,
+                    &file.path,
+                ) {
+                    out.push((file, score));
+                } else {
+                    below += 1;
+                }
+            }
+            out
+        }
+    };
+
+    if kept.is_empty() {
+        return (None, below);
+    }
+
+    let folder_title = folder_display_name(&folder.path);
+    let group_title = if folder_title.is_empty() {
+        file_display_name(&kept[0].0.path)
+    } else {
+        folder_title.clone()
+    };
+    let items: Vec<DownloadableItem> = kept
+        .iter()
+        .map(|(file, match_score)| {
+            build_item(
+                folder,
+                file,
+                ItemMeta {
+                    title: file_display_name(&file.path),
+                    artist: String::new(),
+                    album: folder_title.clone(),
+                    match_score: *match_score,
+                    below_floor: false,
+                    kbps: None,
+                    quality_score: hit_quality(folder, file, None),
+                },
+            )
+        })
+        .collect();
+
+    let quality = items
+        .iter()
+        .map(|i| i.quality.clone())
+        .counts()
+        .into_iter()
+        .max_by(|(qa, na), (qb, nb)| {
+            na.cmp(nb).then_with(|| {
+                format_score(qa, None)
+                    .partial_cmp(&format_score(qb, None))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        })
+        .map(|(q, _)| q)
+        .unwrap_or_default();
+
+    let mean_match = items.iter().map(|i| i.match_score).sum::<f64>() / items.len() as f64;
+    let mean_sources_bonus = kept
+        .iter()
+        .map(|(file, _)| sources_bonus(file.same_tth))
+        .sum::<f64>()
+        / kept.len() as f64;
+    let effective_quality =
+        (format_score(&quality, None) + slot_bonus(folder.free_slot) + mean_sources_bonus)
+            .clamp(0.0, 1.0);
+    let score = (mean_match * 0.60 + effective_quality * 0.40).clamp(0.0, 1.0);
+
+    let group = DownloadableGroup {
+        source: folder.source.to_string(),
+        group_id: folder.path.clone(),
+        title: group_title,
+        artist: None,
+        item_count: items.len(),
+        expected_count: None,
+        total_size: items.iter().filter_map(|i| i.size).sum(),
+        items,
+        quality,
+        score,
+    };
+    (Some(group), below)
+}
+
 /// A folder's files scored as the wanted tracks: its group, and how many audio files scored
 /// below the floor. None when no file is a wanted track.
 fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
+    if let Some(direct) = &wanted.direct {
+        return direct_group(folder, direct);
+    }
     struct Candidate {
         track: usize,
         ranked: Ranked,
@@ -537,17 +820,7 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
             .collect();
         scored.push((candidates, file));
     }
-    let quality = |file: &Hit, kbps: Option<u32>| {
-        let ext = extension_of(&file.path).unwrap_or_default();
-        let slot = match folder.free_slot {
-            Some(true) => 0.08,
-            Some(false) => -0.05,
-            None => 0.0,
-        };
-        // Extra peers holding the same TTH enable faster segmented downloads (up to +0.07 at 5+).
-        let sources_bonus = ((file.same_tth.saturating_sub(1) as f64) / 4.0).min(1.0) * 0.07;
-        (format_score(&ext, kbps) + slot + sources_bonus).clamp(0.0, 1.0)
-    };
+    let quality = |file: &Hit, kbps: Option<u32>| hit_quality(folder, file, kbps);
     let kbps_of = |file: &Hit, track: usize| {
         let ext = extension_of(&file.path).unwrap_or_default();
         estimated_kbps(file.size, &ext, wanted.tracks[track].duration_s)
@@ -618,14 +891,17 @@ fn group(folder: &Folder, wanted: &Wanted) -> (Option<DownloadableGroup>, u32) {
     (Some(group), below)
 }
 
-fn item(
-    folder: &Folder,
-    file: &Hit,
-    ranked: Ranked,
+struct ItemMeta {
+    title: String,
+    artist: String,
+    album: String,
+    match_score: f64,
     below_floor: bool,
     kbps: Option<u32>,
     quality_score: f64,
-) -> DownloadableItem {
+}
+
+fn build_item(folder: &Folder, file: &Hit, meta: ItemMeta) -> DownloadableItem {
     let extension = extension_of(&file.path);
     let data = ItemData {
         cid: folder.source.cid.clone(),
@@ -643,23 +919,23 @@ fn item(
     facts.insert("tth".into(), file.tth.clone().into());
     facts.insert("listed".into(), data.listed.into());
     facts.insert("same_tth_users".into(), file.same_tth.into());
-    if let Some(kbps) = kbps {
+    if let Some(kbps) = meta.kbps {
         facts.insert("estimated_kbps".into(), kbps.into());
     }
     DownloadableItem {
         id: file.path.clone(),
         backend: BACKEND_ID.into(),
         source: folder.source.to_string(),
-        title: ranked.result.matched_track,
-        artist: ranked.result.guessed_artist,
-        album: ranked.result.guessed_album,
+        title: meta.title,
+        artist: meta.artist,
+        album: meta.album,
         size: Some(file.size),
         duration: None,
         quality: extension.clone().unwrap_or_else(|| "unknown".into()),
-        quality_score,
+        quality_score: meta.quality_score,
         backend_data: serde_json::to_string(&data).ok(),
-        match_score: ranked.result.total_score,
-        below_floor,
+        match_score: meta.match_score,
+        below_floor: meta.below_floor,
         facts: FileFacts {
             extension,
             folder_audio_files: folder.listed_audio,
@@ -668,6 +944,29 @@ fn item(
             ..FileFacts::default()
         },
     }
+}
+
+fn item(
+    folder: &Folder,
+    file: &Hit,
+    ranked: Ranked,
+    below_floor: bool,
+    kbps: Option<u32>,
+    quality_score: f64,
+) -> DownloadableItem {
+    build_item(
+        folder,
+        file,
+        ItemMeta {
+            title: ranked.result.matched_track,
+            artist: ranked.result.guessed_artist,
+            album: ranked.result.guessed_album,
+            match_score: ranked.result.total_score,
+            below_floor,
+            kbps,
+            quality_score,
+        },
+    )
 }
 
 /// The groups of `folders`, best first, and the files that scored below the floor.
@@ -1275,6 +1574,7 @@ mod tests {
                 duration_s: Some(430),
             }],
             keep_below_floor: false,
+            direct: None,
         };
         let score = |hit: &Hit| {
             let ranked = rank_match(
@@ -1294,6 +1594,7 @@ mod tests {
             path: "/music/Air/Moon Safari".into(),
             files: vec![low, high.clone()],
             free_slot: Some(true),
+            directory_hit: false,
             listed_audio: Some(2),
         };
         let (group, _) = group(&folder, &wanted);
@@ -1318,6 +1619,7 @@ mod tests {
                 duration_s: Some(530),
             }],
             keep_below_floor: false,
+            direct: None,
         };
         let mk_folder = |free_slot: Option<bool>, same_tth: u32| Folder {
             source: source.clone(),
@@ -1336,6 +1638,7 @@ mod tests {
                 same_tth,
             }],
             free_slot,
+            directory_hit: false,
             listed_audio: Some(6),
         };
 
@@ -1376,6 +1679,7 @@ mod tests {
                 same_tth: 2,
             }],
             free_slot: Some(true),
+            directory_hit: false,
             listed_audio: Some(1),
         };
 
@@ -1387,6 +1691,7 @@ mod tests {
                 duration_s: Some(240),
             }],
             keep_below_floor: false,
+            direct: None,
         };
         // Live stem, live folder, remix, and karaoke FLACs are rejected for a studio query.
         for (dir, file) in [
@@ -1428,6 +1733,7 @@ mod tests {
                 duration_s: Some(240),
             }],
             keep_below_floor: false,
+            direct: None,
         };
         let (live_grp, live_below) = group(
             &mk_folder("/music/Kowloon/Come Over (Live)", "01 - Wake Up (Live).flac"),
@@ -1435,6 +1741,76 @@ mod tests {
         );
         assert!(live_grp.is_some());
         assert_eq!(live_below, 0);
+    }
+
+    #[test]
+    fn direct_wanted_validation_and_to_list_respect_scope_caps_and_tie_breakers() {
+        let empty_catalog = SearchSpec {
+            album: None,
+            tracks: vec![],
+            text: Some("Les Rallizes 77 Live".into()),
+            keep_below_floor: false,
+            priority: Default::default(),
+            direct_scope: None,
+        };
+        assert!(matches!(
+            Wanted::of(&empty_catalog),
+            Err(AirdcppError::NoSearchTarget { tracks: 0 })
+        ));
+
+        let blank_direct = SearchSpec::direct("   ", DirectSearchScope::Folders);
+        assert!(matches!(
+            Wanted::of(&blank_direct),
+            Err(AirdcppError::NoSearchTarget { tracks: 0 })
+        ));
+
+        let folders_wanted =
+            Wanted::of(&SearchSpec::direct("77 Live", DirectSearchScope::Folders)).unwrap();
+        assert!(folders_wanted.is_album());
+
+        let files_wanted =
+            Wanted::of(&SearchSpec::direct("77 Live", DirectSearchScope::Files)).unwrap();
+        assert!(!files_wanted.is_album());
+
+        let mk = |nick: &str, path: &str, free_slot: Option<bool>, directory_hit: bool| Folder {
+            source: Source::parse(&format!(
+                "{}@nmdcs://hub-one.example:411",
+                "D".repeat(39)
+            ))
+            .unwrap(),
+            nick: nick.into(),
+            hub_name: "Hub One".into(),
+            path: path.into(),
+            files: vec![],
+            free_slot,
+            directory_hit,
+            listed_audio: None,
+        };
+
+        let candidates = vec![
+            mk("nick1", "/music/77 Live A", Some(false), true),
+            mk("nick1", "/music/77 Live B", Some(true), false),
+            mk("nick1", "/music/77 Live C", Some(true), true),
+            mk("nick2", "/music/77 Live D", Some(true), true),
+            mk("nick3", "/music/77 Live E", None, true),
+            mk("nick4", "/music/77 Live F", Some(true), true),
+            mk("nick5", "/music/Unrelated", Some(true), true),
+        ];
+
+        assert!(to_list(&candidates, &files_wanted).is_empty());
+
+        let chosen = to_list(&candidates, &folders_wanted);
+        assert_eq!(chosen.len(), LISTS_PER_SEARCH);
+        // nick1 has 3 matches, capped at LISTS_PER_NICK (2): indices 2 (free+dir) and 1 (free+!dir),
+        // skipping index 0 (busy).
+        assert!(chosen.contains(&2));
+        assert!(chosen.contains(&1));
+        assert!(!chosen.contains(&0));
+        // Unrelated folder (index 6) is never picked.
+        assert!(!chosen.contains(&6));
+        // Free-slot directory hits (indices 2, 3, 5) outrank unknown-slot (index 4).
+        assert!(chosen.contains(&3));
+        assert!(chosen.contains(&5));
     }
 
     #[tokio::test(start_paused = true)]
