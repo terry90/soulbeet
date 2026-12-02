@@ -2,6 +2,7 @@
 
 pub mod assign;
 pub mod diagnostics;
+pub mod direct;
 pub mod duration;
 pub mod path;
 pub mod score;

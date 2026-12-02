@@ -190,6 +190,21 @@ pub fn blocked(id: &str) -> String {
     }
 }
 
+/// Whether the backend `id` supports catalog-free direct folder/file search.
+pub fn supports_direct_search(id: &str) -> bool {
+    matches!(
+        id,
+        crate::slskd::BACKEND_ID | crate::airdcpp::BACKEND_ID | crate::archive::BACKEND_ID
+    )
+}
+
+impl BackendMeta {
+    /// Whether this backend supports catalog-free direct folder/file search.
+    pub fn supports_direct_search(&self) -> bool {
+        supports_direct_search(self.id)
+    }
+}
+
 /// Whether an admin turned a backend on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackendSwitch {

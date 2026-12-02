@@ -39,10 +39,16 @@ fn phrase(text: &str) -> String {
     format!("\"{}\"", escape(text.trim()))
 }
 
-/// Each word of `text`, all of them wanted.
+/// Each word of `text`, all of them wanted. Drops pure-punctuation tokens (such as a standalone
+/// `-` in `"Artist - Album"`) and quotes reserved Lucene boolean/range operators (`AND`, `OR`,
+/// `NOT`, `TO`) so free-text queries never trigger Solr syntax errors or impossible token matches.
 fn words(text: &str) -> String {
     text.split_whitespace()
-        .map(escape)
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .map(|w| match w {
+            "AND" | "OR" | "NOT" | "TO" => format!("\"{w}\""),
+            _ => escape(w),
+        })
         .collect::<Vec<_>>()
         .join(" AND ")
 }
@@ -88,11 +94,15 @@ impl Target<'_> {
         if title.split_whitespace().count() < 2 {
             return None;
         }
+        let w = words(title);
+        if w.is_empty() {
+            return None;
+        }
         Some(match self {
             Target::Album { .. } => {
-                format!("creator:({}) AND title:({})", phrase(artist), words(title))
+                format!("creator:({}) AND title:({w})", phrase(artist))
             }
-            Target::Track { .. } => format!("creator:({}) AND ({})", phrase(artist), words(title)),
+            Target::Track { .. } => format!("creator:({}) AND ({w})", phrase(artist)),
         })
     }
 }
@@ -107,7 +117,8 @@ pub(crate) fn release(mbid: &str) -> Option<String> {
 
 /// A caller's own text, its words all wanted.
 pub(crate) fn text(text: &str) -> Option<String> {
-    (!text.trim().is_empty()).then(|| format!("({})", words(text)))
+    let clause = words(text);
+    (!clause.is_empty()).then(|| format!("({clause})"))
 }
 
 /// `clause` with the filters every query carries.
@@ -205,6 +216,19 @@ mod tests {
             text("duster moon age").unwrap(),
             "(duster AND moon AND age)"
         );
+        assert_eq!(
+            text("Les Rallizes - '77 Live").unwrap(),
+            "(Les AND Rallizes AND '77 AND Live)"
+        );
+        assert_eq!(
+            text("Dead OR Alive").unwrap(),
+            "(Dead AND \"OR\" AND Alive)"
+        );
+        assert_eq!(
+            text("Simon AND Garfunkel NOT Live").unwrap(),
+            "(Simon AND \"AND\" AND Garfunkel AND \"NOT\" AND Live)"
+        );
+        assert_eq!(text("--- !!!"), None);
     }
 
     #[test]

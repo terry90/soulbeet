@@ -18,10 +18,10 @@ NMDC search answers carry no length and no bitrate: a lossy file's bitrate is es
 
 ## How a search runs
 
-Auto-download searches Direct Connect next to Soulseek. The manual "Search sources" view and the MCP tools search Soulseek only.
+Auto-download, the manual "Search sources" view, and Direct search all query Direct Connect alongside Soulseek and other enabled sources (the MCP tools search Soulseek only). In Direct search, you can search hubs by artist, album, track, or filename without a Deezer or MusicBrainz catalog entry: **Folders / Albums** mode runs AirDC++'s partial filelist loader on the top matched folders so you can pick a whole release, while **Files / Tracks** mode returns matched audio files directly without loading file lists.
 
 1. One Direct Connect search at a time for the whole install, at least 10 seconds after the previous one, or AirDC++'s own minimum search interval when that is longer (hubs often ask for more; set it in AirDC++). AirDC++ sends it to every connected hub. A search auto-download gives up on (after 3 minutes) is stopped and never sent.
-2. The text is the artist and the album (or the track). Words with accented Latin letters are left out, and edition brackets such as `(Deluxe Edition)`, since hub searches match nothing with them. A text shorter than 5 characters is refused.
+2. The text is the artist and the album (or the track), or your raw query in Direct search. Accented Latin letters are folded to ASCII, and edition brackets such as `(Deluxe Edition)` are stripped, since hub searches match poorly with them. A text shorter than 5 characters is refused.
 3. Results are read for 20 seconds, then the best folders' file lists are loaded, at most 2 at once for the install. A file list someone already opened in AirDC++ is left alone, and so is one Soulbeet opened that its user moved to another folder meanwhile.
 
 ## How a download runs

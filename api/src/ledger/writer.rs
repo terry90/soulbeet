@@ -1273,6 +1273,7 @@ impl Writer {
             user: job.user.clone(),
             label: (job.wanted.album.as_ref().map(|a| &a.title))
                 .or(job.wanted.tracks.first().map(|t| &t.title))
+                .or(job.wanted.direct.as_ref().map(|d| &d.query))
                 .cloned(),
             origin: BatchOrigin::Ui,
             for_playlist: false,

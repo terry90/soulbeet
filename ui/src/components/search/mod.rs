@@ -204,6 +204,28 @@ pub async fn run_multi_backend_source_search(
     }
 
     // (explicit backend field for DownloadQuery, metadata for display/tracking)
+    let had_resolved_backends = !resolved_backends.is_empty();
+    let resolved_backends = if query.is_direct() {
+        resolved_backends
+            .into_iter()
+            .filter(BackendMeta::supports_direct_search)
+            .collect()
+    } else {
+        resolved_backends
+    };
+    if query.is_direct() && had_resolved_backends && resolved_backends.is_empty() {
+        download_options.set(Some(SourceChoices {
+            search_id: String::new(),
+            search_ids_by_backend: HashMap::new(),
+            groups: vec![],
+            unanswered_note: Some(
+                "No enabled download source supports direct search.".to_string(),
+            ),
+            backend_statuses: vec![],
+        }));
+        source_searching.set(false);
+        return;
+    }
     let targets = filter_manual_search_backends(resolved_backends, lossy_fallback);
     if targets.is_empty() {
         download_options.set(Some(SourceChoices {

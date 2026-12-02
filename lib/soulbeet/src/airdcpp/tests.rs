@@ -7,7 +7,7 @@ use crate::transfer_book::tests::MemoryBook;
 use crate::{BookEntry, DownloadBackend};
 use serde_json::{json, Value};
 use shared::airdcpp::{ItemData, Source, BACKEND_ID};
-use shared::download::{DownloadState, EnqueueStatus, FileFacts, SearchState};
+use shared::download::{DirectSearchScope, DownloadState, EnqueueStatus, FileFacts, SearchState};
 use shared::failure::FailureCode;
 use shared::metadata::{Album, Track};
 
@@ -466,6 +466,284 @@ fn the_text_folds_accented_latin_and_drops_edition_brackets_and_refuses_a_short_
     let mut own = spec("x", "y");
     own.text = Some("Slint Spiderland".into());
     assert_eq!(search::query_text(&own).unwrap(), "Slint Spiderland");
+}
+
+#[tokio::test]
+async fn direct_folders_search_loads_filelists_without_version_veto_and_emits_all_audio() {
+    let cid = "HFGNLDTLJTWYHOVR5CYRNREZPGEN24KO5VFAL3Y";
+    let hub = "nmdcs://hub-one.example:411";
+    let folder = "/music/Les Rallizes Dénudés - '77 Live";
+    let rig = Rig::new(|state| {
+        state.results = json!([
+            {
+                "id": "DIRHIT000000000000000000000000000000001",
+                "name": "Les Rallizes Dénudés - '77 Live",
+                "path": format!("{folder}/"),
+                "size": 0.0,
+                "tth": "",
+                "hits": 1.0,
+                "slots": {"free": 5, "total": 5},
+                "type": {"id": "directory", "str": ""},
+                "users": {
+                    "count": 1,
+                    "user": {
+                        "cid": cid,
+                        "flags": ["nmdc"],
+                        "hub_names": "Hub One",
+                        "hub_url": hub,
+                        "nicks": "peer01"
+                    }
+                }
+            }
+        ]);
+        state.lists.insert(
+            cid.to_string(),
+            List::Loads(json!({
+                "items": [
+                    {
+                        "name": "Scans",
+                        "path": format!("{folder}/Scans/"),
+                        "size": 0.0,
+                        "tth": "",
+                        "type": {"id": "directory", "str": "0 files"}
+                    },
+                    {
+                        "name": "cover.jpg",
+                        "path": format!("{folder}/cover.jpg"),
+                        "size": 250000.0,
+                        "tth": "HDHIYJMY23IYPTC75NB6OHBKAU3UTCU5HRMXYPQ",
+                        "type": {"id": "file", "str": "jpg"}
+                    },
+                    {
+                        "name": "10 - The Last One.flac",
+                        "path": format!("{folder}/10 - The Last One.flac"),
+                        "size": 52000000.0,
+                        "tth": "OL3WMDPOXNPHK5MLGA6Y4FOQHAXB36CSFUWRZPY",
+                        "type": {"id": "file", "str": "flac"}
+                    },
+                    {
+                        "name": "2 - Night of the Assassins.flac",
+                        "path": format!("{folder}/2 - Night of the Assassins.flac"),
+                        "size": 41000000.0,
+                        "tth": "E6LMRWMTKFIYUUAUZJHYN3LWSVYJMV35EY6GVSA",
+                        "type": {"id": "file", "str": "flac"}
+                    },
+                    {
+                        "name": "1 - Enter the Mirror.flac",
+                        "path": format!("{folder}/1 - Enter the Mirror.flac"),
+                        "size": 38000000.0,
+                        "tth": "V55EZ7R7EDJ7JTMFVF7DQJRVYB5P3UP65DKBSZY",
+                        "type": {"id": "file", "str": "flac"}
+                    }
+                ]
+            })),
+        );
+    });
+    let backend = rig.backend();
+    let spec = SearchSpec::direct("Les Rallizes Dénudés - '77 Live", DirectSearchScope::Folders);
+    let id = backend.start_search(&spec).await.unwrap();
+    let result = ended(&backend, &id).await;
+
+    let sent = rig.fake.asked("POST", "search/1/hub_search");
+    assert_eq!(
+        body(&sent[0]),
+        json!({"query": {"pattern": "Les Rallizes Denudes - '77 Live", "file_type": "any"}, "priority": 4})
+    );
+    assert_eq!(rig.fake.asked("POST", "filelists").len(), 1);
+    assert_eq!(rig.fake.asked("DELETE", "filelists/").len(), 1);
+
+    assert_eq!(result.groups.len(), 1, "{:?}", result.groups);
+    let group = &result.groups[0];
+    assert_eq!(group.source, format!("{cid}@{hub}"));
+    assert_eq!(group.group_id, folder);
+    assert_eq!(group.title, "Les Rallizes Dénudés - '77 Live");
+    assert_eq!(group.artist, None);
+    assert_eq!(group.expected_count, None);
+    assert_eq!(group.item_count, 3);
+    assert_eq!(group.quality, "flac");
+    assert_eq!(group.total_size, 131_000_000);
+    assert!(group.score > 0.9, "{}", group.score);
+
+    let titles: Vec<&str> = group.items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "1 - Enter the Mirror",
+            "2 - Night of the Assassins",
+            "10 - The Last One",
+        ]
+    );
+    for item in &group.items {
+        assert_eq!(item.backend, BACKEND_ID);
+        assert_eq!(item.artist, "");
+        assert_eq!(item.album, "Les Rallizes Dénudés - '77 Live");
+        assert!(!item.below_floor);
+        assert_eq!(item.facts.folder_audio_files, Some(3));
+        assert_eq!(item.facts.backend_facts["listed"], true);
+        assert!(!item.facts.backend_facts.contains_key("estimated_kbps"));
+        let data: ItemData = serde_json::from_str(item.backend_data.as_deref().unwrap()).unwrap();
+        assert_eq!(data.cid, cid);
+        assert_eq!(data.hub_url, hub);
+        assert!(data.listed);
+        assert!(shared::airdcpp::is_tiger_hash(&data.tth));
+    }
+}
+
+#[tokio::test]
+async fn direct_files_search_skips_filelists_and_returns_only_matching_audio_files() {
+    let cid = "HFGNLDTLJTWYHOVR5CYRNREZPGEN24KO5VFAL3Y";
+    let hub = "nmdcs://hub-one.example:411";
+    let rig = Rig::new(|state| {
+        state.results = json!([
+            {
+                "id": "DIRHIT000000000000000000000000000000002",
+                "name": "Enter the Mirror Live",
+                "path": "/music/Enter the Mirror Live/",
+                "size": 0.0,
+                "tth": "",
+                "hits": 1.0,
+                "slots": {"free": 5, "total": 5},
+                "type": {"id": "directory", "str": ""},
+                "users": {
+                    "count": 1,
+                    "user": {
+                        "cid": cid,
+                        "flags": ["nmdc"],
+                        "hub_names": "Hub One",
+                        "hub_url": hub,
+                        "nicks": "peer01"
+                    }
+                }
+            },
+            {
+                "id": "V55EZ7R7EDJ7JTMFVF7DQJRVYB5P3UP65DKBSZY",
+                "name": "01 - Enter the Mirror (Live).flac",
+                "path": "/music/Bootlegs/01 - Enter the Mirror (Live).flac",
+                "size": 38000000.0,
+                "tth": "V55EZ7R7EDJ7JTMFVF7DQJRVYB5P3UP65DKBSZY",
+                "hits": 5.0,
+                "slots": {"free": 3, "total": 5},
+                "type": {"id": "file", "str": "flac"},
+                "users": {
+                    "count": 1,
+                    "user": {
+                        "cid": cid,
+                        "flags": ["nmdc"],
+                        "hub_names": "Hub One",
+                        "hub_url": hub,
+                        "nicks": "peer01"
+                    }
+                }
+            },
+            {
+                "id": "E6LMRWMTKFIYUUAUZJHYN3LWSVYJMV35EY6GVSA",
+                "name": "02 - Unrelated Jam.flac",
+                "path": "/music/Bootlegs/02 - Unrelated Jam.flac",
+                "size": 29000000.0,
+                "tth": "E6LMRWMTKFIYUUAUZJHYN3LWSVYJMV35EY6GVSA",
+                "hits": 1.0,
+                "slots": {"free": 3, "total": 5},
+                "type": {"id": "file", "str": "flac"},
+                "users": {
+                    "count": 1,
+                    "user": {
+                        "cid": cid,
+                        "flags": ["nmdc"],
+                        "hub_names": "Hub One",
+                        "hub_url": hub,
+                        "nicks": "peer01"
+                    }
+                }
+            },
+            {
+                "id": "HDHIYJMY23IYPTC75NB6OHBKAU3UTCU5HRMXYPQ",
+                "name": "Enter the Mirror.jpg",
+                "path": "/music/Bootlegs/Enter the Mirror.jpg",
+                "size": 120000.0,
+                "tth": "HDHIYJMY23IYPTC75NB6OHBKAU3UTCU5HRMXYPQ",
+                "hits": 1.0,
+                "slots": {"free": 3, "total": 5},
+                "type": {"id": "file", "str": "jpg"},
+                "users": {
+                    "count": 1,
+                    "user": {
+                        "cid": cid,
+                        "flags": ["nmdc"],
+                        "hub_names": "Hub One",
+                        "hub_url": hub,
+                        "nicks": "peer01"
+                    }
+                }
+            }
+        ]);
+        state
+            .lists
+            .insert(cid.to_string(), List::Loads(fixture("filelist_album_items")));
+    });
+    let backend = rig.backend();
+    let spec = SearchSpec::direct("Enter the Mirror", DirectSearchScope::Files);
+    let id = backend.start_search(&spec).await.unwrap();
+    let result = ended(&backend, &id).await;
+
+    assert!(
+        rig.fake.asked("POST", "filelists").is_empty(),
+        "Files scope must skip partial filelist loading"
+    );
+    assert_eq!(result.groups.len(), 1, "{:?}", result.groups);
+    let group = &result.groups[0];
+    assert_eq!(group.title, "Bootlegs");
+    assert_eq!(group.artist, None);
+    assert_eq!(group.expected_count, None);
+    assert_eq!(group.item_count, 1);
+    assert_eq!(group.items[0].title, "01 - Enter the Mirror (Live)");
+    assert_eq!(group.items[0].artist, "");
+    assert_eq!(group.items[0].album, "Bootlegs");
+    assert!(!group.items[0].below_floor);
+    assert_eq!(group.items[0].facts.backend_facts["listed"], false);
+    assert!(!group.items[0]
+        .facts
+        .backend_facts
+        .contains_key("estimated_kbps"));
+    let data: ItemData =
+        serde_json::from_str(group.items[0].backend_data.as_deref().unwrap()).unwrap();
+    assert!(!data.listed);
+    assert_eq!(data.tth, "V55EZ7R7EDJ7JTMFVF7DQJRVYB5P3UP65DKBSZY");
+    assert_eq!(result.stats.below_floor, 1);
+}
+
+#[tokio::test]
+async fn catalog_search_still_rejects_empty_target_and_direct_requires_non_empty_text() {
+    let rig = Rig::new(|_| {});
+    let backend = rig.backend();
+
+    let empty_catalog = SearchSpec {
+        album: None,
+        tracks: vec![],
+        text: Some("Les Rallizes 77 Live".into()),
+        keep_below_floor: false,
+        priority: Default::default(),
+        direct_scope: None,
+    };
+    let err = backend.start_search(&empty_catalog).await.unwrap_err();
+    assert_eq!(
+        err.failure(Stage::SourceSearch, "m").code,
+        FailureCode::InvalidInput
+    );
+
+    let blank_direct = SearchSpec::direct("   ", DirectSearchScope::Folders);
+    let err = backend.start_search(&blank_direct).await.unwrap_err();
+    assert_eq!(
+        err.failure(Stage::SourceSearch, "m").code,
+        FailureCode::InvalidInput
+    );
+
+    let short_direct = SearchSpec::direct("ab", DirectSearchScope::Files);
+    let err = backend.start_search(&short_direct).await.unwrap_err();
+    assert_eq!(
+        err.failure(Stage::SourceSearch, "m").code,
+        FailureCode::SearchQueryRejected
+    );
+    assert!(rig.fake.seen.lock().unwrap().is_empty());
 }
 
 fn source() -> Source {

@@ -83,7 +83,7 @@ pub fn DirectSearchEscape(
                     class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-accent/40 transition-colors cursor-pointer",
                     onclick: move |_| open.set(true),
                     IconSearch { size: 13 }
-                    span { "Not on MusicBrainz? Search sources directly" }
+                    span { "Didn't find it? Search sources directly" }
                 }
             } else {
                 div { class: "w-full max-w-md rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-3.5 text-left space-y-2.5",

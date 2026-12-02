@@ -186,11 +186,15 @@ async fn search(
         }));
     }
 
-    let target = wanted.target();
-    let (clause, retry) = match text.and_then(query::text) {
-        Some(clause) => (Some(clause), None),
-        None if target.is_blank() => (None, None),
-        None => (Some(target.phrase()), target.unquoted()),
+    let (clause, retry) = if let Some((direct_query, _)) = &wanted.direct {
+        (query::text(direct_query), None)
+    } else {
+        let target = wanted.target();
+        match text.and_then(query::text) {
+            Some(clause) => (Some(clause), None),
+            None if target.is_blank() => (None, None),
+            None => (Some(target.phrase()), target.unquoted()),
+        }
     };
     if let Some(clause) = clause {
         stats.query_text = clause.clone();
@@ -457,5 +461,98 @@ mod tests {
             searches.start(&api, &SearchSpec::of(None, vec![])),
             Err(ArchiveError::NoSearchTarget { tracks: 0 })
         ));
+        assert!(matches!(
+            searches.start(&api, &SearchSpec::direct("   ", shared::download::DirectSearchScope::Folders)),
+            Err(ArchiveError::NoSearchTarget { tracks: 0 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn direct_search_folders_and_files_query_archive_and_emit_valid_groups() {
+        let search = files_of("s1_duster_stratosphere.json");
+        let files_mp3 = files_of("files_a0165062421_10.json");
+        let files_1998 = files_of("files_1998-duster-stratosphere.json");
+        let missing = files_of("missing_files.json");
+
+        // All 5 docs match "Duster Stratosphere" with score 1.0, so shortlist keeps
+        // archive.org's downloads-desc order: a0165062421_10, duster-stratosphere_202403,
+        // 1998-duster-stratosphere, duster-stratosphere_202510, stratosphere_202507.
+        // 1. Folders scope: returns all offered original audio files with expected_count: None,
+        // and ranks the FLAC release ahead of the 128kbps MP3 release.
+        let (base, seen) = serve(vec![
+            ok(&search),
+            ok(&files_mp3),
+            ok(&missing),
+            ok(&files_1998),
+            ok(&missing),
+            ok(&missing),
+        ]);
+        let api = Api::unpaced(&base);
+        let searches = Searches::default();
+        let folder_spec = SearchSpec::direct(
+            "Duster Stratosphere",
+            shared::download::DirectSearchScope::Folders,
+        );
+        let id = searches.start(&api, &folder_spec).unwrap();
+        let result = ended(&searches, &id).await;
+
+        assert_eq!(
+            query_of(&seen.lock().unwrap()[0]),
+            "(Duster AND Stratosphere) AND mediatype:audio AND -collection:stream_only \
+             AND -access-restricted-item:true AND -collection:etree"
+        );
+        assert_eq!(result.stats.query_text, "(Duster AND Stratosphere)");
+        assert!(result.stats.retried_texts.is_empty());
+        assert_eq!(result.groups.len(), 2);
+        let group = &result.groups[0];
+        assert_eq!(group.source, "1998-duster-stratosphere");
+        assert_eq!(group.expected_count, None);
+        assert_eq!(group.item_count, 17);
+        assert_eq!(group.items.len(), 17);
+        assert_eq!(group.quality, "flac");
+        for item in &group.items {
+            assert_eq!(item.backend, shared::archive::BACKEND_ID);
+            assert!(!item.below_floor);
+            let data: shared::archive::ArchiveFile =
+                serde_json::from_str(item.backend_data.as_deref().unwrap()).unwrap();
+            assert_eq!(data.identifier, "1998-duster-stratosphere");
+            assert_eq!(item.id, format!("{}/{}", data.identifier, data.name));
+            assert!(data.name.ends_with(".flac"), "originals only: {}", data.name);
+        }
+
+        // 2. Files scope: searching "Duster Moon Age" returns only the matching track file.
+        let (base_files, seen_files) = serve(vec![
+            ok(&search),
+            ok(&missing),
+            ok(&missing),
+            ok(&files_1998),
+            ok(&missing),
+            ok(&missing),
+        ]);
+        let api_files = Api::unpaced(&base_files);
+        let file_spec = SearchSpec::direct(
+            "Duster Moon Age",
+            shared::download::DirectSearchScope::Files,
+        );
+        let file_id = searches.start(&api_files, &file_spec).unwrap();
+        let file_result = ended(&searches, &file_id).await;
+
+        assert_eq!(
+            query_of(&seen_files.lock().unwrap()[0]),
+            "(Duster AND Moon AND Age) AND mediatype:audio AND -collection:stream_only \
+             AND -access-restricted-item:true AND -collection:etree"
+        );
+        assert_eq!(file_result.groups.len(), 1);
+        let file_group = &file_result.groups[0];
+        assert_eq!(file_group.source, "1998-duster-stratosphere");
+        assert_eq!(file_group.expected_count, None);
+        assert_eq!(file_group.item_count, 2);
+        assert_eq!(file_group.items[0].title, "Moon Age");
+        assert_eq!(file_group.items[1].title, "Earth Moon Transit");
+        assert!(file_group.items[0].match_score > file_group.items[1].match_score);
+        let data: shared::archive::ArchiveFile =
+            serde_json::from_str(file_group.items[0].backend_data.as_deref().unwrap()).unwrap();
+        assert_eq!(data.identifier, "1998-duster-stratosphere");
+        assert_eq!(data.name, "01 Moon Age.flac");
     }
 }

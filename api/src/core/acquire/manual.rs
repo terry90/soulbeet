@@ -11,7 +11,7 @@ use crate::models::user_settings::LossyFallback;
 use crate::server_fns::download::failover::MAX_SOURCES_PER_TRACK;
 use crate::services::{Backends, Registry};
 use shared::backends::delivery;
-use shared::download::{DownloadableItem, QueuedDownload};
+use shared::download::{DirectSearchScope, DownloadableItem, QueuedDownload};
 use shared::failure::{Failure, Stage};
 use soulbeet::DownloadBackend;
 use std::future::Future;
@@ -172,7 +172,32 @@ async fn start_manual(
     let (job, import_mode) = match claimed {
         Some(claimed) => (claimed.id, claimed.import_mode),
         None => {
-            let kind = JobKind::of(&search.query);
+            let same_folder_pick = picked.len() > 1
+                && match search.candidates.as_deref() {
+                    Some(groups) => groups.iter().any(|group| {
+                        !group.group_id.trim().is_empty()
+                            && picked.iter().all(|(_, item)| {
+                                group.items.iter().any(|candidate| {
+                                    candidate.source == item.source && candidate.id == item.id
+                                })
+                            })
+                    }),
+                    None => picked.first().is_some_and(|(_, first)| {
+                        !first.album.is_empty()
+                            && picked.iter().all(|(_, item)| {
+                                item.source == first.source && item.album == first.album
+                            })
+                    }),
+                };
+            let kind = match search.query.direct.as_ref() {
+                Some(direct)
+                    if direct.scope == DirectSearchScope::Folders && same_folder_pick =>
+                {
+                    JobKind::Album
+                }
+                Some(_) => JobKind::Track,
+                None => JobKind::of(&search.query),
+            };
             let import_kind = if partial_album {
                 JobKind::Track
             } else {
@@ -1141,5 +1166,136 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(fb_mode, "singleton");
+    }
+
+    #[tokio::test]
+    async fn direct_search_import_mode_uses_album_for_same_folder_picks_and_singleton_otherwise() {
+        let db = crate::db::test_db::migrated().await;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::start(db.clone());
+        let folder_id = crate::core::folder_of(&db, "alice").await;
+        let folder = alices_folder(folder_id, &dir);
+        let ctx = test_ctx("alice");
+
+        // 1. Folders scope + multiple files from the same peer folder -> Album import
+        ledger
+            .record_search(NewSearch {
+                id: "s-direct-folder".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: DownloadQuery::direct("Les Rallizes 77 Live", DirectSearchScope::Folders),
+                spec: None,
+            })
+            .await
+            .unwrap();
+        let folder_picks: Vec<DownloadableItem> = (1..=3)
+            .map(|i| {
+                let mut it = item("peer_a", &format!("Track {i}"), &format!("77live/{i:02}.flac"));
+                it.album = "77 Live [FLAC]".into();
+                it
+            })
+            .collect();
+        let stub1 = StubBackend::new((0..3).map(|_| ScriptedOutcome::Rejected).collect());
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            folder_picks,
+            BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-direct-folder"),
+            &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub1),
+        )
+        .await
+        .unwrap();
+        ledger.settled().await;
+
+        let folder_mode: String = sqlx::query_scalar(
+            "SELECT import_mode FROM jobs WHERE search_id = 's-direct-folder'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(folder_mode, "album");
+
+        // 2. Folders scope + single file -> Singleton import
+        ledger
+            .record_search(NewSearch {
+                id: "s-direct-single".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: DownloadQuery::direct("Les Rallizes 77 Live", DirectSearchScope::Folders),
+                spec: None,
+            })
+            .await
+            .unwrap();
+        let mut single_pick = item("peer_a", "Track 1", "77live/01.flac");
+        single_pick.album = "77 Live [FLAC]".into();
+        let stub2 = StubBackend::new(vec![ScriptedOutcome::Rejected]);
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            vec![single_pick],
+            BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-direct-single"),
+            &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub2),
+        )
+        .await
+        .unwrap();
+        ledger.settled().await;
+
+        let single_mode: String = sqlx::query_scalar(
+            "SELECT import_mode FROM jobs WHERE search_id = 's-direct-single'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(single_mode, "singleton");
+
+        // 3. Files scope + multiple files -> Singleton import
+        ledger
+            .record_search(NewSearch {
+                id: "s-direct-files".into(),
+                user: UserId::new("alice"),
+                backend: None,
+                query: DownloadQuery::direct("Enter the Mirror", DirectSearchScope::Files),
+                spec: None,
+            })
+            .await
+            .unwrap();
+        let file_picks: Vec<DownloadableItem> = (1..=2)
+            .map(|i| {
+                let mut it = item("peer_a", &format!("Mirror {i}"), &format!("misc/{i:02}.flac"));
+                it.album = "Misc".into();
+                it
+            })
+            .collect();
+        let stub3 = StubBackend::new((0..2).map(|_| ScriptedOutcome::Rejected).collect());
+        download_with(
+            &ledger,
+            &ctx,
+            &folder,
+            file_picks,
+            BeetsAlbumMode::Auto,
+            std::future::ready(LossyFallback::default()),
+            std::future::ready(None),
+            sources::owned_search(&db, &ctx, "s-direct-files"),
+            &StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub3),
+        )
+        .await
+        .unwrap();
+        ledger.settled().await;
+
+        let files_mode: String = sqlx::query_scalar(
+            "SELECT import_mode FROM jobs WHERE search_id = 's-direct-files'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(files_mode, "singleton");
     }
 }

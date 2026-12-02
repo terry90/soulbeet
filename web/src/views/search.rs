@@ -11,7 +11,9 @@ use dioxus::dioxus_core::Task;
 use dioxus::logger::tracing::info;
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
-use shared::download::{AcquireAndPlayRequest, AutoDownloadEvent, DownloadQuery, DownloadableItem};
+use shared::download::{
+    AcquireAndPlayRequest, AutoDownloadEvent, DirectSearchScope, DownloadQuery, DownloadableItem,
+};
 use shared::metadata::{
     AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogProvider,
     CatalogTrack, UnifiedCatalogSearch,
@@ -24,11 +26,11 @@ use shared::search_norm::{
 use ui::{
     common_album_title, format_mix_title, friendly_error, run_multi_backend_source_search,
     submit_multi_backend_download, use_player, use_system_health, AcquireStageBadge,
-    ArtFallbackKind, AutoDownloadSignal, CoverImage, DirectSearchEscape, DownloadIcon,
-    DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
-    IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
-    IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
-    PlayerTrack, SearchPrefill, SearchReset, SourceChoices, SystemStatus, TrackRow, TrackRowState,
+    ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon, DownloadResults,
+    DownloadRowState, FallbackToast, FallbackToastData, IconCheck, IconChevronLeft, IconDisc3,
+    IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconRefreshCw, IconSearch,
+    IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PlayerTrack, SearchPrefill,
+    SearchReset, SourceChoices, SystemStatus, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -349,6 +351,19 @@ pub fn SearchPage() -> Element {
     let mut is_downloading = use_signal(|| false);
     let mut download_error = use_signal(String::new);
     let mut deselect_keys = use_signal(Vec::<String>::new);
+
+    // Direct Source Search mode (catalog-free P2P / archive search inside the unified Search bar)
+    let mut direct_mode = use_signal(|| false);
+    let mut direct_scope = use_signal(|| DirectSearchScope::Folders);
+    let mut direct_results_scope = use_signal(|| DirectSearchScope::Folders);
+    let mut direct_selected_backends = use_signal::<HashSet<String>>(HashSet::new);
+    let mut direct_backends_initialized = use_signal(|| false);
+    let mut direct_options = use_signal::<Option<SourceChoices>>(|| None);
+    let mut direct_search_gen = use_signal(|| 0u64);
+    let mut direct_searching = use_signal(|| false);
+    let mut direct_error = use_signal(String::new);
+    let mut direct_deselect_keys = use_signal(Vec::<String>::new);
+
     let mut queued_notice = use_signal(|| None::<QueuedDownloadNotice>);
     let mut queued_notice_gen = use_signal(|| 0u64);
 
@@ -362,6 +377,15 @@ pub fn SearchPage() -> Element {
     // Fetch enabled download backends dynamically
     use_future(move || async move {
         if let Ok(backends) = auth.call(api::get_enabled_download_backends()).await {
+            if !*direct_backends_initialized.peek() {
+                let ids: HashSet<String> = backends
+                    .iter()
+                    .filter(|b| b.supports_direct_search())
+                    .map(|b| b.id.to_string())
+                    .collect();
+                direct_selected_backends.set(ids);
+                direct_backends_initialized.set(true);
+            }
             enabled_backends.set(backends);
         }
     });
@@ -387,6 +411,8 @@ pub fn SearchPage() -> Element {
         detail_req_id.set(next_detail);
         let next_src = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_src);
+        let next_direct = direct_search_gen.peek().wrapping_add(1);
+        direct_search_gen.set(next_direct);
 
         search.set(String::new());
         filter_tab.set(SearchFilter::All);
@@ -401,6 +427,11 @@ pub fn SearchPage() -> Element {
         auto_download_error.set(None);
         download_options.set(None);
         source_searching.set(false);
+        direct_mode.set(false);
+        direct_options.set(None);
+        direct_searching.set(false);
+        direct_error.set(String::new());
+        direct_deselect_keys.set(Vec::new());
         expanded_albums.write().clear();
         album_cache.write().clear();
         let next_ed = editions_req_id.peek().wrapping_add(1);
@@ -717,11 +748,17 @@ pub fn SearchPage() -> Element {
             remote_req_id.set(next_remote);
             let next_local = local_req_id.peek().wrapping_add(1);
             local_req_id.set(next_local);
+            let next_direct = direct_search_gen.peek().wrapping_add(1);
+            direct_search_gen.set(next_direct);
             remote_loading.set(false);
             local_loading.set(false);
             remote_results.set(None);
             local_hits.set(NavidromeSearchHits::default());
             search_error.set(String::new());
+            direct_mode.set(false);
+            direct_options.set(None);
+            direct_searching.set(false);
+            direct_error.set(String::new());
             if matches!(
                 active_detail.peek().as_ref(),
                 Some(ActiveDetail::CatalogArtist { .. } | ActiveDetail::CatalogAlbum { .. })
@@ -730,7 +767,7 @@ pub fn SearchPage() -> Element {
                 detail_req_id.set(next_detail);
                 active_detail.set(None);
             }
-        } else {
+        } else if !*direct_mode.peek() {
             let trimmed = search.peek().trim().to_string();
             if !trimmed.is_empty() {
                 has_searched.set(true);
@@ -745,6 +782,11 @@ pub fn SearchPage() -> Element {
         let trimmed = raw_query.trim().to_string();
         let next_src = source_search_gen.peek().wrapping_add(1);
         source_search_gen.set(next_src);
+        let next_direct = direct_search_gen.peek().wrapping_add(1);
+        direct_search_gen.set(next_direct);
+        direct_mode.set(false);
+        direct_searching.set(false);
+        direct_error.set(String::new());
         download_options.set(None);
         source_searching.set(false);
         download_error.set(String::new());
@@ -1213,6 +1255,64 @@ pub fn SearchPage() -> Element {
         ));
     };
 
+    let mut run_direct_search = move |raw_query: String| {
+        cancel_debounces();
+        let trimmed = raw_query.trim().to_string();
+        direct_error.set(String::new());
+        direct_deselect_keys.set(Vec::new());
+        active_detail.set(None);
+        auto_download_error.set(None);
+
+        if trimmed.is_empty() {
+            let next_gen = direct_search_gen.peek().wrapping_add(1);
+            direct_search_gen.set(next_gen);
+            direct_options.set(None);
+            direct_searching.set(false);
+            return;
+        }
+
+        let all_direct: Vec<BackendMeta> = enabled_backends
+            .peek()
+            .iter()
+            .copied()
+            .filter(BackendMeta::supports_direct_search)
+            .collect();
+        let chosen_backends: Vec<BackendMeta> = if !*direct_backends_initialized.peek() {
+            // Backends have not loaded yet: let `run_multi_backend_source_search` fetch and filter.
+            Vec::new()
+        } else if all_direct.is_empty() {
+            direct_error.set("No enabled download source supports direct search.".to_string());
+            return;
+        } else {
+            let selected = direct_selected_backends.peek();
+            let filtered: Vec<BackendMeta> = all_direct
+                .into_iter()
+                .filter(|b| selected.contains(b.id))
+                .collect();
+            if filtered.is_empty() {
+                direct_error.set("Select at least one source to search.".to_string());
+                return;
+            }
+            filtered
+        };
+
+        let scope = *direct_scope.peek();
+        direct_results_scope.set(scope);
+        let next_gen = direct_search_gen.peek().wrapping_add(1);
+        direct_search_gen.set(next_gen);
+        let query = DownloadQuery::direct(trimmed, scope);
+        spawn(run_multi_backend_source_search(
+            auth,
+            query,
+            chosen_backends,
+            direct_options,
+            direct_searching,
+            direct_error,
+            direct_search_gen,
+            next_gen,
+        ));
+    };
+
     let mut toggle_expand_album = move |album_id: String| {
         let is_expanded = expanded_albums.read().contains(&album_id);
         if is_expanded {
@@ -1331,7 +1431,22 @@ pub fn SearchPage() -> Element {
 
     let acquire_map = studio.acquire_states.read().clone();
     let has_folder = user_folder.read().is_some();
-    let any_loading = local_loading() || remote_loading();
+    let in_direct_mode = direct_mode() && !offline_only;
+    let direct_backends: Vec<BackendMeta> = enabled_backends
+        .read()
+        .iter()
+        .copied()
+        .filter(BackendMeta::supports_direct_search)
+        .collect();
+    let direct_selected_snapshot = direct_selected_backends.read().clone();
+    let dc_selected_in_direct = direct_backends.iter().any(|b| {
+        b.id == shared::airdcpp::BACKEND_ID && direct_selected_snapshot.contains(b.id)
+    });
+    let any_loading = if in_direct_mode {
+        direct_searching()
+    } else {
+        local_loading() || remote_loading()
+    };
 
     let mixes: Vec<_> = studio
         .contextual_mixes
@@ -1409,12 +1524,16 @@ pub fn SearchPage() -> Element {
                     },
                 }
             } else {
-                // Single-Box Live Search Bar + Filter Pills + System Status
+                // Single-Box Live Search Bar + Filter Pills + Direct Controls Strip + System Status
                 div { class: "space-y-3",
                     form {
                         onsubmit: move |evt| {
                             evt.prevent_default();
-                            trigger_immediate_search(search.peek().clone());
+                            if direct_mode() && !offline_only {
+                                run_direct_search(search.peek().clone());
+                            } else {
+                                trigger_immediate_search(search.peek().clone());
+                            }
                         },
                         div {
                             class: "relative flex items-center gap-2 rounded-[12px] bg-beet-surface border border-beet-border-default focus-within:border-beet-accent/60 focus-within:bg-beet-surface-high px-3.5 min-h-[50px] transition-colors",
@@ -1435,23 +1554,47 @@ pub fn SearchPage() -> Element {
                                 value: "{current_query}",
                                 placeholder: if offline_only {
                                     "Search cached library tracks..."
+                                } else if in_direct_mode {
+                                    "Search artist, album, track, or filename..."
                                 } else {
                                     "Search tracks, albums, or artists..."
                                 },
-                                aria_label: "Search tracks, albums, or artists",
+                                aria_label: if in_direct_mode {
+                                    "Search sources directly by artist, album, track, or filename"
+                                } else {
+                                    "Search tracks, albums, or artists"
+                                },
                                 autocomplete: "off",
                                 spellcheck: "false",
                                 class: "beet-pill-input w-full min-w-0 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none focus:outline-none focus-visible:outline-none py-2.5",
                                 oninput: move |evt| {
-                                    schedule_live_search(evt.value());
+                                    if direct_mode() && !offline_only {
+                                        search.set(evt.value());
+                                        direct_error.set(String::new());
+                                    } else {
+                                        schedule_live_search(evt.value());
+                                    }
                                 },
                                 onkeydown: move |evt| {
                                     if evt.key() == Key::Enter {
                                         evt.prevent_default();
-                                        trigger_immediate_search(search.peek().clone());
+                                        if direct_mode() && !offline_only {
+                                            run_direct_search(search.peek().clone());
+                                        } else {
+                                            trigger_immediate_search(search.peek().clone());
+                                        }
                                     } else if evt.key() == Key::Escape && !search.peek().is_empty() {
                                         evt.prevent_default();
-                                        clear_all_state();
+                                        if direct_mode() && !offline_only {
+                                            let next_gen = direct_search_gen.peek().wrapping_add(1);
+                                            direct_search_gen.set(next_gen);
+                                            search.set(String::new());
+                                            direct_options.set(None);
+                                            direct_searching.set(false);
+                                            direct_error.set(String::new());
+                                        } else {
+                                            clear_all_state();
+                                        }
                                     }
                                 },
                             }
@@ -1465,7 +1608,16 @@ pub fn SearchPage() -> Element {
                                     class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] inline-flex items-center justify-center rounded-full text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer shrink-0",
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        clear_all_state();
+                                        if direct_mode() && !offline_only {
+                                            let next_gen = direct_search_gen.peek().wrapping_add(1);
+                                            direct_search_gen.set(next_gen);
+                                            search.set(String::new());
+                                            direct_options.set(None);
+                                            direct_searching.set(false);
+                                            direct_error.set(String::new());
+                                        } else {
+                                            clear_all_state();
+                                        }
                                     },
                                     IconX { size: 15 }
                                 }
@@ -1474,15 +1626,23 @@ pub fn SearchPage() -> Element {
                             // Submit search button (accessible for keyboard, mouse, and E2E)
                             button {
                                 r#type: "submit",
-                                aria_label: "Search",
-                                title: "Search",
-                                class: "inline-flex items-center justify-center min-h-[36px] h-[36px] px-3.5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0",
-                                "Search"
+                                aria_label: if in_direct_mode { "Search sources" } else { "Search" },
+                                title: if in_direct_mode { "Search sources" } else { "Search" },
+                                class: if in_direct_mode {
+                                    "inline-flex items-center justify-center min-h-[36px] h-[36px] px-3.5 rounded-full bg-beet-surface-highest hover:bg-beet-surface-highest/90 border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer shrink-0"
+                                } else {
+                                    "inline-flex items-center justify-center min-h-[36px] h-[36px] px-3.5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-subtle text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer shrink-0"
+                                },
+                                if in_direct_mode {
+                                    "Search sources"
+                                } else {
+                                    "Search"
+                                }
                             }
                         }
                     }
 
-                    // Filter Pills (All | Tracks | Albums | Artists)
+                    // Filter Pills (All | Tracks | Albums | Artists) + right-aligned Direct search mode pill
                     div { class: "flex flex-wrap items-center justify-between gap-2",
                         div { class: "flex flex-wrap items-center gap-1.5",
                             for (tab, label, count) in [
@@ -1492,7 +1652,7 @@ pub fn SearchPage() -> Element {
                                 (SearchFilter::Artists, "Artists", total_artists_count),
                             ] {
                                 {
-                                    let active = active_filter == tab && detail_snapshot.is_none();
+                                    let active = !in_direct_mode && active_filter == tab && detail_snapshot.is_none();
                                     let cls = if active {
                                         "bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text"
                                     } else {
@@ -1505,9 +1665,23 @@ pub fn SearchPage() -> Element {
                                             r#type: "button",
                                             class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer {cls}",
                                             onclick: move |_| {
+                                                let was_direct = *direct_mode.peek();
+                                                direct_mode.set(false);
                                                 filter_tab.set(tab);
                                                 if active_detail.peek().is_some() {
                                                     active_detail.set(None);
+                                                }
+                                                if was_direct {
+                                                    let q = search.peek().trim().to_string();
+                                                    let needs_catalog = !q.is_empty()
+                                                        && remote_results
+                                                            .peek()
+                                                            .as_ref()
+                                                            .map(|r| r.query != q)
+                                                            .unwrap_or(true);
+                                                    if needs_catalog {
+                                                        trigger_immediate_search(q);
+                                                    }
                                                 }
                                             },
                                             span { "{label}" }
@@ -1521,9 +1695,151 @@ pub fn SearchPage() -> Element {
                                 }
                             }
                         }
+
+                        if !offline_only {
+                            button {
+                                r#type: "button",
+                                aria_pressed: if in_direct_mode { "true" } else { "false" },
+                                class: if in_direct_mode {
+                                    "inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text"
+                                } else {
+                                    "inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3.5 rounded-full border text-[12px] font-medium transition-colors cursor-pointer bg-beet-surface-high border-beet-border-default text-beet-text-primary hover:border-beet-border-strong"
+                                },
+                                onclick: move |_| {
+                                    let next = !*direct_mode.peek();
+                                    cancel_debounces();
+                                    active_detail.set(None);
+                                    direct_error.set(String::new());
+                                    if !next {
+                                        let next_gen = direct_search_gen.peek().wrapping_add(1);
+                                        direct_search_gen.set(next_gen);
+                                        direct_searching.set(false);
+                                        direct_mode.set(false);
+                                        let q = search.peek().trim().to_string();
+                                        let needs_catalog = !q.is_empty()
+                                            && remote_results
+                                                .peek()
+                                                .as_ref()
+                                                .map(|r| r.query != q)
+                                                .unwrap_or(true);
+                                        if needs_catalog {
+                                            trigger_immediate_search(q);
+                                        }
+                                    } else {
+                                        direct_mode.set(true);
+                                    }
+                                },
+                                IconSlidersHorizontal { size: 13 }
+                                span { "Direct search" }
+                            }
+                        }
                     }
 
-                    if !offline_only && has_searched() && !has_folder {
+                    // Compact Direct Search Controls Strip (Scope segmented control + source query checkboxes)
+                    if in_direct_mode {
+                        div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle px-3 py-2 flex flex-wrap items-center justify-between gap-3",
+                            div { class: "flex flex-wrap items-center gap-3",
+                                // Scope segmented control: Folders / Albums vs Files / Tracks
+                                div {
+                                    class: "inline-flex items-center p-0.5 rounded-[8px] bg-beet-sunken border border-beet-border-subtle",
+                                    role: "group",
+                                    aria_label: "Direct search scope",
+                                    button {
+                                        r#type: "button",
+                                        aria_pressed: if direct_scope() == DirectSearchScope::Folders { "true" } else { "false" },
+                                        class: if direct_scope() == DirectSearchScope::Folders {
+                                            "inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] text-[12px] font-medium bg-beet-surface-highest text-beet-text-primary transition-colors cursor-pointer"
+                                        } else {
+                                            "inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer"
+                                        },
+                                        onclick: move |_| direct_scope.set(DirectSearchScope::Folders),
+                                        svg {
+                                            class: "w-3.5 h-3.5 shrink-0",
+                                            fill: "none",
+                                            stroke: "currentColor",
+                                            stroke_width: "1.75",
+                                            stroke_linecap: "round",
+                                            stroke_linejoin: "round",
+                                            view_box: "0 0 24 24",
+                                            path { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" }
+                                        }
+                                        span { "Folders / Albums" }
+                                    }
+                                    button {
+                                        r#type: "button",
+                                        aria_pressed: if direct_scope() == DirectSearchScope::Files { "true" } else { "false" },
+                                        class: if direct_scope() == DirectSearchScope::Files {
+                                            "inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] text-[12px] font-medium bg-beet-surface-highest text-beet-text-primary transition-colors cursor-pointer"
+                                        } else {
+                                            "inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer"
+                                        },
+                                        onclick: move |_| direct_scope.set(DirectSearchScope::Files),
+                                        IconMusic { size: 13 }
+                                        span { "Files / Tracks" }
+                                    }
+                                }
+
+                                // Toggleable source query checkboxes
+                                if !direct_backends.is_empty() {
+                                    div {
+                                        class: "flex flex-wrap items-center gap-1.5",
+                                        role: "group",
+                                        aria_label: "Direct search sources",
+                                        span { class: "text-[11px] tabular-nums-mono font-semibold uppercase tracking-wider text-beet-text-tertiary mr-1",
+                                            "Query"
+                                        }
+                                        for backend in direct_backends.iter().copied() {
+                                            {
+                                                let bid = backend.id.to_string();
+                                                let checked = direct_selected_snapshot.contains(backend.id);
+                                                let btn_cls = if checked {
+                                                    "bg-beet-surface border-beet-border-default text-beet-text-primary"
+                                                } else {
+                                                    "bg-transparent border-beet-border-subtle text-beet-text-tertiary hover:text-beet-text-secondary"
+                                                };
+                                                let box_cls = if checked {
+                                                    "bg-beet-leaf-solid border-beet-leaf-solid text-beet-leaf-ink"
+                                                } else {
+                                                    "border-beet-border-strong"
+                                                };
+                                                rsx! {
+                                                    button {
+                                                        key: "direct-src-{backend.id}",
+                                                        r#type: "button",
+                                                        aria_pressed: if checked { "true" } else { "false" },
+                                                        class: "inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer {btn_cls}",
+                                                        onclick: move |_| {
+                                                            direct_error.set(String::new());
+                                                            let mut set = direct_selected_backends.write();
+                                                            if set.contains(&bid) {
+                                                                set.remove(&bid);
+                                                            } else {
+                                                                set.insert(bid.clone());
+                                                            }
+                                                        },
+                                                        span { class: "w-3.5 h-3.5 rounded-[4px] border inline-flex items-center justify-center shrink-0 {box_cls}",
+                                                            if checked {
+                                                                IconCheck { size: 10 }
+                                                            }
+                                                        }
+                                                        span { "{backend.name}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if dc_selected_in_direct {
+                                span { class: "text-[12px] text-beet-text-tertiary",
+                                    "Direct Connect searches run one at a time (~20-30s)"
+                                }
+                            }
+                        }
+                    }
+
+                    if !offline_only && (has_searched() || in_direct_mode) && !has_folder {
                         div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
                             span { "Configure a music download folder in Settings to enable direct folder downloads." }
                             Link {
@@ -1534,9 +1850,11 @@ pub fn SearchPage() -> Element {
                         }
                     }
 
-                    SystemStatus {
-                        health: system_health.get(),
-                        navidrome_status: auth.navidrome_status(),
+                    if !in_direct_mode {
+                        SystemStatus {
+                            health: system_health.get(),
+                            navidrome_status: auth.navidrome_status(),
+                        }
                     }
                 }
 
@@ -1584,7 +1902,96 @@ pub fn SearchPage() -> Element {
                     }
                 }
 
-                if let Some(detail) = detail_snapshot {
+                if in_direct_mode {
+                    if !direct_error().is_empty() && direct_options.read().is_none() {
+                        p { class: "rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-text/30 px-4 py-2.5 text-[13px] text-beet-crimson-text",
+                            "{direct_error}"
+                        }
+                    }
+                    if let Some(choices) = direct_options.read().clone() {
+                        {
+                            let note = match direct_results_scope() {
+                                DirectSearchScope::Folders => {
+                                    "Multi-file folder picks queue as an album import. Unmatched releases pause in Activity for 1-click Import as-is or tag edits."
+                                }
+                                DirectSearchScope::Files => {
+                                    "Queues selected files as singletons. Unmatched files pause in Activity for 1-click Import as-is or tag edits."
+                                }
+                            };
+                            let results_key = format!("direct-results-{}", direct_search_gen());
+                            rsx! {
+                                DownloadResults {
+                                    key: "{results_key}",
+                                    results: choices.groups.clone(),
+                                    backend_statuses: choices.backend_statuses.clone(),
+                                    unanswered_note: choices.unanswered_note.clone(),
+                                    error_message: {
+                                        let err = direct_error();
+                                        (!err.is_empty()).then_some(err)
+                                    },
+                                    deselect_keys: Some(direct_deselect_keys),
+                                    embedded: true,
+                                    footer_note: Some(note.to_string()),
+                                    is_searching: direct_searching(),
+                                    is_downloading,
+                                    on_download: move |items: Vec<DownloadableItem>| {
+                                        let choices_c = choices.clone();
+                                        spawn(async move {
+                                            direct_error.set(String::new());
+                                            let single_album = common_album_title(&items);
+                                            let outcome =
+                                                submit_multi_backend_download(auth, &choices_c, items).await;
+                                            is_downloading.set(false);
+
+                                            if outcome.queued_count > 0 || outcome.already_running_count > 0 {
+                                                let message = outcome.confirmation_message(single_album.as_deref());
+                                                let detail = (outcome.queued_backends.len() > 1).then(|| {
+                                                    format!("Sources: {}", outcome.queued_backends.join(", "))
+                                                });
+                                                show_queued_notice(message, detail);
+                                            }
+
+                                            if let Some(err) = outcome.error_summary() {
+                                                if !outcome.succeeded_item_keys.is_empty() {
+                                                    direct_deselect_keys.set(outcome.succeeded_item_keys.clone());
+                                                }
+                                                direct_error.set(err);
+                                            } else if outcome.is_full_success() {
+                                                direct_deselect_keys.set(outcome.succeeded_item_keys.clone());
+                                            }
+                                        });
+                                    },
+                                    on_back: move |_| {
+                                        direct_mode.set(false);
+                                    },
+                                }
+                            }
+                        }
+                    } else {
+                        div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
+                            p { class: "text-[14px] font-medium text-beet-text-primary",
+                                "Search enabled sources without a catalog entry"
+                            }
+                            p { class: "text-[13px] text-beet-text-secondary max-w-xl mx-auto",
+                                "Type an artist, album, track, or filename above, choose Folders / Albums or Files / Tracks, and press Search sources."
+                            }
+                            if !trimmed_query.is_empty() {
+                                div { class: "pt-1",
+                                    button {
+                                        r#type: "button",
+                                        class: "inline-flex items-center justify-center gap-2 min-h-[36px] px-4 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-default text-[12px] font-semibold text-beet-text-primary transition-colors cursor-pointer",
+                                        onclick: {
+                                            let q = trimmed_query.clone();
+                                            move |_| run_direct_search(q.clone())
+                                        },
+                                        IconSearch { size: 13 }
+                                        span { "Search sources for “{trimmed_query}”" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(detail) = detail_snapshot {
                     match detail {
                         ActiveDetail::CatalogArtist { loading, artist_name, catalog, error } => {
                             rsx! {
@@ -2539,9 +2946,6 @@ pub fn SearchPage() -> Element {
                             let show_remote_tracks = active_filter.shows_tracks() && !deduped_remote_tracks.is_empty();
                             let show_remote_albums = active_filter.shows_albums() && !deduped_remote_albums.is_empty();
                             let has_visible_remote = show_remote_artists || show_remote_tracks || show_remote_albums;
-                            let show_direct_escape = active_filter.shows_tracks()
-                                && deduped_remote_tracks.is_empty()
-                                && !trimmed_query.is_empty();
 
                             rsx! {
                                 section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-4 sm:p-5 space-y-5",
@@ -2807,30 +3211,39 @@ pub fn SearchPage() -> Element {
                                         }
                                     }
 
-                                    // Direct download-source escape when 0 remote tracks remain
-                                    if show_direct_escape {
-                                        DirectSearchEscape {
-                                            query: trimmed_query.clone(),
-                                            on_search_sources: move |q: DownloadQuery| open_source_picker(q),
-                                        }
-                                    }
-
-                                    // Deep Catalog Footer (when Deezer served results)
-                                    if res.provider == CatalogProvider::Deezer && !trimmed_query.is_empty() {
-                                        div { class: "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-2 text-[12px] text-beet-text-tertiary",
-                                            span { "Didn't find a niche release?" }
-                                            button {
-                                                r#type: "button",
-                                                class: "inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-accent/40 text-beet-text-secondary hover:text-beet-text-primary font-medium transition-colors cursor-pointer",
-                                                onclick: {
-                                                    let q = trimmed_query.clone();
-                                                    move |_| {
-                                                        cancel_debounces();
-                                                        run_remote_search(q.clone(), Some(CatalogProvider::Musicbrainz));
+                                    // Escalation Footer: deeper catalog (MusicBrainz) + Direct Source Search
+                                    if !trimmed_query.is_empty() {
+                                        div { class: "pt-4 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3 text-[13px] text-beet-text-tertiary",
+                                            span { "Didn't find a niche or out-of-print release?" }
+                                            div { class: "flex flex-wrap items-center gap-2",
+                                                if res.provider == CatalogProvider::Deezer {
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default hover:border-beet-border-strong text-[12px] text-beet-text-secondary hover:text-beet-text-primary font-medium transition-colors cursor-pointer",
+                                                        onclick: {
+                                                            let q = trimmed_query.clone();
+                                                            move |_| {
+                                                                cancel_debounces();
+                                                                run_remote_search(q.clone(), Some(CatalogProvider::Musicbrainz));
+                                                            }
+                                                        },
+                                                        IconSearch { size: 13 }
+                                                        span { "Search deeper catalog (MusicBrainz)" }
                                                     }
-                                                },
-                                                IconSearch { size: 12 }
-                                                span { "Search deeper catalog (MusicBrainz)" }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    class: "inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-strong text-[12px] text-beet-text-primary font-medium transition-colors cursor-pointer",
+                                                    onclick: {
+                                                        let q = trimmed_query.clone();
+                                                        move |_| {
+                                                            direct_mode.set(true);
+                                                            run_direct_search(q.clone());
+                                                        }
+                                                    },
+                                                    IconSlidersHorizontal { size: 13 }
+                                                    span { "Search sources directly" }
+                                                }
                                             }
                                         }
                                     }
@@ -2838,13 +3251,37 @@ pub fn SearchPage() -> Element {
                             }
                         }
                     } else if !trimmed_query.is_empty() {
-                        div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
+                        div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-6 text-center space-y-3",
                             p { class: "text-[13px] text-beet-text-secondary",
                                 "No catalog results found for “{trimmed_query}”."
                             }
-                            DirectSearchEscape {
-                                query: trimmed_query.clone(),
-                                on_search_sources: move |q: DownloadQuery| open_source_picker(q),
+                            div { class: "flex flex-wrap items-center justify-center gap-2",
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface hover:bg-beet-surface-high border border-beet-border-default text-[12px] text-beet-text-secondary hover:text-beet-text-primary font-medium transition-colors cursor-pointer",
+                                    onclick: {
+                                        let q = trimmed_query.clone();
+                                        move |_| {
+                                            cancel_debounces();
+                                            run_remote_search(q.clone(), Some(CatalogProvider::Musicbrainz));
+                                        }
+                                    },
+                                    IconSearch { size: 13 }
+                                    span { "Search deeper catalog (MusicBrainz)" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-surface-high hover:bg-beet-surface-highest border border-beet-border-strong text-[12px] text-beet-text-primary font-medium transition-colors cursor-pointer",
+                                    onclick: {
+                                        let q = trimmed_query.clone();
+                                        move |_| {
+                                            direct_mode.set(true);
+                                            run_direct_search(q.clone());
+                                        }
+                                    },
+                                    IconSlidersHorizontal { size: 13 }
+                                    span { "Search sources directly" }
+                                }
                             }
                         }
                     }

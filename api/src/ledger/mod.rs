@@ -544,10 +544,11 @@ pub struct OrderEntry {
 /// What a batch of jobs for `wanted` is called when its caller named none: the first one's
 /// "{artist} - {title}", and how many more there are. None for no job.
 pub fn items_label(wanted: &[&DownloadQuery]) -> Option<String> {
-    let name = |query: &DownloadQuery| match (&query.album, query.tracks.first()) {
-        (Some(album), _) => format!("{} - {}", album.artist, album.title),
-        (None, Some(track)) => format!("{} - {}", track.artist, track.title),
-        (None, None) => String::new(),
+    let name = |query: &DownloadQuery| match (&query.album, query.tracks.first(), &query.direct) {
+        (Some(album), _, _) => format!("{} - {}", album.artist, album.title),
+        (None, Some(track), _) => format!("{} - {}", track.artist, track.title),
+        (None, None, Some(direct)) => direct.query.clone(),
+        (None, None, None) => String::new(),
     };
     let first = name(wanted.first()?);
     Some(match wanted.len() {
