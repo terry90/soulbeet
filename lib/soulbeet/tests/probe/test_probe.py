@@ -99,6 +99,38 @@ def test_mbtwopass_with_pluginpath_loads(run_probe, tmp_path):
     assert "mbtwopass" in report["loaded"]
 
 
+def test_mbenrich_without_pluginpath_fails_to_load(run_probe, tmp_path):
+    path = tmp_path / "mbenrich.yaml"
+    path.write_text(yaml.safe_dump({"plugins": "musicbrainz mbenrich"}))
+    report = run_probe(path)
+    assert "No module named" in errors_by_plugin(report)["mbenrich"]
+
+
+def test_mbenrich_with_pluginpath_loads(run_probe, tmp_path):
+    path = tmp_path / "mbenrich.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": "musicbrainz mbenrich",
+                "pluginpath": [str(REPO_PLUGINS)],
+            }
+        )
+    )
+    report = run_probe(path)
+    assert report["fatal"] is None
+    assert report["plugin_errors"] == []
+    assert "mbenrich" in report["loaded"]
+
+
+def test_full_tier_enables_mbenrich_between_embedart_and_lastgenre():
+    plugins = tier_plugins("full").split()
+    assert "mbenrich" in plugins
+    assert "embedart" in plugins
+    assert "lastgenre" in plugins
+    assert plugins.index("embedart") < plugins.index("mbenrich")
+    assert plugins.index("mbenrich") < plugins.index("lastgenre")
+
+
 def test_chroma_alone_reports_only_acoustid(run_probe):
     report = run_probe(CONFIGS / "chroma.yaml")
     assert report["metadata_sources"] == ["Acoustid"]

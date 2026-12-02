@@ -121,6 +121,9 @@ fn plugin_error_detail(plugin: &str, error: &str, config: &Path) -> String {
         "mbtwopass" => Some(format!(
             "Hint: 'mbtwopass' is a Soulbeet-bundled plugin in /opt/beets-plugins. Add /opt/beets-plugins to pluginpath: in {cfg}, or remove 'mbtwopass' from plugins: to use beets' built-in musicbrainz plugin directly."
         )),
+        "mbenrich" => Some(format!(
+            "Hint: 'mbenrich' is a Soulbeet-bundled plugin in /opt/beets-plugins. Add /opt/beets-plugins to pluginpath: in {cfg}, or remove 'mbenrich' from plugins: if you do not need MusicBrainz genres and singleton cover art."
+        )),
         "replaygain" => Some(format!(
             "Hint: Install ffmpeg (or use the full Soulbeet image) and set replaygain.backend to ffmpeg, or remove 'replaygain' from plugins: in {cfg}."
         )),
@@ -460,6 +463,10 @@ mod tests {
                 error: "ModuleNotFoundError: No module named 'beetsplug.mbtwopass'".into(),
             },
             PluginError {
+                plugin: "mbenrich".into(),
+                error: "ModuleNotFoundError: No module named 'beetsplug.mbenrich'".into(),
+            },
+            PluginError {
                 plugin: "replaygain".into(),
                 error: "UserError: replaygain initialization failed: could not find ffmpeg".into(),
             },
@@ -470,7 +477,8 @@ mod tests {
         assert!(h.issues[0].detail.contains(CFG));
         assert!(h.issues[1].detail.contains("Python imaging library"));
         assert!(h.issues[2].detail.contains("/opt/beets-plugins"));
-        assert!(h.issues[3].detail.contains("Install ffmpeg"));
+        assert!(h.issues[3].detail.contains("/opt/beets-plugins"));
+        assert!(h.issues[4].detail.contains("Install ffmpeg"));
     }
 
     #[test]
