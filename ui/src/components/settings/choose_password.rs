@@ -28,7 +28,7 @@ pub fn ChoosePassword() -> Element {
     };
 
     rsx! {
-      div { class: "flex flex-col items-center justify-center min-h-screen px-4 bg-beet-canvas text-beet-text-primary font-display",
+      div { class: "flex flex-col items-center justify-center min-h-dvh px-4 pt-[calc(2rem+env(safe-area-inset-top,0px))] pb-[calc(2rem+env(safe-area-inset-bottom,0px))] bg-beet-canvas text-beet-text-primary font-display",
         div { class: "w-full max-w-[420px]",
           Panel { title: "Choose a new password",
             p { class: "text-[13px] text-beet-text-secondary leading-[1.4] mb-4",

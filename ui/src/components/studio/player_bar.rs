@@ -548,7 +548,7 @@ pub fn StudioPlayerBar(
     rsx! {
         footer {
             aria_label: "Audio player",
-            class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle px-3 sm:px-5 py-1.5 sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3 z-30",
+            class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1.5 sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3 z-30",
 
             // Signature Soulbeet 2px seam-light sweep when buffering / loading / acquiring
             if is_busy {
@@ -1285,7 +1285,7 @@ pub fn StudioPlayerBar(
                     aria_modal: "true",
                     aria_label: "Now Playing",
                     tabindex: "-1",
-                    class: "fixed inset-0 z-50 bg-beet-canvas flex flex-col overflow-y-auto studio-scrollbar sm:hidden",
+                    class: "fixed inset-0 z-50 bg-beet-canvas flex flex-col overflow-y-auto studio-scrollbar sm:hidden safe-top safe-bottom safe-x",
                     onmounted: move |evt| {
                         spawn(async move {
                             let _ = evt.set_focus(true).await;

@@ -456,7 +456,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
           role: open.then_some("dialog"),
           aria_modal: open.then_some("true"),
           aria_label: "Active Transfers",
-          class: "relative w-full max-w-md bg-beet-surface-low border-l border-beet-border-subtle h-full transform transition-transform duration-200 ease-out flex flex-col {panel_translate}",
+          class: "relative w-full max-w-md bg-beet-surface-low border-l border-beet-border-subtle h-full transform transition-transform duration-200 ease-out flex flex-col safe-top safe-bottom safe-right {panel_translate}",
           // Header
           div { class: "px-5 py-4 border-b border-beet-border-subtle flex justify-between items-center gap-3 shrink-0",
             div { class: "min-w-0",

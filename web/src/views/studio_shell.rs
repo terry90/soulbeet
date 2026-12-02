@@ -233,7 +233,10 @@ fn StudioShellContent() -> Element {
     let hide_topbar_search = matches!(route, Route::SearchPage {});
 
     rsx! {
-        div { class: "h-screen w-screen overflow-hidden flex flex-col bg-beet-canvas text-beet-text-primary",
+        // Pin the shell to the live layout viewport (`fixed inset-0`) instead of `h-screen`
+        // (`100vh`). On iOS Safari and iOS Home Screen Web Apps, `100vh` can exceed the
+        // visible viewport height, pushing `StudioMobileNav` off the bottom edge of the screen.
+        div { class: "fixed inset-0 overflow-hidden flex flex-col bg-beet-canvas text-beet-text-primary",
             // Main 3-Pane Body (Left Rail + Center Stage + Right Drawer)
             div { class: "flex-1 min-h-0 flex overflow-hidden",
                 StudioSidebar {
@@ -293,39 +296,41 @@ fn StudioShellContent() -> Element {
                     }
 
                     // Status & System Health Banners
-                    if (studio.outdated)() {
-                        StatusBanner {
-                            dot_class: "bg-beet-accent-solid",
-                            label: "UPDATE",
-                            message: "Soulbeet was updated. Reload this page.".to_string(),
-                            StatusAction {
-                                label: "Reload",
-                                onclick: |_| {
-                                    #[cfg(feature = "web")]
-                                    if let Some(window) = web_sys::window() {
-                                        let _ = window.location().reload();
-                                    }
-                                },
+                    div { class: "shrink-0 safe-x",
+                        if (studio.outdated)() {
+                            StatusBanner {
+                                dot_class: "bg-beet-accent-solid",
+                                label: "UPDATE",
+                                message: "Soulbeet was updated. Reload this page.".to_string(),
+                                StatusAction {
+                                    label: "Reload",
+                                    onclick: |_| {
+                                        #[cfg(feature = "web")]
+                                        if let Some(window) = web_sys::window() {
+                                            let _ = window.location().reload();
+                                        }
+                                    },
+                                }
                             }
                         }
-                    }
-                    ImporterBanner {}
-                    NavidromeBanner {}
-                    if let Some(message) = logout_error() {
-                        StatusBanner {
-                            dot_class: "bg-beet-gold",
-                            label: "SIGN-OUT",
-                            message,
-                            StatusAction {
-                                label: "Try Again",
-                                onclick: move |_| do_logout(),
+                        ImporterBanner {}
+                        NavidromeBanner {}
+                        if let Some(message) = logout_error() {
+                            StatusBanner {
+                                dot_class: "bg-beet-gold",
+                                label: "SIGN-OUT",
+                                message,
+                                StatusAction {
+                                    label: "Try Again",
+                                    onclick: move |_| do_logout(),
+                                }
                             }
                         }
                     }
 
                     // Scrollable Main View Content
                     main { class: "flex-1 min-h-0 overflow-y-auto studio-scrollbar px-4 sm:px-6 lg:px-8 py-6",
-                        div { class: "max-w-6xl mx-auto w-full pb-10",
+                        div { class: "max-w-6xl mx-auto w-full pb-10 safe-x",
                             Outlet::<Route> {}
                         }
                     }
@@ -444,16 +449,16 @@ fn StudioShellContent() -> Element {
             {
                 let has_active_drop = active_drop.is_some();
                 let toast_position_cls = if has_active_drop {
-                    "pointer-events-none fixed bottom-[232px] md:bottom-[220px] lg:bottom-[168px] inset-x-0 z-50 flex justify-center px-4"
+                    "pointer-events-none fixed bottom-[calc(232px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(220px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(168px+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
                 } else {
-                    "pointer-events-none fixed bottom-[164px] md:bottom-[152px] lg:bottom-[100px] inset-x-0 z-50 flex justify-center px-4"
+                    "pointer-events-none fixed bottom-[calc(164px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(152px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(100px+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
                 };
                 rsx! {
                     if let Some(drop_item) = active_drop {
                         {
                             let drop_key = drop_item.key.clone();
                             rsx! {
-                                div { class: "pointer-events-none fixed bottom-[164px] md:bottom-[152px] lg:bottom-[100px] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
+                                div { class: "pointer-events-none fixed bottom-[calc(164px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(152px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(100px+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
                                     div { class: "pointer-events-auto",
                                         UndoSnackbar {
                                             message: drop_item.snackbar_message(),

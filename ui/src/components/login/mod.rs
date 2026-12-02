@@ -87,7 +87,7 @@ pub fn Login(props: Props) -> Element {
     let has_sso = props.sso_provider.is_some();
 
     rsx! {
-      div { class: "flex flex-col items-center justify-center min-h-dvh px-4 py-8 bg-beet-canvas text-beet-text-primary font-display",
+      div { class: "flex flex-col items-center justify-center min-h-dvh px-4 pt-[calc(2rem+env(safe-area-inset-top,0px))] pb-[calc(2rem+env(safe-area-inset-bottom,0px))] bg-beet-canvas text-beet-text-primary font-display",
         div { class: "w-full max-w-[400px] bg-beet-surface-low border border-beet-border-subtle rounded-[16px] p-7",
           // Brand lockup
           div { class: "flex flex-col items-center text-center mb-7",
