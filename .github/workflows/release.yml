@@ -25,7 +25,7 @@ on:
         default: false
         type: boolean
       play_track:
-        description: 'Google Play track (auto = internal for prereleases, beta for stable)'
+        description: 'Google Play track (auto = alpha / closed testing for prereleases, beta for stable)'
         required: false
         default: 'auto'
         type: choice
@@ -617,7 +617,7 @@ jobs:
         run: |
           if [[ "$REQUESTED_TRACK" == "auto" ]]; then
             if [[ "$RELEASE_TAG" == *-* ]]; then
-              TRACK="internal"
+              TRACK="alpha"
             else
               TRACK="beta"
             fi

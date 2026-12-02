@@ -58,11 +58,24 @@ struct HealthState {
     generation: u64,
     /// When the last check timed out. None if it finished.
     timed_out_at: Option<Instant>,
+    /// Number of consecutive timeouts; resets to 0 on any completed check.
+    consecutive_timeouts: u32,
 }
 
-/// A timed-out check says nothing about the config, so it is repeated after
-/// this long even when no file changed.
-const TIMEOUT_RECHECK: Duration = Duration::from_secs(5 * 60);
+/// A timed-out check says nothing about the config, so it is repeated even
+/// when no file changed. Cold-start timeouts retry quickly once the OS page
+/// cache is warm, then back off exponentially up to 5 minutes so a genuinely
+/// wedged plugin does not churn subprocesses.
+const TIMEOUT_RECHECK_INITIAL: Duration = Duration::from_secs(30);
+const TIMEOUT_RECHECK_MAX: Duration = Duration::from_secs(5 * 60);
+
+fn timeout_recheck_delay(consecutive_timeouts: u32) -> Duration {
+    let shift = consecutive_timeouts.saturating_sub(1).min(4);
+    let secs = TIMEOUT_RECHECK_INITIAL
+        .as_secs()
+        .saturating_mul(1u64 << shift);
+    Duration::from_secs(secs).min(TIMEOUT_RECHECK_MAX)
+}
 
 pub struct BeetsImporter {
     settings: BeetsSettings,
@@ -801,6 +814,11 @@ impl MusicImporter for BeetsImporter {
         state.report = report;
         state.fingerprint = Some(after);
         state.timed_out_at = timed_out.then(Instant::now);
+        state.consecutive_timeouts = if timed_out {
+            state.consecutive_timeouts.saturating_add(1)
+        } else {
+            0
+        };
         state.generation += 1;
         health
     }
@@ -809,15 +827,18 @@ impl MusicImporter for BeetsImporter {
         if self.refresh_gate.try_lock().is_err() {
             return false;
         }
-        let (stored, report, timed_out_at) = {
+        let (stored, report, timed_out_at, consecutive_timeouts) = {
             let state = self.state();
             (
                 state.fingerprint.clone(),
                 state.report.clone(),
                 state.timed_out_at,
+                state.consecutive_timeouts,
             )
         };
-        if timed_out_at.is_some_and(|at| at.elapsed() >= TIMEOUT_RECHECK) {
+        if timed_out_at
+            .is_some_and(|at| at.elapsed() >= timeout_recheck_delay(consecutive_timeouts))
+        {
             return true;
         }
         match stored {
@@ -1485,6 +1506,17 @@ mod tests {
         assert!(importer.health_stale().await);
     }
 
+    #[test]
+    fn timeout_recheck_delay_backs_off_and_caps() {
+        assert_eq!(timeout_recheck_delay(0), Duration::from_secs(30));
+        assert_eq!(timeout_recheck_delay(1), Duration::from_secs(30));
+        assert_eq!(timeout_recheck_delay(2), Duration::from_secs(60));
+        assert_eq!(timeout_recheck_delay(3), Duration::from_secs(120));
+        assert_eq!(timeout_recheck_delay(4), Duration::from_secs(240));
+        assert_eq!(timeout_recheck_delay(5), TIMEOUT_RECHECK_MAX);
+        assert_eq!(timeout_recheck_delay(20), TIMEOUT_RECHECK_MAX);
+    }
+
     #[tokio::test]
     async fn a_timed_out_check_goes_stale_after_the_recheck_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -1492,16 +1524,31 @@ mod tests {
         importer.refresh_health().await;
         assert!(!importer.health_stale().await);
 
-        importer.state().timed_out_at = Some(Instant::now());
+        {
+            let mut st = importer.state();
+            st.timed_out_at = Some(Instant::now());
+            st.consecutive_timeouts = 1;
+        }
         assert!(!importer.health_stale().await);
-        let long_ago = Instant::now()
-            .checked_sub(TIMEOUT_RECHECK + Duration::from_secs(1))
-            .expect("uptime shorter than the recheck time");
-        importer.state().timed_out_at = Some(long_ago);
+        let past_initial = Instant::now()
+            .checked_sub(TIMEOUT_RECHECK_INITIAL + Duration::from_secs(1))
+            .expect("uptime shorter than the initial recheck time");
+        importer.state().timed_out_at = Some(past_initial);
         assert!(importer.health_stale().await);
 
+        // Second consecutive timeout backs off to 60s, so 31s is not stale yet.
+        importer.state().consecutive_timeouts = 2;
+        assert!(!importer.health_stale().await);
+        let past_second = Instant::now()
+            .checked_sub(timeout_recheck_delay(2) + Duration::from_secs(1))
+            .expect("uptime shorter than the second recheck time");
+        importer.state().timed_out_at = Some(past_second);
+        assert!(importer.health_stale().await);
+
+        // A successful refresh clears timeout state and resets backoff.
         importer.refresh_health().await;
         assert!(!importer.health_stale().await);
+        assert_eq!(importer.state().consecutive_timeouts, 0);
     }
 
     #[tokio::test]
