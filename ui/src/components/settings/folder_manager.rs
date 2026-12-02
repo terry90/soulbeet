@@ -6,7 +6,7 @@ use api::models::user_settings::{LossyFallback, LIFETIME_DAYS, PROMOTE_THRESHOLD
 use api::{create_user_folder, get_user_folder, update_folder, UserSettings};
 use dioxus::prelude::*;
 use serde_json::Value;
-use shared::library_import::LibraryImportBatch;
+use shared::library_import::{LibraryImportBatch, LibraryImportMode};
 use shared::recommendation::DiscoveryProfile;
 
 use super::library_import_modal::LibraryImportModal;
@@ -17,7 +17,7 @@ use super::panel::{
 use super::save_setting::{typed_number, SettingSaver};
 use super::toggle::{save_switch, Toggle};
 use crate::auth::use_auth;
-use crate::{friendly_error, IconLibrary, SelectOption, StudioSelect};
+use crate::{friendly_error, IconLibrary, IconSparkles, SelectOption, StudioSelect};
 
 const FOCUS_RING: &str = "focus:border-beet-leaf-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
 
@@ -145,6 +145,7 @@ pub fn FolderManager(
     let mut error = use_signal(String::new);
     let mut success_msg = use_signal(String::new);
     let mut import_modal_open = use_signal(|| false);
+    let mut import_modal_mode = use_signal(|| None::<LibraryImportMode>);
 
     // Library settings state
     let mut accept_shares = use_signal(|| true);
@@ -405,10 +406,22 @@ pub fn FolderManager(
                                 class: COMPACT_PRIMARY_BUTTON_CLASS,
                                 onclick: move |_| {
                                     error.set(String::new());
+                                    import_modal_mode.set(None);
                                     import_modal_open.set(true);
                                 },
                                 IconLibrary { size: 15 }
                                 span { "Import Existing Library" }
+                            }
+                            button {
+                                r#type: "button",
+                                class: SECONDARY_BUTTON_CLASS,
+                                onclick: move |_| {
+                                    error.set(String::new());
+                                    import_modal_mode.set(Some(LibraryImportMode::EnrichInPlace));
+                                    import_modal_open.set(true);
+                                },
+                                IconSparkles { size: 15 }
+                                span { "Enrich Library" }
                             }
                             button {
                                 r#type: "button",
@@ -427,13 +440,19 @@ pub fn FolderManager(
                 }
                 LibraryImportModal {
                     open: import_modal_open,
+                    initial_mode: import_modal_mode(),
                     on_started: move |batch: LibraryImportBatch| {
                         if let Some(handler) = on_import_started {
                             handler.call(batch);
                         } else {
                             let unit_word = if batch.total_units == 1 { "unit" } else { "units" };
+                            let action_label = if batch.mode == LibraryImportMode::EnrichInPlace {
+                                "library enrichment"
+                            } else {
+                                "library import"
+                            };
                             success_msg.set(format!(
-                                "Started library import ({} {unit_word}). Track live progress on the Activity page.",
+                                "Started {action_label} ({} {unit_word}). Track live progress on the Activity page.",
                                 batch.total_units
                             ));
                             error.set(String::new());

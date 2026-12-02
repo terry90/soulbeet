@@ -299,6 +299,7 @@ fn library_import_mode_label(mode: LibraryImportMode) -> &'static str {
         LibraryImportMode::TagAndOrganize => "Tag & Organize",
         LibraryImportMode::TagInPlace => "Tag In-Place",
         LibraryImportMode::RegisterAsIs => "Register As-Is",
+        LibraryImportMode::EnrichInPlace => "Enrich In-Place",
     }
 }
 

@@ -633,6 +633,12 @@ impl MusicImporter for StubImporter {
             sources.iter().map(|s| s.to_path_buf()).collect(),
             pretend,
         ));
+        let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        let _active = ActiveGuard(&self.active);
+        self.max_active.fetch_max(now, Ordering::SeqCst);
+        if let Some(gate) = &self.gate {
+            gate.acquire().await.unwrap().forget();
+        }
         self.results
             .lock()
             .unwrap()

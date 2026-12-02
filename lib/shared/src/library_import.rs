@@ -14,6 +14,9 @@ pub enum LibraryImportMode {
     TagInPlace,
     /// Register files directly in the beets database without moving, copying, or writing tags.
     RegisterAsIs,
+    /// Re-run beets in place across already-indexed and unindexed files to enrich metadata
+    /// (genres, artwork, lyrics, ReplayGain) without moving, renaming, or deleting files.
+    EnrichInPlace,
 }
 
 impl LibraryImportMode {
@@ -22,6 +25,7 @@ impl LibraryImportMode {
             LibraryImportMode::TagAndOrganize => "tag_and_organize",
             LibraryImportMode::TagInPlace => "tag_in_place",
             LibraryImportMode::RegisterAsIs => "register_as_is",
+            LibraryImportMode::EnrichInPlace => "enrich_in_place",
         }
     }
 
@@ -31,6 +35,7 @@ impl LibraryImportMode {
             "tag_and_organize" => Some(LibraryImportMode::TagAndOrganize),
             "tag_in_place" => Some(LibraryImportMode::TagInPlace),
             "register_as_is" => Some(LibraryImportMode::RegisterAsIs),
+            "enrich_in_place" => Some(LibraryImportMode::EnrichInPlace),
             _ => None,
         }
     }
@@ -171,6 +176,14 @@ pub struct LibraryScanPreview {
     pub total_files: u64,
     pub already_indexed_files: u64,
     pub sample_units: Vec<LibraryScanUnitPreview>,
+    #[serde(default)]
+    pub enrich_total_units: u64,
+    #[serde(default)]
+    pub enrich_album_units: u64,
+    #[serde(default)]
+    pub enrich_singleton_units: u64,
+    #[serde(default)]
+    pub enrich_total_files: u64,
 }
 
 /// Persistent summary of a library import batch.
@@ -247,6 +260,7 @@ mod tests {
             LibraryImportMode::TagAndOrganize,
             LibraryImportMode::TagInPlace,
             LibraryImportMode::RegisterAsIs,
+            LibraryImportMode::EnrichInPlace,
         ] {
             let s = mode.as_str();
             assert_eq!(LibraryImportMode::from_str(s), Some(mode));

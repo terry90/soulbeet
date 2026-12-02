@@ -151,6 +151,17 @@ pub(crate) async fn resolve_item_in(
             let (driver_choice, tag_overrides) =
                 resolve_choice(&choice, batch.mode, &item, import_mode)?;
 
+            if batch.mode != LibraryImportMode::TagAndOrganize
+                && !is_source_in_place(&batch.source_path, &batch.target_path)
+            {
+                return Err(Failure::new(
+                    FailureCode::InvalidInput,
+                    Stage::Input,
+                    RetryAdvice::NotRetryable,
+                    "In-place library import modes require the source folder to be inside your library folder",
+                ));
+            }
+
             // Validate before claiming so symlink/escape/missing-file errors fail cleanly
             // without transitioning the item into importing.
             validate_unit_before_beets(&batch, &item).await?;
@@ -322,6 +333,17 @@ pub(crate) async fn resolve_item_in(
                             )
                             .await
                     }
+                    LibraryImportMode::EnrichInPlace => {
+                        queue_bg
+                            .rematch_in_place(
+                                &target_path,
+                                vec![effective_item_path],
+                                import_mode,
+                                driver_choice,
+                                false,
+                            )
+                            .await
+                    }
                     LibraryImportMode::RegisterAsIs => {
                         queue_bg
                             .register_in_place_batch(
@@ -454,9 +476,9 @@ fn resolve_choice(
             }
             let driver = match batch_mode {
                 LibraryImportMode::RegisterAsIs => DriverChoice::AsIs,
-                LibraryImportMode::TagAndOrganize | LibraryImportMode::TagInPlace => {
-                    DriverChoice::Auto
-                }
+                LibraryImportMode::TagAndOrganize
+                | LibraryImportMode::TagInPlace
+                | LibraryImportMode::EnrichInPlace => DriverChoice::Auto,
             };
             Ok((driver, None))
         }
@@ -1663,5 +1685,133 @@ mod tests {
             }),
             "expected restored playlist entry in pl-manual, got {updates:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_enrich_in_place_uses_rematch_and_dismiss_keeps_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let alice_lib = root.join("music/alice");
+        std::fs::create_dir_all(&alice_lib).unwrap();
+        let track1 = alice_lib.join("01.flac");
+        let track2 = alice_lib.join("02.flac");
+        std::fs::write(&track1, b"audio-1").unwrap();
+        std::fs::write(&track2, b"audio-2").unwrap();
+
+        let db = test_db::migrated().await;
+        sqlx::query("INSERT INTO users (id, username, password_hash) VALUES ('alice', 'alice', 'x')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO folders (id, user_id, name, path) VALUES ('f-alice', 'alice', 'Music', ?)",
+        )
+        .bind(alice_lib.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        create_batch_with_items_in(
+            &db,
+            &NewLibraryImportBatch {
+                id: "b-enrich".into(),
+                user_id: "alice".into(),
+                target_folder_id: "f-alice".into(),
+                target_path: alice_lib.to_string_lossy().into_owned(),
+                source_path: alice_lib.to_string_lossy().into_owned(),
+                mode: LibraryImportMode::EnrichInPlace,
+                status: LibraryImportBatchStatus::Completed,
+                total_units: 2,
+                total_files: 2,
+                already_indexed_files: 2,
+                origin: LibraryImportOrigin::Ui,
+            },
+            &[
+                NewLibraryImportItem {
+                    id: "i-pick".into(),
+                    seq: 0,
+                    source_path: track1.to_string_lossy().into_owned(),
+                    display_name: "01.flac".into(),
+                    is_album_dir: false,
+                    file_count: 1,
+                },
+                NewLibraryImportItem {
+                    id: "i-dismiss".into(),
+                    seq: 1,
+                    source_path: track2.to_string_lossy().into_owned(),
+                    display_name: "02.flac".into(),
+                    is_album_dir: false,
+                    file_count: 1,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+        let choices = track_choices(vec![candidate("MusicBrainz", "rec-123")]);
+        update_item_result_in(
+            &db,
+            "b-enrich",
+            "i-pick",
+            LibraryImportItemStatus::NeedsDecision,
+            Some("no_match"),
+            None,
+            Some(&choices),
+        )
+        .await
+        .unwrap();
+        update_item_result_in(
+            &db,
+            "b-enrich",
+            "i-dismiss",
+            LibraryImportItemStatus::NeedsDecision,
+            Some("no_match"),
+            None,
+            Some(&choices),
+        )
+        .await
+        .unwrap();
+
+        let stub = Arc::new(StubImporter::new());
+        stub.script(imported());
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+
+        // Pick candidate -> must dispatch via rematch_in_place (not import_in_place, never forget).
+        let picked = resolve_item_in(
+            coord.clone(),
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            "i-pick",
+            LibraryImportResolveAction::Choose(ImportChoice::Candidate {
+                data_source: "MusicBrainz".into(),
+                id: "rec-123".into(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(picked.batch.imported_units, 1);
+        assert_eq!(stub.rematches().len(), 1);
+        assert_eq!(stub.rematches()[0].1, vec![track1.clone()]);
+        assert!(!stub.rematches()[0].2);
+        assert!(stub.forgets().is_empty());
+
+        // Dismiss -> leaves file completely untouched on disk.
+        let dismissed = resolve_item_in(
+            coord,
+            &db,
+            &queue,
+            test_navidrome(),
+            &alice_ctx(),
+            "i-dismiss",
+            LibraryImportResolveAction::Dismiss,
+        )
+        .await
+        .unwrap();
+        assert_eq!(dismissed.batch.needs_decision_units, 0);
+        assert!(track2.exists(), "Dismiss must never delete audio files");
+        assert!(stub.forgets().is_empty());
     }
 }

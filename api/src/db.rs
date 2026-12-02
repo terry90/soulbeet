@@ -1402,6 +1402,90 @@ mod tests {
         assert!(!bob_disc);
     }
 
+    #[tokio::test]
+    async fn library_import_enrich_mode_migration_preserves_batches_and_items() {
+        const ENRICH_VERSION: i64 = 20261215000000;
+        let db = test_db::migrated_before(ENRICH_VERSION).await;
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        sqlx::query("INSERT INTO users (id, username, password_hash) VALUES ('u-alice', 'alice', 'x')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO folders (id, user_id, name, path) VALUES ('f-alice', 'u-alice', 'Music', '/music/alice')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO library_import_batches \
+             (id, user_id, target_folder_id, target_path, source_path, mode, status, total_units, total_files, origin) \
+             VALUES ('b-old', 'u-alice', 'f-alice', '/music/alice', '/music/alice', 'tag_in_place', 'paused', 1, 2, 'ui')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO library_import_items \
+             (id, batch_id, seq, source_path, display_name, is_album_dir, file_count, status) \
+             VALUES ('i-old', 'b-old', 0, '/music/alice/Artist/Album', 'Artist/Album', 1, 2, 'needs_decision')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Run the migration inside a transaction with foreign_keys ON, matching sqlx::migrate!.
+        let migration = super::MIGRATOR
+            .iter()
+            .find(|m| m.version == ENRICH_VERSION)
+            .expect("enrich migration exists");
+        let mut tx = db.begin().await.unwrap();
+        sqlx::raw_sql(&migration.sql)
+            .execute(&mut *tx)
+            .await
+            .expect("enrich migration succeeds atomically");
+        tx.commit().await.unwrap();
+
+        // Pre-existing batch and child item survived intact.
+        let batch_mode: String =
+            sqlx::query_scalar("SELECT mode FROM library_import_batches WHERE id = 'b-old'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(batch_mode, "tag_in_place");
+
+        let item_status: String =
+            sqlx::query_scalar("SELECT status FROM library_import_items WHERE id = 'i-old'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(item_status, "needs_decision");
+
+        // New enrich_in_place mode is accepted.
+        sqlx::query(
+            "INSERT INTO library_import_batches \
+             (id, user_id, target_folder_id, target_path, source_path, mode, status, total_units, total_files, origin) \
+             VALUES ('b-enrich', 'u-alice', 'f-alice', '/music/alice', '/music/alice', 'enrich_in_place', 'running', 1, 1, 'ui')",
+        )
+        .execute(&db)
+        .await
+        .expect("enrich_in_place insert should succeed");
+
+        // Foreign key ON DELETE CASCADE still works on rebuilt tables.
+        sqlx::query("DELETE FROM library_import_batches WHERE id = 'b-old'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM library_import_items WHERE batch_id = 'b-old'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
     #[test]
     fn migrations_have_unique_ascending_versions() {
         let mut prev: Option<(i64, &str)> = None;

@@ -42,7 +42,12 @@ const CONTROL_ARGS: &[&str] = &["batch_id", "action"];
 
 const TAG_OVERRIDES_FIELDS: &[&str] = &["artist", "title", "album"];
 
-const MODES: [&str; 3] = ["tag_and_organize", "tag_in_place", "register_as_is"];
+const MODES: [&str; 4] = [
+    "tag_and_organize",
+    "tag_in_place",
+    "register_as_is",
+    "enrich_in_place",
+];
 const ITEM_STATUSES: [&str; 7] = [
     "pending",
     "importing",
@@ -60,7 +65,7 @@ pub(crate) const SCAN_UNIMPORTED_FILES: ToolSpec = ToolSpec {
     title: "Scan unimported library files",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Scans the user's personal library folder (or a validated external source_path) against the folder's beets database and returns a read-only preview of unimported album folders and loose audio files, excluding hidden dot-directories, Discovery, and already-indexed files. Failure codes: {common}, folder_required, permission_not_granted, import_beets_failed.")
+        format!("Scans the user's personal library folder (or a validated external source_path) against the folder's beets database and returns a read-only preview of unimported album folders and loose audio files (excluding hidden dot-directories, Discovery, and already-indexed files), plus enrich_total_units, enrich_album_units, enrich_singleton_units, and enrich_total_files when scanning in place for enrich_in_place mode. Failure codes: {common}, folder_required, permission_not_granted, import_beets_failed.")
     },
     input_schema: r#"{"type": "object", "additionalProperties": false, "properties": {"source_path": {"type": "string", "minLength": 1}}}"#,
     read_only: true,
@@ -75,10 +80,10 @@ pub(crate) const START_LIBRARY_IMPORT: ToolSpec = ToolSpec {
     title: "Start existing library import",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Starts a persistent background batch to import unimported audio files into the user's personal library. mode must be one of tag_and_organize (autotag via MusicBrainz and organize into Artist/Album/Track; copies from an external source folder or moves in place), tag_in_place (autotag in place without moving or copying), or register_as_is (fast database registration without modifying files or tags). Modes tag_and_organize and tag_in_place require 'Allow managing library files' enabled for this app; register_as_is does not. Never deletes source files on duplicate skip, failure, cancel, or dismiss. Supports request_key for idempotency. Failure codes: {common}, folder_required, permission_not_granted, already_running, import_beets_failed.")
+        format!("Starts a persistent background batch to import or enrich audio files in the user's personal library. mode must be one of tag_and_organize (autotag via MusicBrainz and organize into Artist/Album/Track; copies from an external source folder or moves in place), tag_in_place (autotag unindexed files in place without moving or copying), register_as_is (fast database registration without modifying files or tags), or enrich_in_place (re-run beets in place across already-indexed and unindexed library tracks to fill missing genres, artwork, lyrics, and ReplayGain without moving, renaming, or deleting files; in-place only). Modes tag_and_organize, tag_in_place, and enrich_in_place require 'Allow managing library files' enabled for this app; register_as_is does not. Never deletes source files on duplicate skip, failure, cancel, or dismiss. Supports request_key for idempotency. Failure codes: {common}, folder_required, permission_not_granted, already_running, import_beets_failed.")
     },
     input_schema: concat!(
-        r#"{"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"source_path": {"type": "string", "minLength": 1}, "mode": {"type": "string", "enum": ["tag_and_organize", "tag_in_place", "register_as_is"]}, "#,
+        r#"{"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"source_path": {"type": "string", "minLength": 1}, "mode": {"type": "string", "enum": ["tag_and_organize", "tag_in_place", "register_as_is", "enrich_in_place"]}, "#,
         request_key_schema!(),
         "}}"
     ),
@@ -109,7 +114,7 @@ pub(crate) const RESOLVE_LIBRARY_IMPORT_ITEM: ToolSpec = ToolSpec {
     title: "Resolve library import item",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Resolves a library import item in needs_decision or failed state with action: auto (retry automatic beets matching), as_is (import with existing tags; optional tag_overrides with artist, title, and optional album stamps tags onto single-track files after copy-on-write hardlink isolation), candidate (pick one of beets' candidates by data_source and id), musicbrainz (pick a MusicBrainz release or recording ID/URL), or dismiss (mark dismissed without deleting any file). Resolving items in tag_and_organize or tag_in_place batches, or passing tag_overrides, requires 'Allow managing library files' enabled for this app; dismiss and register_as_is do not. Failure codes: {common}, permission_not_granted, unknown_handle, wrong_job_state, import_choice_invalid, import_files_gone, import_beets_failed.")
+        format!("Resolves a library import item in needs_decision or failed state with action: auto (retry automatic beets matching), as_is (import with existing tags; optional tag_overrides with artist, title, and optional album stamps tags onto single-track files after copy-on-write hardlink isolation), candidate (pick one of beets' candidates by data_source and id), musicbrainz (pick a MusicBrainz release or recording ID/URL), or dismiss (mark dismissed without deleting any file). Resolving items in tag_and_organize, tag_in_place, or enrich_in_place batches, or passing tag_overrides, requires 'Allow managing library files' enabled for this app; dismiss and register_as_is do not. Failure codes: {common}, permission_not_granted, unknown_handle, wrong_job_state, import_choice_invalid, import_files_gone, import_beets_failed.")
     },
     input_schema: r#"{"type": "object", "additionalProperties": false, "required": ["item_id", "action"], "properties": {"item_id": {"type": "string", "minLength": 1}, "action": {"type": "string", "enum": ["auto", "as_is", "candidate", "musicbrainz", "dismiss"]}, "data_source": {"type": "string", "minLength": 1}, "id": {"type": "string", "minLength": 1}, "musicbrainz": {"type": "string", "minLength": 1}, "tag_overrides": {"type": "object", "additionalProperties": false, "required": ["artist", "title"], "properties": {"artist": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}, "album": {"type": "string"}}}}}"#,
     read_only: false,
@@ -124,7 +129,7 @@ pub(crate) const CONTROL_LIBRARY_IMPORT: ToolSpec = ToolSpec {
     title: "Control library import batch",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Pauses, resumes, or cancels a library import batch (action: pause, resume, or cancel). Resuming a tag_and_organize or tag_in_place batch requires 'Allow managing library files' enabled for this app; pause, cancel, and resuming register_as_is do not. Never deletes source files. Failure codes: {common}, permission_not_granted, unknown_handle, wrong_job_state, already_running.")
+        format!("Pauses, resumes, or cancels a library import batch (action: pause, resume, or cancel). Resuming a tag_and_organize, tag_in_place, or enrich_in_place batch requires 'Allow managing library files' enabled for this app; pause, cancel, and resuming register_as_is do not. Never deletes source files. Failure codes: {common}, permission_not_granted, unknown_handle, wrong_job_state, already_running.")
     },
     input_schema: r#"{"type": "object", "additionalProperties": false, "required": ["batch_id", "action"], "properties": {"batch_id": {"type": "string", "minLength": 1}, "action": {"type": "string", "enum": ["pause", "resume", "cancel"]}}}"#,
     read_only: false,
@@ -156,6 +161,10 @@ fn preview_fields(preview: LibraryScanPreview) -> Map<String, Value> {
         "singleton_units": preview.singleton_units,
         "total_files": preview.total_files,
         "already_indexed_files": preview.already_indexed_files,
+        "enrich_total_units": preview.enrich_total_units,
+        "enrich_album_units": preview.enrich_album_units,
+        "enrich_singleton_units": preview.enrich_singleton_units,
+        "enrich_total_files": preview.enrich_total_files,
         "sample_units": sample_units,
     }) else {
         unreachable!("an object literal is an object");
@@ -262,7 +271,7 @@ async fn start_library_import(
         Err(e) => return failed(e),
     };
 
-    // Permission gate: tag_and_organize and tag_in_place modify files/tags and require allow_delete.
+    // Permission gate: tag_and_organize, tag_in_place, and enrich_in_place modify files/tags and require allow_delete.
     if mode != LibraryImportMode::RegisterAsIs && !caller.allow_delete {
         return failed(deletion_off_at(Stage::Import));
     }
@@ -414,7 +423,7 @@ async fn resolve_library_import_item(
     };
 
     // Permission gate: tag_overrides always mutates audio files; non-dismiss actions on
-    // tag_and_organize or tag_in_place batches mutate files/tags and require allow_delete.
+    // tag_and_organize, tag_in_place, or enrich_in_place batches mutate files/tags and require allow_delete.
     if has_tag_overrides && !caller.allow_delete {
         return failed(deletion_off_at(Stage::Import));
     }
@@ -478,7 +487,7 @@ async fn control_library_import(
                 })?;
             args.finish()?;
 
-            // Permission gate: resuming tag_and_organize or tag_in_place batches modifies
+            // Permission gate: resuming tag_and_organize, tag_in_place, or enrich_in_place batches modifies
             // files/tags and requires allow_delete.
             if action == "resume" && !caller.allow_delete {
                 let owned_batch = get_batch_in(&state.db, &batch_id)
@@ -584,15 +593,19 @@ mod tests {
     async fn start_library_import_enforces_allow_delete_and_request_key_idempotency() {
         let (_dir, _db, _acq, _effects, app, token) = setup_app(false).await;
 
-        // 1. Scan works without allow_delete
+        // 1. Scan works without allow_delete and exposes enrich_* counts
         let scan = document(&call_tool(app.clone(), &token, "scan_unimported_files", json!({})).await);
         assert_eq!(scan["ok"], true, "{scan}");
         assert_eq!(scan["total_units"], 2);
         assert_eq!(scan["album_units"], 1);
         assert_eq!(scan["singleton_units"], 1);
+        assert_eq!(scan["enrich_total_units"], 2);
+        assert_eq!(scan["enrich_album_units"], 1);
+        assert_eq!(scan["enrich_singleton_units"], 1);
+        assert_eq!(scan["enrich_total_files"], 3);
 
-        // 2. tag_and_organize and tag_in_place require allow_delete
-        for mode in ["tag_and_organize", "tag_in_place"] {
+        // 2. tag_and_organize, tag_in_place, and enrich_in_place require allow_delete
+        for mode in ["tag_and_organize", "tag_in_place", "enrich_in_place"] {
             let err = document(
                 &call_tool(app.clone(), &token, "start_library_import", json!({"mode": mode})).await,
             );
@@ -750,9 +763,10 @@ mod tests {
         let music = std::fs::canonicalize(dir.path()).unwrap().join("music/alice");
         let track = music.join("loose.flac");
 
-        // Seed a paused tag_in_place batch and a paused register_as_is batch.
+        // Seed a paused tag_in_place batch, a paused enrich_in_place batch, and a paused register_as_is batch.
         for (bid, iid, mode) in [
             ("b-tag", "i-tag", LibraryImportMode::TagInPlace),
+            ("b-enrich", "i-enrich", LibraryImportMode::EnrichInPlace),
             ("b-reg", "i-reg", LibraryImportMode::RegisterAsIs),
         ] {
             create_batch_with_items_in(
@@ -783,17 +797,22 @@ mod tests {
             .unwrap();
         }
 
-        // Resuming tag_in_place without allow_delete MUST be refused.
-        let refused = document(
-            &call_tool(
-                app.clone(),
-                &token,
-                "control_library_import",
-                json!({"batch_id": "b-tag", "action": "resume"}),
-            )
-            .await,
-        );
-        assert_eq!(refused["error"]["code"], "permission_not_granted", "{refused}");
+        // Resuming tag_in_place and enrich_in_place without allow_delete MUST be refused.
+        for bid in ["b-tag", "b-enrich"] {
+            let refused = document(
+                &call_tool(
+                    app.clone(),
+                    &token,
+                    "control_library_import",
+                    json!({"batch_id": bid, "action": "resume"}),
+                )
+                .await,
+            );
+            assert_eq!(
+                refused["error"]["code"], "permission_not_granted",
+                "{bid}: {refused}"
+            );
+        }
 
         // Cancelling tag_in_place without allow_delete IS allowed.
         let cancelled = document(

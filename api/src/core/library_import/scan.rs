@@ -45,6 +45,10 @@ pub struct ScanResult {
 
 impl ScanResult {
     pub fn to_preview(&self) -> LibraryScanPreview {
+        self.to_preview_with_enrich(None)
+    }
+
+    pub fn to_preview_with_enrich(&self, enrich: Option<&ScanResult>) -> LibraryScanPreview {
         LibraryScanPreview {
             source_path: self.source_path.to_string_lossy().into_owned(),
             target_path: self.target_path.to_string_lossy().into_owned(),
@@ -65,6 +69,10 @@ impl ScanResult {
                     file_count: u.file_count,
                 })
                 .collect(),
+            enrich_total_units: enrich.map_or(0, |e| e.units.len() as u64),
+            enrich_album_units: enrich.map_or(0, |e| e.album_units),
+            enrich_singleton_units: enrich.map_or(0, |e| e.singleton_units),
+            enrich_total_files: enrich.map_or(0, |e| e.total_files),
         }
     }
 }
@@ -442,15 +450,23 @@ fn is_excluded_dir(dir: &Path, exclude_dirs: &[PathBuf]) -> bool {
         .any(|ex| dir == ex || dir.starts_with(ex))
 }
 
-/// Walks `source_root` (up to depth 16, never following symlinks), excluding hidden
-/// dot-directories, `target_root/Discovery`, and `exclude_dirs`, and groups unindexed
-/// audio files into album-directory units and root-level singleton units.
-pub async fn scan_unimported_units(
+struct WalkedAudioTree {
+    source_canon: PathBuf,
+    target_canon: PathBuf,
+    in_place: bool,
+    already_indexed_files: u64,
+    unindexed_by_parent: BTreeMap<PathBuf, Vec<PathBuf>>,
+    all_by_parent: BTreeMap<PathBuf, Vec<PathBuf>>,
+    indexed_count_by_parent: HashMap<PathBuf, u64>,
+    dirs_with_audio: HashSet<PathBuf>,
+}
+
+async fn walk_audio_tree(
     source_root: &Path,
     target_root: &Path,
     indexed: &HashSet<PathBuf>,
     exclude_dirs: &[PathBuf],
-) -> Result<ScanResult, Failure> {
+) -> WalkedAudioTree {
     let source_canon = tokio::fs::canonicalize(source_root)
         .await
         .unwrap_or_else(|_| source_root.to_path_buf());
@@ -462,10 +478,11 @@ pub async fn scan_unimported_units(
 
     let mut already_indexed_files: u64 = 0;
     let mut unindexed_by_parent: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut all_by_parent: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     let mut indexed_count_by_parent: HashMap<PathBuf, u64> = HashMap::new();
     let mut dirs_with_audio: HashSet<PathBuf> = HashSet::new();
 
-    if !is_excluded_dir(&source_canon, exclude_dirs) && source_canon != discovery_dir {
+    if !is_excluded_dir(&source_canon, exclude_dirs) && !source_canon.starts_with(&discovery_dir) {
         let mut stack: Vec<(PathBuf, usize)> = vec![(source_canon.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
             if depth > MAX_WALK_DEPTH {
@@ -498,6 +515,10 @@ pub async fn scan_unimported_units(
                     }
                 } else if file_type.is_file() && is_audio_path(&path) {
                     dirs_with_audio.insert(dir.clone());
+                    all_by_parent
+                        .entry(dir.clone())
+                        .or_default()
+                        .push(path.clone());
                     let is_indexed = indexed.contains(&path)
                         || tokio::fs::canonicalize(&path)
                             .await
@@ -516,12 +537,33 @@ pub async fn scan_unimported_units(
         }
     }
 
+    WalkedAudioTree {
+        source_canon,
+        target_canon,
+        in_place,
+        already_indexed_files,
+        unindexed_by_parent,
+        all_by_parent,
+        indexed_count_by_parent,
+        dirs_with_audio,
+    }
+}
+
+fn group_walked_units(
+    source_canon: &Path,
+    target_canon: &Path,
+    in_place: bool,
+    already_indexed_files: u64,
+    files_by_parent: BTreeMap<PathBuf, Vec<PathBuf>>,
+    indexed_count_by_parent: &HashMap<PathBuf, u64>,
+    dirs_with_audio: &HashSet<PathBuf>,
+) -> ScanResult {
     // Track every directory that has at least one child subdirectory containing audio files.
     let mut dirs_with_audio_descendant: HashSet<PathBuf> = HashSet::new();
-    for audio_dir in &dirs_with_audio {
+    for audio_dir in dirs_with_audio {
         let mut cur = audio_dir.parent();
         while let Some(ancestor) = cur {
-            if ancestor == source_canon || !ancestor.starts_with(&source_canon) {
+            if ancestor == source_canon || !ancestor.starts_with(source_canon) {
                 break;
             }
             dirs_with_audio_descendant.insert(ancestor.to_path_buf());
@@ -536,7 +578,7 @@ pub async fn scan_unimported_units(
 
     let make_singleton = |file: PathBuf| {
         let display_name = file
-            .strip_prefix(&source_canon)
+            .strip_prefix(source_canon)
             .map(|rel| rel.to_string_lossy().into_owned())
             .unwrap_or_else(|_| {
                 file.file_name()
@@ -556,9 +598,9 @@ pub async fn scan_unimported_units(
     // under their shared parent album directory into a single album unit when:
     // - the parent is strictly below `source_canon` and has no direct audio files of its own,
     // - every audio-containing directory under the parent is a direct child disc folder, and
-    // - none of those disc folders contain already-indexed tracks.
+    // - none of those disc folders contain excluded already-indexed tracks.
     let mut disc_children_by_parent: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for dir in &dirs_with_audio {
+    for dir in dirs_with_audio {
         let is_disc = dir
             .file_name()
             .and_then(|n| n.to_str())
@@ -569,7 +611,7 @@ pub async fn scan_unimported_units(
         let Some(parent) = dir.parent() else {
             continue;
         };
-        if parent == source_canon || !parent.starts_with(&source_canon) {
+        if parent == source_canon || !parent.starts_with(source_canon) {
             continue;
         }
         disc_children_by_parent
@@ -605,7 +647,7 @@ pub async fn scan_unimported_units(
         disc_dirs.sort();
         let mut combined_files: Vec<PathBuf> = Vec::new();
         for disc_dir in &disc_dirs {
-            if let Some(files) = unindexed_by_parent.get(disc_dir) {
+            if let Some(files) = files_by_parent.get(disc_dir) {
                 combined_files.extend(files.iter().cloned());
             }
         }
@@ -625,7 +667,7 @@ pub async fn scan_unimported_units(
             total_files += 1;
         } else {
             let display_name = album_parent
-                .strip_prefix(&source_canon)
+                .strip_prefix(source_canon)
                 .map(|rel| rel.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| album_parent.to_string_lossy().into_owned());
             let count = combined_files.len() as u64;
@@ -641,7 +683,7 @@ pub async fn scan_unimported_units(
         }
     }
 
-    for (parent_dir, mut files) in unindexed_by_parent {
+    for (parent_dir, mut files) in files_by_parent {
         if collapsed_disc_dirs.contains(&parent_dir) {
             continue;
         }
@@ -659,7 +701,7 @@ pub async fn scan_unimported_units(
             }
         } else {
             let display_name = parent_dir
-                .strip_prefix(&source_canon)
+                .strip_prefix(source_canon)
                 .map(|rel| rel.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| parent_dir.to_string_lossy().into_owned());
             let count = files.len() as u64;
@@ -681,16 +723,92 @@ pub async fn scan_unimported_units(
             .then_with(|| a.source_path.cmp(&b.source_path))
     });
 
-    Ok(ScanResult {
-        source_path: source_canon,
-        target_path: target_canon,
+    ScanResult {
+        source_path: source_canon.to_path_buf(),
+        target_path: target_canon.to_path_buf(),
         in_place,
         units,
         album_units,
         singleton_units,
         total_files,
         already_indexed_files,
-    })
+    }
+}
+
+/// Walks `source_root` (up to depth 16, never following symlinks), excluding hidden
+/// dot-directories, `target_root/Discovery`, and `exclude_dirs`, and groups unindexed
+/// audio files into album-directory units and root-level singleton units.
+pub async fn scan_unimported_units(
+    source_root: &Path,
+    target_root: &Path,
+    indexed: &HashSet<PathBuf>,
+    exclude_dirs: &[PathBuf],
+) -> Result<ScanResult, Failure> {
+    let walked = walk_audio_tree(source_root, target_root, indexed, exclude_dirs).await;
+    Ok(group_walked_units(
+        &walked.source_canon,
+        &walked.target_canon,
+        walked.in_place,
+        walked.already_indexed_files,
+        walked.unindexed_by_parent,
+        &walked.indexed_count_by_parent,
+        &walked.dirs_with_audio,
+    ))
+}
+
+/// Walks `source_root` once and returns both the unindexed scan result and (when `in_place`)
+/// the full-library enrichment scan result covering already-indexed and unindexed tracks.
+pub async fn scan_preview_units(
+    source_root: &Path,
+    target_root: &Path,
+    indexed: &HashSet<PathBuf>,
+    exclude_dirs: &[PathBuf],
+) -> Result<(ScanResult, Option<ScanResult>), Failure> {
+    let walked = walk_audio_tree(source_root, target_root, indexed, exclude_dirs).await;
+    let empty_indexed_counts = HashMap::new();
+    let enrich = walked.in_place.then(|| {
+        group_walked_units(
+            &walked.source_canon,
+            &walked.target_canon,
+            walked.in_place,
+            walked.already_indexed_files,
+            walked.all_by_parent,
+            &empty_indexed_counts,
+            &walked.dirs_with_audio,
+        )
+    });
+    let unindexed = group_walked_units(
+        &walked.source_canon,
+        &walked.target_canon,
+        walked.in_place,
+        walked.already_indexed_files,
+        walked.unindexed_by_parent,
+        &walked.indexed_count_by_parent,
+        &walked.dirs_with_audio,
+    );
+    Ok((unindexed, enrich))
+}
+
+/// Walks `source_root` (up to depth 16, never following symlinks) and groups every eligible
+/// audio file (both already-indexed and unindexed) for in-place beets enrichment, while
+/// still excluding hidden dot-directories, `target_root/Discovery`, and `exclude_dirs`.
+pub async fn scan_all_library_units(
+    source_root: &Path,
+    target_root: &Path,
+    indexed: &HashSet<PathBuf>,
+    exclude_dirs: &[PathBuf],
+) -> Result<ScanResult, Failure> {
+    let walked = walk_audio_tree(source_root, target_root, indexed, exclude_dirs).await;
+    let empty_indexed_counts = HashMap::new();
+    Ok(group_walked_units(
+        &walked.source_canon,
+        &walked.target_canon,
+        walked.in_place,
+        walked.already_indexed_files,
+        walked.all_by_parent,
+        &empty_indexed_counts,
+        &walked.dirs_with_audio,
+    ))
 }
 
 #[cfg(test)]
@@ -1192,5 +1310,67 @@ mod tests {
                 .code,
             FailureCode::InvalidInput
         );
+    }
+
+    #[tokio::test]
+    async fn scan_preview_and_all_units_cover_already_indexed_and_skip_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let target = root.join("music/alice");
+        let other = target.join("OtherUser");
+        let external = root.join("external");
+        std::fs::create_dir_all(target.join("Artist/Album1")).unwrap();
+        std::fs::create_dir_all(target.join("Discovery/Balanced")).unwrap();
+        std::fs::create_dir_all(target.join(".hidden")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+
+        let a1 = target.join("Artist/Album1/01.flac");
+        let a2 = target.join("Artist/Album1/02.flac");
+        let loose = target.join("loose.flac");
+        std::fs::write(&a1, b"a").unwrap();
+        std::fs::write(&a2, b"a").unwrap();
+        std::fs::write(&loose, b"a").unwrap();
+        std::fs::write(target.join("Discovery/Balanced/d.flac"), b"a").unwrap();
+        std::fs::write(target.join(".hidden/h.flac"), b"a").unwrap();
+        std::fs::write(other.join("bob.flac"), b"a").unwrap();
+        std::fs::write(external.join("ext.flac"), b"a").unwrap();
+
+        // Mark every file in alice's library as already indexed.
+        let indexed: HashSet<PathBuf> = [a1.clone(), a2.clone(), loose.clone()].into_iter().collect();
+
+        let (unindexed, enrich) =
+            scan_preview_units(&target, &target, &indexed, std::slice::from_ref(&other))
+                .await
+                .unwrap();
+        let preview = unindexed.to_preview_with_enrich(enrich.as_ref());
+        assert!(preview.in_place);
+        assert_eq!(preview.total_units, 0);
+        assert_eq!(preview.already_indexed_files, 3);
+        assert_eq!(preview.enrich_total_units, 2);
+        assert_eq!(preview.enrich_album_units, 1);
+        assert_eq!(preview.enrich_singleton_units, 1);
+        assert_eq!(preview.enrich_total_files, 3);
+
+        let all = scan_all_library_units(&target, &target, &indexed, std::slice::from_ref(&other))
+            .await
+            .unwrap();
+        assert_eq!(all.units.len(), 2);
+        assert_eq!(all.album_units, 1);
+        assert_eq!(all.singleton_units, 1);
+        assert_eq!(all.total_files, 3);
+        assert_eq!(all.already_indexed_files, 3);
+
+        // External folder must report enrich counts as 0.
+        let (ext_unindexed, ext_enrich) =
+            scan_preview_units(&external, &target, &indexed, std::slice::from_ref(&other))
+                .await
+                .unwrap();
+        assert!(ext_enrich.is_none());
+        let ext_preview = ext_unindexed.to_preview_with_enrich(ext_enrich.as_ref());
+        assert!(!ext_preview.in_place);
+        assert_eq!(ext_preview.total_units, 1);
+        assert_eq!(ext_preview.enrich_total_units, 0);
+        assert_eq!(ext_preview.enrich_total_files, 0);
     }
 }
