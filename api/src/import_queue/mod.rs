@@ -1000,27 +1000,15 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 } else {
                     None
                 };
-                let cow_err = if !pretend {
-                    break_hardlinks_in_sources(&sources).await.err()
-                } else {
-                    None
-                };
-                let outcome = if let Some(e) = cow_err {
-                    ImportResult::failed(
-                        FailKind::Beets,
-                        format!("Could not isolate shared file before re-matching: {e}"),
-                    )
-                } else {
-                    AssertUnwindSafe(
-                        shared.rematch_in_place(&key, &sources, mode, &choice, pretend),
-                    )
-                    .catch_unwind()
-                    .await
-                    .unwrap_or_else(|_| {
-                        warn!("Re-matching in {} panicked", key.display());
-                        ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
-                    })
-                };
+                let outcome = AssertUnwindSafe(
+                    shared.rematch_in_place(&key, &sources, mode, &choice, pretend),
+                )
+                .catch_unwind()
+                .await
+                .unwrap_or_else(|_| {
+                    warn!("Re-matching in {} panicked", key.display());
+                    ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into())
+                });
                 drop(_write_guard);
                 let _ = done.send(outcome);
             }
@@ -1232,15 +1220,25 @@ impl Shared {
         choice: &DriverChoice,
         pretend: bool,
     ) -> ImportResult {
-        match self.deps.importer().await {
-            Ok(importer) => {
-                let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
-                importer
-                    .rematch_in_place(&refs, library, mode, choice, pretend)
-                    .await
+        let importer = match self.deps.importer().await {
+            Ok(importer) => importer,
+            Err(e) => return ImportResult::failed(FailKind::Setup, e),
+        };
+        if !pretend {
+            if let Some(issue) = crate::importer_health::refusal(importer.as_ref()).await {
+                return importer.refused(issue);
             }
-            Err(e) => ImportResult::failed(FailKind::Setup, e),
+            if let Err(e) = break_hardlinks_in_sources(sources).await {
+                return ImportResult::failed(
+                    FailKind::Beets,
+                    format!("Could not isolate shared file before re-matching: {e}"),
+                );
+            }
         }
+        let refs: Vec<&Path> = sources.iter().map(PathBuf::as_path).collect();
+        importer
+            .rematch_in_place(&refs, library, mode, choice, pretend)
+            .await
     }
 
     async fn relocate_file(&self, library: &Path, file: &Path) -> Relocation {
@@ -3976,5 +3974,59 @@ mod tests {
             "ImportPlacement::Default must CoW-break shared hardlinks"
         );
         assert_eq!(std::fs::symlink_metadata(&peer_def).unwrap().nlink(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rematch_in_place_refuses_when_beets_broken_without_breaking_hardlinks() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let alice_lib = tmp.path().join("alice");
+        let bob_lib = tmp.path().join("bob");
+        std::fs::create_dir_all(&alice_lib).unwrap();
+        std::fs::create_dir_all(&bob_lib).unwrap();
+
+        let a_track = alice_lib.join("01.flac");
+        let b_track = bob_lib.join("01.flac");
+        std::fs::write(&a_track, b"shared").unwrap();
+        std::fs::hard_link(&a_track, &b_track).unwrap();
+
+        let stub = StubImporter::new();
+        stub.set_health(shared::system::ImporterHealth {
+            level: shared::system::HealthLevel::Broken,
+            issues: vec![shared::system::HealthIssue {
+                severity: shared::system::HealthLevel::Broken,
+                title: "beets config broken".into(),
+                detail: "fix config".into(),
+            }],
+            facts: vec![],
+        });
+        let (queue, stub, _deps) = queue(stub);
+
+        let res = queue
+            .rematch_in_place(
+                &alice_lib,
+                vec![a_track.clone()],
+                ImportMode::Singleton,
+                DriverChoice::Auto,
+                false,
+            )
+            .await;
+
+        assert!(
+            matches!(res.outcome, ImportOutcome::Refused { .. }),
+            "expected Refused when beets is broken, got {:?}",
+            res.outcome
+        );
+        assert!(
+            stub.rematches().is_empty(),
+            "broken beets must be refused before invoking importer"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&a_track).unwrap().nlink(),
+            2,
+            "refused rematch must not needlessly break shared hardlinks"
+        );
     }
 }

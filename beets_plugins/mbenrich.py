@@ -30,6 +30,7 @@ import re
 import tempfile
 import threading
 import time
+import weakref
 from collections import defaultdict
 from typing import Any
 from urllib.parse import urlparse
@@ -274,6 +275,7 @@ class MBEnrichPlugin(BeetsPlugin):
                 "genre_count": 4,
                 "title_case": True,
                 "singleton_art": True,
+                "album_art_fallback": True,
                 "art_size": 500,
                 "max_art_bytes": 5 * 1024 * 1024,
                 "timeout": 10,
@@ -286,11 +288,15 @@ class MBEnrichPlugin(BeetsPlugin):
         self._next_mb_at = 0.0
         self._mb_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
         self._art_cache: dict[str, tuple[str, bytes] | None] = {}
-        self._pending_art: dict[Any, tuple[str, bytes]] = {}
+        self._pending_art: weakref.WeakKeyDictionary[Any, tuple[str, bytes]] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._pending_album_art: dict[int, tuple[str, str]] = {}
 
         if self.config["auto"].get(bool):
             self.import_stages = [self._enrich_stage]
             self.register_listener("import_task_files", self._embed_pending_art)
+            self.register_listener("album_imported", self._on_album_imported)
 
     def _http(self):
         with self._lock:
@@ -473,59 +479,79 @@ class MBEnrichPlugin(BeetsPlugin):
             bool(self.config["title_case"].get(bool)),
         )
 
-    def _enrich_album(self, task) -> None:
-        album = task.album
-        if not self.config["genres"].get(bool) or album is None:
-            return
-        if album.get("genres"):
-            return
+    def _has_embedded_art(self, item) -> bool:
+        try:
+            return bool(art.get_art(self._log, item))
+        except Exception as exc:
+            self._log.debug("Could not inspect existing art: {}", exc)
+            return False
 
-        limit, title_case = self._genre_settings()
-        genres: list[str] = []
+    def _enrich_album(self, session, task) -> None:
+        album = task.album
+        if album is None:
+            return
 
         mb_albumid = _valid_mbid(album.get("mb_albumid"))
         mb_rgid = _valid_mbid(album.get("mb_releasegroupid"))
         mb_artistid = _valid_mbid(album.get("mb_albumartistid"))
 
-        rg_checked = False
-        if mb_albumid:
-            rel = self._mb_get("release", mb_albumid, "genres+release-groups")
-            if rel:
-                rg = rel.get("release-group") or rel.get("release_group") or {}
-                if isinstance(rg, dict):
-                    mb_rgid = mb_rgid or _valid_mbid(rg.get("id"))
-                    rg_checked = "genres" in rg
-                genres = _extract_genres(
-                    rel.get("genres"),
-                    rg.get("genres") if isinstance(rg, dict) else None,
-                    limit=limit,
-                    title_case=title_case,
-                )
+        want_genres = bool(self.config["genres"].get(bool)) and not album.get("genres")
+        if want_genres:
+            limit, title_case = self._genre_settings()
+            genres: list[str] = []
 
-        if not genres and mb_rgid and not rg_checked:
-            rg = self._mb_get("release-group", mb_rgid, "genres")
-            if rg:
-                genres = _extract_genres(
-                    rg.get("genres"), limit=limit, title_case=title_case
-                )
+            rg_checked = False
+            if mb_albumid:
+                rel = self._mb_get("release", mb_albumid, "genres+release-groups")
+                if rel:
+                    rg = rel.get("release-group") or rel.get("release_group") or {}
+                    if isinstance(rg, dict):
+                        mb_rgid = mb_rgid or _valid_mbid(rg.get("id"))
+                        rg_checked = "genres" in rg
+                    genres = _extract_genres(
+                        rel.get("genres"),
+                        rg.get("genres") if isinstance(rg, dict) else None,
+                        limit=limit,
+                        title_case=title_case,
+                    )
 
-        if not genres and mb_artistid:
-            artist = self._mb_get("artist", mb_artistid, "genres")
-            if artist:
-                genres = _extract_genres(
-                    artist.get("genres"), limit=limit, title_case=title_case
-                )
+            if not genres and mb_rgid and not rg_checked:
+                rg = self._mb_get("release-group", mb_rgid, "genres")
+                if rg:
+                    genres = _extract_genres(
+                        rg.get("genres"), limit=limit, title_case=title_case
+                    )
 
-        if genres:
-            self._log.debug("Setting MusicBrainz album genres: {}", genres)
-            album.genres = genres
-            # Store album genres without overwriting existing per-track genres;
-            # only fill items whose own genres list is empty.
-            album.store(inherit=False)
-            for item in task.imported_items():
-                if not item.get("genres", with_album=False):
-                    item.genres = list(genres)
-                    item.store()
+            if not genres and mb_artistid:
+                artist = self._mb_get("artist", mb_artistid, "genres")
+                if artist:
+                    genres = _extract_genres(
+                        artist.get("genres"), limit=limit, title_case=title_case
+                    )
+
+            if genres:
+                self._log.debug("Setting MusicBrainz album genres: {}", genres)
+                album.genres = genres
+                # Store album genres without overwriting existing per-track genres;
+                # only fill items whose own genres list is empty.
+                album.store(inherit=False)
+                for item in task.imported_items():
+                    if not item.get("genres", with_album=False):
+                        item.genres = list(genres)
+                        item.store()
+
+        want_album_art = (
+            bool(self.config["album_art_fallback"].get(bool))
+            and _should_write(session)
+            and not session.config["pretend"]
+        )
+        if want_album_art and album.id is not None:
+            items = list(task.imported_items())
+            if any(not self._has_embedded_art(it) for it in items):
+                with self._lock:
+                    if len(self._pending_album_art) >= _MAX_MB_CACHE:
+                        self._pending_album_art.clear()
+                    self._pending_album_art[album.id] = (mb_albumid, mb_rgid)
 
     def _enrich_singleton(self, session, task) -> None:
         item = task.item
@@ -642,9 +668,76 @@ class MBEnrichPlugin(BeetsPlugin):
             return
 
         if task.is_album:
-            self._enrich_album(task)
+            self._enrich_album(session, task)
         else:
             self._enrich_singleton(session, task)
+
+    def _on_album_imported(self, lib, album) -> None:
+        if album is None or album.id is None:
+            return
+        with self._lock:
+            album_mbids = self._pending_album_art.pop(album.id, None)
+        if album_mbids is None:
+            return
+
+        mb_albumid, mb_rgid = album_mbids
+        missing = [it for it in album.items() if not self._has_embedded_art(it)]
+        if not missing:
+            return
+
+        artpath = album.artpath
+        if artpath and os.path.isfile(util.syspath(artpath)):
+            art_bytes_path = util.bytestring_path(artpath)
+            for item in missing:
+                try:
+                    art.embed_item(self._log, item, art_bytes_path, ifempty=True)
+                except Exception as exc:
+                    self._log.warning("Could not embed album cover art: {}", exc)
+            # Re-check in case artpath was an unsupported format (e.g., WebP) that
+            # art.embed_item silently skipped; fall back to CAA if tracks still lack art.
+            missing = [it for it in missing if not self._has_embedded_art(it)]
+            if not missing:
+                return
+
+        if not mb_albumid and not mb_rgid:
+            return
+
+        fetched = self._fetch_caa_art(mb_albumid, mb_rgid)
+        if fetched is None and mb_albumid and not mb_rgid:
+            rel = self._mb_get("release", mb_albumid, "release-groups")
+            if rel:
+                rg = rel.get("release-group") or rel.get("release_group") or {}
+                if isinstance(rg, dict):
+                    mb_rgid = _valid_mbid(rg.get("id"))
+            if mb_rgid:
+                fetched = self._fetch_caa_art("", mb_rgid)
+        if fetched is None:
+            return
+
+        ext, payload = fetched
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                prefix="soulbeet-art-",
+                suffix=ext,
+                delete=False,
+            ) as fh:
+                fh.write(payload)
+                tmp_path = fh.name
+            art_bytes_path = util.bytestring_path(tmp_path)
+            for item in missing:
+                try:
+                    art.embed_item(self._log, item, art_bytes_path, ifempty=True)
+                except Exception as exc:
+                    self._log.warning("Could not embed album cover art: {}", exc)
+        except Exception as exc:
+            self._log.warning("Could not prepare album cover art: {}", exc)
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def _embed_pending_art(self, session, task) -> None:
         with self._lock:

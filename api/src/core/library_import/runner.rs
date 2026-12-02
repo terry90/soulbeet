@@ -7,7 +7,8 @@ use crate::core::delete_guard::paths as navidrome_paths;
 use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library_import::scan::{
-    resolve_and_validate_source_path_in, scan_unimported_units, validate_unit_before_beets,
+    resolve_and_validate_source_path_in, scan_all_library_units, scan_preview_units,
+    scan_unimported_units, validate_unit_before_beets,
 };
 use crate::core::scan::{start_scan_for, SCAN_ROLES};
 use crate::core::tracks::{trigger_and_wait_scan, wait_for_idle_scan, ScanWaitOutcome};
@@ -302,9 +303,9 @@ pub async fn scan_preview_in(
         )
     })?;
 
-    let scanned =
-        scan_unimported_units(&source_canon, &target_canon, &indexed, &exclude_dirs).await?;
-    Ok(scanned.to_preview())
+    let (scanned, enrich) =
+        scan_preview_units(&source_canon, &target_canon, &indexed, &exclude_dirs).await?;
+    Ok(scanned.to_preview_with_enrich(enrich.as_ref()))
 }
 
 /// Starts a new persistent library import batch for `actor`.
@@ -369,8 +370,11 @@ pub(crate) async fn start_batch_in(
         )
     })?;
 
-    let scanned =
-        scan_unimported_units(&source_canon, &target_canon, &indexed, &exclude_dirs).await?;
+    let scanned = if mode == LibraryImportMode::EnrichInPlace {
+        scan_all_library_units(&source_canon, &target_canon, &indexed, &exclude_dirs).await?
+    } else {
+        scan_unimported_units(&source_canon, &target_canon, &indexed, &exclude_dirs).await?
+    };
 
     let batch_id = uuid::Uuid::new_v4().to_string();
     let new_items: Vec<NewLibraryImportItem> = scanned
@@ -1152,6 +1156,21 @@ async fn run_batch_worker(
     let user_id = UserId::new(&initial_batch.user_id);
     let music_path = crate::config::CONFIG.navidrome_music_path().map(PathBuf::from);
 
+    if !in_place && mode != LibraryImportMode::TagAndOrganize {
+        let msg = "In-place library import modes require the source folder to be inside your library folder";
+        if let Ok(Some(b)) = update_batch_status_in(
+            &db,
+            &batch_id,
+            LibraryImportBatchStatus::Failed,
+            Some(msg),
+        )
+        .await
+        {
+            emit_batch_event(&b, None).await;
+        }
+        return;
+    }
+
     // Before in-place Tag & Organize retags and moves files (which changes Navidrome's PID and
     // wipes stars, ratings, and static playlist memberships), snapshot existing annotations
     // only for pending items in this batch.
@@ -1170,10 +1189,12 @@ async fn run_batch_worker(
         HashMap::new()
     };
     let mut pending_restores: Vec<PendingAnnotationRestore> = Vec::new();
+    let mut imported_in_run = false;
 
     loop {
         if control.cancelled.load(Ordering::SeqCst) {
-            if !pending_restores.is_empty() {
+            let restored_via_scan = !pending_restores.is_empty();
+            if restored_via_scan {
                 restore_navidrome_annotations(
                     &db,
                     navidrome.as_ref(),
@@ -1184,16 +1205,19 @@ async fn run_batch_worker(
                     ANNOTATION_RESTORE_SCAN_WAIT_MAX,
                 )
                 .await;
+                pending_restores.clear();
             }
             if let Ok(Some(b)) = cancel_batch_cas_in(&db, &batch_id).await {
                 emit_batch_event(&b, None).await;
             }
+            if imported_in_run && !restored_via_scan {
+                trigger_navidrome_scan_best_effort(db, navidrome, user_id);
+            }
             return;
         }
-        if control.paused.load(Ordering::SeqCst)
-            && coordinator.try_release_if_paused(&batch_id, &initial_batch.user_id, &control)
-        {
-            if !pending_restores.is_empty() {
+        if control.paused.load(Ordering::SeqCst) {
+            let restored_via_scan = !pending_restores.is_empty();
+            if restored_via_scan {
                 restore_navidrome_annotations(
                     &db,
                     navidrome.as_ref(),
@@ -1204,22 +1228,19 @@ async fn run_batch_worker(
                     ANNOTATION_RESTORE_SCAN_WAIT_MAX,
                 )
                 .await;
+                pending_restores.clear();
             }
-            if transition_batch_status_in(
-                &db,
-                &batch_id,
-                LibraryImportBatchStatus::Running,
-                LibraryImportBatchStatus::Paused,
-                None,
-            )
-            .await
-            .unwrap_or(false)
-            {
-                if let Ok(Some(b)) = get_batch_in(&db, &batch_id).await {
-                    emit_batch_event(&b, None).await;
+            if coordinator.try_release_if_paused(&batch_id, &initial_batch.user_id, &control) {
+                if imported_in_run && !restored_via_scan {
+                    trigger_navidrome_scan_best_effort(db, navidrome, user_id);
                 }
+                return;
             }
-            return;
+            if restored_via_scan {
+                // Annotations restored for items imported so far; reset so a subsequent
+                // exit only scans if additional units are imported.
+                imported_in_run = false;
+            }
         }
 
         let fetch_limit = if mode == LibraryImportMode::RegisterAsIs {
@@ -1321,6 +1342,9 @@ async fn run_batch_worker(
                 }
                 let (status, skip_kind, failure, choices) =
                     classify_import_result(&outcome.result, item.is_album_dir, None);
+                if status == LibraryImportItemStatus::Imported {
+                    imported_in_run = true;
+                }
                 if let Ok((b, updated_item)) = update_item_result_in(
                     &db,
                     &batch_id,
@@ -1373,6 +1397,67 @@ async fn run_batch_worker(
                     .await;
                 let (status, skip_kind, failure, choices) =
                     classify_import_result(&result, item.is_album_dir, None);
+                if status == LibraryImportItemStatus::Imported {
+                    imported_in_run = true;
+                }
+                if let Ok((b, updated_item)) = update_item_result_in(
+                    &db,
+                    &batch_id,
+                    &item.id,
+                    status,
+                    skip_kind.as_deref(),
+                    failure.as_ref(),
+                    choices.as_ref(),
+                )
+                .await
+                {
+                    emit_batch_event(&b, Some(updated_item)).await;
+                }
+            }
+            LibraryImportMode::EnrichInPlace => {
+                let item = &pending[0];
+                let _ = mark_items_importing_in(&db, std::slice::from_ref(&item.id)).await;
+                let source = match validate_unit_before_beets(&initial_batch, item).await {
+                    Ok(canon) => canon,
+                    Err(failure) => {
+                        if let Ok((b, updated_item)) = update_item_result_in(
+                            &db,
+                            &batch_id,
+                            &item.id,
+                            LibraryImportItemStatus::Failed,
+                            None,
+                            Some(&failure),
+                            None,
+                        )
+                        .await
+                        {
+                            emit_batch_event(&b, Some(updated_item)).await;
+                        }
+                        continue;
+                    }
+                };
+                let import_mode = if item.is_album_dir {
+                    ImportMode::Album
+                } else {
+                    ImportMode::Singleton
+                };
+                // CRITICAL SAFETY INVARIANT: Never call queue.forget() before rematching.
+                // rematch_in_place runs with --placement=in-place and duplicates=keep-no-remove,
+                // atomically replacing existing DB rows on match and leaving them intact on NoMatch.
+                let result = queue
+                    .rematch_in_place(
+                        &target_path,
+                        vec![source],
+                        import_mode,
+                        DriverChoice::Auto,
+                        false,
+                    )
+                    .await;
+                let (status, skip_kind, failure, choices) =
+                    classify_import_result(&result, item.is_album_dir, None);
+                if status == LibraryImportItemStatus::Imported {
+                    imported_in_run = true;
+                }
                 if let Ok((b, updated_item)) = update_item_result_in(
                     &db,
                     &batch_id,
@@ -1438,7 +1523,7 @@ async fn run_batch_worker(
                         RegisterDuplicates::Skip,
                     )
                     .await;
-                process_register_chunk(
+                if process_register_chunk(
                     &db,
                     &queue,
                     &initial_batch,
@@ -1447,7 +1532,10 @@ async fn run_batch_worker(
                     result,
                     &control,
                 )
-                .await;
+                .await
+                {
+                    imported_in_run = true;
+                }
             }
         }
     }
@@ -1473,24 +1561,16 @@ async fn run_batch_worker(
         if let Ok(Some(b)) = cancel_batch_cas_in(&db, &batch_id).await {
             emit_batch_event(&b, None).await;
         }
+        if imported_in_run && !restored_via_scan {
+            trigger_navidrome_scan_best_effort(db, navidrome, user_id);
+        }
         return;
     }
     if control.paused.load(Ordering::SeqCst)
         && coordinator.try_release_if_paused(&batch_id, &initial_batch.user_id, &control)
     {
-        if transition_batch_status_in(
-            &db,
-            &batch_id,
-            LibraryImportBatchStatus::Running,
-            LibraryImportBatchStatus::Paused,
-            None,
-        )
-        .await
-        .unwrap_or(false)
-        {
-            if let Ok(Some(b)) = get_batch_in(&db, &batch_id).await {
-                emit_batch_event(&b, None).await;
-            }
+        if imported_in_run && !restored_via_scan {
+            trigger_navidrome_scan_best_effort(db, navidrome, user_id);
         }
         return;
     }
@@ -1507,7 +1587,7 @@ async fn run_batch_worker(
     {
         if let Ok(Some(final_batch)) = get_batch_in(&db, &batch_id).await {
             emit_batch_event(&final_batch, None).await;
-            if final_batch.imported_units > 0 && !restored_via_scan {
+            if imported_in_run && !restored_via_scan {
                 trigger_navidrome_scan_best_effort(db, navidrome, UserId::new(&final_batch.user_id));
             }
         }
@@ -1550,13 +1630,17 @@ async fn process_register_chunk(
     chunk: &[LibraryImportItem],
     result: ImportResult,
     control: &BatchControl,
-) {
+) -> bool {
     let batch_id = &batch.id;
+    let mut imported_any = false;
 
     if chunk.len() == 1 {
         let item = &chunk[0];
         let (status, skip_kind, failure, choices) =
             classify_import_result(&result, item.is_album_dir, None);
+        if status == LibraryImportItemStatus::Imported {
+            imported_any = true;
+        }
         if let Ok((b, updated)) = update_item_result_in(
             db,
             batch_id,
@@ -1570,7 +1654,7 @@ async fn process_register_chunk(
         {
             emit_batch_event(&b, Some(updated)).await;
         }
-        return;
+        return imported_any;
     }
 
     // For multi-unit chunks (len > 1), only mark a unit Imported when beets explicitly
@@ -1597,6 +1681,7 @@ async fn process_register_chunk(
                     .iter()
                     .any(|p| unit_matches_imported_path(item, p));
                 if matched {
+                    imported_any = true;
                     if let Ok((b, updated)) = update_item_result_in(
                         db,
                         batch_id,
@@ -1627,7 +1712,7 @@ async fn process_register_chunk(
                 .map(|it| it.id.clone())
                 .collect();
             let _ = reset_items_to_pending_in(db, &remaining_ids).await;
-            return;
+            return imported_any;
         }
         let source = match validate_unit_before_beets(batch, item).await {
             Ok(canon) => canon,
@@ -1663,6 +1748,9 @@ async fn process_register_chunk(
             .await;
         let (status, skip_kind, failure, choices) =
             classify_import_result(&single_res, item.is_album_dir, None);
+        if status == LibraryImportItemStatus::Imported {
+            imported_any = true;
+        }
         if let Ok((b, updated)) = update_item_result_in(
             db,
             batch_id,
@@ -1677,6 +1765,7 @@ async fn process_register_chunk(
             emit_batch_event(&b, Some(updated)).await;
         }
     }
+    imported_any
 }
 
 pub(crate) async fn emit_batch_event(
@@ -1837,6 +1926,16 @@ pub(crate) async fn resume_batch_in(
     batch_id: &str,
 ) -> Result<LibraryImportBatch, Failure> {
     let batch = load_owned_batch(db, actor, batch_id).await?;
+    if batch.mode != LibraryImportMode::TagAndOrganize
+        && !is_source_in_place(&batch.source_path, &batch.target_path)
+    {
+        return Err(Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "In-place library import modes require the source folder to be inside your library folder",
+        ));
+    }
     match batch.status {
         LibraryImportBatchStatus::Running => Ok(batch),
         LibraryImportBatchStatus::Paused => {
@@ -3031,5 +3130,147 @@ mod tests {
         .expect("in-place batch should complete cleanly when Navidrome is not linked");
 
         assert_eq!(stub.placements(), vec![ImportPlacement::MoveInPlace]);
+    }
+
+    #[tokio::test]
+    async fn enrich_in_place_rejects_external_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (db, _alice_lib, external) = setup_db_and_folder(&root).await;
+        std::fs::write(external.join("ext.flac"), b"audio").unwrap();
+
+        let stub = Arc::new(StubImporter::new());
+        let queue = ImportQueue::new(RecordingDeps::new(stub));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+
+        let err = start_batch_in(
+            coord,
+            &db,
+            queue,
+            test_navidrome(),
+            &alice_ctx(),
+            Some(external.to_str().unwrap()),
+            LibraryImportMode::EnrichInPlace,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .expect_err("enrich_in_place must reject external folders");
+        assert_eq!(err.code, FailureCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn enrich_in_place_rematches_already_indexed_without_forget_and_triggers_scan_on_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (db, alice_lib, _) = setup_db_and_folder(&root).await;
+
+        let t1 = alice_lib.join("01_first.flac");
+        let t2 = alice_lib.join("02_second.flac");
+        std::fs::write(&t1, b"audio-1").unwrap();
+        std::fs::write(&t2, b"audio-2").unwrap();
+
+        // Mark BOTH files as already indexed in beets.
+        let stub = Arc::new(StubImporter::new().held());
+        stub.script_indexed(Ok([t1.clone(), t2.clone()].into_iter().collect()));
+        stub.script(imported());
+        stub.script(imported());
+
+        // Wire a stub Navidrome server so we can verify startScan is triggered on pause after progress.
+        let navi = crate::test_navidrome::NavidromeStub::start();
+        navi.answer(
+            "/rest/getUser",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","user":{"username":"alice","adminRole":true}}}"#],
+        );
+        navi.answer(
+            "/rest/startScan",
+            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","scanStatus":{"scanning":true,"count":2}}}"#],
+        );
+        let navidrome: Arc<dyn NavidromeOf> = Arc::new(NavidromeFor(Ok(navi.client())));
+        // Make alice an admin so start_scan_for can use alice's Navidrome account.
+        sqlx::query("UPDATE users SET role = 'admin' WHERE id = 'alice'")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let queue = ImportQueue::new(RecordingDeps::new(stub.clone()));
+        let coord = Arc::new(LibraryImportCoordinator::default());
+
+        // Scan preview must report 0 unindexed units, but 2 enrich units.
+        let preview = scan_preview_in(&db, &queue, &alice_ctx(), None)
+            .await
+            .unwrap();
+        assert_eq!(preview.total_units, 0);
+        assert_eq!(preview.already_indexed_files, 2);
+        assert_eq!(preview.enrich_total_units, 2);
+        assert_eq!(preview.enrich_total_files, 2);
+
+        let batch = start_batch_in(
+            coord.clone(),
+            &db,
+            queue.clone(),
+            navidrome.clone(),
+            &alice_ctx(),
+            None,
+            LibraryImportMode::EnrichInPlace,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+        assert_eq!(batch.mode, LibraryImportMode::EnrichInPlace);
+        assert_eq!(batch.total_units, 2);
+        assert_eq!(batch.already_indexed_files, 2);
+
+        // Wait until item 1 enters rematch_in_place, request pause, then release item 1.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while stub.active() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("worker did not enter rematch_in_place");
+
+        let paused = pause_batch_in(coord.clone(), &db, &alice_ctx(), &batch.id)
+            .await
+            .unwrap();
+        assert_eq!(paused.status, LibraryImportBatchStatus::Paused);
+
+        // Release only item 1 so the worker pauses cleanly before item 2.
+        stub.release(1);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let b = get_batch_in(&db, &batch.id).await.unwrap().unwrap();
+                if b.imported_units == 1 && !coord.has_active_for_user("alice") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker did not pause after importing item 1");
+
+        // Verify Navidrome scan was triggered after partial enrichment on pause!
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if navi
+                    .asked_with_queries()
+                    .iter()
+                    .any(|u| u.starts_with("/rest/startScan"))
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expected Navidrome startScan after pausing batch with imported_units > 0");
+
+        // Verify rematch_in_place was called (never forget, never default import).
+        assert_eq!(stub.rematches().len(), 1);
+        assert_eq!(stub.rematches()[0].1, vec![t1.clone()]);
+        assert!(!stub.rematches()[0].2);
+        assert!(stub.forgets().is_empty());
+        assert!(stub.placements().is_empty());
+        assert!(t1.exists() && t2.exists());
     }
 }

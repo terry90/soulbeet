@@ -626,3 +626,189 @@ def test_transient_500_is_not_poisoned_and_oversized_or_invalid_caa_is_skipped()
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_rematch_in_place_enriches_already_indexed_singleton_without_duplicates(
+    beets_env,
+):
+    """Re-running beets in place on an already-indexed singleton preserves its path and
+    `added` timestamp, avoids duplicate DB rows, and fills missing genres + CAA cover art."""
+    # Step 1: Index the track cleanly without genres or cover art (simulating an older library).
+    track = beets_env.mp3(
+        beets_env.music / "Artist" / "Track.mp3",
+        artist="Zzqx Artist",
+        albumartist="Zzqx Artist",
+        album="Qzz Album",
+        title="Song Number 1",
+    )
+    beets_env.configure(plugins=())
+    first = beets_env.driver(
+        "asis",
+        "--placement=in-place",
+        sources=(track,),
+        singleton=True,
+        duplicates="keep-no-remove",
+    )
+    assert first.code == 0, first
+    added_before = beets_env.ls("$added")
+    assert len(added_before) == 1
+    mf_before = mediafile.MediaFile(track)
+    assert not mf_before.genres
+    assert not mf_before.images
+
+    # Step 2: Re-run beets in place with mbenrich enabled (EnrichInPlace).
+    server = _StubServer(
+        {
+            f"/ws/2/recording/{REC_ID}": _json_route(
+                {
+                    "id": REC_ID,
+                    "genres": [{"name": "ambient", "count": 4}],
+                    "releases": [
+                        {
+                            "id": REL_ID,
+                            "title": "Qzz Album",
+                            "status": "Official",
+                            "date": "2020-01-01",
+                            "release-group": {
+                                "id": RG_ID,
+                                "primary-type": "Album",
+                                "secondary-types": [],
+                            },
+                        }
+                    ],
+                }
+            ),
+            f"/caa/release/{REL_ID}/front-500": (200, "image/jpeg", MINIMAL_JPEG),
+        }
+    )
+    try:
+        _configure_mbenrich(beets_env, server)
+        second = beets_env.driver(
+            "auto",
+            "--placement=in-place",
+            sources=(track,),
+            singleton=True,
+            duplicates="keep-no-remove",
+            env={
+                "MBSTUB_TRACK_ID": REC_ID,
+                "MBSTUB_ALBUM_ID": REL_ID,
+                "MBSTUB_RG_ID": RG_ID,
+                "MBSTUB_ARTIST_ID": ARTIST_ID,
+            },
+        )
+        assert second.code == 0, second
+        # Path untouched, zero duplicate rows, `added` timestamp preserved.
+        assert track.exists()
+        assert beets_env.music_files() == ["Artist/Track.mp3"]
+        added_after = beets_env.ls("$added")
+        assert added_after == added_before
+        assert beets_env.ls("$genres") == ["Ambient"]
+
+        mf_after = mediafile.MediaFile(track)
+        assert mf_after.genres == ["Ambient"]
+        assert mf_after.images and mf_after.images[0].data == MINIMAL_JPEG
+    finally:
+        server.close()
+
+
+def test_album_art_fallback_embeds_existing_cover_and_caa_on_rematch(beets_env):
+    """When re-importing an album whose tracks lack embedded art, mbenrich embeds the
+    existing album artpath if present, or falls back to CAA when artpath is absent."""
+    album_dir = beets_env.music / "Zzqx Artist" / "Qzz Album"
+    tracks = beets_env.album(album_dir, n=2)
+    cover = album_dir / "cover.jpg"
+    cover.write_bytes(MINIMAL_JPEG)
+
+    # First import with only fetchart (no embedart): album gets cover.jpg as artpath,
+    # while track files have NO embedded art.
+    beets_env.configure(plugins=("fetchart",))
+    first = beets_env.driver(
+        "asis",
+        "--placement=in-place",
+        sources=(album_dir,),
+        duplicates="keep-no-remove",
+    )
+    assert first.code == 0, first
+    for t in tracks:
+        assert not mediafile.MediaFile(t).images
+
+    # Re-import in place with fetchart + embedart + mbenrich: cover.jpg already exists at
+    # artdest so fetchart/embedart skip embedding, and mbenrich fills the gap from artpath
+    # without hitting CAA.
+    server = _StubServer(
+        {
+            f"/ws/2/release/{REL_ID}": _json_route(
+                {
+                    "id": REL_ID,
+                    "genres": [{"name": "electronic", "count": 5}],
+                    "release-group": {"id": RG_ID, "genres": []},
+                }
+            ),
+            f"/caa/release/{REL_ID}/front-500": (200, "image/png", MINIMAL_PNG),
+        }
+    )
+    try:
+        _configure_mbenrich(
+            beets_env,
+            server,
+            plugins=("mbstub", "fetchart", "embedart", "mbenrich"),
+        )
+        second = beets_env.driver(
+            "auto",
+            "--placement=in-place",
+            sources=(album_dir,),
+            duplicates="keep-no-remove",
+            env={
+                "MBSTUB_TRACK_ID": REC_ID,
+                "MBSTUB_ALBUM_ID": REL_ID,
+                "MBSTUB_RG_ID": RG_ID,
+                "MBSTUB_ARTIST_ID": ARTIST_ID,
+            },
+        )
+        assert second.code == 0, second
+        # Both tracks got genres + embedded cover.jpg, and CAA was NOT requested.
+        for t in tracks:
+            mf = mediafile.MediaFile(t)
+            assert mf.genres == ["Electronic"]
+            assert mf.images and mf.images[0].data == MINIMAL_JPEG
+        assert not any(r.startswith("/caa/") for r in server.requests)
+    finally:
+        server.close()
+
+    # Now test CAA fallback when no cover.jpg exists and fetchart is disabled.
+    album2_dir = beets_env.music / "Zzqx Artist" / "Qzz Album CAA"
+    tracks2 = beets_env.album(album2_dir, n=2)
+    server2 = _StubServer(
+        {
+            f"/ws/2/release/{REL_ID}": _json_route(
+                {
+                    "id": REL_ID,
+                    "genres": [{"name": "ambient", "count": 3}],
+                    "release-group": {"id": RG_ID, "genres": []},
+                }
+            ),
+            f"/caa/release/{REL_ID}/front-500": (200, "image/png", MINIMAL_PNG),
+        }
+    )
+    try:
+        _configure_mbenrich(beets_env, server2, plugins=("mbstub", "mbenrich"))
+        third = beets_env.driver(
+            "auto",
+            "--placement=in-place",
+            sources=(album2_dir,),
+            duplicates="keep-no-remove",
+            env={
+                "MBSTUB_TRACK_ID": REC_ID,
+                "MBSTUB_ALBUM_ID": REL_ID,
+                "MBSTUB_RG_ID": RG_ID,
+                "MBSTUB_ARTIST_ID": ARTIST_ID,
+            },
+        )
+        assert third.code == 0, third
+        for t in tracks2:
+            mf = mediafile.MediaFile(t)
+            assert mf.genres == ["Ambient"]
+            assert mf.images and mf.images[0].data == MINIMAL_PNG
+        assert f"/caa/release/{REL_ID}/front-500" in server2.requests
+    finally:
+        server2.close()
