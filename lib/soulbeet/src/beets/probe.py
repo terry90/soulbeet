@@ -10,6 +10,7 @@ import optparse
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 PLUGIN_ERROR_PREFIX = "** error loading plugin "
@@ -23,6 +24,17 @@ FATAL_CAP = 2000
 report_out = os.fdopen(os.dup(1), "w")
 os.dup2(2, 1)
 sys.stdout = sys.stderr
+
+_START = time.monotonic()
+
+
+def progress(stage):
+    """Emit a timestamped stderr breadcrumb so a timeout shows where it stalled."""
+    try:
+        sys.stderr.write(f"[probe {time.monotonic() - _START:5.1f}s] {stage}\n")
+        sys.stderr.flush()
+    except BaseException:
+        pass
 
 
 def describe(exc):
@@ -85,6 +97,7 @@ report = {
 }
 
 try:
+    progress("importing beets")
     import confuse
 
     try:
@@ -92,7 +105,15 @@ try:
         from beets import config, metadata_plugins, plugins
 
         logging.getLogger("beets").addHandler(PluginErrorCapture())
+        progress(f"configuring {sys.argv[1]}")
         ui._configure(optparse.Values({"config": sys.argv[1]}))
+        try:
+            configured = list(config["plugins"].as_str_seq())
+        except BaseException:
+            configured = []
+        progress(
+            f"loading {len(configured)} plugins: {', '.join(configured) or 'none'}"
+        )
         plugins.load_plugins()
     except confuse.ConfigError as exc:
         report["fatal"] = f"configuration error: {exc}"
@@ -108,6 +129,7 @@ except BaseException:
 
 loaded_plugins = []
 if "plugins" in locals():
+    progress("initializing plugins")
     try:
         loaded_plugins = list(plugins.find_plugins())
     except BaseException as exc:
@@ -146,6 +168,7 @@ if "plugins" in locals():
 
     report["loaded"] = [p.name for p in loaded_plugins]
 
+    progress("checking metadata sources")
     try:
         if "metadata_plugins" in locals():
             report["metadata_sources"] = [

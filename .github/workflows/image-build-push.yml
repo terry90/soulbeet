@@ -209,13 +209,19 @@ jobs:
               ;;
             full)
               # Full must have ffmpeg, Pillow, the replaygain plugin module,
-              # and must NOT have PyGObject (Pitfall 2 mitigation).
+              # bundled plugins, deno, yt-dlp/ytmusicapi, and must NOT have
+              # PyGObject (Pitfall 2 mitigation).
               # Capture ffmpeg -version: piping it straight into head -1
               # kills ffmpeg with SIGPIPE, which pipefail turns into failure.
               ffv=$(docker run --rm --entrypoint=/usr/local/bin/ffmpeg "$IMG" -version)
               head -1 <<<"$ffv"
+              dnv=$(docker run --rm --entrypoint=/opt/ytdlp/bin/deno "$IMG" --version)
+              head -1 <<<"$dnv"
               py -c "from PIL import Image"
               py -c "import beetsplug.replaygain"
+              py -c "import sys; sys.path.insert(0, '/opt/beets-plugins'); import mbenrich, mbtwopass"
+              # Run in isolated mode (-I) matching protocol.rs so /opt/venv cannot satisfy yt-dlp deps.
+              py -I -c "import sys; sys.path.insert(0, '/opt/ytdlp/lib/python3.11/site-packages'); import yt_dlp, yt_dlp_ejs, ytmusicapi"
               out=$(py -c "import gi" 2>&1 || true)
               grep -q ModuleNotFoundError <<<"$out" \
                 || { echo "FAIL: full tier should not have PyGObject"; exit 1; }

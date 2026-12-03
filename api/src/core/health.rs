@@ -6,7 +6,7 @@ use crate::services::{
     enabled_download_backends, evict_navidrome_client, navidrome_client_for_user, Backends,
     Registry, DEFAULT_DOWNLOAD_BACKEND,
 };
-use dioxus::logger::tracing::debug;
+use dioxus::logger::tracing::{debug, warn};
 use shared::backends::BackendMeta;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::system::{DownloaderHealth, SystemHealth};
@@ -61,6 +61,18 @@ async fn downloaders_health_of(
             backend.health_check().await
         })
         .await;
+        if let Err(ref failure) = checked {
+            if failure.code == FailureCode::BackendUnreachable
+                && failure.message.contains("did not answer its health check")
+            {
+                warn!(
+                    "Download backend '{}' ({}) health check timed out after {}s",
+                    meta.id,
+                    meta.name,
+                    DOWNLOADER_WAIT.as_secs()
+                );
+            }
+        }
         DownloaderHealth {
             id: meta.id.to_string(),
             name: meta.name.to_string(),

@@ -786,9 +786,35 @@ impl MusicImporter for BeetsImporter {
         // Taken before the probe, so an edit made while it runs still reads
         // as a change on the next poll.
         let before = fingerprint(&s.config, last_report.as_ref()).await;
+        let probe_started = Instant::now();
         let probe = run_probe(s.python.as_deref(), &s.config).await;
+        let probe_elapsed = probe_started.elapsed();
         let health = assess(&s.config, &probe);
-        let timed_out = matches!(probe, Err(ProbeFailure::Timeout));
+        let timed_out = matches!(probe, Err(ProbeFailure::Timeout { .. }));
+        if let Err(ProbeFailure::Timeout { elapsed, ref tail }) = probe {
+            let attempt = self.state().consecutive_timeouts.saturating_add(1);
+            let next_delay = timeout_recheck_delay(attempt);
+            let last_line = tail
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("no output");
+            warn!(
+                "beets config check timed out after {}s (attempt {attempt}, retry in {}s; last output: {last_line})",
+                elapsed.as_secs(),
+                next_delay.as_secs()
+            );
+        } else if let Ok(ref rep) = probe {
+            if health.level != previous.level || probe_elapsed >= Duration::from_secs(5) {
+                info!(
+                    "beets config check finished in {:.1}s ({} plugins, {} metadata sources)",
+                    probe_elapsed.as_secs_f32(),
+                    rep.loaded.len(),
+                    rep.metadata_sources.len()
+                );
+            }
+        }
         // A failed check says nothing about which files matter, so the last
         // report keeps naming them.
         let report = probe.ok().or(last_report);
@@ -803,7 +829,7 @@ impl MusicImporter for BeetsImporter {
                 health.level.chip()
             );
         }
-        if health.issues != previous.issues {
+        if !timed_out && health.issues != previous.issues {
             for issue in &health.issues {
                 warn!("beets: {} ({})", issue.title, issue.detail);
             }

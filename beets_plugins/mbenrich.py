@@ -66,6 +66,45 @@ _PRIMARY_TYPE_RANK = {
 _PENALIZED_SECONDARY_TYPES = frozenset(
     {"compilation", "live", "remix", "soundtrack", "dj-mix", "mixtape/street"}
 )
+_MAX_FALLBACK_RELEASES = 3
+_MAX_TAG_LENGTH = 40
+_IGNORED_COMMUNITY_TAGS = frozenset(
+    {
+        "seen live",
+        "favorite",
+        "favorites",
+        "favourite",
+        "favourites",
+        "my favorite",
+        "my favorites",
+        "albums i own",
+        "owned",
+        "vinyl",
+        "cd",
+        "digital",
+        "flac",
+        "mp3",
+        "fixme",
+        "todo",
+        "unknown",
+        "other",
+        "none",
+        "misc",
+    }
+)
+
+
+def _is_usable_community_tag(name: str) -> bool:
+    """Filter out obvious non-genre MusicBrainz folksonomy tags (years, shelf notes)."""
+    if len(name) < 2 or len(name) > _MAX_TAG_LENGTH:
+        return False
+    if name in _IGNORED_COMMUNITY_TAGS:
+        return False
+    if not any(ch.isalpha() for ch in name):
+        return False
+    if re.match(r"^(?:19|20)\d{2}s?$", name):
+        return False
+    return True
 
 
 def _valid_mbid(value: Any) -> str:
@@ -93,8 +132,9 @@ def _extract_genres(
     *genre_lists: list[dict[str, Any]] | None,
     limit: int,
     title_case: bool,
+    filter_community: bool = False,
 ) -> list[str]:
-    """Merge MusicBrainz genre lists by positive vote count and format them."""
+    """Merge MusicBrainz genre/tag lists by positive vote count and format them."""
     counts: dict[str, int] = defaultdict(int)
     for entries in genre_lists:
         if not entries:
@@ -102,10 +142,13 @@ def _extract_genres(
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            name = (entry.get("name") or "").strip().lower()
+            name = " ".join((entry.get("name") or "").strip().lower().split())
             count = entry.get("count", 0)
-            if name and isinstance(count, (int, float)) and count > 0:
-                counts[name] += int(count)
+            if not name or not isinstance(count, (int, float)) or count <= 0:
+                continue
+            if filter_community and not _is_usable_community_tag(name):
+                continue
+            counts[name] += int(count)
 
     if not counts:
         return []
@@ -116,14 +159,15 @@ def _extract_genres(
     return [_format_genre(name, title_case) for name, _ in ranked]
 
 
-def _pick_best_release(
+def _rank_releases(
     releases: list[dict[str, Any]],
     wanted_release_id: str = "",
     wanted_album: str = "",
-) -> tuple[str, str]:
-    """Choose the best (release_id, release_group_id) from a recording's releases."""
+    limit: int = _MAX_FALLBACK_RELEASES,
+) -> list[tuple[str, str]]:
+    """Rank (release_id, release_group_id) candidates from a recording's releases."""
     if not releases:
-        return "", ""
+        return []
 
     wanted_release_id = _valid_mbid(wanted_release_id)
     wanted_album_norm = " ".join((wanted_album or "").strip().lower().split())
@@ -131,11 +175,6 @@ def _pick_best_release(
     def release_group_id(rel: dict[str, Any]) -> str:
         rg = rel.get("release-group") or rel.get("release_group") or {}
         return _valid_mbid(rg.get("id")) if isinstance(rg, dict) else ""
-
-    if wanted_release_id:
-        for rel in releases:
-            if isinstance(rel, dict) and _valid_mbid(rel.get("id")) == wanted_release_id:
-                return wanted_release_id, release_group_id(rel)
 
     def sort_key(rel: dict[str, Any]) -> tuple[Any, ...]:
         rel_id = _valid_mbid(rel.get("id"))
@@ -155,6 +194,7 @@ def _pick_best_release(
             )
             if isinstance(s, str)
         }
+        id_mismatch = 0 if (wanted_release_id and rel_id == wanted_release_id) else 1
         album_mismatch = 0 if (wanted_album_norm and title == wanted_album_norm) else 1
         not_official = 0 if status == "official" else 1
         has_penalized_secondary = (
@@ -163,6 +203,7 @@ def _pick_best_release(
         primary_rank = _PRIMARY_TYPE_RANK.get(primary, 5)
         no_rg = 0 if _valid_mbid(rg.get("id")) else 1
         return (
+            id_mismatch,
             album_mismatch,
             not_official,
             has_penalized_secondary,
@@ -172,14 +213,35 @@ def _pick_best_release(
             rel_id,
         )
 
-    best = min(
-        (r for r in releases if isinstance(r, dict) and _valid_mbid(r.get("id"))),
-        key=sort_key,
-        default=None,
+    valid = [r for r in releases if isinstance(r, dict) and _valid_mbid(r.get("id"))]
+    valid.sort(key=sort_key)
+
+    ranked: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+    for rel in valid:
+        rel_id = _valid_mbid(rel.get("id"))
+        if rel_id in seen_ids:
+            continue
+        seen_ids.add(rel_id)
+        ranked.append((rel_id, release_group_id(rel)))
+        if limit > 0 and len(ranked) >= limit:
+            break
+    return ranked
+
+
+def _pick_best_release(
+    releases: list[dict[str, Any]],
+    wanted_release_id: str = "",
+    wanted_album: str = "",
+) -> tuple[str, str]:
+    """Choose the best (release_id, release_group_id) from a recording's releases."""
+    ranked = _rank_releases(
+        releases,
+        wanted_release_id=wanted_release_id,
+        wanted_album=wanted_album,
+        limit=1,
     )
-    if best is None:
-        return "", ""
-    return _valid_mbid(best.get("id")), release_group_id(best)
+    return ranked[0] if ranked else ("", "")
 
 
 def _detect_image_ext(data: bytes) -> str | None:
@@ -272,6 +334,7 @@ class MBEnrichPlugin(BeetsPlugin):
             {
                 "auto": True,
                 "genres": True,
+                "fallback_tags": True,
                 "genre_count": 4,
                 "title_case": True,
                 "singleton_art": True,
@@ -287,7 +350,8 @@ class MBEnrichPlugin(BeetsPlugin):
         self._session = None
         self._next_mb_at = 0.0
         self._mb_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
-        self._art_cache: dict[str, tuple[str, bytes] | None] = {}
+        self._art_cache: dict[str, tuple[str, bytes]] = {}
+        self._art_misses: set[str] = set()
         self._pending_art: weakref.WeakKeyDictionary[Any, tuple[str, bytes]] = (
             weakref.WeakKeyDictionary()
         )
@@ -313,7 +377,12 @@ class MBEnrichPlugin(BeetsPlugin):
             return
         with self._rate_lock:
             now = time.monotonic()
-            slot = max(now, self._next_mb_at)
+            if self._next_mb_at == 0.0:
+                # MusicBrainzPlugin just queried MB before our import stage ran;
+                # space our first call by one interval to avoid an immediate 503.
+                slot = now + min_interval
+            else:
+                slot = max(now, self._next_mb_at)
             self._next_mb_at = slot + min_interval
         wait = slot - now
         if wait > 0:
@@ -348,7 +417,7 @@ class MBEnrichPlugin(BeetsPlugin):
                     if status == 200:
                         raw = _read_capped_bytes(resp, _MAX_MB_BYTES)
                         if raw is None:
-                            self._log.debug(
+                            self._log.warning(
                                 "MusicBrainz response {}/{} exceeded {} bytes",
                                 entity,
                                 mbid,
@@ -362,7 +431,7 @@ class MBEnrichPlugin(BeetsPlugin):
                                 result = data
                                 cacheable = True
                         except (UnicodeDecodeError, ValueError) as exc:
-                            self._log.debug(
+                            self._log.warning(
                                 "MusicBrainz JSON decode {}/{} failed: {}",
                                 entity,
                                 mbid,
@@ -374,15 +443,22 @@ class MBEnrichPlugin(BeetsPlugin):
                         continue
                     if status in _PERMANENT_MISS_STATUSES:
                         cacheable = True
-                    self._log.debug(
-                        "MusicBrainz lookup {}/{} returned HTTP {}",
-                        entity,
-                        mbid,
-                        status,
-                    )
+                    if status == 404:
+                        self._log.debug(
+                            "MusicBrainz lookup {}/{} returned HTTP 404",
+                            entity,
+                            mbid,
+                        )
+                    else:
+                        self._log.warning(
+                            "MusicBrainz lookup {}/{} returned HTTP {}",
+                            entity,
+                            mbid,
+                            status,
+                        )
                     break
             except Exception as exc:
-                self._log.debug(
+                self._log.warning(
                     "MusicBrainz lookup {}/{} failed: {}", entity, mbid, exc
                 )
                 break
@@ -401,6 +477,8 @@ class MBEnrichPlugin(BeetsPlugin):
         with self._lock:
             if url in self._art_cache:
                 return self._art_cache[url]
+            if url in self._art_misses:
+                return None
 
         timeout = float(self.config["timeout"].as_number())
         max_bytes = int(self.config["max_art_bytes"].get(int))
@@ -415,7 +493,7 @@ class MBEnrichPlugin(BeetsPlugin):
                     cacheable = True
                     payload = _read_capped_bytes(resp, max_bytes)
                     if payload is None:
-                        self._log.debug(
+                        self._log.warning(
                             "Skipping oversized cover art (> {} bytes): {}",
                             max_bytes,
                             url,
@@ -425,26 +503,37 @@ class MBEnrichPlugin(BeetsPlugin):
                         if ext is not None:
                             image = (ext, payload)
                         else:
-                            self._log.debug(
+                            self._log.warning(
                                 "Ignoring non-JPEG/PNG cover art payload from {}",
                                 url,
                             )
                 else:
                     if status in _PERMANENT_MISS_STATUSES:
                         cacheable = True
-                    self._log.debug(
-                        "Cover Art Archive {} returned HTTP {}",
-                        url,
-                        status,
-                    )
+                    if status == 404:
+                        self._log.debug(
+                            "Cover Art Archive {} returned HTTP 404",
+                            url,
+                        )
+                    else:
+                        self._log.warning(
+                            "Cover Art Archive {} returned HTTP {}",
+                            url,
+                            status,
+                        )
         except Exception as exc:
-            self._log.debug("Cover Art Archive fetch {} failed: {}", url, exc)
+            self._log.warning("Cover Art Archive fetch {} failed: {}", url, exc)
 
         if cacheable:
             with self._lock:
-                if len(self._art_cache) >= _MAX_ART_CACHE and url not in self._art_cache:
-                    self._art_cache.clear()
-                self._art_cache[url] = image
+                if image is None:
+                    if len(self._art_misses) >= _MAX_MB_CACHE:
+                        self._art_misses.clear()
+                    self._art_misses.add(url)
+                else:
+                    if len(self._art_cache) >= _MAX_ART_CACHE and url not in self._art_cache:
+                        self._art_cache.clear()
+                    self._art_cache[url] = image
         return image
 
     def _fetch_caa_art(
@@ -473,10 +562,11 @@ class MBEnrichPlugin(BeetsPlugin):
                 return result
         return None
 
-    def _genre_settings(self) -> tuple[int, bool]:
+    def _genre_settings(self) -> tuple[int, bool, bool]:
         return (
             int(self.config["genre_count"].get(int)),
             bool(self.config["title_case"].get(bool)),
+            bool(self.config["fallback_tags"].get(bool)),
         )
 
     def _has_embedded_art(self, item) -> bool:
@@ -497,12 +587,16 @@ class MBEnrichPlugin(BeetsPlugin):
 
         want_genres = bool(self.config["genres"].get(bool)) and not album.get("genres")
         if want_genres:
-            limit, title_case = self._genre_settings()
+            limit, title_case, fallback_tags = self._genre_settings()
+            tag_inc = "genres+tags" if fallback_tags else "genres"
             genres: list[str] = []
+            tag_buckets: list[list[dict[str, Any]]] = []
 
             rg_checked = False
             if mb_albumid:
-                rel = self._mb_get("release", mb_albumid, "genres+release-groups")
+                rel = self._mb_get(
+                    "release", mb_albumid, f"{tag_inc}+release-groups"
+                )
                 if rel:
                     rg = rel.get("release-group") or rel.get("release_group") or {}
                     if isinstance(rg, dict):
@@ -514,23 +608,44 @@ class MBEnrichPlugin(BeetsPlugin):
                         limit=limit,
                         title_case=title_case,
                     )
+                    if not genres and fallback_tags:
+                        combined_tags = list(rel.get("tags") or [])
+                        if isinstance(rg, dict):
+                            combined_tags.extend(rg.get("tags") or [])
+                        if combined_tags:
+                            tag_buckets.append(combined_tags)
 
             if not genres and mb_rgid and not rg_checked:
-                rg = self._mb_get("release-group", mb_rgid, "genres")
+                rg = self._mb_get("release-group", mb_rgid, tag_inc)
                 if rg:
                     genres = _extract_genres(
                         rg.get("genres"), limit=limit, title_case=title_case
                     )
+                    if not genres and fallback_tags and rg.get("tags"):
+                        tag_buckets.append(list(rg.get("tags") or []))
 
             if not genres and mb_artistid:
-                artist = self._mb_get("artist", mb_artistid, "genres")
+                artist = self._mb_get("artist", mb_artistid, tag_inc)
                 if artist:
                     genres = _extract_genres(
                         artist.get("genres"), limit=limit, title_case=title_case
                     )
+                    if not genres and fallback_tags and artist.get("tags"):
+                        tag_buckets.append(list(artist.get("tags") or []))
+
+            if not genres and fallback_tags:
+                for bucket in tag_buckets:
+                    genres = _extract_genres(
+                        bucket,
+                        limit=limit,
+                        title_case=title_case,
+                        filter_community=True,
+                    )
+                    if genres:
+                        break
 
             if genres:
-                self._log.debug("Setting MusicBrainz album genres: {}", genres)
+                self._log.info("Setting MusicBrainz album genres: {}", genres)
                 album.genres = genres
                 # Store album genres without overwriting existing per-track genres;
                 # only fill items whose own genres list is empty.
@@ -576,80 +691,179 @@ class MBEnrichPlugin(BeetsPlugin):
         if not want_genres and not want_art:
             return
 
+        limit, title_case, fallback_tags = self._genre_settings()
+        tag_inc = "genres+tags" if fallback_tags else "genres"
+
         mb_trackid = _valid_mbid(item.get("mb_trackid"))
-        release_id = _valid_mbid(item.get("mb_albumid"))
-        rg_id = _valid_mbid(item.get("mb_releasegroupid"))
+        item_rel = _valid_mbid(item.get("mb_albumid"))
+        item_rg = _valid_mbid(item.get("mb_releasegroupid"))
         artist_id = _valid_mbid(item.get("mb_artistid"))
 
+        def merge_item_release(
+            ranked: list[tuple[str, str]],
+        ) -> list[tuple[str, str]]:
+            merged = list(ranked)
+            if item_rel or item_rg:
+                if (
+                    item_rel
+                    and merged
+                    and merged[0][0] == item_rel
+                ):
+                    if not merged[0][1] and item_rg:
+                        merged[0] = (item_rel, item_rg)
+                else:
+                    merged = [(item_rel, item_rg)] + [
+                        pair for pair in merged if pair != (item_rel, item_rg)
+                    ]
+            return merged[:_MAX_FALLBACK_RELEASES]
+
+        rec_fetched = False
         rec_genres: list[dict[str, Any]] | None = None
-        if mb_trackid and (want_genres or (want_art and not release_id and not rg_id)):
+        rec_tags: list[dict[str, Any]] | None = None
+        release_candidates: list[tuple[str, str]] = []
+        if mb_trackid and (want_genres or (want_art and not item_rel and not item_rg)):
+            rec_fetched = True
             rec = self._mb_get(
                 "recording",
                 mb_trackid,
-                "artists+releases+release-groups+genres",
+                f"artists+releases+release-groups+{tag_inc}",
             )
             if rec:
                 rec_genres = rec.get("genres")
+                rec_tags = rec.get("tags")
                 if not artist_id:
                     artist_id = _first_artist_id(rec)
-                if not release_id or not rg_id:
-                    picked_rel, picked_rg = _pick_best_release(
-                        rec.get("releases") or [],
-                        wanted_release_id=release_id,
-                        wanted_album=item.get("album") or "",
-                    )
-                    if not release_id:
-                        release_id = picked_rel
-                    if not rg_id:
-                        rg_id = picked_rg
+                release_candidates = _rank_releases(
+                    rec.get("releases") or [],
+                    wanted_release_id=item_rel,
+                    wanted_album=item.get("album") or "",
+                )
+
+        release_candidates = merge_item_release(release_candidates)
 
         if want_genres:
-            limit, title_case = self._genre_settings()
             genres = _extract_genres(
                 rec_genres, limit=limit, title_case=title_case
             )
-            rg_checked = False
-            if not genres and release_id:
-                rel = self._mb_get("release", release_id, "genres+release-groups")
-                if rel:
-                    rg = rel.get("release-group") or rel.get("release_group") or {}
-                    if isinstance(rg, dict):
-                        rg_id = rg_id or _valid_mbid(rg.get("id"))
-                        rg_checked = "genres" in rg
-                    genres = _extract_genres(
-                        rel.get("genres"),
-                        rg.get("genres") if isinstance(rg, dict) else None,
-                        limit=limit,
-                        title_case=title_case,
+            tag_buckets: list[list[dict[str, Any]]] = []
+            if not genres and fallback_tags and rec_tags:
+                tag_buckets.append(list(rec_tags))
+
+            checked_rgs: set[str] = set()
+            seen_rels: set[str] = set()
+            for idx, (cand_rel, cand_rg) in enumerate(release_candidates):
+                if genres:
+                    break
+                rg_checked = False
+                if cand_rel and cand_rel not in seen_rels:
+                    seen_rels.add(cand_rel)
+                    rel = self._mb_get(
+                        "release", cand_rel, f"{tag_inc}+release-groups"
                     )
-            if not genres and rg_id and not rg_checked:
-                rg = self._mb_get("release-group", rg_id, "genres")
-                if rg:
-                    genres = _extract_genres(
-                        rg.get("genres"), limit=limit, title_case=title_case
-                    )
+                    if rel:
+                        rg = rel.get("release-group") or rel.get("release_group") or {}
+                        if isinstance(rg, dict):
+                            resolved_rg = cand_rg or _valid_mbid(rg.get("id"))
+                            if resolved_rg and resolved_rg != cand_rg:
+                                cand_rg = resolved_rg
+                                release_candidates[idx] = (cand_rel, cand_rg)
+                            rg_checked = "genres" in rg
+                            if rg_checked and cand_rg:
+                                checked_rgs.add(cand_rg)
+                        genres = _extract_genres(
+                            rel.get("genres"),
+                            rg.get("genres") if isinstance(rg, dict) else None,
+                            limit=limit,
+                            title_case=title_case,
+                        )
+                        if not genres and fallback_tags:
+                            combined_tags = list(rel.get("tags") or [])
+                            if isinstance(rg, dict):
+                                combined_tags.extend(rg.get("tags") or [])
+                            if combined_tags:
+                                tag_buckets.append(combined_tags)
+                if not genres and cand_rg and not rg_checked and cand_rg not in checked_rgs:
+                    checked_rgs.add(cand_rg)
+                    rg = self._mb_get("release-group", cand_rg, tag_inc)
+                    if rg:
+                        genres = _extract_genres(
+                            rg.get("genres"), limit=limit, title_case=title_case
+                        )
+                        if not genres and fallback_tags and rg.get("tags"):
+                            tag_buckets.append(list(rg.get("tags") or []))
+
             if not genres and artist_id:
-                artist = self._mb_get("artist", artist_id, "genres")
+                artist = self._mb_get("artist", artist_id, tag_inc)
                 if artist:
                     genres = _extract_genres(
                         artist.get("genres"), limit=limit, title_case=title_case
                     )
+                    if not genres and fallback_tags and artist.get("tags"):
+                        tag_buckets.append(list(artist.get("tags") or []))
+
+            if not genres and fallback_tags:
+                for bucket in tag_buckets:
+                    genres = _extract_genres(
+                        bucket,
+                        limit=limit,
+                        title_case=title_case,
+                        filter_community=True,
+                    )
+                    if genres:
+                        break
 
             if genres:
-                self._log.debug("Setting MusicBrainz track genres: {}", genres)
+                self._log.info("Setting MusicBrainz track genres: {}", genres)
                 item.genres = genres
                 item.store()
 
-        if want_art and (release_id or rg_id):
-            fetched = self._fetch_caa_art(release_id, rg_id)
-            if fetched is None and release_id and not rg_id:
-                rel = self._mb_get("release", release_id, "release-groups")
-                if rel:
-                    rg = rel.get("release-group") or rel.get("release_group") or {}
-                    if isinstance(rg, dict):
-                        rg_id = _valid_mbid(rg.get("id"))
-                if rg_id:
-                    fetched = self._fetch_caa_art("", rg_id)
+        if want_art:
+            fetched: tuple[str, bytes] | None = None
+            tried_caa_rels: set[str] = set()
+            tried_caa_rgs: set[str] = set()
+
+            def try_caa_candidates(
+                candidates: list[tuple[str, str]],
+            ) -> tuple[str, bytes] | None:
+                for cand_rel, cand_rg in candidates:
+                    rel_to_try = (
+                        cand_rel if (cand_rel and cand_rel not in tried_caa_rels) else ""
+                    )
+                    rg_to_try = (
+                        cand_rg if (cand_rg and cand_rg not in tried_caa_rgs) else ""
+                    )
+                    if rel_to_try:
+                        tried_caa_rels.add(rel_to_try)
+                    if rg_to_try:
+                        tried_caa_rgs.add(rg_to_try)
+                    if rel_to_try or rg_to_try:
+                        art_found = self._fetch_caa_art(rel_to_try, rg_to_try)
+                        if art_found is not None:
+                            return art_found
+                    if cand_rel and not cand_rg:
+                        rel = self._mb_get("release", cand_rel, "release-groups")
+                        if rel:
+                            rg = rel.get("release-group") or rel.get("release_group") or {}
+                            if isinstance(rg, dict):
+                                cand_rg = _valid_mbid(rg.get("id"))
+                        if cand_rg and cand_rg not in tried_caa_rgs:
+                            tried_caa_rgs.add(cand_rg)
+                            art_found = self._fetch_caa_art("", cand_rg)
+                            if art_found is not None:
+                                return art_found
+                return None
+
+            if release_candidates:
+                fetched = try_caa_candidates(release_candidates)
+            if fetched is None and mb_trackid and not rec_fetched:
+                rec = self._mb_get("recording", mb_trackid, "releases+release-groups")
+                if rec:
+                    fallback_candidates = _rank_releases(
+                        rec.get("releases") or [],
+                        wanted_release_id=item_rel,
+                        wanted_album=item.get("album") or "",
+                    )
+                    fetched = try_caa_candidates(fallback_candidates)
             if fetched is not None:
                 with self._lock:
                     self._pending_art[task] = fetched
@@ -725,11 +939,18 @@ class MBEnrichPlugin(BeetsPlugin):
                 fh.write(payload)
                 tmp_path = fh.name
             art_bytes_path = util.bytestring_path(tmp_path)
+            embedded = 0
             for item in missing:
                 try:
                     art.embed_item(self._log, item, art_bytes_path, ifempty=True)
+                    embedded += 1
                 except Exception as exc:
                     self._log.warning("Could not embed album cover art: {}", exc)
+            if embedded:
+                self._log.info(
+                    "Embedded Cover Art Archive artwork into {} album track(s)",
+                    embedded,
+                )
         except Exception as exc:
             self._log.warning("Could not prepare album cover art: {}", exc)
         finally:
@@ -769,6 +990,9 @@ class MBEnrichPlugin(BeetsPlugin):
                 task.item,
                 util.bytestring_path(tmp_path),
                 ifempty=True,
+            )
+            self._log.info(
+                "Embedded singleton cover art ({} bytes)", len(payload)
             )
         except Exception as exc:
             self._log.warning("Could not embed singleton cover art: {}", exc)

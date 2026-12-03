@@ -50,9 +50,9 @@ pub struct RunLimits {
 }
 
 impl RunLimits {
-    /// Config probe runs cold-cache Python imports (up to ~19 plugins on the
-    /// full tier, where `.pyc` bytecode is stripped from `/opt/venv`). Give
-    /// slower NAS hardware enough headroom to finish on the first check.
+    /// Config probe loads up to ~20 plugins on the full tier (including numpy,
+    /// Pillow, and bundled plugins). Give slower NAS hardware enough headroom
+    /// to finish on the first check even under boot-time disk contention.
     pub const PROBE: RunLimits = RunLimits {
         idle: Duration::from_secs(90),
         total: Duration::from_secs(90),

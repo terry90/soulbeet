@@ -78,7 +78,9 @@ if command == "version":
 if command == "probe":
     if os.path.exists(PROBE_HANGS):
         open(PROBE_HANGS, "w").write(str(os.getpid()))
-        time.sleep(60)
+        deadline = time.monotonic() + 60
+        while os.path.exists(PROBE_HANGS) and time.monotonic() < deadline:
+            time.sleep(0.05)
     if os.path.exists(PROBE_FAILS):
         fail("network", "timed out")
     say({"probe": "ok"})

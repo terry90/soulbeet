@@ -37,8 +37,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-/// How long the helper's versions are taken as known.
-const VERSIONS_KEPT: Duration = Duration::from_secs(10 * 60);
+/// How long a healthy version read is cached: container tools do not change at runtime.
+const VERSIONS_KEPT_OK: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a failed or incomplete version read is cached before retrying.
+const VERSIONS_KEPT_ERR: Duration = Duration::from_secs(60);
 /// A probe runs only when YouTube was not heard from for this long.
 const PROBE_EVERY: Duration = Duration::from_secs(30 * 60);
 /// yt-dlp older than this is logged as likely to fail: YouTube changes often.
@@ -61,6 +63,9 @@ pub struct EngineSettings {
     pub tools: Tools,
 }
 
+type VersionFlight = tokio::sync::watch::Receiver<Option<Result<Versions, Fault>>>;
+type ProbeFlight = tokio::sync::watch::Receiver<Option<Option<Result<(), Fault>>>>;
+
 /// What the backend runs in this process: its queue, its searches, and how YouTube treats this
 /// server.
 pub struct Engine {
@@ -72,9 +77,14 @@ pub struct Engine {
     queue: Arc<Queue>,
     /// The helper's versions, and when they were read.
     versions: Mutex<Option<(Instant, Result<Versions, Fault>)>>,
-    /// Held while the versions are read, so the checks at once share one read.
-    reading: tokio::sync::Mutex<()>,
-    /// Held while a health check runs, so the checks at once share one probe.
+    /// In-flight version check shared across callers so dropping a timed-out caller
+    /// (such as a 30s health-check deadline) does not kill the helper mid-startup.
+    version_flight: Mutex<Option<VersionFlight>>,
+    /// In-flight health probe shared across callers for the active generation, so a
+    /// caller timeout lets the probe finish and populate `standing` while `stop()` still
+    /// cancels it immediately.
+    probe_flight: Mutex<Option<(u64, ProbeFlight)>>,
+    /// Held while a probe touches the shared probe staging folder.
     probe: tokio::sync::Mutex<()>,
 }
 
@@ -134,7 +144,8 @@ impl Engine {
             asker,
             queue,
             versions: Mutex::new(None),
-            reading: tokio::sync::Mutex::new(()),
+            version_flight: Mutex::new(None),
+            probe_flight: Mutex::new(None),
             probe: tokio::sync::Mutex::new(()),
         });
         let checking = engine.clone();
@@ -148,35 +159,110 @@ impl Engine {
     pub async fn stop(&self) {
         self.searches.stop_all();
         self.queue.stop().await;
+        // Wait for any probe started under an earlier generation (including one orphaned
+        // by a caller timeout) to finish killing its helper and deleting the probe folder.
+        let current = self.queue.generation();
+        let lingering = {
+            let flight = self
+                .probe_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            flight
+                .as_ref()
+                .filter(|(g, _)| *g < current)
+                .map(|(_, rx)| rx.clone())
+        };
+        if let Some(mut rx) = lingering {
+            let _ = rx.wait_for(|v| v.is_some()).await;
+        }
     }
 
-    /// The helper's versions, read again when the last read is 10 minutes old.
-    async fn versions(&self) -> Result<Versions, Fault> {
-        let _reading = self.reading.lock().await;
-        if let Some((at, versions)) = &*self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            if at.elapsed() < VERSIONS_KEPT {
-                return versions.clone();
-            }
-        }
-        let read = match self
-            .helper
-            .call(&Request::Version, Limits::VERSION, &mut |_| {})
-            .await
-        {
-            Ok(Answer::Version(versions)) => Ok(versions),
-            Ok(other) => Err(Fault::new(
-                Kind::Unreadable,
-                format!("The helper answered its version with {other:?}"),
-            )),
-            Err(fault) => Err(fault),
+    fn cached_versions(&self) -> Option<Result<Versions, Fault>> {
+        let guard = self
+            .versions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (at, versions) = guard.as_ref()?;
+        let ttl = match versions {
+            Ok(v) if v.missing().is_empty() => VERSIONS_KEPT_OK,
+            _ => VERSIONS_KEPT_ERR,
         };
-        *self.versions.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), read.clone()));
-        read
+        (at.elapsed() < ttl).then(|| versions.clone())
+    }
+
+    /// The helper's versions, cached for hours once healthy (and retried quickly on error).
+    /// Runs in an engine-owned task so a caller timing out never kills a cold startup read.
+    async fn versions(self: &Arc<Self>) -> Result<Versions, Fault> {
+        if let Some(cached) = self.cached_versions() {
+            return cached;
+        }
+
+        let mut rx = {
+            let mut flight = self
+                .version_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Re-check cache under the flight lock to avoid a redundant spawn when an
+            // in-flight task just finished before we acquired `version_flight`.
+            if let Some(cached) = self.cached_versions() {
+                return cached;
+            }
+            if let Some(existing) = flight.as_ref() {
+                existing.clone()
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                *flight = Some(rx.clone());
+                let engine = Arc::clone(self);
+                tokio::spawn(async move {
+                    struct ClearVersionFlight(Arc<Engine>);
+                    impl Drop for ClearVersionFlight {
+                        fn drop(&mut self) {
+                            *self
+                                .0
+                                .version_flight
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                        }
+                    }
+                    let _clear = ClearVersionFlight(Arc::clone(&engine));
+
+                    let read = match engine
+                        .helper
+                        .call(&Request::Version, Limits::VERSION, &mut |_| {})
+                        .await
+                    {
+                        Ok(Answer::Version(versions)) => Ok(versions),
+                        Ok(other) => Err(Fault::new(
+                            Kind::Unreadable,
+                            format!("The helper answered its version with {other:?}"),
+                        )),
+                        Err(fault) => Err(fault),
+                    };
+                    *engine
+                        .versions
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some((Instant::now(), read.clone()));
+                    drop(_clear);
+                    let _ = tx.send(Some(read));
+                });
+                rx
+            }
+        };
+
+        let result = match rx.wait_for(|v| v.is_some()).await {
+            Ok(v) => v.clone().unwrap(),
+            Err(_) => Err(Fault::new(
+                Kind::Internal,
+                "The version check task ended without an answer",
+            )),
+        };
+        result
     }
 
     /// Logs what the helper has once the engine starts, and warns of a missing piece or a
     /// yt-dlp old enough that YouTube has likely changed since.
-    async fn log_versions(&self) {
+    async fn log_versions(self: &Arc<Self>) {
         let versions = match self.versions().await {
             Ok(versions) => versions,
             Err(fault) => {
@@ -210,11 +296,103 @@ impl Engine {
         }
     }
 
+    /// Runs (or joins an in-flight) health probe for `generation` inside an engine-owned task.
+    /// Returns `Ok(None)` when the generation was turned off, or `Ok(Some(result))` with the
+    /// probe outcome. Dropping the caller's future lets the probe finish and populate `standing`.
+    async fn probe_for_generation(
+        self: &Arc<Self>,
+        generation: u64,
+    ) -> Result<Option<Result<(), Fault>>, Fault> {
+        if self.queue.generation() != generation {
+            return Ok(None);
+        }
+
+        let mut rx = {
+            let mut flight = self
+                .probe_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.queue.generation() != generation {
+                return Ok(None);
+            }
+            if let Some((flight_gen, existing)) = flight.as_ref() {
+                if *flight_gen == generation {
+                    existing.clone()
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    *flight = Some((generation, rx.clone()));
+                    self.spawn_probe_task(generation, tx);
+                    rx
+                }
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                *flight = Some((generation, rx.clone()));
+                self.spawn_probe_task(generation, tx);
+                rx
+            }
+        };
+
+        let result = match rx.wait_for(|v| v.is_some()).await {
+            Ok(v) => Ok(v.clone().unwrap()),
+            Err(_) => Err(Fault::new(
+                Kind::Internal,
+                "The YouTube Music probe task ended without an answer",
+            )),
+        };
+        result
+    }
+
+    fn spawn_probe_task(
+        self: &Arc<Self>,
+        generation: u64,
+        tx: tokio::sync::watch::Sender<Option<Option<Result<(), Fault>>>>,
+    ) {
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            struct ClearProbeFlight {
+                engine: Arc<Engine>,
+                generation: u64,
+            }
+            impl Drop for ClearProbeFlight {
+                fn drop(&mut self) {
+                    let mut flight = self
+                        .engine
+                        .probe_flight
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if flight.as_ref().is_some_and(|(g, _)| *g == self.generation) {
+                        *flight = None;
+                    }
+                }
+            }
+            let _clear = ClearProbeFlight {
+                engine: Arc::clone(&engine),
+                generation,
+            };
+
+            let _serial = engine.probe.lock().await;
+            let probed = if engine.queue.generation() != generation {
+                None
+            } else if let Some(heard) = engine.standing.heard_within(PROBE_EVERY) {
+                Some(heard)
+            } else {
+                let res = tokio::select! {
+                    biased;
+                    () = engine.queue.turned_off(generation) => None,
+                    probed = engine.run_probe() => Some(probed),
+                };
+                engine.remove_probe_folder();
+                res
+            };
+            drop(_clear);
+            let _ = tx.send(Some(probed));
+        });
+    }
+
     /// Why the backend cannot work now, or Ok: the image's tools, then a pause, then what
     /// YouTube last answered, else a probe of its own, for a handle of `generation`. A stop
     /// kills the probe's helper, and a handle built before one starts no probe.
-    async fn health(&self, generation: u64) -> Result<(), Failure> {
-        let _probe = self.probe.lock().await;
+    async fn health(self: &Arc<Self>, generation: u64) -> Result<(), Failure> {
         let versions = self.versions().await.map_err(|fault| {
             let message = health_words(fault.kind);
             YtDlpError::Helper(fault).failure(Stage::SourceSearch, message)
@@ -230,19 +408,17 @@ impl Engine {
         let heard = match self.standing.heard_within(PROBE_EVERY) {
             Some(heard) => heard,
             None => {
-                let probed = tokio::select! {
-                    biased;
-                    () = self.queue.turned_off(generation) => None,
-                    probed = self.run_probe() => Some(probed),
-                };
-                self.remove_probe_folder();
+                let probed = self
+                    .probe_for_generation(generation)
+                    .await
+                    .map_err(|fault| {
+                        let message = health_words(fault.kind);
+                        YtDlpError::Helper(fault).failure(Stage::SourceSearch, message)
+                    })?;
                 let Some(probed) = probed else {
                     let turned_off = YtDlpError::TurnedOff;
                     return Err(turned_off.failure(Stage::SourceSearch, turned_off.to_string()));
                 };
-                if probed.is_ok() {
-                    self.standing.passed_probe();
-                }
                 probed
             }
         };
@@ -281,6 +457,10 @@ impl Engine {
         };
         if let Err(fault) = &probed {
             warn!("YouTube Music health probe failed: {}", fault.message);
+        } else {
+            // Lift any BotCheck pause before exposing `heard_download(Ok(()))` so a
+            // concurrent poll cannot observe `heard == Ok` alongside a stale pause.
+            self.standing.passed_probe();
         }
         self.standing.heard_download(probed.as_ref().map(|_| ()));
         probed
@@ -801,6 +981,50 @@ mod tests {
         assert!(!rig.partial().join(PROBE).exists());
         // The old handle asks YouTube nothing more.
         assert!(before.health_check().await.is_err());
+        assert_eq!(probes(&rig), 1);
+    }
+
+    #[tokio::test]
+    async fn a_caller_timeout_does_not_kill_an_in_flight_probe_and_next_poll_reuses_it() {
+        let rig = Rig::new();
+        let hangs = rig.path("probe-hangs");
+        std::fs::write(&hangs, b"").unwrap();
+        let engine = rig.engine(QUICK).await;
+        // Warm versions so the caller cancellation happens deterministically inside the probe.
+        engine.versions().await.unwrap();
+        let backend = Arc::new(YtDlpBackend::new(engine));
+
+        let caller = {
+            let backend = Arc::clone(&backend);
+            tokio::spawn(async move { backend.health_check().await })
+        };
+
+        // Wait until the probe subprocess is definitely running, then abort the caller
+        // (simulating api::core::health::within(DOWNLOADER_WAIT) dropping the future).
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let _pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&hangs)
+                .ok()
+                .and_then(|p| p.parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "probe never started"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        caller.abort();
+        let _ = caller.await;
+        // Let the runtime tick once to make sure aborting the caller did not cancel the probe.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(probes(&rig), 1);
+
+        // Release the held probe and verify it survived caller cancellation and cached Ok.
+        std::fs::remove_file(&hangs).unwrap();
+
+        backend.health_check().await.unwrap();
         assert_eq!(probes(&rig), 1);
     }
 

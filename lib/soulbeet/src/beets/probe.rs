@@ -8,6 +8,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const PROBE_PY: &str = include_str!("probe.py");
 
@@ -42,7 +43,7 @@ pub struct ProbeReport {
 #[derive(Debug)]
 pub enum ProbeFailure {
     NoPython,
-    Timeout,
+    Timeout { elapsed: Duration, tail: String },
     CouldNotRun(String),
     NoReport { exit: Option<i32>, tail: String },
 }
@@ -72,13 +73,17 @@ async fn probe_with(
             last_stdout = line.to_string();
         }
     };
+    let started = Instant::now();
     let outcome = run_beet(spec, &mut on_line).await;
     match outcome.end {
         RunEnd::SpawnFailed(e) => Err(ProbeFailure::CouldNotRun(format!(
             "{}: {e}",
             python.display()
         ))),
-        RunEnd::Idle | RunEnd::Total => Err(ProbeFailure::Timeout),
+        RunEnd::Idle | RunEnd::Total => Err(ProbeFailure::Timeout {
+            elapsed: started.elapsed(),
+            tail: outcome.tail,
+        }),
         RunEnd::Exited(status) => {
             serde_json::from_str(&last_stdout).map_err(|_| ProbeFailure::NoReport {
                 exit: status.code(),
@@ -145,11 +150,24 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
             "Cannot determine the Python that runs beet",
             "Set BEETS_PYTHON.",
         )),
-        Err(ProbeFailure::Timeout) => issues.push(issue(
-            Degraded,
-            "beets config check timed out",
-            "A plugin may be waiting on the network or for input.",
-        )),
+        Err(ProbeFailure::Timeout { elapsed, tail }) => {
+            let last_line = tail
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .map(str::trim);
+            let detail = match last_line {
+                Some(line) => format!(
+                    "Timed out after {}s (last stage: {line}). A plugin may be waiting on the network or for input, or Python startup may be slow on this host.",
+                    elapsed.as_secs()
+                ),
+                None => format!(
+                    "Timed out after {}s. A plugin may be waiting on the network or for input.",
+                    elapsed.as_secs()
+                ),
+            };
+            issues.push(issue(Degraded, "beets config check timed out", detail));
+        }
         Err(ProbeFailure::CouldNotRun(why)) => issues.push(issue(
             Broken,
             "beets config check failed",
@@ -576,12 +594,33 @@ mod tests {
 
     #[test]
     fn timeout_is_degraded() {
-        let h = assess(Path::new(CFG), &Err(ProbeFailure::Timeout));
+        let h = assess(
+            Path::new(CFG),
+            &Err(ProbeFailure::Timeout {
+                elapsed: Duration::from_secs(90),
+                tail: String::new(),
+            }),
+        );
         assert_eq!(h.level, HealthLevel::Degraded);
         assert_eq!(titles(&h), ["beets config check timed out"]);
         assert_eq!(
             h.issues[0].detail,
-            "A plugin may be waiting on the network or for input."
+            "Timed out after 90s. A plugin may be waiting on the network or for input."
+        );
+
+        let with_tail = assess(
+            Path::new(CFG),
+            &Err(ProbeFailure::Timeout {
+                elapsed: Duration::from_secs(90),
+                tail: "[probe  0.1s] importing beets\n[probe  4.2s] loading 20 plugins: chroma, musicbrainz\n".into(),
+            }),
+        );
+        assert!(
+            with_tail.issues[0]
+                .detail
+                .contains("last stage: [probe  4.2s] loading 20 plugins"),
+            "{}",
+            with_tail.issues[0].detail
         );
     }
 
@@ -758,8 +797,19 @@ mod tests {
             idle: Duration::from_millis(500),
             ..SHORT
         };
-        let r = probe_with(Some(Path::new(BASH)), "sleep 5", Path::new(CFG), limits).await;
-        assert!(matches!(r, Err(ProbeFailure::Timeout)));
+        let r = probe_with(
+            Some(Path::new(BASH)),
+            "echo '[probe 0.1s] loading plugins' >&2; sleep 5",
+            Path::new(CFG),
+            limits,
+        )
+        .await;
+        match r {
+            Err(ProbeFailure::Timeout { tail, .. }) => {
+                assert!(tail.contains("[probe 0.1s] loading plugins"), "{tail}");
+            }
+            other => panic!("expected Timeout, got {other:?}"),
+        }
     }
 
     #[tokio::test]

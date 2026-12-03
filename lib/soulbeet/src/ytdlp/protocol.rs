@@ -219,8 +219,8 @@ impl Limits {
         total: Duration::from_secs(90),
     };
     pub(crate) const PROBE: Limits = Limits {
-        idle: Duration::from_secs(25),
-        total: Duration::from_secs(25),
+        idle: Duration::from_secs(45),
+        total: Duration::from_secs(45),
     };
 }
 
