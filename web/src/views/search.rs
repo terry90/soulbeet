@@ -3320,7 +3320,7 @@ pub fn SearchPage() -> Element {
                 || auto_download_error.read().is_some()
                 || !fallback_toasts.read().is_empty()
             {
-                div { class: "fixed bottom-[168px] md:bottom-[152px] lg:bottom-24 inset-x-3 sm:inset-x-auto sm:right-5 flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
+                div { class: "fixed bottom-[calc(168px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(152px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] inset-x-3 sm:inset-x-auto sm:right-[calc(1.25rem+env(safe-area-inset-right,0px))] flex flex-col-reverse gap-2 z-40 w-auto sm:w-80 md:w-96 max-w-[calc(100vw-1.5rem)]",
                     if let Some(err_notice) = auto_download_error.read().clone() {
                         div {
                             role: "alert",
@@ -4179,7 +4179,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
             role: "dialog",
             aria_modal: "true",
             aria_label: "Select album edition",
-            class: "w-full max-w-2xl rounded-[16px] bg-beet-surface-low border border-beet-border-subtle shadow-2xl overflow-hidden flex flex-col max-h-[85vh]",
+            class: "w-full max-w-2xl rounded-[16px] bg-beet-surface-low border border-beet-border-subtle shadow-2xl overflow-hidden flex flex-col max-h-[min(85dvh,100%)]",
             onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
             // Header
@@ -4381,7 +4381,7 @@ pub(crate) fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> 
                 props.on_close.call(());
             },
             div {
-                class: "flex h-full w-full items-center justify-center p-4",
+                class: "flex h-full w-full items-center justify-center pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))]",
                 onclick: move |_| props.on_close.call(()),
                 AlbumEditionsPickerPanel {
                     album_title: props.album_title,

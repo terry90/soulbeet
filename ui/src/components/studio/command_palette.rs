@@ -252,11 +252,11 @@ fn CommandPaletteDialog(
             },
 
             div {
-                class: "flex h-full w-full items-start justify-center pt-[12vh] px-4",
+                class: "flex h-full w-full items-start justify-center pt-[max(12dvh,calc(1rem+env(safe-area-inset-top,0px)))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))]",
                 onclick: move |_| on_close.call(()),
 
                 div {
-                    class: "w-full max-w-xl rounded-[14px] bg-beet-surface border border-beet-border-default shadow-2xl overflow-hidden flex flex-col",
+                    class: "w-full max-w-xl max-h-full rounded-[14px] bg-beet-surface border border-beet-border-default shadow-2xl overflow-hidden flex flex-col",
                     onclick: move |evt| evt.stop_propagation(),
 
                     // Search Input Header
@@ -320,7 +320,7 @@ fn CommandPaletteDialog(
                     div {
                         role: "listbox",
                         aria_label: "Matching commands",
-                        class: "max-h-[52vh] overflow-y-auto studio-scrollbar p-2 space-y-1",
+                        class: "flex-1 min-h-0 max-h-[52dvh] overflow-y-auto studio-scrollbar p-2 space-y-1",
                         if filtered.is_empty() && !has_search_fallback {
                             div { class: "py-10 text-center text-[13px] text-beet-text-tertiary",
                                 "No matching commands."

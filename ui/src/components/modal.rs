@@ -77,12 +77,12 @@ pub fn Modal(props: Props) -> Element {
 
         // The area around the panel
         div {
-          class: "flex h-full w-full items-center justify-center p-4",
+          class: "flex h-full w-full items-center justify-center pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))]",
           onclick: move |_| props.on_close.call(()),
 
           // Content
           div {
-            class: "bg-beet-surface-low border border-beet-border-subtle max-h-[85vh] overflow-hidden flex flex-col rounded-[16px] shadow-2xl max-w-lg w-full",
+            class: "bg-beet-surface-low border border-beet-border-subtle max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl max-w-lg w-full",
             onclick: move |event| event.stop_propagation(),
             // Header Container
             div { class: "flex items-center justify-between px-5 py-4 border-b border-beet-border-subtle bg-beet-sunken/40",

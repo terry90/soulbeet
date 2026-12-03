@@ -66,11 +66,43 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
   }
   await expect(mobileNav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
 
+  // Regression guard for #188: shell must be viewport-pinned (not 100vh flow),
+  // head must emit a single viewport-fit=cover meta tag, and mobile nav must stay
+  // fully inside the visible viewport before and after tab switches.
+  const viewportMetas = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('meta[name="viewport"]')).map(
+      (m) => m.getAttribute('content') ?? '',
+    ),
+  );
+  expect(viewportMetas).toHaveLength(1);
+  expect(viewportMetas[0]).toContain('viewport-fit=cover');
+
+  const assertMobileNavInViewport = async () => {
+    const metrics = await page.evaluate(() => {
+      const nav = document.querySelector('nav[aria-label="Mobile navigation"]');
+      const rect = nav?.getBoundingClientRect();
+      const shell = nav?.parentElement;
+      return {
+        innerHeight: window.innerHeight,
+        shellPosition: shell ? getComputedStyle(shell).position : '',
+        top: rect?.top ?? -1,
+        bottom: rect?.bottom ?? -1,
+        height: rect?.height ?? 0,
+      };
+    });
+    expect(metrics.shellPosition).toBe('fixed');
+    expect(metrics.height).toBeGreaterThanOrEqual(58);
+    expect(metrics.top).toBeGreaterThan(0);
+    expect(metrics.bottom).toBeLessThanOrEqual(metrics.innerHeight + 1);
+  };
+  await assertMobileNavInViewport();
+
   const settingsGear = page.locator('header a[href="/settings"][aria-label="Settings"]');
   await expect(settingsGear).toBeVisible();
   await settingsGear.tap();
   await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  await assertMobileNavInViewport();
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,
@@ -81,5 +113,6 @@ test('shows 5-tab mobile nav and opens Settings from the top bar gear', async ({
   await assertNoExcessiveTextCropping(page, 'mobile-settings');
   await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'Discover', exact: true }).tap();
   await expect(page.getByRole('heading', { name: 'Discover', exact: true })).toBeVisible();
+  await assertMobileNavInViewport();
   await assertNoExcessiveTextCropping(page, 'mobile-discover');
 });

@@ -174,7 +174,6 @@ fn App() -> Element {
         document::Link { rel: "icon", href: ui::LOGO, r#type: "image/svg+xml" }
         fonts::Fonts {}
         document::Link { rel: "stylesheet", href: MAIN_CSS }
-        document::Meta { name: "viewport", content: "width=device-width, initial-scale=1" }
         document::Title { "SoulBeet Studio" }
 
         AuthProvider {

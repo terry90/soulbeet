@@ -78,7 +78,7 @@ pub fn StudioRightDrawer(
             role: "dialog",
             aria_modal: "true",
             aria_label: "Studio contextual drawer",
-            class: "fixed right-0 top-0 bottom-0 lg:bottom-[84px] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0",
+            class: "fixed right-0 top-0 bottom-0 lg:bottom-[calc(84px+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
             // Segmented Header
             div { class: "h-14 px-3 border-b border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",

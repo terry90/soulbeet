@@ -203,7 +203,7 @@ pub fn StudioSidebar(
     rsx! {
         aside {
             aria_label: "Primary studio navigation",
-            class: "hidden lg:flex flex-col w-[240px] shrink-0 h-full bg-beet-sunken border-r border-beet-border-subtle select-none",
+            class: "hidden lg:flex flex-col w-[240px] shrink-0 h-full bg-beet-sunken border-r border-beet-border-subtle select-none safe-top safe-left",
 
             // Brand Header (32px pixel-art Logo: exact multiple of 16px)
             div { class: "h-14 px-4 flex items-center gap-3 border-b border-beet-border-subtle shrink-0",
@@ -508,8 +508,9 @@ pub fn StudioTopBar(
     let settings_active = active == StudioNavSection::Settings;
 
     rsx! {
-        header { class: "h-[60px] lg:h-[56px] px-3 sm:px-6 border-b border-beet-border-subtle bg-beet-canvas/90 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 shrink-0 z-20 overflow-hidden",
-            // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
+        header { class: "bg-beet-canvas shrink-0 z-20 overflow-hidden safe-top",
+            div { class: "h-[60px] lg:h-[56px] border-b border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.5rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.5rem+env(safe-area-inset-right,0px))] flex items-center justify-between gap-2 sm:gap-3",
+                // Left: Mobile Logo + Section Title (title shown on sm+ so 390px mobile stays uncrowded)
             div { class: "flex items-center gap-2 sm:gap-2.5 shrink-0",
                 div { class: "lg:hidden w-[32px] h-[32px] shrink-0 flex items-center justify-center",
                     Logo { size: 32, class: "w-[32px] h-[32px] shrink-0 block".to_string() }
@@ -639,6 +640,7 @@ pub fn StudioTopBar(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -664,7 +666,8 @@ pub fn StudioMobileNav(
     rsx! {
         nav {
             aria_label: "Mobile navigation",
-            class: "lg:hidden h-[58px] px-1.5 bg-beet-sunken border-t border-beet-border-subtle flex items-center justify-around shrink-0 z-30",
+            class: "lg:hidden bg-beet-sunken shrink-0 z-30 safe-bottom",
+            div { class: "h-[58px] border-t border-beet-border-subtle pl-[calc(0.375rem+env(safe-area-inset-left,0px))] pr-[calc(0.375rem+env(safe-area-inset-right,0px))] flex items-center justify-around",
             for section in tabs {
                 {
                     let is_active = active == section;
@@ -719,6 +722,7 @@ pub fn StudioMobileNav(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -885,6 +889,8 @@ mod tests {
         assert!(!html.contains("Settings"), "Settings should move to TopBar on mobile: {html}");
         assert!(html.contains("bg-beet-gold"), "{html}");
         assert!(html.contains(">3<"), "{html}");
+        assert!(html.contains("safe-bottom"), "{html}");
+        assert!(html.contains("h-[58px]"), "{html}");
     }
 
     #[test]
@@ -920,5 +926,7 @@ mod tests {
         assert!(html.contains("2 Attention"), "{html}");
         assert!(html.contains("aria-label=\"Settings\""), "{html}");
         assert!(html.contains("min-w-[44px] min-h-[44px]"), "{html}");
+        assert!(html.contains("safe-top"), "{html}");
+        assert!(html.contains("h-[60px]"), "{html}");
     }
 }
