@@ -812,3 +812,266 @@ def test_album_art_fallback_embeds_existing_cover_and_caa_on_rematch(beets_env):
         assert f"/caa/release/{REL_ID}/front-500" in server2.requests
     finally:
         server2.close()
+
+
+def test_extract_genres_community_tag_fallback_filters_noise():
+    mod = _load_mbenrich_module()
+    tags = mod._extract_genres(
+        [
+            {"name": "2018", "count": 50},
+            {"name": "1990s", "count": 40},
+            {"name": "seen live", "count": 30},
+            {"name": "favorite", "count": 20},
+            {"name": "vinyl", "count": 15},
+            {"name": "---", "count": 25},
+            {"name": "10/10", "count": 18},
+            {"name": "lo-fi hip hop", "count": 5},
+            {"name": "video game music", "count": 3},
+            {"name": "a", "count": 99},
+        ],
+        limit=4,
+        title_case=True,
+        filter_community=True,
+    )
+    assert tags == ["Lo-Fi Hip Hop", "Video Game Music"]
+
+
+def test_singleton_falls_back_to_community_tags_and_secondary_release_art(beets_env):
+    """When the primary release has no official genres and 404s on CAA, mbenrich
+    falls back to a secondary release for CAA art and to community tags for genres."""
+    primary_rel = "11111111-1111-4111-8111-111111111111"
+    primary_rg = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    secondary_rel = REL_ID
+    secondary_rg = RG_ID
+
+    routes = {
+        f"/ws/2/recording/{REC_ID}": _json_route(
+            {
+                "id": REC_ID,
+                "title": "Fairy Fountain",
+                "genres": [],
+                "tags": [],
+                "artist-credit": [{"artist": {"id": ARTIST_ID, "name": "Mikel"}}],
+                "releases": [
+                    {
+                        "id": primary_rel,
+                        "title": "Zelda & Chill",
+                        "status": "Official",
+                        "date": "2018-09-14",
+                        "release-group": {
+                            "id": primary_rg,
+                            "primary-type": "Album",
+                        },
+                    },
+                    {
+                        "id": secondary_rel,
+                        "title": "Zelda & Chill (Deluxe)",
+                        "status": "Official",
+                        "date": "2019-01-01",
+                        "release-group": {
+                            "id": secondary_rg,
+                            "primary-type": "Album",
+                        },
+                    },
+                ],
+            }
+        ),
+        f"/ws/2/release/{primary_rel}": _json_route(
+            {
+                "id": primary_rel,
+                "genres": [],
+                "tags": [{"name": "seen live", "count": 10}, {"name": "lo-fi", "count": 4}],
+                "release-group": {"id": primary_rg, "genres": [], "tags": []},
+            }
+        ),
+        f"/ws/2/release/{secondary_rel}": _json_route(
+            {
+                "id": secondary_rel,
+                "genres": [],
+                "tags": [{"name": "chillhop", "count": 2}],
+                "release-group": {"id": secondary_rg, "genres": [], "tags": []},
+            }
+        ),
+        f"/ws/2/artist/{ARTIST_ID}": _json_route(
+            {"id": ARTIST_ID, "genres": [], "tags": []}
+        ),
+        # Primary release and its RG 404 on CAA; secondary release succeeds.
+        f"/caa/release/{secondary_rel}/front-500": (200, "image/jpeg", MINIMAL_JPEG),
+    }
+    server = _StubServer(routes)
+    try:
+        _configure_mbenrich(beets_env, server, plugins=("mbstub", "mbenrich"))
+        src = beets_env.mp3(
+            beets_env.src / "Fairy Fountain.mp3",
+            artist="Mikel",
+            title="Fairy Fountain",
+            album="Zelda & Chill",
+        )
+        run = beets_env.driver(
+            "auto",
+            "--placement=copy",
+            sources=(src,),
+            singleton=True,
+            env={"MBSTUB_TRACK_ID": REC_ID, "MBSTUB_ARTIST_ID": ARTIST_ID},
+        )
+        assert run.code == 0, run
+        dest = beets_env.music / beets_env.music_files()[0]
+        mf = mediafile.MediaFile(dest)
+        assert mf.genres == ["Lo-Fi"]
+        assert len(mf.images) == 1
+        assert mf.images[0].data == MINIMAL_JPEG
+    finally:
+        server.close()
+
+
+def test_mbtwopass_skips_empty_untagged_musicbrainz_query():
+    spec = importlib.util.spec_from_file_location(
+        "mbtwopass_under_test", REPO_PLUGINS / "mbtwopass.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    calls = []
+    orig = mod._ORIGINAL_CANDIDATES
+    try:
+        mod._ORIGINAL_CANDIDATES = lambda *args, **kwargs: (calls.append(args) or [])
+        dummy_self = type("DummyMB", (), {})()
+        assert mod._item_candidates(dummy_self, object(), "", "") == []
+        assert mod._item_candidates(dummy_self, object(), "   ", None) == []
+        assert mod._item_candidates(dummy_self, object(), "---", "???") == []
+        assert calls == []
+    finally:
+        mod._ORIGINAL_CANDIDATES = orig
+
+
+def test_official_artist_genre_wins_over_community_tags_and_fallback_tags_can_be_disabled(
+    beets_env,
+):
+    routes = {
+        f"/ws/2/recording/{REC_ID}": _json_route(
+            {
+                "id": REC_ID,
+                "title": "Fairy Fountain",
+                "genres": [],
+                "tags": [{"name": "chillhop", "count": 9}],
+                "artist-credit": [{"artist": {"id": ARTIST_ID, "name": "Mikel"}}],
+                "releases": [],
+            }
+        ),
+        f"/ws/2/artist/{ARTIST_ID}": _json_route(
+            {
+                "id": ARTIST_ID,
+                "genres": [{"name": "electronic", "count": 2}],
+                "tags": [{"name": "video game music", "count": 12}],
+            }
+        ),
+    }
+    server = _StubServer(routes)
+    try:
+        _configure_mbenrich(beets_env, server, plugins=("mbstub", "mbenrich"))
+        src = beets_env.mp3(
+            beets_env.src / "OfficialWins.mp3",
+            artist="Mikel",
+            title="Fairy Fountain",
+            album="Zelda & Chill",
+        )
+        run = beets_env.driver(
+            "auto",
+            "--placement=copy",
+            sources=(src,),
+            singleton=True,
+            env={"MBSTUB_TRACK_ID": REC_ID, "MBSTUB_ARTIST_ID": ARTIST_ID},
+        )
+        assert run.code == 0, run
+        dest = beets_env.music / beets_env.music_files()[0]
+        assert mediafile.MediaFile(dest).genres == ["Electronic"]
+    finally:
+        server.close()
+
+    # With fallback_tags disabled and no official genres anywhere, genres stay empty.
+    routes2 = {
+        f"/ws/2/recording/{REC_ID}": _json_route(
+            {
+                "id": REC_ID,
+                "title": "Fairy Fountain",
+                "genres": [],
+                "tags": [{"name": "chillhop", "count": 9}],
+                "artist-credit": [{"artist": {"id": ARTIST_ID, "name": "Mikel"}}],
+                "releases": [],
+            }
+        ),
+        f"/ws/2/artist/{ARTIST_ID}": _json_route(
+            {"id": ARTIST_ID, "genres": [], "tags": [{"name": "lo-fi", "count": 5}]}
+        ),
+    }
+    server2 = _StubServer(routes2)
+    try:
+        _configure_mbenrich(
+            beets_env,
+            server2,
+            plugins=("mbstub", "mbenrich"),
+            mbenrich_cfg={"fallback_tags": False},
+        )
+        src2 = beets_env.mp3(
+            beets_env.src / "NoFallback.mp3",
+            artist="Mikel",
+            title="No Fallback",
+            album="Zelda & Chill",
+        )
+        run2 = beets_env.driver(
+            "auto",
+            "--placement=copy",
+            sources=(src2,),
+            singleton=True,
+            env={"MBSTUB_TRACK_ID": REC_ID, "MBSTUB_ARTIST_ID": ARTIST_ID},
+        )
+        assert run2.code == 0, run2
+        all_files = sorted(beets_env.music_files())
+        target = next(p for p in all_files if "No Fallback" in p)
+        assert not mediafile.MediaFile(beets_env.music / target).genres
+    finally:
+        server2.close()
+
+
+def test_album_falls_back_to_community_tags_when_official_genres_absent(beets_env):
+    routes = {
+        f"/ws/2/release/{REL_ID}": _json_route(
+            {
+                "id": REL_ID,
+                "genres": [],
+                "tags": [{"name": "10/10", "count": 9}, {"name": "synthwave", "count": 4}],
+                "release-group": {"id": RG_ID, "genres": [], "tags": []},
+            }
+        ),
+        f"/ws/2/artist/{ARTIST_ID}": _json_route(
+            {"id": ARTIST_ID, "genres": [], "tags": []}
+        ),
+    }
+    server = _StubServer(routes)
+    try:
+        _configure_mbenrich(beets_env, server, plugins=("mbstub", "mbenrich"))
+        album_dir = beets_env.src / "TagAlbum"
+        album_dir.mkdir()
+        beets_env.mp3(
+            album_dir / "01.mp3",
+            artist="Mikel",
+            title="Track One",
+            album="Tag Album",
+            tracknumber="1",
+        )
+        run = beets_env.driver(
+            "auto",
+            "--placement=copy",
+            sources=(album_dir,),
+            env={
+                "MBSTUB_TRACK_ID": REC_ID,
+                "MBSTUB_ALBUM_ID": REL_ID,
+                "MBSTUB_RG_ID": RG_ID,
+                "MBSTUB_ARTIST_ID": ARTIST_ID,
+            },
+        )
+        assert run.code == 0, run
+        dest = beets_env.music / beets_env.music_files()[0]
+        assert mediafile.MediaFile(dest).genres == ["Synthwave"]
+    finally:
+        server.close()

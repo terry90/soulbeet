@@ -55,8 +55,18 @@ def _has_strong_match(item, candidates):
     return False
 
 
+def _has_search_tokens(value):
+    return any(ch.isalnum() for ch in (value or ""))
+
+
 def _item_candidates(self, item, artist, title):
     """Search without the alias term, then with it if nothing was close enough."""
+    # Untagged or punctuation-only files produce an empty MusicBrainz Lucene
+    # query, which returns HTTP 400 and triggers LookupFailed, hiding
+    # AcoustID/chroma candidates in the match picker.
+    if not _has_search_tokens(artist) and not _has_search_tokens(title):
+        return []
+
     self._mbtwopass_alias = False
     candidates = list(_ORIGINAL_CANDIDATES(self, item, artist, title))
 

@@ -90,18 +90,18 @@ RUN . /tmp/tier.env \
 # Prune the venv. beets 2.11 declares numba/scipy as deps but never imports
 # them (only lap + numpy in autotag/match.py). Stripping these and the venv
 # bootstrap tools (pip/wheel/setuptools, never used at runtime) reclaims
-# hundreds of MB. Also drop bytecode caches, test suites, locale files, and
-# strip native extensions. Keep the *.dist-info metadata: some packages read
-# their own version from it at import time (httpx2 via pylast breaks lastgenre
-# without it, issue #82), and it is only a few MB.
+# hundreds of MB. Drop test suites, docs, and locale files, then pre-compile
+# .pyc bytecode so distroless / non-root containers never have to re-parse
+# thousands of .py files on every beet / probe.py launch (slow on NAS CPUs).
+# Keep the *.dist-info metadata: some packages read their own version from it
+# at import time (httpx2 via pylast breaks lastgenre without it, issue #82).
 RUN pip uninstall -y numba llvmlite scipy pip wheel setuptools \
-  && find /opt/venv -type d -name __pycache__ -prune -exec rm -rf {} + \
   && find /opt/venv/lib/python3.11/site-packages -type d \( \
        -name tests -o -name test -o -name testing \
        -o -name docs -o -name doc -o -name examples \
        -o -name locale \
      \) -prune -exec rm -rf {} + \
-  && find /opt/venv -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+  && python3 -m compileall -q /opt/venv/lib/python3.11/site-packages
 
 # Template beets_config.yaml's `plugins:` line from BEETS_PLUGINS, and ensure
 # `pluginpath:` is present. The sed pattern is anchored to `^plugins:` so the
@@ -112,6 +112,10 @@ RUN . /tmp/tier.env \
   && (grep -q "^pluginpath:" /tmp/beets_config.yaml \
         || echo "pluginpath: /data/beets-plugins" >> /tmp/beets_config.yaml) \
   && cp /tmp/beets_config.yaml /beets_config.yaml
+
+# Pre-compile bundled plugins with the same CPython 3.11 interpreter.
+COPY beets_plugins /opt/beets-plugins
+RUN python3 -m compileall -q /opt/beets-plugins
 
 # rewrite shebang line in the executable script.
 RUN sed -i '1s|^.*$|#!/usr/bin/python3|' $VIRTUAL_ENV/bin/beet
@@ -133,10 +137,9 @@ RUN . /tmp/tier.env \
        && mkdir -p /out/opt/ytdlp/bin \
        && mv "$site/bin/deno" /out/opt/ytdlp/bin/deno \
        && rm -rf "${site:?}/bin" "${site:?}/share" "${site:?}/deno" "${site:?}"/deno-*.dist-info \
-       && find /out/opt/ytdlp -type d -name __pycache__ -prune -exec rm -rf {} + \
        && find "$site" -type d \( -name tests -o -name test -o -name docs -o -name doc \) \
             -prune -exec rm -rf {} + \
-       && find /out/opt/ytdlp -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete ; \
+       && python3 -m compileall -q -s /out "$site" ; \
      fi
 
 # Static ffmpeg binaries (consumed by chroma-native when FFMPEG=true).
@@ -211,9 +214,10 @@ COPY --from=builder /app/target/dx/web/release/web /app/server
 # than the raw committed file, so the `plugins:` line matches the active tier.
 COPY --from=beets-builder /beets_config.yaml /app/beets_config.yaml
 
-# Plugins that ship with the image. They live outside /data because every
-# deployment bind-mounts /data, which would hide anything baked underneath it.
-COPY beets_plugins /opt/beets-plugins
+# Plugins that ship with the image (pre-compiled in beets-builder). They live
+# outside /data because every deployment bind-mounts /data, which would hide
+# anything baked underneath it.
+COPY --from=beets-builder /opt/beets-plugins /opt/beets-plugins
 
 # Copy empty data directory to ensure /data exists
 COPY --from=builder /empty_data /data
