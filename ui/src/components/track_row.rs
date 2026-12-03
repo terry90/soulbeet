@@ -270,6 +270,7 @@ pub fn TrackRow(
         .map(str::to_string);
 
     let can_share = matches!(state, TrackRowState::Owned { .. }) && on_share.is_some();
+    let can_delete_from_library = matches!(state, TrackRowState::Owned { .. }) && on_drop.is_some();
 
     let has_overflow_menu = on_play_next.is_some()
         || on_add_to_queue.is_some()
@@ -278,6 +279,7 @@ pub fn TrackRow(
         || on_move_up.is_some()
         || on_move_down.is_some()
         || on_remove_from_playlist.is_some()
+        || can_delete_from_library
         || on_artist_click.is_some()
         || (on_album_click.is_some() && clean_album.is_some())
         || on_rate.is_some();
@@ -892,7 +894,11 @@ pub fn TrackRow(
                                             }
                                         }
 
-                                        if on_move_up.is_some() || on_move_down.is_some() || on_remove_from_playlist.is_some() {
+                                        if on_move_up.is_some()
+                                            || on_move_down.is_some()
+                                            || on_remove_from_playlist.is_some()
+                                            || can_delete_from_library
+                                        {
                                             div { class: "my-1 border-t border-beet-border-subtle" }
                                         }
 
@@ -935,6 +941,22 @@ pub fn TrackRow(
                                                 },
                                                 IconTrash2 { size: 14 }
                                                 span { "Remove from Playlist" }
+                                            }
+                                        }
+
+                                        if can_delete_from_library {
+                                            if let Some(drop_cb) = on_drop {
+                                                button {
+                                                    r#type: "button",
+                                                    role: "menuitem",
+                                                    class: "w-full min-h-[38px] flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors",
+                                                    onclick: move |_| {
+                                                        drop_cb.call(());
+                                                        close_menu();
+                                                    },
+                                                    IconTrash2 { size: 14 }
+                                                    span { "Delete from Library" }
+                                                }
                                             }
                                         }
                                     }
@@ -1269,5 +1291,29 @@ mod tests {
         assert!(html.contains("rounded-[12px]"), "{html}");
         assert!(html.contains("rounded-[8px]"), "{html}");
         assert!(html.contains("min-h-[38px]"), "{html}");
+    }
+
+    #[test]
+    fn owned_track_overflow_menu_renders_delete_from_library() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TrackRow {
+                    title: "Owned Song".to_string(),
+                    artist: "Artist".to_string(),
+                    state: TrackRowState::Owned {
+                        is_offline_cached: false,
+                        starred: false,
+                        rating: 0,
+                    },
+                    on_drop: |_| {},
+                }
+            }
+        });
+        let clicks = crate::listeners(&mut dom, "click");
+        let trigger = *clicks.last().expect("overflow trigger click listener");
+        crate::click(&mut dom, trigger);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("role=\"menu\""), "{html}");
+        assert!(html.contains("Delete from Library"), "{html}");
     }
 }

@@ -205,10 +205,12 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     };
 
     let offline_only = player.offline_only();
+    let deleted_songs = studio.deleted_song_ids.read().clone();
 
     let display_tracks: Vec<PlayerTrack> = tracks
         .read()
         .iter()
+        .filter(|t| !deleted_songs.iter().any(|d| d == &t.id))
         .cloned()
         .map(|mut t| {
             studio.apply_curation_overrides(&mut t);
@@ -476,6 +478,12 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         let t_rate = track.clone();
                                         let t_share = track.clone();
                                         let t_inspect = track.clone();
+                                        let t_drop = track.clone();
+                                        let on_drop_library = (!offline_only).then(|| {
+                                            EventHandler::new(move |()| {
+                                                studio.drop_track(auth, player, t_drop.clone());
+                                            })
+                                        });
                                         let pid_up = pl.id.clone();
                                         let pid_down = pl.id.clone();
                                         let pid_rm = pl.id.clone();
@@ -615,6 +623,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                                 on_share: move |_| studio.open_share_track(&t_share),
                                                 on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
+                                                on_drop: on_drop_library,
                                                 on_move_up,
                                                 on_move_down,
                                                 on_remove_from_playlist,
@@ -776,10 +785,20 @@ pub fn AlbumDetailPage(id: String) -> Element {
         },
     );
 
+    use_effect(move || {
+        let current_album = target_id();
+        let deleted = studio.deleted_album_ids.read();
+        if deleted.iter().any(|d| d == &current_album) {
+            nav.replace(Route::LibraryPage {});
+        }
+    });
+
     let offline_only = player.offline_only();
+    let deleted_songs = studio.deleted_song_ids.read().clone();
     let display_tracks: Vec<PlayerTrack> = tracks
         .read()
         .iter()
+        .filter(|t| !deleted_songs.iter().any(|d| d == &t.id))
         .cloned()
         .map(|mut t| {
             studio.apply_curation_overrides(&mut t);
@@ -812,8 +831,11 @@ pub fn AlbumDetailPage(id: String) -> Element {
                     let alb_name = alb.name.clone();
                     let alb_name_share = alb.name.clone();
                     let alb_id_share = alb.id.clone();
+                    let alb_id_delete = alb.id.clone();
+                    let alb_name_delete = alb.name.clone();
                     let alb_artist = alb.artist.clone();
                     let alb_artist_share = alb.artist.clone();
+                    let alb_artist_delete = alb.artist.clone();
                     let alb_track_count = display_tracks.len();
                     let alb_ids: Vec<String> = display_tracks
                         .iter()
@@ -1021,6 +1043,24 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                                 }
                                                             }
                                                         }
+                                                        div { class: "my-1 border-t border-beet-border-subtle" }
+                                                        button {
+                                                            r#type: "button",
+                                                            role: "menuitem",
+                                                            disabled: offline_only || display_tracks.is_empty(),
+                                                            class: "w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                            onclick: move |_| {
+                                                                album_menu_open.set(false);
+                                                                studio.drop_album(
+                                                                    auth,
+                                                                    alb_id_delete.clone(),
+                                                                    alb_name_delete.clone(),
+                                                                    alb_artist_delete.clone(),
+                                                                );
+                                                            },
+                                                            IconTrash2 { size: 14 }
+                                                            span { "Delete Album" }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1214,6 +1254,12 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     let t_rate = track.clone();
                                     let t_share = track.clone();
                                     let t_inspect = track.clone();
+                                    let t_drop = track.clone();
+                                    let on_drop_library = (!offline_only).then(|| {
+                                        EventHandler::new(move |()| {
+                                            studio.drop_track(auth, player, t_drop.clone());
+                                        })
+                                    });
                                     let row_state = if offline_only && !track.is_offline_cached {
                                         TrackRowState::OfflineUnavailable
                                     } else {
@@ -1252,6 +1298,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
                                             on_share: move |_| studio.open_share_track(&t_share),
                                             on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
+                                            on_drop: on_drop_library,
                                         }
                                     }
                                 }
@@ -1284,6 +1331,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
     let mut art_failed = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut req_id = use_signal(|| 0u64);
+    let mut open_album_menu = use_signal(|| None::<String>);
 
     use_effect(move || {
         let artist_id = target_id();
@@ -1373,7 +1421,14 @@ pub fn ArtistDetailPage(id: String) -> Element {
                 {
                     let art_name_radio = art.name.clone();
                     let art_name_search = art.name.clone();
-                    let alb_list = albums.read().clone();
+                    let offline_only = player.offline_only();
+                    let deleted_albums = studio.deleted_album_ids.read().clone();
+                    let alb_list: Vec<SubsonicAlbumSummary> = albums
+                        .read()
+                        .iter()
+                        .filter(|a| !deleted_albums.iter().any(|d| d == &a.id))
+                        .cloned()
+                        .collect();
 
                     rsx! {
                         section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-center gap-5",
@@ -1501,17 +1556,29 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                             let aid_key = alb.id.clone();
                                             let aid_play = alb.id.clone();
                                             let aname_play = alb.name.clone();
+                                            let aid_menu_btn = alb.id.clone();
+                                            let aid_menu_play = alb.id.clone();
+                                            let aname_menu_play = alb.name.clone();
+                                            let aid_del = alb.id.clone();
+                                            let aname_del = alb.name.clone();
+                                            let aartist_del = alb.artist.clone();
+                                            let is_menu_open = open_album_menu.read().as_deref() == Some(alb.id.as_str());
                                             let track_word = if alb.song_count == 1 { "track" } else { "tracks" };
                                             rsx! {
                                                 div {
                                                     key: "art-alb-{alb.id}",
                                                     role: "button",
                                                     tabindex: "0",
-                                                    class: "group rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default p-3 text-left transition-colors cursor-pointer space-y-2.5",
+                                                    class: "group relative rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default p-3 text-left transition-colors cursor-pointer space-y-2.5",
                                                     onclick: move |_| {
                                                         nav.push(Route::AlbumDetailPage { id: aid_open.clone() });
                                                     },
                                                     onkeydown: move |evt: KeyboardEvent| {
+                                                        if matches!(evt.key(), Key::Escape) && is_menu_open {
+                                                            evt.prevent_default();
+                                                            open_album_menu.set(None);
+                                                            return;
+                                                        }
                                                         if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
                                                             evt.prevent_default();
                                                             nav.push(Route::AlbumDetailPage { id: aid_key.clone() });
@@ -1541,13 +1608,91 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                             IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
                                                         }
                                                     }
-                                                    div {
-                                                        p { class: "text-[14px] font-semibold text-beet-text-primary truncate", "{alb.name}" }
-                                                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
-                                                            if let Some(yr) = alb.year {
-                                                                "{yr} · {alb.song_count} {track_word}"
-                                                            } else {
-                                                                "{alb.song_count} {track_word}"
+                                                    div { class: "flex items-start justify-between gap-1.5",
+                                                        div { class: "min-w-0 flex-1",
+                                                            p { class: "text-[14px] font-semibold text-beet-text-primary truncate", "{alb.name}" }
+                                                            p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
+                                                                if let Some(yr) = alb.year {
+                                                                    "{yr} · {alb.song_count} {track_word}"
+                                                                } else {
+                                                                    "{alb.song_count} {track_word}"
+                                                                }
+                                                            }
+                                                        }
+                                                        div { class: "relative shrink-0",
+                                                            button {
+                                                                r#type: "button",
+                                                                aria_haspopup: "menu",
+                                                                aria_expanded: if is_menu_open { "true" } else { "false" },
+                                                                aria_label: format!("Actions for {}", alb.name),
+                                                                title: format!("Actions for {}", alb.name),
+                                                                class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                                onclick: move |evt: MouseEvent| {
+                                                                    evt.stop_propagation();
+                                                                    if open_album_menu.peek().as_deref() == Some(aid_menu_btn.as_str()) {
+                                                                        open_album_menu.set(None);
+                                                                    } else {
+                                                                        open_album_menu.set(Some(aid_menu_btn.clone()));
+                                                                    }
+                                                                },
+                                                                onkeydown: move |evt: KeyboardEvent| {
+                                                                    if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
+                                                                        evt.stop_propagation();
+                                                                    }
+                                                                },
+                                                                IconMoreHorizontal { size: 16 }
+                                                            }
+                                                            if is_menu_open {
+                                                                div {
+                                                                    class: "fixed inset-0 z-40",
+                                                                    aria_hidden: "true",
+                                                                    onclick: move |evt: MouseEvent| {
+                                                                        evt.stop_propagation();
+                                                                        open_album_menu.set(None);
+                                                                    },
+                                                                }
+                                                                div {
+                                                                    role: "menu",
+                                                                    aria_label: format!("Options for {}", alb.name),
+                                                                    class: "absolute right-0 top-full mt-1 z-50 w-44 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                                    onclick: move |evt: MouseEvent| evt.stop_propagation(),
+                                                                    onkeydown: move |evt: KeyboardEvent| {
+                                                                        if matches!(evt.key(), Key::Enter)
+                                                                            || matches!(evt.key(), Key::Character(ref s) if s == " ")
+                                                                        {
+                                                                            evt.stop_propagation();
+                                                                        }
+                                                                    },
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        role: "menuitem",
+                                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-text-primary hover:bg-beet-surface-highest text-left cursor-pointer transition-colors",
+                                                                        onclick: move |_| {
+                                                                            open_album_menu.set(None);
+                                                                            play_album.call((aid_menu_play.clone(), aname_menu_play.clone()));
+                                                                        },
+                                                                        IconPlay { size: 14, class: "text-beet-text-secondary".to_string() }
+                                                                        span { "Play Album" }
+                                                                    }
+                                                                    div { class: "my-1 border-t border-beet-border-subtle" }
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        role: "menuitem",
+                                                                        disabled: offline_only,
+                                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] min-h-[38px] text-[13px] text-beet-crimson-text hover:bg-beet-crimson-surface text-left cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none",
+                                                                        onclick: move |_| {
+                                                                            open_album_menu.set(None);
+                                                                            studio.drop_album(
+                                                                                auth,
+                                                                                aid_del.clone(),
+                                                                                aname_del.clone(),
+                                                                                aartist_del.clone(),
+                                                                            );
+                                                                        },
+                                                                        IconTrash2 { size: 14 }
+                                                                        span { "Delete Album" }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }

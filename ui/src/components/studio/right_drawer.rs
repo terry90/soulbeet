@@ -6,9 +6,8 @@ use shared::client::{DeleteGuardPreview, TrackLyrics};
 use crate::{
     classify_guard_mode, format_discovery_badge, format_duration, protection_kind_label,
     use_player, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
-    IconListPlus, IconLoader, IconMic2, IconPlay, IconRadio, IconShare2,
-    IconShieldAlert, IconShieldCheck, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack,
-    StarStrip, StarStripSize,
+    IconListPlus, IconMic2, IconPlay, IconRadio, IconShare2, IconShieldAlert, IconSparkles,
+    IconThumbsDown, IconTrash2, IconX, PlayerTrack, StarStrip, StarStripSize,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -479,7 +478,7 @@ fn InspectorTabBody(
     let track_radio = track.clone();
     let track_share = track.clone();
     let track_modal = track.clone();
-    let song_id_refresh = track.id.clone();
+    let _ = (guard_loading, &on_refresh_guard);
 
     let matching_guard = guard_preview
         .as_ref()
@@ -659,83 +658,47 @@ fn InspectorTabBody(
                 }
             }
 
-            // Multi-Listener Delete Guard
-            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
-                div { class: "flex items-center justify-between gap-2",
-                    span { class: "inline-flex items-center gap-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        IconShieldCheck { size: 13, class: "text-beet-leaf-text".to_string() }
-                        "Multi-Listener Guard"
-                    }
-                    button {
-                        r#type: "button",
-                        disabled: guard_loading || track.id.is_empty(),
-                        class: "inline-flex items-center min-h-[36px] py-1.5 px-2 rounded-[6px] hover:bg-beet-surface-high text-[11px] tabular-nums-mono text-beet-accent-text hover:underline disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-colors",
-                        onclick: move |_| on_refresh_guard.call(song_id_refresh.clone()),
-                        if guard_loading { "Checking…" } else { "Audit" }
-                    }
-                }
-
-                if guard_loading {
-                    div { class: "flex items-center gap-2 text-[12px] text-beet-text-tertiary",
-                        IconLoader { size: 13 }
-                        span { "Inspecting household listener marks…" }
-                    }
-                } else if let Some(preview) = matching_guard {
-                    {
-                        let mode = classify_guard_mode(&preview);
-                        rsx! {
-                            div { class: "space-y-2 text-[12px]",
-                                match mode {
-                                    GuardModalMode::PendingDiscovery => rsx! {
-                                        p { class: "text-beet-text-secondary",
-                                            "Staged Discovery track. Safe to drop with 5-second Undo."
+            // Library File Actions (only surfaces shared-listener warnings when a conflict exists)
+            if !track.is_discovery && !track.id.is_empty() {
+                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3.5 space-y-3",
+                    if let Some(preview) = matching_guard {
+                        {
+                            let mode = classify_guard_mode(&preview);
+                            match mode {
+                                GuardModalMode::ListenerProtected => rsx! {
+                                    div { class: "space-y-1.5 text-[12px]",
+                                        p { class: "text-beet-gold flex items-center gap-1.5 font-medium",
+                                            IconShieldAlert { size: 14 }
+                                            "Shared with other listeners"
                                         }
-                                    },
-                                    GuardModalMode::PermanentDelete => rsx! {
-                                        p { class: "text-beet-leaf-text",
-                                            "Sole listener: no other household accounts protect this file."
-                                        }
-                                    },
-                                    GuardModalMode::ListenerProtected => rsx! {
-                                        div { class: "space-y-1.5",
-                                            p { class: "text-beet-gold flex items-center gap-1.5 font-medium",
-                                                IconShieldAlert { size: 14 }
-                                                "Protected by other listeners"
-                                            }
-                                            for (i, item) in preview.other_listeners.iter().enumerate() {
-                                                div {
-                                                    key: "{i}",
-                                                    class: "p-2 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-between gap-2",
-                                                    span { class: "text-beet-text-primary", "{item.summary}" }
-                                                    span { class: "tabular-nums-mono text-[11px] uppercase text-beet-text-tertiary shrink-0",
-                                                        "{protection_kind_label(item.kind)}"
-                                                    }
+                                        for (i, item) in preview.other_listeners.iter().enumerate() {
+                                            div {
+                                                key: "{i}",
+                                                class: "p-2 rounded-[6px] bg-beet-surface-high border border-beet-border-subtle flex items-center justify-between gap-2",
+                                                span { class: "text-beet-text-primary", "{item.summary}" }
+                                                span { class: "tabular-nums-mono text-[11px] uppercase text-beet-text-tertiary shrink-0",
+                                                    "{protection_kind_label(item.kind)}"
                                                 }
                                             }
                                         }
-                                    },
-                                    GuardModalMode::HardBlocked => rsx! {
-                                        p { class: "text-beet-text-secondary",
-                                            {preview.block_reason.as_deref().unwrap_or("Deletion is blocked by guard policy.")}
-                                        }
-                                    },
-                                }
+                                    }
+                                },
+                                GuardModalMode::HardBlocked => rsx! {
+                                    p { class: "text-[12px] text-beet-text-secondary",
+                                        {preview.block_reason.as_deref().unwrap_or("Deletion is currently unavailable for this file.")}
+                                    }
+                                },
+                                _ => rsx! {},
                             }
                         }
                     }
-                } else {
-                    p { class: "text-[12px] text-beet-text-tertiary",
-                        "Run a live guard check before removing permanent tracks shared in your household."
-                    }
-                }
 
-                if !track.is_discovery && !track.id.is_empty() {
                     button {
                         r#type: "button",
-                        class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
+                        class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-subtle text-beet-crimson-text hover:border-beet-crimson-text/30 hover:bg-beet-crimson-surface text-[12px] font-medium cursor-pointer transition-colors",
                         onclick: move |_| on_open_guard_modal.call(track_modal.clone()),
                         IconTrash2 { size: 13 }
-                        span { "Remove / Guard Preview…" }
+                        span { "Delete from Library" }
                     }
                 }
             }

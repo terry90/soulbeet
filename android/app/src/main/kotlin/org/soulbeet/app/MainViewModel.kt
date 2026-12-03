@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AcquireAndPlayOutcome
 import org.soulbeet.app.data.AcquireWsEvent
+import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixUi
@@ -342,6 +343,8 @@ data class AppUiState(
     val remoteAlbumDetail: RemoteAlbumDetailUi? = null,
     val remoteArtistDetail: RemoteArtistDetailUi? = null,
     val guardSheetPreview: DeleteGuardPreviewUi? = null,
+    val albumGuardSheetPreview: AlbumDeleteGuardPreviewUi? = null,
+    val albumDeleteInFlight: Boolean = false,
     val isLoadingGuard: Boolean = false,
     val pendingDrop: PendingDropAction? = null,
     val shareSheet: ShareSheetUiState? = null,
@@ -450,6 +453,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var mixDetailJob: Job? = null
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
+    private var albumGuardPreviewJob: Job? = null
+    private val albumGuardPreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val containerDetailGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var libraryTracksJob: Job? = null
     private var libraryTracksActionJob: Job? = null
@@ -2068,6 +2073,218 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(guardSheetPreview = null) }
     }
 
+    /**
+     * Fetches the pre-delete summary for an album and opens `AlbumDeleteGuardSheet`.
+     */
+    fun requestAlbumDeletion(albumId: String, albumName: String, artistName: String) {
+        val cfg = _uiState.value.config
+        if (cfg.offlineOnly || !cfg.isConfigured) {
+            showNotice("Connect online to delete albums", isError = true)
+            return
+        }
+        if (_uiState.value.albumDeleteInFlight) return
+        albumGuardPreviewJob?.cancel()
+        val gen = albumGuardPreviewGen.incrementAndGet()
+        albumGuardPreviewJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingGuard = true) }
+            val outcome = apiClient.fetchAlbumGuardPreview(cfg, albumId, albumName, artistName)
+            if (albumGuardPreviewGen.get() != gen) return@launch
+            outcome.fold(
+                onSuccess = { preview ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingGuard = false,
+                            albumGuardSheetPreview = preview,
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isLoadingGuard = false) }
+                    showNotice(
+                        err.localizedMessage ?: "Could not inspect album for deletion",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun dismissAlbumGuardSheet() {
+        if (_uiState.value.albumDeleteInFlight) return
+        albumGuardPreviewJob?.cancel()
+        albumGuardPreviewJob = null
+        albumGuardPreviewGen.incrementAndGet()
+        _uiState.update { it.copy(isLoadingGuard = false, albumGuardSheetPreview = null) }
+    }
+
+    fun confirmAlbumDeletion(preview: AlbumDeleteGuardPreviewUi) {
+        if (preview.isHardBlocked) {
+            _uiState.update { it.copy(albumGuardSheetPreview = null) }
+            return
+        }
+        val cfg = _uiState.value.config
+        if (cfg.offlineOnly || !cfg.isConfigured) {
+            showNotice("Connect online to delete albums", isError = true)
+            return
+        }
+        if (_uiState.value.albumDeleteInFlight) return
+        _uiState.update { it.copy(albumDeleteInFlight = true) }
+        val protectOnly = preview.isProtectAll
+        viewModelScope.launch {
+            try {
+                val idempotencyKey = "drop-album-${preview.albumId}-${System.currentTimeMillis()}"
+                val result = apiClient.dropAlbum(
+                    config = cfg,
+                    albumId = preview.albumId,
+                    idempotencyKey = idempotencyKey,
+                    protectOnly = protectOnly,
+                )
+                result.fold(
+                    onSuccess = { res ->
+                        val deletedSet = res.deletedSongIds.toSet()
+                        val protectedSet = res.protectedSongIds.toSet()
+                        for (sid in res.deletedSongIds) {
+                            mediaBridge.removeTrackFromQueue(sid)
+                        }
+                        if (protectedSet.isNotEmpty() && _uiState.value.playback.currentTrackId in protectedSet) {
+                            mediaBridge.skipNext()
+                        }
+                        val fullAlbumRemoved = !protectOnly &&
+                            res.protectedTracks == 0 &&
+                            res.blockedTracks == 0 &&
+                            (res.deletedTracks > 0 || res.droppedDiscoveryTracks > 0)
+
+                        val pinTarget = FfiPinTarget.Album(preview.albumId)
+                        val cancelledPinTargets = mutableListOf<FfiPinTarget>()
+                        if (fullAlbumRemoved) {
+                            cancelledPinTargets.add(pinTarget)
+                        }
+                        for (sid in res.deletedSongIds) {
+                            cancelledPinTargets.add(FfiPinTarget.Track(sid))
+                        }
+                        for (target in cancelledPinTargets) {
+                            val activePinJob = pinOperationJobs.remove(target)
+                            activePinJob?.cancel()
+                            if (activePinJob != null) {
+                                withTimeoutOrNull(1_500L) {
+                                    runCatching { activePinJob.join() }
+                                }
+                            }
+                        }
+
+                        val core = SoulbeetCoreProvider.getOrNull()
+                        if (core != null) {
+                            withContext(Dispatchers.IO) {
+                                if (fullAlbumRemoved) {
+                                    runCatching { core.deleteAlbumLocal(preview.albumId) }
+                                } else if (res.deletedSongIds.isNotEmpty()) {
+                                    runCatching { core.deleteTracksLocal(res.deletedSongIds) }
+                                }
+                            }
+                        }
+
+                        if (fullAlbumRemoved && _uiState.value.selectedContainer?.id == preview.albumId) {
+                            containerDetailJob?.cancel()
+                            containerDetailJob = null
+                            containerDetailGeneration.incrementAndGet()
+                        }
+
+                        fun updateTrackList(tracks: List<FfiTrack>): List<FfiTrack> {
+                            return tracks.mapNotNull { track ->
+                                when {
+                                    track.id in deletedSet -> null
+                                    track.id in protectedSet -> track.copy(starred = false, userRating = 1L)
+                                    else -> track
+                                }
+                            }
+                        }
+
+                        val cancelledTargetSet = cancelledPinTargets.toSet()
+                        _uiState.update { state ->
+                            val nextContainer = state.selectedContainer?.let { container ->
+                                when {
+                                    fullAlbumRemoved && container.id == preview.albumId -> null
+                                    deletedSet.isNotEmpty() || protectedSet.isNotEmpty() -> container.copy(
+                                        tracks = updateTrackList(container.tracks),
+                                    )
+                                    else -> container
+                                }
+                            }
+                            state.copy(
+                                albumGuardSheetPreview = null,
+                                albumDeleteInFlight = false,
+                                albums = if (fullAlbumRemoved) {
+                                    state.albums.filterNot { it.id == preview.albumId }
+                                } else {
+                                    state.albums
+                                },
+                                quickResume = if (fullAlbumRemoved) {
+                                    state.quickResume.filterNot {
+                                        it.id == "alb:${preview.albumId}" || it.id == "album:${preview.albumId}"
+                                    }
+                                } else {
+                                    state.quickResume
+                                },
+                                pinnedTargets = if (cancelledTargetSet.isNotEmpty()) {
+                                    state.pinnedTargets.filterNot { it.target in cancelledTargetSet }
+                                } else {
+                                    state.pinnedTargets
+                                },
+                                pinningTargets = if (cancelledTargetSet.isNotEmpty()) {
+                                    state.pinningTargets - cancelledTargetSet
+                                } else {
+                                    state.pinningTargets
+                                },
+                                unpinningTargets = if (cancelledTargetSet.isNotEmpty()) {
+                                    state.unpinningTargets - cancelledTargetSet
+                                } else {
+                                    state.unpinningTargets
+                                },
+                                libraryTracks = if (deletedSet.isNotEmpty() || protectedSet.isNotEmpty()) {
+                                    updateTrackList(state.libraryTracks)
+                                } else {
+                                    state.libraryTracks
+                                },
+                                starredTracks = if (deletedSet.isNotEmpty() || protectedSet.isNotEmpty()) {
+                                    state.starredTracks.filterNot { it.id in deletedSet || it.id in protectedSet }
+                                } else {
+                                    state.starredTracks
+                                },
+                                recentTracks = if (deletedSet.isNotEmpty() || protectedSet.isNotEmpty()) {
+                                    updateTrackList(state.recentTracks)
+                                } else {
+                                    state.recentTracks
+                                },
+                                offlineTracks = if (deletedSet.isNotEmpty() || protectedSet.isNotEmpty()) {
+                                    updateTrackList(state.offlineTracks)
+                                } else {
+                                    state.offlineTracks
+                                },
+                                offlineTrackIds = if (deletedSet.isNotEmpty()) {
+                                    state.offlineTrackIds - deletedSet
+                                } else {
+                                    state.offlineTrackIds
+                                },
+                                selectedContainer = nextContainer,
+                            )
+                        }
+                        showNotice(res.message)
+                        refreshLibrarySnapshot()
+                    },
+                    onFailure = { err ->
+                        _uiState.update { it.copy(albumDeleteInFlight = false) }
+                        showNotice(
+                            err.localizedMessage ?: "Album deletion failed",
+                            isError = true,
+                        )
+                    },
+                )
+            } finally {
+                _uiState.update { it.copy(albumDeleteInFlight = false) }
+            }
+        }
+    }
+
     fun confirmGuardedRemoval(preview: DeleteGuardPreviewUi) {
         _uiState.update { it.copy(guardSheetPreview = null) }
         val mode = preview.toPendingDropMode()
@@ -2107,6 +2324,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!enqueued && keysToRelease.isNotEmpty()) {
             hiddenTriageIds.update { it - keysToRelease }
+        }
+        if (enqueued && action.mode == PendingDropMode.DeleteFromLibrary && action.trackId.isNotBlank()) {
+            mediaBridge.removeTrackFromQueue(action.trackId)
+            val trackPinTarget = FfiPinTarget.Track(action.trackId)
+            val activePinJob = pinOperationJobs.remove(trackPinTarget)
+            activePinJob?.cancel()
+            if (activePinJob != null) {
+                withTimeoutOrNull(1_500L) {
+                    runCatching { activePinJob.join() }
+                }
+            }
+            withContext(Dispatchers.IO) {
+                runCatching { core.deleteTracksLocal(listOf(action.trackId)) }
+            }
+            _uiState.update { state ->
+                state.copy(
+                    libraryTracks = state.libraryTracks.filterNot { it.id == action.trackId },
+                    starredTracks = state.starredTracks.filterNot { it.id == action.trackId },
+                    recentTracks = state.recentTracks.filterNot { it.id == action.trackId },
+                    offlineTracks = state.offlineTracks.filterNot { it.id == action.trackId },
+                    offlineTrackIds = state.offlineTrackIds - action.trackId,
+                    pinnedTargets = state.pinnedTargets.filterNot { it.target == trackPinTarget },
+                    pinningTargets = state.pinningTargets - trackPinTarget,
+                    unpinningTargets = state.unpinningTargets - trackPinTarget,
+                    selectedContainer = state.selectedContainer?.let { container ->
+                        container.copy(
+                            tracks = container.tracks.filterNot { it.id == action.trackId },
+                        )
+                    },
+                )
+            }
         }
         refreshLibrarySnapshot()
         if (enqueued && keysToRelease.isNotEmpty()) {
@@ -3338,7 +3586,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         containerDetailJob?.cancel()
         containerDetailJob = null
         containerDetailGeneration.incrementAndGet()
-        _uiState.update { it.copy(selectedContainer = null) }
+        albumGuardPreviewJob?.cancel()
+        albumGuardPreviewJob = null
+        albumGuardPreviewGen.incrementAndGet()
+        _uiState.update { it.copy(selectedContainer = null, isLoadingGuard = false) }
     }
 
     // =========================================================================

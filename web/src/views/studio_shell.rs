@@ -8,9 +8,9 @@ use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
 use ui::{
-    format_mix_title, friendly_error, use_player, AddToPlaylistModal, CommandPalette,
-    CreateEditPlaylistModal, Downloads, DrawerTab, IconLoader, IconPlay, IconX, Modal,
-    MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
+    format_mix_title, friendly_error, use_player, AddToPlaylistModal, AlbumDeleteGuardModal,
+    CommandPalette, CreateEditPlaylistModal, Downloads, DrawerTab, IconLoader, IconPlay, IconX,
+    Modal, MultiListenerGuardModal, PaletteCategory, PaletteCommand, SearchPrefill, SearchReset,
     ShareModal, SidebarPlaylistItem, StatusAction, StatusBanner, StudioMobileNav, StudioNavSection,
     StudioPlayerBar, StudioRightDrawer, StudioSidebar, StudioTopBar, UndoSnackbar, WhatsNew,
 };
@@ -226,6 +226,8 @@ fn StudioShellContent() -> Element {
     let active_drop = studio.pending_drops.read().active().cloned();
     let current_guard_modal = studio.guard_modal.read().clone();
     let current_guard_loading = studio.guard_modal_loading.read().clone();
+    let current_album_guard_modal = studio.album_guard_modal.read().clone();
+    let current_album_guard_loading = studio.album_guard_modal_loading.read().clone();
     let current_playlist_modal = studio.playlist_modal.read().clone();
     let current_share_modal = studio.share_modal.read().clone();
     let current_manual_modal = studio.manual_choice_modal.read().clone();
@@ -496,14 +498,14 @@ fn StudioShellContent() -> Element {
                 }
             }
 
-            // Multi-Listener Delete Guard Loading Modal (opens immediately while preview resolves)
+            // Track Delete Loading Modal (opens immediately while preview resolves)
             if let Some(loading_track) = current_guard_loading {
                 Modal {
                     on_close: move |_| studio.guard_modal_loading.set(None),
                     header: rsx! {
                         div { class: "min-w-0",
                             h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
-                                "Checking household protection..."
+                                "Checking library file..."
                             }
                             p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
                                 "{loading_track.title} · {loading_track.artist}"
@@ -522,12 +524,12 @@ fn StudioShellContent() -> Element {
                     },
                     div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
                         IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
-                        span { "Inspecting listener marks and shared playlists..." }
+                        span { "Verifying file status and playlists..." }
                     }
                 }
             }
 
-            // Multi-Listener Delete Guard Modal
+            // Track Delete Confirmation Modal
             if let Some(modal_state) = current_guard_modal {
                 MultiListenerGuardModal {
                     preview: modal_state.preview,
@@ -536,6 +538,47 @@ fn StudioShellContent() -> Element {
                     busy: modal_state.busy,
                     on_confirm: move |_| studio.confirm_guard_modal(auth, player),
                     on_cancel: move |_| studio.guard_modal.set(None),
+                }
+            }
+
+            // Album Delete Loading Modal
+            if let Some(loading_album) = current_album_guard_loading {
+                Modal {
+                    on_close: move |_| studio.album_guard_modal_loading.set(None),
+                    header: rsx! {
+                        div { class: "min-w-0",
+                            h2 { class: "text-[16px] font-semibold text-beet-text-primary leading-tight",
+                                "Checking album files..."
+                            }
+                            p { class: "text-[12px] text-beet-text-secondary truncate mt-0.5",
+                                "{loading_album.album_name} · {loading_album.artist}"
+                            }
+                        }
+                    },
+                    footer: rsx! {
+                        div { class: "flex justify-end",
+                            button {
+                                r#type: "button",
+                                class: "h-9 px-4 rounded-[8px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                                onclick: move |_| studio.album_guard_modal_loading.set(None),
+                                "Cancel"
+                            }
+                        }
+                    },
+                    div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
+                        IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                        span { "Verifying tracks on disk and in playlists..." }
+                    }
+                }
+            }
+
+            // Album Multi-Listener Delete Guard Modal
+            if let Some(album_modal_state) = current_album_guard_modal {
+                AlbumDeleteGuardModal {
+                    preview: album_modal_state.preview,
+                    busy: album_modal_state.busy,
+                    on_confirm: move |_| studio.confirm_album_guard_modal(auth, player),
+                    on_cancel: move |_| studio.album_guard_modal.set(None),
                 }
             }
 

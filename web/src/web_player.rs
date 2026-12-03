@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "web")]
 use shared::client::ConnectCommand;
 use shared::client::{
-    ClientBootstrap, ConnectClientMessage, ConnectDevice, CurationAction, DeleteGuardPreview,
-    DropTrackRequest, KeepTrackRequest, NavidromeSessionInfo, PlaybackSnapshot, RateTrackRequest,
-    StarTrackRequest, TrackLyrics,
+    AlbumDeleteGuardPreview, ClientBootstrap, ConnectClientMessage, ConnectDevice, CurationAction,
+    DeleteGuardPreview, DropAlbumRequest, DropTrackRequest, KeepTrackRequest,
+    NavidromeSessionInfo, PlaybackSnapshot, RateTrackRequest, StarTrackRequest, TrackLyrics,
 };
 #[cfg(any(feature = "web", test))]
 use shared::download::{AcquireAndPlayEvent, AcquireAndPlayStage};
@@ -33,10 +33,11 @@ use shared::recommendation::{
     SteerSeasonalPackRequest, UserCultureProfile,
 };
 use ui::{
-    classify_guard_mode, discovery_days_remaining, format_candidate_reason, friendly_error,
-    web_cover_art_url, AcquireStageBadge, Auth, AutoDownloadSignal, ConnectHubStatus, DrawerTab,
-    GuardModalMode, PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand,
-    PlayerContext, PlayerProvider, PlayerState, PlayerTrack, RepeatMode, ShareModalTarget,
+    classify_album_guard_mode, classify_guard_mode, discovery_days_remaining,
+    format_candidate_reason, friendly_error, web_cover_art_url, AcquireStageBadge,
+    AlbumGuardModalMode, Auth, AutoDownloadSignal, ConnectHubStatus, DrawerTab, GuardModalMode,
+    PendingDropItem, PendingDropQueue, PlaybackStatus, PlayerCommand, PlayerContext,
+    PlayerProvider, PlayerState, PlayerTrack, RepeatMode, ShareModalTarget,
 };
 
 /// Counts Acquire & Play requests currently requiring user attention
@@ -105,6 +106,21 @@ pub struct ManualChoiceModalState {
 pub struct GuardModalState {
     pub track: PlayerTrack,
     pub preview: DeleteGuardPreview,
+    pub busy: bool,
+}
+
+/// Loading placeholder while `curation_album_guard_preview` evaluates an album's tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumGuardLoading {
+    pub album_id: String,
+    pub album_name: String,
+    pub artist: String,
+}
+
+/// Active Album Multi-Listener Delete Guard confirmation modal state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumGuardModalState {
+    pub preview: AlbumDeleteGuardPreview,
     pub busy: bool,
 }
 
@@ -700,6 +716,10 @@ pub struct WebStudioContext {
     pub optimistic_kept: Signal<HashSet<String>>,
     pub guard_modal: Signal<Option<GuardModalState>>,
     pub guard_modal_loading: Signal<Option<PlayerTrack>>,
+    pub album_guard_modal: Signal<Option<AlbumGuardModalState>>,
+    pub album_guard_modal_loading: Signal<Option<AlbumGuardLoading>>,
+    pub deleted_song_ids: Signal<Vec<String>>,
+    pub deleted_album_ids: Signal<Vec<String>>,
     pub playlist_modal: Signal<Option<PlaylistModalState>>,
     pub dropped_queue_backup: Signal<Option<(String, usize, PlayerTrack)>>,
     pub share_modal: Signal<Option<ShareModalTarget>>,
@@ -2292,6 +2312,7 @@ impl WebStudioContext {
                                     track.discovery_track_id.as_deref(),
                                 );
                                 if !track.id.is_empty() {
+                                    studio.mark_song_deleted(&track.id);
                                     player.remove_track_from_queue(&track.id);
                                 }
                                 studio.notify_mix_drop_committed(
@@ -2303,6 +2324,7 @@ impl WebStudioContext {
                             CurationAction::DeletedFromLibrary => {
                                 studio.guard_modal.set(None);
                                 if !track.id.is_empty() {
+                                    studio.mark_song_deleted(&track.id);
                                     studio.starred_tracks.write().retain(|t| t.id != track.id);
                                     player.remove_track_from_queue(&track.id);
                                 }
@@ -2352,6 +2374,156 @@ impl WebStudioContext {
                 }
                 GuardModalMode::HardBlocked => {
                     studio.guard_modal.set(None);
+                }
+            }
+        });
+    }
+
+    pub fn mark_song_deleted(&mut self, song_id: &str) {
+        if song_id.is_empty() {
+            return;
+        }
+        let mut ids = self.deleted_song_ids.write();
+        if !ids.iter().any(|existing| existing == song_id) {
+            ids.push(song_id.to_string());
+            if ids.len() > 256 {
+                let excess = ids.len() - 256;
+                ids.drain(0..excess);
+            }
+        }
+    }
+
+    pub fn mark_album_deleted(&mut self, album_id: &str) {
+        if album_id.is_empty() {
+            return;
+        }
+        let mut ids = self.deleted_album_ids.write();
+        if !ids.iter().any(|existing| existing == album_id) {
+            ids.push(album_id.to_string());
+            if ids.len() > 128 {
+                let excess = ids.len() - 128;
+                ids.drain(0..excess);
+            }
+        }
+        drop(ids);
+        self.recent_albums.write().retain(|a| a.id != album_id);
+    }
+
+    /// Evaluates Soulbeet's Multi-Listener Delete Guard across every track in `album_id` and opens
+    /// the global `AlbumDeleteGuardModal` for confirmation.
+    pub fn drop_album(
+        &mut self,
+        auth: Auth,
+        album_id: String,
+        album_name: String,
+        artist: String,
+    ) {
+        if album_id.trim().is_empty() {
+            return;
+        }
+        let mut studio = *self;
+        let loading_id = album_id.clone();
+        studio.album_guard_modal.set(None);
+        studio.album_guard_modal_loading.set(Some(AlbumGuardLoading {
+            album_id: album_id.clone(),
+            album_name,
+            artist,
+        }));
+        spawn(async move {
+            match auth.call(api::curation_album_guard_preview(album_id)).await {
+                Ok(preview) => {
+                    if studio
+                        .album_guard_modal_loading
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|l| l.album_id == loading_id)
+                    {
+                        studio.album_guard_modal_loading.set(None);
+                        studio.album_guard_modal.set(Some(AlbumGuardModalState {
+                            preview,
+                            busy: false,
+                        }));
+                    }
+                }
+                Err(e) => {
+                    if studio
+                        .album_guard_modal_loading
+                        .peek()
+                        .as_ref()
+                        .is_some_and(|l| l.album_id == loading_id)
+                    {
+                        studio.album_guard_modal_loading.set(None);
+                        studio.show_toast(format!("Guard check failed: {}", friendly_error(&e)));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Executes the confirmed action from `AlbumDeleteGuardModal`.
+    pub fn confirm_album_guard_modal(&mut self, auth: Auth, player: PlayerContext) {
+        let Some(current_modal) = self.album_guard_modal.peek().clone() else {
+            return;
+        };
+        if current_modal.busy {
+            return;
+        }
+        let mode = classify_album_guard_mode(&current_modal.preview);
+        if mode == AlbumGuardModalMode::HardBlocked {
+            self.album_guard_modal.set(None);
+            return;
+        }
+
+        if let Some(m) = self.album_guard_modal.write().as_mut() {
+            m.busy = true;
+        }
+
+        let mut studio = *self;
+        let album_id = current_modal.preview.album_id.clone();
+        let protect_only = mode == AlbumGuardModalMode::ProtectAll;
+        spawn(async move {
+            let req = DropAlbumRequest {
+                album_id: album_id.clone(),
+                confirm_delete: true,
+                protect_only,
+                reason: None,
+            };
+            match auth.call(api::curation_drop_album(req)).await {
+                Ok(res) => {
+                    studio.album_guard_modal.set(None);
+                    for sid in &res.deleted_song_ids {
+                        studio.mark_song_deleted(sid);
+                        studio.starred_tracks.write().retain(|t| t.id != *sid);
+                        player.remove_track_from_queue(sid);
+                        studio.notify_mix_drop_committed(sid, None);
+                    }
+                    for sid in &res.protected_song_ids {
+                        player.state_signal().write().apply_curation_update(
+                            sid,
+                            Some(false),
+                            Some(1),
+                            false,
+                        );
+                        studio.record_curation_override(sid, Some(false), Some(1));
+                        studio.starred_tracks.write().retain(|t| t.id != *sid);
+                        if player.is_track_current(sid) {
+                            player.next();
+                        }
+                        studio.notify_mix_drop_committed(sid, None);
+                    }
+                    if res.protected_tracks == 0
+                        && res.blocked_tracks == 0
+                        && (res.deleted_tracks > 0 || res.dropped_discovery_tracks > 0)
+                    {
+                        studio.mark_album_deleted(&res.album_id);
+                    }
+                    studio.show_toast(res.message);
+                }
+                Err(e) => {
+                    if let Some(m) = studio.album_guard_modal.write().as_mut() {
+                        m.busy = false;
+                    }
+                    studio.show_toast(format!("Album deletion failed: {}", friendly_error(&e)));
                 }
             }
         });
@@ -2959,6 +3131,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let optimistic_kept = use_signal(HashSet::<String>::new);
     let guard_modal = use_signal(|| None::<GuardModalState>);
     let guard_modal_loading = use_signal(|| None::<PlayerTrack>);
+    let album_guard_modal = use_signal(|| None::<AlbumGuardModalState>);
+    let album_guard_modal_loading = use_signal(|| None::<AlbumGuardLoading>);
+    let deleted_song_ids = use_signal(Vec::<String>::new);
+    let deleted_album_ids = use_signal(Vec::<String>::new);
     let playlist_modal = use_signal(|| None::<PlaylistModalState>);
     let dropped_queue_backup = use_signal(|| None::<(String, usize, PlayerTrack)>);
     let share_modal = use_signal(|| None::<ShareModalTarget>);
@@ -3021,6 +3197,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
         optimistic_kept,
         guard_modal,
         guard_modal_loading,
+        album_guard_modal,
+        album_guard_modal_loading,
+        deleted_song_ids,
+        deleted_album_ids,
         playlist_modal,
         dropped_queue_backup,
         share_modal,

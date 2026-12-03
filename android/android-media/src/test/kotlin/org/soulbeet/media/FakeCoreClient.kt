@@ -136,8 +136,22 @@ open class FakeCoreClient : CoreClient {
 
     override suspend fun listPlaylists(): List<FfiPlaylist> = playlists.toList()
 
+    override suspend fun deleteAlbumLocal(albumId: String): Boolean {
+        val removed = albumsById.remove(albumId) != null
+        tracksById.entries.removeAll { it.value.albumId == albumId }
+        return removed
+    }
+
     override suspend fun deletePlaylistLocal(playlistId: String): Boolean =
         playlists.removeAll { it.id == playlistId }
+
+    override suspend fun deleteTracksLocal(songIds: List<String>): ULong {
+        var removed = 0uL
+        for (id in songIds) {
+            if (tracksById.remove(id) != null) removed += 1uL
+        }
+        return removed
+    }
 
     override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> = offlineTracks.toList()
 

@@ -2869,6 +2869,54 @@ impl SoulbeetCoreHandle {
         Ok(deleted)
     }
 
+    pub async fn delete_album_local(&self, album_id: String) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        let (deleted, maybe_stats) = self
+            .run_async_uninterruptible(async move {
+                let (deleted, pin_removed) = core
+                    .delete_album_local_with_pin_status(&album_id)
+                    .await
+                    .map_err(FfiError::from)?;
+                let stats = if pin_removed {
+                    Some(FfiCacheStats::from(
+                        core.cache_stats().await.map_err(FfiError::from)?,
+                    ))
+                } else {
+                    None
+                };
+                Ok((deleted, stats))
+            })
+            .await?;
+        if let Some(stats) = maybe_stats {
+            self.emit_cache_changed(stats);
+        }
+        Ok(deleted)
+    }
+
+    pub async fn delete_tracks_local(&self, song_ids: Vec<String>) -> Result<u64, FfiError> {
+        let core = self.core.clone();
+        let (removed, maybe_stats) = self
+            .run_async_uninterruptible(async move {
+                let (removed, cache_changed) = core
+                    .delete_tracks_local_with_cache_status(&song_ids)
+                    .await
+                    .map_err(FfiError::from)?;
+                let stats = if cache_changed {
+                    Some(FfiCacheStats::from(
+                        core.cache_stats().await.map_err(FfiError::from)?,
+                    ))
+                } else {
+                    None
+                };
+                Ok((removed, stats))
+            })
+            .await?;
+        if let Some(stats) = maybe_stats {
+            self.emit_cache_changed(stats);
+        }
+        Ok(removed)
+    }
+
     pub async fn list_starred_tracks(&self) -> Result<Vec<FfiTrack>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {

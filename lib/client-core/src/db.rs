@@ -389,6 +389,272 @@ pub async fn delete_playlist_local(
     Ok((pl_res.rows_affected() > 0, pin_res.rows_affected() > 0))
 }
 
+/// Deletes an album, its tracks, any playlist/discovery/offline-download references to those
+/// tracks, and its album/track offline pins inside a single SQLite transaction, updating affected
+/// playlist and artist counts. Returns `(album_deleted, pin_removed, removed_offline_paths)`.
+pub async fn delete_album_local(
+    pool: &SqlitePool,
+    album_id: &str,
+) -> CoreResult<(bool, bool, Vec<String>)> {
+    let mut tx = pool.begin().await?;
+    let artist_id: Option<String> =
+        sqlx::query_scalar("SELECT artist_id FROM albums WHERE id = ?")
+            .bind(album_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    let track_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE album_id = ?")
+            .bind(album_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    let affected_playlists: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id IN (SELECT id FROM tracks WHERE album_id = ?)",
+    )
+    .bind(album_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    let mut offline_paths = Vec::new();
+    let mut track_pin_removed = false;
+    for tid in &track_ids {
+        if let Some(local_path) = sqlx::query_scalar::<_, String>(
+            "SELECT local_path FROM offline_downloads WHERE track_id = ?",
+        )
+        .bind(tid)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            offline_paths.push(local_path);
+        }
+        sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
+            .bind(tid)
+            .execute(&mut *tx)
+            .await?;
+        let tp =
+            sqlx::query("DELETE FROM offline_pins WHERE target_kind = 'track' AND target_id = ?")
+                .bind(tid)
+                .execute(&mut *tx)
+                .await?;
+        if tp.rows_affected() > 0 {
+            track_pin_removed = true;
+        }
+    }
+
+    sqlx::query(
+        "DELETE FROM playlist_tracks WHERE track_id IN (SELECT id FROM tracks WHERE album_id = ?)",
+    )
+    .bind(album_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM discovery_tracks WHERE song_id IN (SELECT id FROM tracks WHERE album_id = ?)",
+    )
+    .bind(album_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM tracks WHERE album_id = ?")
+        .bind(album_id)
+        .execute(&mut *tx)
+        .await?;
+    let pin_res =
+        sqlx::query("DELETE FROM offline_pins WHERE target_kind = 'album' AND target_id = ?")
+            .bind(album_id)
+            .execute(&mut *tx)
+            .await?;
+    let album_res = sqlx::query("DELETE FROM albums WHERE id = ?")
+        .bind(album_id)
+        .execute(&mut *tx)
+        .await?;
+
+    for pid in affected_playlists {
+        sqlx::query(
+            r#"
+            UPDATE playlists
+            SET song_count = (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = playlists.id),
+                duration_secs = COALESCE(
+                    (SELECT SUM(t.duration_secs)
+                     FROM playlist_tracks pt
+                     JOIN tracks t ON t.id = pt.track_id
+                     WHERE pt.playlist_id = playlists.id),
+                    0
+                )
+            WHERE id = ?
+            "#,
+        )
+        .bind(&pid)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some(aid) = artist_id {
+        sqlx::query(
+            "UPDATE artists SET album_count = (SELECT COUNT(*) FROM albums WHERE artist_id = ?) WHERE id = ?",
+        )
+        .bind(&aid)
+        .bind(&aid)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok((
+        album_res.rows_affected() > 0,
+        pin_res.rows_affected() > 0 || track_pin_removed,
+        offline_paths,
+    ))
+}
+
+/// Deletes specific tracks from the local SQLite mirror along with their playlist/discovery
+/// memberships, track pins, and offline download rows inside a single SQLite transaction,
+/// updating affected album/playlist counts and pruning any album that becomes empty.
+/// Returns `(tracks_removed, pin_removed, removed_offline_paths)`.
+pub async fn delete_tracks_local(
+    pool: &SqlitePool,
+    song_ids: &[String],
+) -> CoreResult<(u64, bool, Vec<String>)> {
+    let ids: Vec<&str> = song_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return Ok((0, false, Vec::new()));
+    }
+    let mut tx = pool.begin().await?;
+    let mut removed: u64 = 0;
+    let mut pin_removed = false;
+    let mut offline_paths = Vec::new();
+    let mut affected_albums: HashSet<String> = HashSet::new();
+    let mut affected_playlists: HashSet<String> = HashSet::new();
+
+    for id in ids {
+        if let Some(album_id) =
+            sqlx::query_scalar::<_, Option<String>>("SELECT album_id FROM tracks WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten()
+        {
+            affected_albums.insert(album_id);
+        }
+        let pls: Vec<String> =
+            sqlx::query_scalar("SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id = ?")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        affected_playlists.extend(pls);
+
+        if let Some(local_path) = sqlx::query_scalar::<_, String>(
+            "SELECT local_path FROM offline_downloads WHERE track_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            offline_paths.push(local_path);
+        }
+        sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let tp =
+            sqlx::query("DELETE FROM offline_pins WHERE target_kind = 'track' AND target_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        if tp.rows_affected() > 0 {
+            pin_removed = true;
+        }
+        sqlx::query("DELETE FROM playlist_tracks WHERE track_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let res = sqlx::query("DELETE FROM tracks WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        removed += res.rows_affected();
+    }
+
+    for aid in affected_albums {
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = ?")
+            .bind(&aid)
+            .fetch_one(&mut *tx)
+            .await?;
+        if remaining == 0 {
+            let artist_id: Option<String> =
+                sqlx::query_scalar("SELECT artist_id FROM albums WHERE id = ?")
+                    .bind(&aid)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .flatten();
+            let ap = sqlx::query(
+                "DELETE FROM offline_pins WHERE target_kind = 'album' AND target_id = ?",
+            )
+            .bind(&aid)
+            .execute(&mut *tx)
+            .await?;
+            if ap.rows_affected() > 0 {
+                pin_removed = true;
+            }
+            sqlx::query("DELETE FROM albums WHERE id = ?")
+                .bind(&aid)
+                .execute(&mut *tx)
+                .await?;
+            if let Some(art_id) = artist_id {
+                sqlx::query(
+                    "UPDATE artists SET album_count = (SELECT COUNT(*) FROM albums WHERE artist_id = ?) WHERE id = ?",
+                )
+                .bind(&art_id)
+                .bind(&art_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        } else {
+            sqlx::query(
+                r#"
+                UPDATE albums
+                SET song_count = ?,
+                    duration_secs = COALESCE((SELECT SUM(duration_secs) FROM tracks WHERE album_id = ?), 0)
+                WHERE id = ?
+                "#,
+            )
+            .bind(remaining)
+            .bind(&aid)
+            .bind(&aid)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
+    for pid in affected_playlists {
+        sqlx::query(
+            r#"
+            UPDATE playlists
+            SET song_count = (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = playlists.id),
+                duration_secs = COALESCE(
+                    (SELECT SUM(t.duration_secs)
+                     FROM playlist_tracks pt
+                     JOIN tracks t ON t.id = pt.track_id
+                     WHERE pt.playlist_id = playlists.id),
+                    0
+                )
+            WHERE id = ?
+            "#,
+        )
+        .bind(&pid)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok((removed, pin_removed, offline_paths))
+}
+
 pub async fn upsert_discovery_track_tx(
     tx: &mut Transaction<'_, Sqlite>,
     track: &LocalDiscoveryTrack,
@@ -1084,4 +1350,96 @@ pub async fn load_playback_session(
         source_label: row.source_label,
         updated_at: row.updated_at,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn delete_album_local_removes_album_tracks_pins_and_offline_rows() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO albums (id, name, artist_name, song_count, duration_secs, starred, updated_at) \
+             VALUES ('al1', 'Album One', 'Artist', 2, 300, 0, ?)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist_name, album_id, album_name, duration_secs, starred, updated_at) \
+             VALUES ('t1', 'Track 1', 'Artist', 'al1', 'Album One', 150, 0, ?), ('t2', 'Track 2', 'Artist', 'al1', 'Album One', 150, 0, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO offline_pins (target_kind, target_id, pinned_at) \
+             VALUES ('album', 'al1', ?)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO offline_downloads (track_id, local_path, format, size_bytes, pinned, downloaded_at, last_accessed_at) \
+             VALUES ('t1', '/tmp/t1.flac', 'flac', 1234, 1, ?, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (deleted, pin_removed, offline_paths) =
+            delete_album_local(&pool, "al1").await.unwrap();
+        assert!(deleted);
+        assert!(pin_removed);
+        assert_eq!(offline_paths, vec!["/tmp/t1.flac".to_string()]);
+
+        let remaining_albums: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM albums")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let remaining_tracks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let remaining_downloads: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM offline_downloads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((remaining_albums, remaining_tracks, remaining_downloads), (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn delete_tracks_local_removes_only_matching_tracks() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        let now = now_unix();
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist_name, album_id, album_name, duration_secs, starred, updated_at) \
+             VALUES ('t1', 'Track 1', 'Artist', 'al1', 'Album One', 150, 0, ?), ('t2', 'Track 2', 'Artist', 'al1', 'Album One', 150, 0, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (removed, pin_removed, paths) =
+            delete_tracks_local(&pool, &["t1".to_string()]).await.unwrap();
+        assert_eq!(removed, 1);
+        assert!(!pin_removed);
+        assert!(paths.is_empty());
+
+        let remaining: Vec<String> = sqlx::query_scalar("SELECT id FROM tracks")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, vec!["t2".to_string()]);
+    }
 }

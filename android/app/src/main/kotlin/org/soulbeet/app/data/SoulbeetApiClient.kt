@@ -130,6 +130,40 @@ data class DeleteGuardPreviewUi(
     }
 }
 
+data class AlbumDeleteGuardPreviewUi(
+    val albumId: String,
+    val albumName: String,
+    val artist: String,
+    val totalTracks: Int,
+    val deletableTracks: Int,
+    val pendingDiscoveryTracks: Int,
+    val protectedTracks: Int,
+    val hardBlockedTracks: Int,
+    val deletableBytes: Long,
+    val otherListeners: List<ListenerProtectionUi>,
+    val ownPlaylists: List<String>,
+    val blockReasons: List<String>,
+) {
+    val removableTracks: Int get() = deletableTracks + pendingDiscoveryTracks
+    val isDeleteAll: Boolean get() = removableTracks > 0 && protectedTracks == 0 && hardBlockedTracks == 0
+    val isPartialDelete: Boolean get() = removableTracks > 0 && (protectedTracks > 0 || hardBlockedTracks > 0)
+    val isProtectAll: Boolean get() = removableTracks == 0 && protectedTracks > 0
+    val isHardBlocked: Boolean get() = removableTracks == 0 && protectedTracks == 0
+}
+
+data class AlbumCurationResultUi(
+    val albumId: String,
+    val albumName: String,
+    val deletedTracks: Int,
+    val droppedDiscoveryTracks: Int,
+    val protectedTracks: Int,
+    val blockedTracks: Int,
+    val deletedSongIds: List<String>,
+    val protectedSongIds: List<String>,
+    val blockedSongIds: List<String>,
+    val message: String,
+)
+
 sealed interface AcquireAndPlayOutcome {
     data class AlreadyOwned(val songId: String, val codec: String?) : AcquireAndPlayOutcome
     data class Queued(val requestId: String, val stage: String) : AcquireAndPlayOutcome
@@ -305,6 +339,132 @@ class SoulbeetApiClient(
                     otherListeners = listeners,
                     ownPlaylists = ownPlaylists,
                     blockReason = obj.optNonNullString("block_reason"),
+                )
+            }
+        }
+    }
+
+    suspend fun fetchAlbumGuardPreview(
+        config: PersistedAppConfig,
+        albumId: String,
+        fallbackName: String,
+        fallbackArtist: String,
+    ): Result<AlbumDeleteGuardPreviewUi> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            val url = "$base/api/curation/album-guard-preview".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addPathSegment(albumId)
+                ?.build()
+                ?: throw IOException("Invalid Soulbeet server URL")
+
+            val request = Request.Builder()
+                .url(url)
+                .get()
+                .applyAuth(config)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "Album guard preview HTTP ${response.code}")
+                }
+                val obj = JSONObject(raw)
+                val listeners = mutableListOf<ListenerProtectionUi>()
+                val listenersArr = obj.optJSONArray("other_listeners") ?: JSONArray()
+                for (i in 0 until listenersArr.length()) {
+                    val item = listenersArr.optJSONObject(i) ?: continue
+                    listeners.add(
+                        ListenerProtectionUi(
+                            kind = item.optNonNullString("kind") ?: "other",
+                            summary = item.optNonNullString("summary") ?: "Shared listener",
+                        ),
+                    )
+                }
+                val ownPlaylists = mutableListOf<String>()
+                val plArr = obj.optJSONArray("own_playlists") ?: JSONArray()
+                for (i in 0 until plArr.length()) {
+                    if (!plArr.isNull(i)) {
+                        plArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { ownPlaylists.add(it) }
+                    }
+                }
+                val blockReasons = mutableListOf<String>()
+                val blkArr = obj.optJSONArray("block_reasons") ?: JSONArray()
+                for (i in 0 until blkArr.length()) {
+                    if (!blkArr.isNull(i)) {
+                        blkArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { blockReasons.add(it) }
+                    }
+                }
+                AlbumDeleteGuardPreviewUi(
+                    albumId = obj.optNonNullString("album_id") ?: albumId,
+                    albumName = obj.optNonNullString("album_name") ?: fallbackName,
+                    artist = obj.optNonNullString("artist") ?: fallbackArtist,
+                    totalTracks = obj.optInt("total_tracks", 0),
+                    deletableTracks = obj.optInt("deletable_tracks", 0),
+                    pendingDiscoveryTracks = obj.optInt("pending_discovery_tracks", 0),
+                    protectedTracks = obj.optInt("protected_tracks", 0),
+                    hardBlockedTracks = obj.optInt("hard_blocked_tracks", 0),
+                    deletableBytes = obj.optLong("deletable_bytes", 0L),
+                    otherListeners = listeners,
+                    ownPlaylists = ownPlaylists,
+                    blockReasons = blockReasons,
+                )
+            }
+        }
+    }
+
+    suspend fun dropAlbum(
+        config: PersistedAppConfig,
+        albumId: String,
+        idempotencyKey: String,
+        protectOnly: Boolean = false,
+    ): Result<AlbumCurationResultUi> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.serverUrl)
+            // Dioxus 0.7 `#[post("/api/curation/drop-album")]` server function wraps its single
+            // `req: DropAlbumRequest` parameter under the `"req"` JSON key.
+            val reqBody = JSONObject().apply {
+                put("album_id", albumId)
+                put("confirm_delete", true)
+                put("protect_only", protectOnly)
+            }
+            val payload = JSONObject().apply {
+                put("req", reqBody)
+            }
+            val request = Request.Builder()
+                .url("$base/api/curation/drop-album")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .header("X-Idempotency-Key", idempotencyKey)
+                .applyAuth(config)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IOException(extractErrorMessage(raw) ?: "Album delete HTTP ${response.code}")
+                }
+                val obj = JSONObject(raw)
+                fun parseIdArray(key: String): List<String> {
+                    val arr = obj.optJSONArray(key) ?: return emptyList()
+                    val out = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        if (!arr.isNull(i)) {
+                            arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
+                        }
+                    }
+                    return out
+                }
+                AlbumCurationResultUi(
+                    albumId = obj.optNonNullString("album_id") ?: albumId,
+                    albumName = obj.optNonNullString("album_name") ?: "",
+                    deletedTracks = obj.optInt("deleted_tracks", 0),
+                    droppedDiscoveryTracks = obj.optInt("dropped_discovery_tracks", 0),
+                    protectedTracks = obj.optInt("protected_tracks", 0),
+                    blockedTracks = obj.optInt("blocked_tracks", 0),
+                    deletedSongIds = parseIdArray("deleted_song_ids"),
+                    protectedSongIds = parseIdArray("protected_song_ids"),
+                    blockedSongIds = parseIdArray("blocked_song_ids"),
+                    message = obj.optNonNullString("message") ?: "Album updated",
                 )
             }
         }
