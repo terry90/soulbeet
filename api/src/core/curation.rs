@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use shared::client::{
-    CurationAction, CurationResult, DeleteGuardPreview, DropTrackRequest, KeepTrackRequest,
+    AlbumCurationResult, AlbumDeleteGuardPreview, AlbumTrackGuardSummary, CurationAction,
+    CurationResult, DeleteGuardPreview, DropAlbumRequest, DropTrackRequest, KeepTrackRequest,
     ListenerProtection, ListenerProtectionKind, RateTrackRequest, StarTrackRequest,
 };
 use shared::download::{ArchivalUpgradeOutcome, TriggerArchivalUpgradeRequest};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::{DeletionReason, DiscoveryStatus, DiscoveryTrack};
-use soulbeet::navidrome::models::SubsonicSong;
+use soulbeet::navidrome::models::{SubsonicAlbum, SubsonicSong};
 use soulbeet::navidrome::StarTarget;
 use tracing::warn;
 
@@ -23,7 +24,7 @@ use crate::core::discovery::{
     Replace,
 };
 use crate::core::index::ServerNavidrome;
-use crate::core::library::{navidrome_failure, navidrome_for};
+use crate::core::library::{album_not_found, navidrome_failure, navidrome_for};
 use crate::import_queue::ImportQueue;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user_settings::UserSettings;
@@ -32,6 +33,11 @@ use crate::models::user_settings::UserSettings;
 #[async_trait]
 pub(crate) trait CurationNavidrome: Send + Sync {
     async fn get_song(&self, ctx: &UserCtx, song_id: &str) -> Result<Option<SubsonicSong>, Failure>;
+    async fn get_album(
+        &self,
+        ctx: &UserCtx,
+        album_id: &str,
+    ) -> Result<Option<SubsonicAlbum>, Failure>;
     async fn set_star(&self, ctx: &UserCtx, song_id: &str, starred: bool) -> Result<(), Failure>;
     async fn set_rating(&self, ctx: &UserCtx, song_id: &str, rating: u8) -> Result<(), Failure>;
 }
@@ -44,6 +50,17 @@ impl CurationNavidrome for LiveCurationNavidrome {
     async fn get_song(&self, ctx: &UserCtx, song_id: &str) -> Result<Option<SubsonicSong>, Failure> {
         let navi = navidrome_for(&ServerNavidrome, ctx, Stage::LibraryCheck).await?;
         navi.get_song(song_id)
+            .await
+            .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))
+    }
+
+    async fn get_album(
+        &self,
+        ctx: &UserCtx,
+        album_id: &str,
+    ) -> Result<Option<SubsonicAlbum>, Failure> {
+        let navi = navidrome_for(&ServerNavidrome, ctx, Stage::LibraryCheck).await?;
+        navi.get_album(album_id)
             .await
             .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))
     }
@@ -981,6 +998,373 @@ async fn drop_pending_discovery(
     })
 }
 
+/// Outcome of `drop_album_with_outcome_in`, carrying any dropped seasonal pack slugs so the
+/// server function can schedule refills.
+#[derive(Debug)]
+pub(crate) struct AlbumDropOutcome {
+    pub result: AlbumCurationResult,
+    pub dropped_seasonal_pack_slugs: Vec<String>,
+}
+
+fn push_unique_protection(target: &mut Vec<ListenerProtection>, item: ListenerProtection) {
+    if !target
+        .iter()
+        .any(|existing| existing.kind == item.kind && existing.summary == item.summary)
+    {
+        target.push(item);
+    }
+}
+
+fn push_unique_string(target: &mut Vec<String>, item: String) {
+    if !target.iter().any(|existing| existing == &item) {
+        target.push(item);
+    }
+}
+
+fn album_display_name(album: &SubsonicAlbum) -> String {
+    album
+        .name
+        .as_deref()
+        .or(album.title.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown Album")
+        .to_string()
+}
+
+/// Evaluates Soulbeet's Multi-Listener Delete Guard across every track in `album_id` without
+/// mutating disk or Navidrome state.
+pub(crate) async fn album_guard_preview_in(
+    guard: &Guard<'_>,
+    navi: &dyn CurationNavidrome,
+    ctx: &UserCtx,
+    album_id: &str,
+) -> Result<AlbumDeleteGuardPreview, Failure> {
+    let album_id = album_id.trim();
+    if album_id.is_empty() {
+        return Err(Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "Album id must not be empty",
+        ));
+    }
+
+    let album = navi
+        .get_album(ctx, album_id)
+        .await?
+        .ok_or_else(|| album_not_found(album_id))?;
+
+    let album_name = album_display_name(&album);
+    let artist = album
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown Artist")
+        .to_string();
+
+    let user = ctx.id();
+    let mut deletable_tracks: u32 = 0;
+    let mut pending_discovery_tracks: u32 = 0;
+    let mut protected_tracks: u32 = 0;
+    let mut hard_blocked_tracks: u32 = 0;
+    let mut deletable_bytes: u64 = 0;
+    let mut other_listeners: Vec<ListenerProtection> = Vec::new();
+    let mut own_playlists: Vec<String> = Vec::new();
+    let mut block_reasons: Vec<String> = Vec::new();
+    let mut tracks: Vec<AlbumTrackGuardSummary> = Vec::with_capacity(album.song.len());
+
+    for song in &album.song {
+        match guard.check_song(&user, &song.id).await {
+            Ok(Verdict::Library(checked)) => {
+                deletable_tracks += 1;
+                deletable_bytes = deletable_bytes.saturating_add(checked.song.size);
+                for pl in checked.playlists {
+                    push_unique_string(&mut own_playlists, pl.name);
+                }
+                tracks.push(AlbumTrackGuardSummary {
+                    song_id: song.id.clone(),
+                    title: song.title.clone(),
+                    can_delete: true,
+                    is_pending_discovery: false,
+                    protected_by_other_listener: false,
+                    block_reason: None,
+                });
+            }
+            Ok(Verdict::Discovery { .. }) => {
+                pending_discovery_tracks += 1;
+                tracks.push(AlbumTrackGuardSummary {
+                    song_id: song.id.clone(),
+                    title: song.title.clone(),
+                    can_delete: true,
+                    is_pending_discovery: true,
+                    protected_by_other_listener: false,
+                    block_reason: None,
+                });
+            }
+            Err(failure) if failure.code == FailureCode::DeleteBlockedByOtherUser => {
+                protected_tracks += 1;
+                push_unique_protection(&mut other_listeners, protection_from_failure(&failure));
+                tracks.push(AlbumTrackGuardSummary {
+                    song_id: song.id.clone(),
+                    title: song.title.clone(),
+                    can_delete: false,
+                    is_pending_discovery: false,
+                    protected_by_other_listener: true,
+                    block_reason: Some(failure.message),
+                });
+            }
+            Err(failure) if is_delete_failure(failure.code) => {
+                hard_blocked_tracks += 1;
+                if failure.code == FailureCode::DeleteVetoUnknown {
+                    push_unique_protection(&mut other_listeners, protection_from_failure(&failure));
+                }
+                push_unique_string(&mut block_reasons, failure.message.clone());
+                tracks.push(AlbumTrackGuardSummary {
+                    song_id: song.id.clone(),
+                    title: song.title.clone(),
+                    can_delete: false,
+                    is_pending_discovery: false,
+                    protected_by_other_listener: false,
+                    block_reason: Some(failure.message),
+                });
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
+
+    own_playlists.sort();
+
+    Ok(AlbumDeleteGuardPreview {
+        album_id: album.id,
+        album_name,
+        artist,
+        total_tracks: album.song.len() as u32,
+        deletable_tracks,
+        pending_discovery_tracks,
+        protected_tracks,
+        hard_blocked_tracks,
+        deletable_bytes,
+        other_listeners,
+        own_playlists,
+        block_reasons,
+        tracks,
+    })
+}
+
+/// Deletes an album's tracks through Soulbeet's Multi-Listener Delete Guard:
+/// - Sole-owner library tracks are unlinked from disk, forgotten from beets, and empty album/artist
+///   directories plus orphaned sidecars/art are pruned.
+/// - Pending discovery tracks are dropped from discovery staging.
+/// - Tracks protected by another household listener are preserved on disk and unstarred/rated 1★
+///   for the caller.
+/// - Hard-blocked tracks are skipped and reported in `blocked_song_ids`. If every track in the
+///   album is hard-blocked (zero deleted/dropped/protected), returns the first hard-block failure.
+pub(crate) async fn drop_album_with_outcome_in(
+    guard: &Guard<'_>,
+    navi: &dyn CurationNavidrome,
+    queue: &ImportQueue,
+    ctx: &UserCtx,
+    req: &DropAlbumRequest,
+) -> Result<AlbumDropOutcome, Failure> {
+    let album_id = req.album_id.trim();
+    if album_id.is_empty() {
+        return Err(Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "Album id must not be empty",
+        ));
+    }
+    if !req.confirm_delete {
+        return Err(Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "Album deletion requires explicit confirmation",
+        ));
+    }
+
+    let album = navi
+        .get_album(ctx, album_id)
+        .await?
+        .ok_or_else(|| album_not_found(album_id))?;
+    let album_name = album_display_name(&album);
+
+    if album.song.is_empty() {
+        return Ok(AlbumDropOutcome {
+            result: AlbumCurationResult {
+                album_id: album.id,
+                album_name: album_name.clone(),
+                deleted_tracks: 0,
+                dropped_discovery_tracks: 0,
+                protected_tracks: 0,
+                blocked_tracks: 0,
+                deleted_song_ids: Vec::new(),
+                protected_song_ids: Vec::new(),
+                blocked_song_ids: Vec::new(),
+                message: format!("No tracks found in '{album_name}'"),
+            },
+            dropped_seasonal_pack_slugs: Vec::new(),
+        });
+    }
+
+    // Protect-only mode (confirmed from a ProtectAll dialog): never touch files on disk even if
+    // another listener removed their star/rating between preview and confirmation.
+    if req.protect_only {
+        let mut protected_tracks: u32 = 0;
+        let mut protected_song_ids: Vec<String> = Vec::with_capacity(album.song.len());
+        for song in &album.song {
+            if let Err(e) = navi.set_star(ctx, &song.id, false).await {
+                warn!(
+                    "Could not unstar song {} during protect-only album hide: {}",
+                    song.id, e.message
+                );
+            }
+            if let Err(e) = navi.set_rating(ctx, &song.id, 1).await {
+                warn!(
+                    "Could not set 1★ on song {} during protect-only album hide: {}",
+                    song.id, e.message
+                );
+            }
+            protected_tracks += 1;
+            protected_song_ids.push(song.id.clone());
+        }
+        crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+        return Ok(AlbumDropOutcome {
+            result: AlbumCurationResult {
+                album_id: album.id,
+                album_name: album_name.clone(),
+                deleted_tracks: 0,
+                dropped_discovery_tracks: 0,
+                protected_tracks,
+                blocked_tracks: 0,
+                deleted_song_ids: Vec::new(),
+                protected_song_ids,
+                blocked_song_ids: Vec::new(),
+                message: format!(
+                    "Kept '{album_name}' on disk; unstarred and hidden {protected_tracks} track(s) from your mixes"
+                ),
+            },
+            dropped_seasonal_pack_slugs: Vec::new(),
+        });
+    }
+
+    let mut deleted_tracks: u32 = 0;
+    let mut dropped_discovery_tracks: u32 = 0;
+    let mut protected_tracks: u32 = 0;
+    let mut blocked_tracks: u32 = 0;
+    let mut deleted_song_ids: Vec<String> = Vec::new();
+    let mut protected_song_ids: Vec<String> = Vec::new();
+    let mut blocked_song_ids: Vec<String> = Vec::new();
+    let mut dropped_seasonal_pack_slugs: Vec<String> = Vec::new();
+    let mut first_block_failure: Option<Failure> = None;
+
+    for song in &album.song {
+        let track_req = DropTrackRequest {
+            song_id: song.id.clone(),
+            discovery_track_id: None,
+            confirm_delete: true,
+            reason: req.reason,
+        };
+        match drop_track_with_outcome_in(guard, navi, queue, ctx, &track_req).await {
+            Ok(outcome) => {
+                if let Some(slug) = outcome.dropped_seasonal_pack_slug {
+                    push_unique_string(&mut dropped_seasonal_pack_slugs, slug);
+                }
+                match outcome.result.action {
+                    CurationAction::DeletedFromLibrary => {
+                        deleted_tracks += 1;
+                        deleted_song_ids.push(song.id.clone());
+                    }
+                    CurationAction::DroppedDiscovery => {
+                        dropped_discovery_tracks += 1;
+                        deleted_song_ids.push(song.id.clone());
+                    }
+                    CurationAction::ProtectedAndUnstarred => {
+                        protected_tracks += 1;
+                        protected_song_ids.push(song.id.clone());
+                    }
+                    _ => {
+                        blocked_tracks += 1;
+                        blocked_song_ids.push(song.id.clone());
+                    }
+                }
+            }
+            Err(failure) if is_delete_failure(failure.code) => {
+                warn!(
+                    "Album delete skipped blocked track {} ({}) in album {}: {}",
+                    song.id, song.title, album.id, failure.message
+                );
+                blocked_tracks += 1;
+                blocked_song_ids.push(song.id.clone());
+                if first_block_failure.is_none() {
+                    first_block_failure = Some(failure);
+                }
+            }
+            Err(failure) => {
+                let mutated = deleted_tracks + dropped_discovery_tracks + protected_tracks > 0;
+                if !mutated {
+                    return Err(failure);
+                }
+                warn!(
+                    "Album delete hit unexpected error on track {} ({}) after partial progress: {}",
+                    song.id, song.title, failure.message
+                );
+                blocked_tracks += 1;
+                blocked_song_ids.push(song.id.clone());
+            }
+        }
+    }
+
+    if deleted_tracks == 0 && dropped_discovery_tracks == 0 && protected_tracks == 0 {
+        if let Some(failure) = first_block_failure {
+            return Err(failure);
+        }
+    }
+
+    let removed_total = deleted_tracks + dropped_discovery_tracks;
+    let message = if removed_total > 0 && protected_tracks == 0 && blocked_tracks == 0 {
+        let noun = if removed_total == 1 { "track" } else { "tracks" };
+        format!("Deleted '{album_name}' ({removed_total} {noun})")
+    } else if removed_total > 0 {
+        let mut extras = Vec::new();
+        if protected_tracks > 0 {
+            extras.push(format!("{protected_tracks} kept for other listeners"));
+        }
+        if blocked_tracks > 0 {
+            extras.push(format!("{blocked_tracks} could not be removed"));
+        }
+        format!(
+            "Deleted {removed_total} track(s) from '{album_name}' ({})",
+            extras.join(", ")
+        )
+    } else if protected_tracks > 0 {
+        format!(
+            "Kept '{album_name}' on disk for other listeners; unstarred and hidden {protected_tracks} track(s) from your mixes"
+        )
+    } else {
+        format!("Could not delete '{album_name}'")
+    };
+
+    Ok(AlbumDropOutcome {
+        result: AlbumCurationResult {
+            album_id: album.id,
+            album_name,
+            deleted_tracks,
+            dropped_discovery_tracks,
+            protected_tracks,
+            blocked_tracks,
+            deleted_song_ids,
+            protected_song_ids,
+            blocked_song_ids,
+            message,
+        },
+        dropped_seasonal_pack_slugs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1027,6 +1411,17 @@ mod tests {
         ) -> Result<Option<SubsonicSong>, Failure> {
             self.fake
                 .song(&ctx.id(), song_id)
+                .await
+                .map_err(|e| e.failure(Stage::LibraryCheck, e.to_string()))
+        }
+
+        async fn get_album(
+            &self,
+            ctx: &UserCtx,
+            album_id: &str,
+        ) -> Result<Option<SubsonicAlbum>, Failure> {
+            self.fake
+                .album(&ctx.id(), album_id)
                 .await
                 .map_err(|e| e.failure(Stage::LibraryCheck, e.to_string()))
         }
@@ -2086,5 +2481,173 @@ mod tests {
             .unwrap();
         assert_eq!(second.result.action, CurationAction::DroppedDiscovery);
         assert_eq!(second.dropped_seasonal_pack_slug, None);
+    }
+
+    fn add_album_track(lib: &Library, song_id: &str, rel_path: &str, title: &str, album_id: &str) {
+        let mut song = lib.record("s1");
+        song.id = song_id.to_string();
+        song.path = rel_path.to_string();
+        song.title = title.to_string();
+        song.album_id = album_id.to_string();
+        song.size = 7;
+        lib.fake.file(song, album_id);
+        lib.write(rel_path, b"audio22");
+        lib.fake.sees("alice", song_id);
+        lib.fake.sees("bob", song_id);
+    }
+
+    #[tokio::test]
+    async fn album_guard_preview_and_drop_deletes_sole_owner_album_and_prunes_dir() {
+        let lib = Library::new().await;
+        add_album_track(&lib, "s2", "alice/A/y.flac", "Silent Night", "al1");
+
+        let file1 = lib.root.join("music/alice/A/x.flac");
+        let file2 = lib.root.join("music/alice/A/y.flac");
+        let album_dir = lib.root.join("music/alice/A");
+        let music_root = lib.root.join("music");
+        let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let queue = test_queue();
+        let alice = test_ctx("alice");
+
+        let preview = album_guard_preview_in(&guard, &navi, &alice, "al1")
+            .await
+            .unwrap();
+        assert_eq!(preview.album_id, "al1");
+        assert_eq!(preview.total_tracks, 2);
+        assert_eq!(preview.deletable_tracks, 2);
+        assert_eq!(preview.protected_tracks, 0);
+        assert_eq!(preview.hard_blocked_tracks, 0);
+        assert_eq!(preview.deletable_bytes, 12);
+
+        // Unconfirmed album delete must refuse without touching files.
+        let unconfirmed = drop_album_with_outcome_in(
+            &guard,
+            &navi,
+            &queue,
+            &alice,
+            &DropAlbumRequest {
+                album_id: "al1".into(),
+                confirm_delete: false,
+                protect_only: false,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unconfirmed.code, FailureCode::InvalidInput);
+        assert!(file1.exists() && file2.exists());
+
+        // Confirmed delete removes both files and prunes the now-empty album directory.
+        let outcome = drop_album_with_outcome_in(
+            &guard,
+            &navi,
+            &queue,
+            &alice,
+            &DropAlbumRequest {
+                album_id: "al1".into(),
+                confirm_delete: true,
+                protect_only: false,
+                reason: Some(DeletionReason::Cleanup),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result.deleted_tracks, 2);
+        assert_eq!(outcome.result.protected_tracks, 0);
+        assert_eq!(outcome.result.blocked_tracks, 0);
+        assert_eq!(outcome.result.deleted_song_ids.len(), 2);
+        assert!(!file1.exists());
+        assert!(!file2.exists());
+        // `forget_queued` runs in a detached task on the import queue before pruning empty dirs.
+        for _ in 0..40 {
+            if !album_dir.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(!album_dir.exists(), "empty album directory should be pruned");
+    }
+
+    #[tokio::test]
+    async fn album_drop_deletes_sole_owner_tracks_and_protects_shared_tracks() {
+        let lib = Library::new().await;
+        add_album_track(&lib, "s2", "alice/A/y.flac", "Silent Night", "al1");
+        // Bob stars s1 so only s2 is sole-owner deletable.
+        lib.fake.stars("bob", "s1");
+
+        let file1 = lib.root.join("music/alice/A/x.flac");
+        let file2 = lib.root.join("music/alice/A/y.flac");
+        let music_root = lib.root.join("music");
+        let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let queue = test_queue();
+        let alice = test_ctx("alice");
+
+        let preview = album_guard_preview_in(&guard, &navi, &alice, "al1")
+            .await
+            .unwrap();
+        assert_eq!(preview.total_tracks, 2);
+        assert_eq!(preview.deletable_tracks, 1);
+        assert_eq!(preview.protected_tracks, 1);
+        assert_eq!(preview.hard_blocked_tracks, 0);
+        assert_eq!(preview.other_listeners.len(), 1);
+
+        let outcome = drop_album_with_outcome_in(
+            &guard,
+            &navi,
+            &queue,
+            &alice,
+            &DropAlbumRequest {
+                album_id: "al1".into(),
+                confirm_delete: true,
+                protect_only: false,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result.deleted_tracks, 1);
+        assert_eq!(outcome.result.protected_tracks, 1);
+        assert_eq!(outcome.result.blocked_tracks, 0);
+        assert_eq!(outcome.result.deleted_song_ids, vec!["s2".to_string()]);
+        assert_eq!(outcome.result.protected_song_ids, vec!["s1".to_string()]);
+        assert!(file1.exists(), "shared track must remain on disk");
+        assert!(!file2.exists(), "sole-owner track must be deleted");
+    }
+
+    #[tokio::test]
+    async fn album_drop_protect_only_never_deletes_even_sole_owner_files() {
+        let lib = Library::new().await;
+        add_album_track(&lib, "s2", "alice/A/y.flac", "Silent Night", "al1");
+
+        let file1 = lib.root.join("music/alice/A/x.flac");
+        let file2 = lib.root.join("music/alice/A/y.flac");
+        let music_root = lib.root.join("music");
+        let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let queue = test_queue();
+        let alice = test_ctx("alice");
+
+        let outcome = drop_album_with_outcome_in(
+            &guard,
+            &navi,
+            &queue,
+            &alice,
+            &DropAlbumRequest {
+                album_id: "al1".into(),
+                confirm_delete: true,
+                protect_only: true,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.result.deleted_tracks, 0);
+        assert_eq!(outcome.result.protected_tracks, 2);
+        assert_eq!(outcome.result.protected_song_ids.len(), 2);
+        assert!(file1.exists(), "protect_only must never delete file1");
+        assert!(file2.exists(), "protect_only must never delete file2");
     }
 }

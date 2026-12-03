@@ -1088,6 +1088,7 @@ internal fun ContainerDetailSheet(
     onRemoveFromLibrary: (FfiTrack) -> Unit,
     onRenamePlaylist: (name: String, comment: String?) -> Unit,
     onDeletePlaylist: () -> Boolean,
+    onDeleteAlbum: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
     playlistMutationInFlight: Boolean = state.playlistMutationInFlight,
@@ -1254,6 +1255,47 @@ internal fun ContainerDetailSheet(
                                     },
                                 )
                             }
+                        }
+                    }
+                } else if (detail.kind == ContainerKind.ALBUM) {
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            enabled = !state.isLoadingGuard && !state.albumDeleteInFlight,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "Album actions",
+                                tint = colors.textSecondary,
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = colors.surfaceHigh,
+                        ) {
+                            DropdownMenuItem(
+                                enabled = !state.config.offlineOnly && !state.albumDeleteInFlight,
+                                text = {
+                                    Text(
+                                        text = "Delete Album",
+                                        style = type.bodySm,
+                                        color = colors.crimsonText,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = colors.crimsonText,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onDeleteAlbum()
+                                },
+                            )
                         }
                     }
                 }

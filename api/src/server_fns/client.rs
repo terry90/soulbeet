@@ -1,7 +1,8 @@
 use dioxus::prelude::*;
 use shared::client::{
-    ClientBootstrap, CurationResult, DeleteGuardPreview, DropTrackRequest, KeepTrackRequest,
-    RateTrackRequest, StarTrackRequest, TrackLyrics,
+    AlbumCurationResult, AlbumDeleteGuardPreview, ClientBootstrap, CurationResult,
+    DeleteGuardPreview, DropAlbumRequest, DropTrackRequest, KeepTrackRequest, RateTrackRequest,
+    StarTrackRequest, TrackLyrics,
 };
 
 #[cfg(feature = "server")]
@@ -27,6 +28,14 @@ type CurationIdempotencyMap = HashMap<CurationIdempotencyKey, (Instant, Curation
 
 #[cfg(feature = "server")]
 static CURATION_IDEMPOTENCY: LazyLock<Mutex<CurationIdempotencyMap>> =
+    LazyLock::new(Default::default);
+
+#[cfg(feature = "server")]
+type AlbumCurationIdempotencyMap =
+    HashMap<CurationIdempotencyKey, (Instant, AlbumCurationResult)>;
+
+#[cfg(feature = "server")]
+static ALBUM_CURATION_IDEMPOTENCY: LazyLock<Mutex<AlbumCurationIdempotencyMap>> =
     LazyLock::new(Default::default);
 
 #[cfg(feature = "server")]
@@ -64,6 +73,48 @@ fn store_idempotent_curation(
 ) {
     let now = Instant::now();
     let mut cache = CURATION_IDEMPOTENCY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= CURATION_IDEMPOTENCY_MAX {
+        cache.retain(|_, (at, _)| now.saturating_duration_since(*at) < CURATION_IDEMPOTENCY_TTL);
+        if cache.len() >= CURATION_IDEMPOTENCY_MAX {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+    }
+    cache.insert((user_id.to_string(), action, key), (now, result.clone()));
+}
+
+#[cfg(feature = "server")]
+fn cached_idempotent_album_curation(
+    user_id: &str,
+    action: &'static str,
+    key: &str,
+) -> Option<AlbumCurationResult> {
+    let now = Instant::now();
+    let mut cache = ALBUM_CURATION_IDEMPOTENCY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    cache.retain(|_, (at, _)| now.saturating_duration_since(*at) < CURATION_IDEMPOTENCY_TTL);
+    cache
+        .get(&(user_id.to_string(), action, key.to_string()))
+        .map(|(_, result)| result.clone())
+}
+
+#[cfg(feature = "server")]
+fn store_idempotent_album_curation(
+    user_id: &str,
+    action: &'static str,
+    key: String,
+    result: &AlbumCurationResult,
+) {
+    let now = Instant::now();
+    let mut cache = ALBUM_CURATION_IDEMPOTENCY
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if cache.len() >= CURATION_IDEMPOTENCY_MAX {
@@ -134,8 +185,8 @@ use soulbeet::navidrome::{SUBSONIC_API_VERSION, SUBSONIC_CLIENT_NAME};
 use super::{failure_error, server_error};
 #[cfg(feature = "server")]
 use crate::core::curation::{
-    drop_track_with_outcome_in, guard_preview_in, keep_track_in, rate_track_in, star_track_in,
-    LiveCurationNavidrome,
+    album_guard_preview_in, drop_album_with_outcome_in, drop_track_with_outcome_in,
+    guard_preview_in, keep_track_in, rate_track_in, star_track_in, LiveCurationNavidrome,
 };
 #[cfg(feature = "server")]
 use crate::core::delete_guard::{paths, rules, Guard};
@@ -576,6 +627,9 @@ pub async fn curation_drop(req: DropTrackRequest) -> Result<CurationResult, Serv
         drop_track_with_outcome_in(&guard, &LiveCurationNavidrome, &IMPORT_QUEUE, &auth.0, &req)
             .await
             .map_err(failure_error)?;
+    if outcome.result.deleted_from_disk {
+        crate::core::scan::spawn_quick_scan(auth.0.id());
+    }
     if let Some(pack_slug) = outcome.dropped_seasonal_pack_slug {
         crate::server_fns::discovery::schedule_seasonal_refill(auth.0.user_id.clone(), pack_slug);
     }
@@ -592,6 +646,53 @@ pub async fn curation_guard_preview(song_id: String) -> Result<DeleteGuardPrevie
     guard_preview_in(&guard, &auth.0, &song_id)
         .await
         .map_err(failure_error)
+}
+
+/// Previews Soulbeet's Multi-Listener Delete Guard verdict across every track in `album_id`
+/// without mutating disk or Navidrome state.
+#[get("/api/curation/album-guard-preview/{album_id}", auth: AuthSession)]
+pub async fn curation_album_guard_preview(
+    album_id: String,
+) -> Result<AlbumDeleteGuardPreview, ServerFnError> {
+    let guard = Guard::live();
+    album_guard_preview_in(&guard, &LiveCurationNavidrome, &auth.0, &album_id)
+        .await
+        .map_err(failure_error)
+}
+
+/// Deletes an album's tracks from disk and beets through Soulbeet's Multi-Listener Delete Guard.
+/// Tracks protected by other household listeners are kept on disk and unstarred/rated 1★ for the
+/// caller. Triggers a best-effort Navidrome rescan when any file is removed.
+#[post("/api/curation/drop-album", auth: AuthSession, headers: axum::http::HeaderMap)]
+pub async fn curation_drop_album(
+    req: DropAlbumRequest,
+) -> Result<AlbumCurationResult, ServerFnError> {
+    let idempotency_key = extract_idempotency_key(&headers);
+    if let Some(ref key) = idempotency_key {
+        if let Some(cached) = cached_idempotent_album_curation(&auth.0.user_id, "drop-album", key) {
+            return Ok(cached);
+        }
+    }
+    let guard = Guard::live();
+    let outcome = drop_album_with_outcome_in(
+        &guard,
+        &LiveCurationNavidrome,
+        &IMPORT_QUEUE,
+        &auth.0,
+        &req,
+    )
+    .await
+    .map_err(failure_error)?;
+    if outcome.result.deleted_tracks > 0 || outcome.result.dropped_discovery_tracks > 0 {
+        crate::core::scan::spawn_quick_scan(auth.0.id());
+    }
+    for pack_slug in outcome.dropped_seasonal_pack_slugs {
+        crate::server_fns::discovery::schedule_seasonal_refill(auth.0.user_id.clone(), pack_slug);
+    }
+    if let Some(key) = idempotency_key {
+        store_idempotent_album_curation(&auth.0.user_id, "drop-album", key, &outcome.result);
+    }
+    Ok(outcome.result)
 }
 
 #[cfg(all(test, feature = "server"))]

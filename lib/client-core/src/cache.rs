@@ -241,6 +241,40 @@ impl CacheManager {
         self.enforce_budget_locked(None).await
     }
 
+    /// Serializes local album deletion, offline file unlinking, and pin/budget reconciliation
+    /// under `cache_lock` so concurrent downloads cannot race with file removal.
+    pub async fn delete_album_local(&self, album_id: &str) -> CoreResult<(bool, bool)> {
+        let _guard = self.cache_lock.lock().await;
+        let (deleted, pin_removed, offline_paths) =
+            crate::db::delete_album_local(&self.pool, album_id).await?;
+        let removed_files = !offline_paths.is_empty();
+        for path in offline_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        if pin_removed {
+            self.recompute_pin_flags_locked().await?;
+            self.enforce_budget_locked(None).await?;
+        }
+        Ok((deleted, pin_removed || removed_files))
+    }
+
+    /// Serializes local track deletion, offline file unlinking, and pin/budget reconciliation
+    /// under `cache_lock` so concurrent downloads cannot race with file removal.
+    pub async fn delete_tracks_local(&self, song_ids: &[String]) -> CoreResult<(u64, bool)> {
+        let _guard = self.cache_lock.lock().await;
+        let (removed, pin_removed, offline_paths) =
+            crate::db::delete_tracks_local(&self.pool, song_ids).await?;
+        let removed_files = !offline_paths.is_empty();
+        for path in offline_paths {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+        if pin_removed {
+            self.recompute_pin_flags_locked().await?;
+            self.enforce_budget_locked(None).await?;
+        }
+        Ok((removed, pin_removed || removed_files))
+    }
+
     /// Downloads a track according to the active audio quality profile (`FLAC Direct` or `Opus 160`).
     /// Rejects HTTP 200 Subsonic JSON/XML/plain-text error envelopes and empty payloads so error
     /// responses are never persisted as audio files.

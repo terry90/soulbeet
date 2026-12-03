@@ -188,6 +188,40 @@ pub(crate) async fn start_scan_with_options_for(
     Ok(ScanStart::NoAccount)
 }
 
+/// Fire-and-forget best-effort quick Navidrome scan after a library mutation (such as track or
+/// album deletion) so Navidrome drops removed files promptly instead of waiting for its next
+/// scheduled scan. Never fails or blocks the caller.
+pub(crate) fn spawn_quick_scan(user: UserId) {
+    tokio::spawn(async move {
+        let own = match crate::services::navidrome_client_for_user(user.as_str()).await {
+            Ok(client) => client,
+            Err(err) => {
+                debug!("Skipping post-delete Navidrome scan for {user}: {err}");
+                return;
+            }
+        };
+        match start_scan_for(
+            &crate::db::DB,
+            &crate::core::index::ServerNavidrome,
+            &SCAN_ROLES,
+            &user,
+            &own,
+        )
+        .await
+        {
+            Ok(ScanStart::Started) => {
+                debug!("Started post-delete Navidrome scan for {user}");
+            }
+            Ok(ScanStart::NoAccount) => {
+                debug!("No Navidrome scan account available for post-delete scan ({user})");
+            }
+            Err(err) => {
+                tracing::warn!("Post-delete Navidrome scan failed for {user}: {err}");
+            }
+        }
+    });
+}
+
 /// Whose account starts the scans after `user`'s imports, `admin` their own adminRole, from what
 /// Navidrome said of the other linked accounts (and the dedicated service admin) alone: none is
 /// asked anything.

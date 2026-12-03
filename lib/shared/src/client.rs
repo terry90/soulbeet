@@ -201,6 +201,74 @@ pub enum ListenerProtectionKind {
     Other,
 }
 
+/// Per-track breakdown entry returned inside [`AlbumDeleteGuardPreview`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumTrackGuardSummary {
+    pub song_id: String,
+    pub title: String,
+    pub can_delete: bool,
+    pub is_pending_discovery: bool,
+    pub protected_by_other_listener: bool,
+    #[serde(default)]
+    pub block_reason: Option<String>,
+}
+
+/// Pre-delete summary of Soulbeet's Multi-Listener Delete Guard across every track of an album.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumDeleteGuardPreview {
+    pub album_id: String,
+    pub album_name: String,
+    pub artist: String,
+    pub total_tracks: u32,
+    pub deletable_tracks: u32,
+    pub pending_discovery_tracks: u32,
+    pub protected_tracks: u32,
+    pub hard_blocked_tracks: u32,
+    /// Total byte size on disk of permanent library tracks that will be unlinked.
+    #[serde(default)]
+    pub deletable_bytes: u64,
+    #[serde(default)]
+    pub other_listeners: Vec<ListenerProtection>,
+    #[serde(default)]
+    pub own_playlists: Vec<String>,
+    /// Deduplicated hard-block messages for tracks that can neither be deleted nor protected.
+    #[serde(default)]
+    pub block_reasons: Vec<String>,
+    #[serde(default)]
+    pub tracks: Vec<AlbumTrackGuardSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropAlbumRequest {
+    pub album_id: String,
+    /// Must be `true` to mutate disk/annotations; prevents accidental unconfirmed deletion.
+    #[serde(default)]
+    pub confirm_delete: bool,
+    /// When `true`, never unlinks any files from disk; only unstars and rates 1★ for the caller
+    /// to hide a shared album from personal mixes (prevents TOCTOU deletion on `ProtectAll`).
+    #[serde(default)]
+    pub protect_only: bool,
+    #[serde(default)]
+    pub reason: Option<DeletionReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumCurationResult {
+    pub album_id: String,
+    pub album_name: String,
+    pub deleted_tracks: u32,
+    pub dropped_discovery_tracks: u32,
+    pub protected_tracks: u32,
+    pub blocked_tracks: u32,
+    #[serde(default)]
+    pub deleted_song_ids: Vec<String>,
+    #[serde(default)]
+    pub protected_song_ids: Vec<String>,
+    #[serde(default)]
+    pub blocked_song_ids: Vec<String>,
+    pub message: String,
+}
+
 // --- Multi-Device Connect ---
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

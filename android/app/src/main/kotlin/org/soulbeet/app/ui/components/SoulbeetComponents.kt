@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -93,6 +94,7 @@ import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
@@ -1607,7 +1609,7 @@ fun MultiListenerGuardSheet(
 
                 isHardDelete -> {
                     Text(
-                        text = "You are the sole listener for this track. Confirming will schedule permanent deletion after a 5-second Undo window.",
+                        text = "Confirming will permanently delete this track from disk and your Beets library after a 5-second Undo window.",
                         style = type.bodySm,
                         color = colors.textSecondary,
                     )
@@ -1749,6 +1751,287 @@ fun MultiListenerGuardSheet(
                         text = confirmLabel,
                         style = type.body,
                     )
+                }
+            }
+        }
+    }
+}
+
+private fun formatAlbumBytes(bytes: Long): String {
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    val b = bytes.toDouble()
+    return when {
+        b >= gb -> String.format(Locale.US, "%.2f GB", b / gb)
+        b >= mb -> String.format(Locale.US, "%.1f MB", b / mb)
+        b >= kb -> String.format(Locale.US, "%.0f KB", b / kb)
+        else -> "$bytes B"
+    }
+}
+
+/**
+ * Confirmation bottom sheet shown before deleting an album from disk and Beets.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AlbumDeleteGuardSheet(
+    preview: AlbumDeleteGuardPreviewUi,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+        containerColor = colors.surfaceHigh,
+        contentColor = colors.textPrimary,
+        scrimColor = colors.scrim,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            val isDestructive = preview.isDeleteAll || preview.isPartialDelete
+            val sizeSuffix = if (preview.deletableBytes > 0L) {
+                " (${formatAlbumBytes(preview.deletableBytes)})"
+            } else {
+                ""
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isDestructive) colors.crimsonSurface else colors.leafSurface,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isDestructive) Icons.Filled.DeleteOutline else Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = if (isDestructive) colors.crimsonText else colors.leafText,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    val sheetTitle = when {
+                        preview.isDeleteAll -> "Delete album permanently?"
+                        preview.isPartialDelete -> "Delete album tracks?"
+                        preview.isProtectAll -> "Shared Library Album"
+                        else -> "Deletion Unavailable"
+                    }
+                    Text(
+                        text = sheetTitle,
+                        style = type.titleMd,
+                        color = colors.textPrimary,
+                    )
+                    val subtitle = if (preview.artist.isNotBlank()) {
+                        "${preview.albumName} · ${preview.artist}"
+                    } else {
+                        preview.albumName
+                    }
+                    Text(
+                        text = subtitle,
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            val bodyCopy = when {
+                preview.isDeleteAll ->
+                    "Confirming will permanently delete ${preview.removableTracks} of ${preview.totalTracks} track(s)$sizeSuffix from disk and your Beets library. This cannot be undone."
+                preview.isPartialDelete ->
+                    "Confirming will permanently delete ${preview.removableTracks} of ${preview.totalTracks} track(s)$sizeSuffix from disk and Beets. Shared or unavailable tracks will remain untouched on disk."
+                preview.isProtectAll ->
+                    "Every track on this album is used by other listeners and will remain on disk. Confirming will unstar and hide all ${preview.protectedTracks} track(s) from your mixes."
+                else ->
+                    "This album cannot be deleted right now. All files remain untouched on disk."
+            }
+            Text(
+                text = bodyCopy,
+                style = type.bodySm,
+                color = colors.textSecondary,
+            )
+
+            Surface(
+                color = colors.surface,
+                shape = SoulbeetShapes.md,
+                border = BorderStroke(1.dp, colors.borderSubtle),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (preview.deletableTracks > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Permanent delete from disk & Beets", style = type.bodySm, color = colors.crimsonText)
+                            Text("${preview.deletableTracks}$sizeSuffix", style = type.monoSm, color = colors.crimsonText)
+                        }
+                    }
+                    if (preview.pendingDiscoveryTracks > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Drop from Discovery staging", style = type.bodySm, color = colors.textPrimary)
+                            Text("${preview.pendingDiscoveryTracks}", style = type.monoSm, color = colors.textPrimary)
+                        }
+                    }
+                    if (preview.protectedTracks > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Kept on disk · unstar & hide", style = type.bodySm, color = colors.leafText)
+                            Text("${preview.protectedTracks}", style = type.monoSm, color = colors.leafText)
+                        }
+                    }
+                    if (preview.hardBlockedTracks > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Unavailable (skipped)", style = type.bodySm, color = colors.textMuted)
+                            Text("${preview.hardBlockedTracks}", style = type.monoSm, color = colors.textMuted)
+                        }
+                    }
+                }
+            }
+
+            if (preview.ownPlaylists.isNotEmpty()) {
+                Text(
+                    text = "Also in your playlists: ${preview.ownPlaylists.joinToString(", ")}",
+                    style = type.monoSm,
+                    color = colors.textMuted,
+                )
+            }
+
+            if (preview.otherListeners.isNotEmpty()) {
+                Surface(
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "PROTECTED BY OTHER LISTENERS",
+                            style = type.monoXs,
+                            color = colors.leafText,
+                        )
+                        preview.otherListeners.forEach { protection ->
+                            Text(
+                                text = protection.summary,
+                                style = type.bodySm,
+                                color = colors.textPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (preview.blockReasons.isNotEmpty()) {
+                Surface(
+                    color = colors.surface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        preview.blockReasons.forEach { reason ->
+                            Text(
+                                text = reason,
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (preview.isHardBlocked) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(1.dp, colors.borderDefault),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(text = "Close", style = type.body, color = colors.textPrimary)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !busy,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(1.dp, colors.borderDefault),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(text = "Cancel", style = type.body, color = colors.textPrimary)
+                    }
+
+                    val confirmLabel = when {
+                        busy -> "Deleting…"
+                        preview.isDeleteAll -> "Delete Album"
+                        preview.isPartialDelete -> {
+                            val noun = if (preview.removableTracks == 1) "Track" else "Tracks"
+                            "Delete ${preview.removableTracks} $noun"
+                        }
+                        else -> "Hide from My Mixes"
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        enabled = !busy,
+                        shape = SoulbeetShapes.full,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDestructive) colors.crimsonSolid else colors.accentSolid,
+                            contentColor = colors.textPrimary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(text = confirmLabel, style = type.body)
+                    }
                 }
             }
         }

@@ -69,6 +69,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.CompactStarBadge
+import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
@@ -547,6 +548,9 @@ private fun MainStudioShell(
             onDeletePlaylist = {
                 viewModel.deletePlaylist(detail.id, detail.title)
             },
+            onDeleteAlbum = {
+                viewModel.requestAlbumDeletion(detail.id, detail.title, detail.subtitle)
+            },
         )
     }
 
@@ -597,6 +601,15 @@ private fun MainStudioShell(
             preview = preview,
             onDismiss = viewModel::dismissGuardSheet,
             onConfirm = { viewModel.confirmGuardedRemoval(preview) },
+        )
+    }
+
+    state.albumGuardSheetPreview?.let { preview ->
+        AlbumDeleteGuardSheet(
+            preview = preview,
+            busy = state.albumDeleteInFlight,
+            onDismiss = viewModel::dismissAlbumGuardSheet,
+            onConfirm = { viewModel.confirmAlbumDeletion(preview) },
         )
     }
 

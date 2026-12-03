@@ -305,6 +305,38 @@ impl SoulbeetCore {
         Ok((deleted, pin_removed))
     }
 
+    /// Removes a deleted album and its cached tracks/offline pin from the local SQLite mirror.
+    pub async fn delete_album_local(&self, album_id: &str) -> CoreResult<bool> {
+        let (deleted, _) = self.delete_album_local_with_pin_status(album_id).await?;
+        Ok(deleted)
+    }
+
+    pub(crate) async fn delete_album_local_with_pin_status(
+        &self,
+        album_id: &str,
+    ) -> CoreResult<(bool, bool)> {
+        let trimmed = album_id.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "album_id must not be empty".into(),
+            ));
+        }
+        self.cache.delete_album_local(trimmed).await
+    }
+
+    /// Removes specific deleted track IDs from the local SQLite mirror and offline cache.
+    pub async fn delete_tracks_local(&self, song_ids: &[String]) -> CoreResult<u64> {
+        let (removed, _) = self.delete_tracks_local_with_cache_status(song_ids).await?;
+        Ok(removed)
+    }
+
+    pub(crate) async fn delete_tracks_local_with_cache_status(
+        &self,
+        song_ids: &[String],
+    ) -> CoreResult<(u64, bool)> {
+        self.cache.delete_tracks_local(song_ids).await
+    }
+
     pub async fn list_starred_tracks(&self) -> CoreResult<Vec<LocalTrack>> {
         db::list_starred_tracks(&self.pool).await
     }
