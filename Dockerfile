@@ -4,8 +4,18 @@
 # pre-tiering image shape (FR-16-07).
 ARG TIER=light
 
-# Node 22 runtime for Tailwind v4 oxide (distro Node 18 is too old)
-FROM node:22-bookworm-slim AS node
+# Build Tailwind CSS in the official Node 22 image (runs in parallel with Rust setup).
+# The lockfile lists the oxide and lightningcss native packages of every platform,
+# and npm ci installs the one for this arch (amd64 or arm64).
+FROM node:22-bookworm-slim AS css-builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/assets/input.css ./web/assets/input.css
+COPY web/src ./web/src
+COPY ui/src ./ui/src
+COPY desktop/src ./desktop/src
+RUN npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
 
 # Build Stage
 FROM rust:1.91-bookworm AS builder
@@ -16,10 +26,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   pkg-config \
   libssl-dev \
   && rm -rf /var/lib/apt/lists/*
-
-# Copy Node 22 + npm/npx from the official bookworm image (same glibc)
-COPY --from=node /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/
-COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 
 # Install Dioxus CLI
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
@@ -42,13 +48,8 @@ COPY lib/client-core/Cargo.toml lib/client-core/
 # Copy source code
 COPY . .
 
-# Install Tailwind from the committed lockfile, so every build of a commit gets
-# the same Tailwind. The lock lists the oxide and lightningcss native packages
-# of every platform, and npm ci installs the one for this arch (amd64 or arm64).
-RUN npm ci --no-audit --no-fund
-
-# Build the Tailwind CSS
-RUN npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
+# Copy compiled Tailwind CSS from the Node 22 stage
+COPY --from=css-builder /app/web/assets/tailwind.css ./web/assets/tailwind.css
 
 # The build's id, which an open tab compares with its own to tell that the
 # server was updated (api/build.rs). .git is not in the build context, so CI
