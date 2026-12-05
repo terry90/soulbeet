@@ -52,22 +52,24 @@ use crate::sync::SyncEngine;
 /// Unified offline-first Soulbeet client engine shared across Desktop and Android (via UniFFI).
 pub struct SoulbeetCore {
     pool: SqlitePool,
+    runtime: tokio::runtime::Handle,
     config: ClientConfig,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
-    offline_only: AtomicBool,
+    offline_only: Arc<AtomicBool>,
     sync: SyncEngine,
     cache: CacheManager,
     outbox: MutationOutbox,
     search: SearchEngine,
     share: ShareClient,
     auto_browse: AutoBrowseEngine,
-    connect: ConnectClient,
-    transfers: TransfersClient,
+    connect: Arc<ConnectClient>,
+    transfers: Arc<TransfersClient>,
 }
 
 impl SoulbeetCore {
     pub async fn init(config: ClientConfig) -> CoreResult<Self> {
+        let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(15))
@@ -80,13 +82,6 @@ impl SoulbeetCore {
             creds.resolve_against_server(config.soulbeet_base_url.as_deref());
         }
         let navidrome = Arc::new(RwLock::new(initial_navidrome));
-        let sync = SyncEngine::new(
-            pool.clone(),
-            http.clone(),
-            config.soulbeet_base_url.clone(),
-            soulbeet_auth.clone(),
-            navidrome.clone(),
-        );
         let cache = CacheManager::new(
             pool.clone(),
             http.clone(),
@@ -96,6 +91,14 @@ impl SoulbeetCore {
             navidrome.clone(),
         );
         cache.sweep_orphaned_parts().await;
+        let sync = SyncEngine::new(
+            pool.clone(),
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+            navidrome.clone(),
+            cache.clone(),
+        );
         let outbox = MutationOutbox::new(
             pool.clone(),
             http.clone(),
@@ -114,22 +117,23 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
-        let transfers = TransfersClient::new(
+        let transfers = Arc::new(TransfersClient::new(
             http,
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
-        );
+        ));
         let auto_browse = AutoBrowseEngine::new(pool.clone());
-        let connect = ConnectClient::new(
+        let connect = Arc::new(ConnectClient::new(
             config.device_id.clone(),
             config.device_name.clone(),
             config.platform,
             soulbeet_auth.clone(),
-        );
-        let offline_only = AtomicBool::new(config.offline_only);
+        ));
+        let offline_only = Arc::new(AtomicBool::new(config.offline_only));
 
         Ok(Self {
             pool,
+            runtime,
             config,
             soulbeet_auth,
             navidrome,
@@ -182,11 +186,21 @@ impl SoulbeetCore {
     }
 
     pub fn is_offline_only(&self) -> bool {
-        self.offline_only.load(Ordering::Relaxed)
+        self.offline_only.load(Ordering::SeqCst)
     }
 
     pub fn set_offline_only(&self, offline_only: bool) {
-        self.offline_only.store(offline_only, Ordering::Relaxed);
+        self.offline_only.store(offline_only, Ordering::SeqCst);
+        if offline_only {
+            let connect_gen = self.connect.abort_sync();
+            let transfers_gen = self.transfers.abort_sync();
+            let connect = self.connect.clone();
+            let transfers = self.transfers.clone();
+            self.runtime.spawn(async move {
+                connect.finish_offline_disconnect(connect_gen).await;
+                transfers.finish_offline_disconnect(transfers_gen).await;
+            });
+        }
     }
 
     pub async fn set_soulbeet_auth(&self, auth: Option<SoulbeetAuth>) {

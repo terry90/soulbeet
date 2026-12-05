@@ -225,7 +225,7 @@ impl MusicKnowledge for MetaBrainzKnowledge {
             .into_iter()
             .take(limit)
             .map(|n| Neighbour {
-                score: n.score / best,
+                score: if best > 0.0 { n.score / best } else { 0.0 },
                 ..n
             })
             .collect())
@@ -1182,5 +1182,21 @@ mod tests {
                 "area {raw}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn similar_artists_with_zero_scores_never_produce_nan() {
+        let zero_scores = format!(
+            r#"[{{"artist_mbid":"{FISHMANS}","name":"Fishmans","score":0}}]"#
+        );
+        let (labs, _) = serve(vec![ok(&zero_scores)]);
+        let (k, _) = knowledge(UNUSED, &labs, FakeMusicBrainz::default(), None);
+        let got = k
+            .similar_artists(TINARIWEN, "Tinariwen", 10)
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].score, 0.0);
+        assert!(!got[0].score.is_nan());
     }
 }

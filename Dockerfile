@@ -241,4 +241,7 @@ ENV HOME=/tmp
 # Expose the port
 EXPOSE 9765
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD ["/usr/bin/python3", "-c", "import os, urllib.request; port = os.environ.get('PORT', '9765'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=5)"]
+
 ENTRYPOINT ["/tini", "--", "/app/server/server"]

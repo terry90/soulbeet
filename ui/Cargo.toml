@@ -12,7 +12,7 @@ futures = "0.3.32"
 chrono = { version = "0.4", features = ["serde"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3.91", features = ["Storage", "Window", "Location", "Document", "Element", "ScrollIntoViewOptions", "ScrollBehavior", "ScrollLogicalPosition"] }
+web-sys = { version = "0.3.91", features = ["Storage", "Window", "Location", "Document", "Element", "EventTarget", "MediaQueryList", "ScrollIntoViewOptions", "ScrollBehavior", "ScrollLogicalPosition"] }
 gloo-timers = { version = "0.3.0", features = ["futures"] }
 wasm-bindgen = "0.2"
 

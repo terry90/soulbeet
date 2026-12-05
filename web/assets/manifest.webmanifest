@@ -1,0 +1,8 @@
+{
+  "name": "Soulbeet",
+  "short_name": "Soulbeet",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f0518",
+  "theme_color": "#0f0518"
+}

@@ -1519,6 +1519,7 @@ pub async fn generate_discovery_playlist_internal(
         // Retry loop: keep pulling new candidates until target is met or pool is dry.
         // Each attempt searches Soulseek, downloads, and imports. Tracks that fail
         // at any stage are added to `seen` so the next attempt skips them.
+        let mut regenerated = false;
         for _attempt in 0..3u32 {
             stats.attempts += 1;
             let remaining = tracks_per_profile.saturating_sub(profile_downloads as usize);
@@ -1534,7 +1535,8 @@ pub async fn generate_discovery_playlist_internal(
                     .map_err(|e| run_database_failure(Stage::Input, e))?;
 
             if candidates.is_empty() {
-                if _attempt == 0 && engine_issue.is_none() {
+                if !regenerated && engine_issue.is_none() {
+                    regenerated = true;
                     update_progress(
                         user_id,
                         &profile_name,
@@ -1905,6 +1907,9 @@ pub async fn generate_discovery_playlist_internal(
                         continue;
                     }
                 };
+                let _ = backend
+                    .cancel_download(&qt.key.peer, &qt.transfer_id, true)
+                    .await;
 
                 let verify_path = src.clone();
                 let expected_duration_s = qt.expected_duration_s;
@@ -2809,6 +2814,9 @@ async fn generate_seasonal_packs_with_work(
                     )
                     .await
                     {
+                        let _ = backend
+                            .cancel_download(&qt.key.peer, &qt.transfer_id, true)
+                            .await;
                         discard_download(&src, &download_base).await;
                     }
                     TransferRegistry::global().release(&qt.key, &qt.batch.owner);
@@ -2837,6 +2845,9 @@ async fn generate_seasonal_packs_with_work(
                         continue;
                     }
                 };
+                let _ = backend
+                    .cancel_download(&qt.key.peer, &qt.transfer_id, true)
+                    .await;
 
                 let verify_path = src.clone();
                 let expected_duration_s = qt.expected_duration_s;

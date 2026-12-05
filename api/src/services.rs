@@ -201,7 +201,13 @@ async fn init_download_backend(id: &str) -> Result<Arc<dyn DownloadBackend>, Bac
                 .map_err(BackendLookupError::Settings)?;
             let api_key = AppConfig::get(keys::SLSKD_API_KEY)
                 .await
-                .map_err(BackendLookupError::Settings)?;
+                .map_err(BackendLookupError::Settings)?
+                .map(|stored| {
+                    crate::server_fns::settings::decrypt_slskd_api_key(
+                        crate::secret_key::current(),
+                        &stored,
+                    )
+                });
             let client = SoulseekClientBuilder::from_settings(url, api_key)
                 .and_then(|builder| {
                     builder
@@ -964,6 +970,24 @@ pub(crate) async fn passwords_under_current_key_in(
             }
         }
     }
+    if let Some(slskd_cipher) = AppConfig::get_in(db, keys::SLSKD_API_KEY).await? {
+        if crate::crypto::decrypt(key, &slskd_cipher).is_err() {
+            if let Some(api_key) = earlier
+                .iter()
+                .find_map(|old| crate::crypto::decrypt(old, &slskd_cipher).ok())
+            {
+                let again = crate::crypto::encrypt(key, &api_key)?;
+                sqlx::query("UPDATE app_config SET value = ? WHERE key = ? AND value = ?")
+                    .bind(&again)
+                    .bind(keys::SLSKD_API_KEY)
+                    .bind(&slskd_cipher)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                stored += 1;
+            }
+        }
+    }
     Ok(stored)
 }
 
@@ -1005,7 +1029,16 @@ pub async fn reload_providers() {
 pub async fn is_slskd_configured() -> bool {
     bootstrap_slskd_from_env().await;
     let url = AppConfig::get(keys::SLSKD_URL).await.ok().flatten();
-    let api_key = AppConfig::get(keys::SLSKD_API_KEY).await.ok().flatten();
+    let api_key = AppConfig::get(keys::SLSKD_API_KEY)
+        .await
+        .ok()
+        .flatten()
+        .map(|stored| {
+            crate::server_fns::settings::decrypt_slskd_api_key(
+                crate::secret_key::current(),
+                &stored,
+            )
+        });
     matches!((url, api_key), (Some(u), Some(k)) if !u.is_empty() && !k.is_empty())
 }
 
@@ -1021,9 +1054,13 @@ pub(crate) const SLSKD_ENV_BOOTSTRAPPED_KEY: &str = "slskd_env_bootstrapped";
 pub async fn bootstrap_slskd_from_env() {
     let env_url = std::env::var("SLSKD_URL").ok();
     let env_api_key = std::env::var("SLSKD_API_KEY").ok();
-    if let Err(e) =
-        bootstrap_slskd_from_env_in(&crate::db::DB, env_url.as_deref(), env_api_key.as_deref())
-            .await
+    if let Err(e) = bootstrap_slskd_from_env_in(
+        &crate::db::DB,
+        crate::secret_key::current(),
+        env_url.as_deref(),
+        env_api_key.as_deref(),
+    )
+    .await
     {
         tracing::warn!("Could not bootstrap slskd settings from environment: {e}");
     }
@@ -1032,6 +1069,7 @@ pub async fn bootstrap_slskd_from_env() {
 #[cfg(feature = "server")]
 pub(crate) async fn bootstrap_slskd_from_env_in(
     db: &sqlx::SqlitePool,
+    secret_key: &crate::secret_key::SecretKey,
     env_url: Option<&str>,
     env_api_key: Option<&str>,
 ) -> Result<bool, String> {
@@ -1062,7 +1100,8 @@ pub(crate) async fn bootstrap_slskd_from_env_in(
     if let Some(key) = api_key {
         let existing_key = AppConfig::get_in(db, keys::SLSKD_API_KEY).await?;
         if existing_key.as_deref().is_none_or(|v| v.trim().is_empty()) {
-            AppConfig::set_in(db, keys::SLSKD_API_KEY, key).await?;
+            let encrypted = crate::crypto::encrypt(secret_key, key)?;
+            AppConfig::set_in(db, keys::SLSKD_API_KEY, &encrypted).await?;
         }
     }
     AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
@@ -1369,6 +1408,16 @@ where
     health
 }
 
+#[cfg(feature = "server")]
+static STORAGE_HEALTH_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("storage health HTTP client")
+});
+
 /// Cached storage and mount diagnostics (`/data` filesystem, `DOWNLOAD_PATH` access,
 /// and `slskd` download directory visibility).
 #[cfg(feature = "server")]
@@ -1380,7 +1429,16 @@ pub async fn storage_health() -> StorageHealth {
         || async {
             bootstrap_slskd_from_env().await;
             let slskd_url = AppConfig::get(keys::SLSKD_URL).await.ok().flatten();
-            let slskd_key = AppConfig::get(keys::SLSKD_API_KEY).await.ok().flatten();
+            let slskd_key = AppConfig::get(keys::SLSKD_API_KEY)
+                .await
+                .ok()
+                .flatten()
+                .map(|stored| {
+                    crate::server_fns::settings::decrypt_slskd_api_key(
+                        crate::secret_key::current(),
+                        &stored,
+                    )
+                });
             let slskd = match (slskd_url.as_deref(), slskd_key.as_deref()) {
                 (Some(u), Some(k)) if !u.trim().is_empty() && !k.trim().is_empty() => {
                     Some((u.trim(), k.trim()))
@@ -1524,76 +1582,71 @@ pub(crate) async fn probe_storage_health(
     if let (Some((probe_name, probe_guard)), Some((base_url, api_key))) =
         (probe_dir_created.take(), slskd)
     {
-        if let Ok(client) = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(3))
-            .build()
-        {
-            let trimmed = base_url.trim_end_matches('/');
-            let options_fut = async {
-                let resp = client
-                    .get(format!("{trimmed}/api/v0/options"))
-                    .header("X-API-Key", api_key)
-                    .send()
-                    .await
-                    .ok()?;
-                if !resp.status().is_success() {
-                    return None;
-                }
-                let options = resp.json::<serde_json::Value>().await.ok()?;
-                options["directories"]["downloads"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            };
-            let dirs_fut = async {
-                let resp = client
-                    .get(format!(
-                        "{trimmed}/api/v0/files/downloads/directories?recursive=false"
-                    ))
-                    .header("X-API-Key", api_key)
-                    .send()
-                    .await
-                    .ok()?;
-                if !resp.status().is_success() {
-                    return None;
-                }
-                resp.json::<serde_json::Value>().await.ok()
-            };
-
-            let (slskd_downloads_dir, dirs_listing) = tokio::join!(options_fut, dirs_fut);
-            if let Some(dir) = &slskd_downloads_dir {
-                facts.push(("slskd downloads dir".to_string(), dir.clone()));
+        let client = &*STORAGE_HEALTH_HTTP_CLIENT;
+        let trimmed = base_url.trim_end_matches('/');
+        let options_fut = async {
+            let resp = client
+                .get(format!("{trimmed}/api/v0/options"))
+                .header("X-API-Key", api_key)
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
             }
-            if let Some(listing) = dirs_listing {
-                match slskd_listing_contains_dir(&listing, &probe_name) {
-                    Some(true) => {
-                        facts.push((
-                            "slskd volume check".to_string(),
-                            "Shared mount verified".to_string(),
-                        ));
-                    }
-                    Some(false) => {
-                        facts.push((
-                            "slskd volume check".to_string(),
-                            "Volume mismatch".to_string(),
-                        ));
-                        let slskd_clause = match &slskd_downloads_dir {
-                            Some(dir) => format!(" (configured for {dir})"),
-                            None => String::new(),
-                        };
-                        issues.push(HealthIssue {
-                            severity: HealthLevel::Degraded,
-                            title: "slskd downloads volume does not match DOWNLOAD_PATH"
-                                .to_string(),
-                            detail: format!(
-                                "Soulbeet created a test folder in {}, but slskd{slskd_clause} did not see it in its downloads directory. Transfers will fail to import until both containers bind-mount the same host folder to Soulbeet's DOWNLOAD_PATH and slskd's downloads directory.",
-                                download_path.display()
-                            ),
-                        });
-                    }
-                    None => {}
+            let options = resp.json::<serde_json::Value>().await.ok()?;
+            options["directories"]["downloads"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let dirs_fut = async {
+            let resp = client
+                .get(format!(
+                    "{trimmed}/api/v0/files/downloads/directories?recursive=false"
+                ))
+                .header("X-API-Key", api_key)
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.json::<serde_json::Value>().await.ok()
+        };
+
+        let (slskd_downloads_dir, dirs_listing) = tokio::join!(options_fut, dirs_fut);
+        if let Some(dir) = &slskd_downloads_dir {
+            facts.push(("slskd downloads dir".to_string(), dir.clone()));
+        }
+        if let Some(listing) = dirs_listing {
+            match slskd_listing_contains_dir(&listing, &probe_name) {
+                Some(true) => {
+                    facts.push((
+                        "slskd volume check".to_string(),
+                        "Shared mount verified".to_string(),
+                    ));
                 }
+                Some(false) => {
+                    facts.push((
+                        "slskd volume check".to_string(),
+                        "Volume mismatch".to_string(),
+                    ));
+                    let slskd_clause = match &slskd_downloads_dir {
+                        Some(dir) => format!(" (configured for {dir})"),
+                        None => String::new(),
+                    };
+                    issues.push(HealthIssue {
+                        severity: HealthLevel::Degraded,
+                        title: "slskd downloads volume does not match DOWNLOAD_PATH".to_string(),
+                        detail: format!(
+                            "Soulbeet created a test folder in {}, but slskd{slskd_clause} did not see it in its downloads directory. Transfers will fail to import until both containers bind-mount the same host folder to Soulbeet's DOWNLOAD_PATH and slskd's downloads directory.",
+                            download_path.display()
+                        ),
+                    });
+                }
+                None => {}
             }
         }
         probe_guard.remove().await;
@@ -3000,25 +3053,32 @@ mod tests {
     #[tokio::test]
     async fn slskd_env_bootstrap_seeds_once_and_respects_user_edits() {
         let db = test_db::migrated().await;
+        let secret = crate::secret_key::SecretKey::new("k".repeat(32));
 
         // Blank env does nothing.
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("   "), Some("k")).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("   "), Some("k")).await,
             Ok(false)
         );
 
-        // First bootstrap seeds both URL and API key.
+        // First bootstrap seeds both URL and encrypted API key.
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("secret-key")).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("http://slskd:5030"), Some("secret-key"))
+                .await,
             Ok(true)
         );
         assert_eq!(
             AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(),
             Some("http://slskd:5030".to_string())
         );
+        let stored_key = AppConfig::get_in(&db, keys::SLSKD_API_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(stored_key, "secret-key");
         assert_eq!(
-            AppConfig::get_in(&db, keys::SLSKD_API_KEY).await.unwrap(),
-            Some("secret-key".to_string())
+            crate::crypto::decrypt(&secret, &stored_key).unwrap(),
+            "secret-key"
         );
 
         // Subsequent runs never overwrite admin changes in Settings.
@@ -3026,7 +3086,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("other")).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("http://slskd:5030"), Some("other"))
+                .await,
             Ok(false)
         );
         assert_eq!(
@@ -3037,7 +3098,8 @@ mod tests {
         // Clearing URL in Settings after initial bootstrap does not re-seed it.
         AppConfig::delete_in(&db, keys::SLSKD_URL).await.unwrap();
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("other")).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("http://slskd:5030"), Some("other"))
+                .await,
             Ok(false)
         );
         assert_eq!(AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(), None);
@@ -3046,8 +3108,9 @@ mod tests {
     #[tokio::test]
     async fn slskd_env_bootstrap_allows_url_only_without_api_key() {
         let db = test_db::migrated().await;
+        let secret = crate::secret_key::SecretKey::new("k".repeat(32));
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), None).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("http://slskd:5030"), None).await,
             Ok(true)
         );
         assert_eq!(
@@ -3066,6 +3129,7 @@ mod tests {
 
         // Case 1: Upgraded DB already has slskd_url configured, no sentinel yet.
         let db = test_db::migrated().await;
+        let secret = crate::secret_key::SecretKey::new("k".repeat(32));
         AppConfig::set_in(&db, keys::SLSKD_URL, "http://existing:5030")
             .await
             .unwrap();
@@ -3078,7 +3142,8 @@ mod tests {
 
         // Startup runs bootstrap -> returns false and records sentinel.
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("env-key")).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("http://slskd:5030"), Some("env-key"))
+                .await,
             Ok(false)
         );
         assert_eq!(
@@ -3091,7 +3156,8 @@ mod tests {
         // Admin clears slskd_url -> second bootstrap call does NOT resurrect SLSKD_URL.
         AppConfig::delete_in(&db, keys::SLSKD_URL).await.unwrap();
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db, Some("http://slskd:5030"), Some("env-key")).await,
+            bootstrap_slskd_from_env_in(&db, &secret, Some("http://slskd:5030"), Some("env-key"))
+                .await,
             Ok(false)
         );
         assert_eq!(AppConfig::get_in(&db, keys::SLSKD_URL).await.unwrap(), None);
@@ -3103,6 +3169,7 @@ mod tests {
             .unwrap();
         apply_app_config_update_in(
             &db2,
+            &secret,
             &AppConfigValues {
                 slskd_url: Some(String::new()),
                 slskd_api_key: None,
@@ -3118,7 +3185,8 @@ mod tests {
             Some("true".to_string())
         );
         assert_eq!(
-            bootstrap_slskd_from_env_in(&db2, Some("http://slskd:5030"), Some("env-key")).await,
+            bootstrap_slskd_from_env_in(&db2, &secret, Some("http://slskd:5030"), Some("env-key"))
+                .await,
             Ok(false)
         );
         assert_eq!(AppConfig::get_in(&db2, keys::SLSKD_URL).await.unwrap(), None);

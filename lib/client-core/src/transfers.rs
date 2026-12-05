@@ -31,6 +31,7 @@ const HEALTHY_CONNECTION_RESET: Duration = Duration::from_secs(10);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
 const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const READ_LIVENESS_TIMEOUT: Duration = Duration::from_secs(65);
 const EVENT_BROADCAST_CAPACITY: usize = 256;
 
 type TransfersWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -225,9 +226,18 @@ impl TransfersClient {
         let events_tx = self.events_tx.clone();
         let conn_gen = self.conn_gen.clone();
 
+        let had_initial_failure = initial_conn.is_none();
         let supervisor_task = tokio::spawn(async move {
             let mut current_conn = initial_conn;
             let mut backoff = INITIAL_RECONNECT_BACKOFF;
+
+            if had_initial_failure {
+                tokio::select! {
+                    _ = cancel_rx.changed() => return,
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
+            }
 
             loop {
                 if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
@@ -344,6 +354,49 @@ impl TransfersClient {
     pub async fn disconnect(&self) {
         let _op_guard = self.connect_op_lock.lock().await;
         self.disconnect_locked().await;
+    }
+
+    /// Synchronously cancels the reconnect supervisor and aborts active socket tasks without
+    /// waiting on async locks (used by `SoulbeetCore::set_offline_only(true)`).
+    /// Returns the newly claimed generation so `finish_offline_disconnect` can clear
+    /// `connected = false` without touching a newer `connect()` session.
+    pub(crate) fn abort_sync(&self) -> u64 {
+        let gen = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut guard = self
+                .cancel_tx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(true);
+            }
+        }
+        {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
+        gen
+    }
+
+    pub(crate) async fn finish_offline_disconnect(&self, aborted_gen: u64) {
+        let _op_guard = self.connect_op_lock.lock().await;
+        if self.conn_gen.load(Ordering::SeqCst) != aborted_gen {
+            return;
+        }
+        let snap = {
+            let mut st = self.inner.write().await;
+            st.connected = false;
+            st.raw_rows.clear();
+            st.reported_imported.clear();
+            build_snapshot(false, &st.raw_rows)
+        };
+        let _ = self.snapshot_tx.send(snap.clone());
+        let _ = self.events_tx.send(TransferEvent::Snapshot(snap));
     }
 
     async fn disconnect_locked(&self) {
@@ -704,6 +757,8 @@ async fn run_single_connection(
     let (mut ws_sink, mut ws_source) = ws_stream.split();
     let mut ping_ticker = tokio::time::interval(PING_INTERVAL);
     ping_ticker.tick().await;
+    let read_deadline = tokio::time::sleep(READ_LIVENESS_TIMEOUT);
+    tokio::pin!(read_deadline);
 
     loop {
         if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
@@ -712,6 +767,13 @@ async fn run_single_connection(
 
         tokio::select! {
             _ = cancel_rx.changed() => break,
+            _ = &mut read_deadline => {
+                tracing::warn!(
+                    timeout_secs = READ_LIVENESS_TIMEOUT.as_secs(),
+                    "Transfers WS read liveness timeout elapsed; closing half-open socket"
+                );
+                break;
+            }
             _ = ping_ticker.tick() => {
                 let send_res = tokio::time::timeout(
                     WS_WRITE_TIMEOUT,
@@ -726,6 +788,9 @@ async fn run_single_connection(
                 let Some(Ok(msg)) = maybe_frame else {
                     break;
                 };
+                read_deadline
+                    .as_mut()
+                    .reset(Instant::now() + READ_LIVENESS_TIMEOUT);
                 match msg {
                     Message::Ping(payload) => {
                         let _ = tokio::time::timeout(

@@ -207,6 +207,10 @@ impl Drop for ShortcutListenerGuard {
     }
 }
 
+#[cfg(any(feature = "web", test))]
+pub(crate) const MODAL_DIALOG_SELECTOR: &str =
+    "dialog[open], [role=\"dialog\"][aria-modal=\"true\"]:not([inert])";
+
 #[cfg(feature = "web")]
 fn inspect_dom_focus(window: &web_sys::Window) -> (String, Option<String>, bool, bool) {
     use wasm_bindgen::JsCast;
@@ -215,7 +219,7 @@ fn inspect_dom_focus(window: &web_sys::Window) -> (String, Option<String>, bool,
         return (String::new(), None, false, false);
     };
     let dialog_open = doc
-        .query_selector("dialog[open], [role=\"dialog\"]:not([inert])")
+        .query_selector(MODAL_DIALOG_SELECTOR)
         .ok()
         .flatten()
         .is_some();
@@ -232,3 +236,37 @@ fn inspect_dom_focus(window: &web_sys::Window) -> (String, Option<String>, bool,
 
 #[cfg(not(feature = "web"))]
 pub fn use_studio_shortcuts() {}
+
+#[cfg(test)]
+mod tests {
+    use super::MODAL_DIALOG_SELECTOR;
+
+    #[test]
+    fn modal_dialog_selector_ignores_non_modal_landmarks() {
+        assert!(MODAL_DIALOG_SELECTOR.contains("dialog[open]"));
+        assert!(
+            MODAL_DIALOG_SELECTOR.contains("[role=\"dialog\"][aria-modal=\"true\"]:not([inert])")
+        );
+        // Non-modal docked drawers (`<aside>` without `aria-modal="true"`) do not match,
+        // keeping desktop shortcuts active while the drawer is open.
+        for (key, ctrl) in [
+            (" ", false),
+            ("ArrowRight", false),
+            ("s", false),
+            ("4", false),
+            ("k", true),
+            ("q", false),
+            ("l", false),
+            ("i", false),
+        ] {
+            assert!(
+                !ui::should_ignore_shortcut_target("BODY", None, false, false, false, key, ctrl),
+                "expected key {key:?} (ctrl={ctrl}) to stay active when no modal dialog is open"
+            );
+            assert!(
+                ui::should_ignore_shortcut_target("BODY", None, false, true, false, key, ctrl),
+                "expected key {key:?} (ctrl={ctrl}) to be suppressed when a modal dialog is open"
+            );
+        }
+    }
+}

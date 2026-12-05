@@ -405,11 +405,11 @@ pub fn StudioSidebar(
                         }
                     }
                     if user_playlists.is_empty() && mix_playlists.is_empty() && !has_pinned_seasonal {
-                        p { class: "px-2 py-2 text-[12px] text-beet-text-disabled",
+                        p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
                             "Connect Navidrome to browse playlists."
                         }
                     } else if user_playlists.is_empty() {
-                        p { class: "px-2 py-2 text-[12px] text-beet-text-disabled",
+                        p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
                             "No personal playlists yet."
                         }
                     } else {

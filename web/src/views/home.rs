@@ -1005,18 +1005,20 @@ pub fn HomePage() -> Element {
                     div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[14px] font-semibold transition-colors cursor-pointer",
-                            onclick: move |_| import_modal_open.set(true),
-                            IconLibrary { size: 16 }
-                            span { "Import Existing Library" }
-                        }
-                        button {
-                            r#type: "button",
                             class: "h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer",
                             onclick: move |_| {
                                 nav.push(Route::SearchPage {});
                             },
                             "Search & Acquire"
+                        }
+                        if !show_admin_checklist {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[14px] font-semibold transition-colors cursor-pointer",
+                                onclick: move |_| import_modal_open.set(true),
+                                IconLibrary { size: 16 }
+                                span { "Import Existing Library" }
+                            }
                         }
                         button {
                             r#type: "button",

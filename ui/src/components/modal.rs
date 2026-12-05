@@ -21,6 +21,25 @@ pub struct Props {
     pub footer: Option<Element>,
 }
 
+/// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus
+/// element, and focuses the first `[autofocus]` descendant if present before falling back
+/// to the scrollable modal body.
+fn modal_open_script(id: &str) -> String {
+    format!(
+        r#"const dialog = document.getElementById("{id}");
+        if (dialog && !dialog.open) {{
+            window["{id}-return"] = document.activeElement;
+            dialog.showModal();
+            const autoTarget = dialog.querySelector("[autofocus]");
+            if (autoTarget && typeof autoTarget.focus === "function") {{
+                autoTarget.focus({{ preventScroll: true }});
+            }} else {{
+                document.getElementById("{id}-body")?.focus({{ preventScroll: true }});
+            }}
+        }}"#
+    )
+}
+
 /// A native modal `dialog`: the browser keeps focus inside it, makes the page
 /// behind inert and turns Escape into `cancel`. The parent closes it by no
 /// longer rendering it; focus then returns to where it was before opening.
@@ -34,14 +53,7 @@ pub fn Modal(props: Props) -> Element {
         let (id, shown) = (id.clone(), shown.clone());
         move |_| {
             shown.set(true);
-            document::eval(&format!(
-                r#"const dialog = document.getElementById("{id}");
-                if (dialog && !dialog.open) {{
-                    window["{id}-return"] = document.activeElement;
-                    dialog.showModal();
-                    document.getElementById("{id}-body").focus({{ preventScroll: true }});
-                }}"#
-            ));
+            document::eval(&modal_open_script(&id));
         }
     };
     {
@@ -223,5 +235,17 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("aria-label=\"Close\""), "{html}");
+    }
+
+    #[test]
+    fn open_script_prefers_autofocus_descendant_before_modal_body() {
+        let script = modal_open_script("modal-42");
+        let auto_pos = script
+            .find("dialog.querySelector(\"[autofocus]\")")
+            .expect("should check for autofocus target");
+        let body_pos = script
+            .find("document.getElementById(\"modal-42-body\")")
+            .expect("should fall back to modal body");
+        assert!(auto_pos < body_pos, "{script}");
     }
 }

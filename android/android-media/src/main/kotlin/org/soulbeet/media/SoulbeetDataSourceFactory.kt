@@ -11,10 +11,12 @@ import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -138,8 +140,18 @@ internal class SoulbeetDataSource(
     internal fun resolveSoulbeetSource(dataSpec: DataSpec): Pair<DataSource, DataSpec> {
         val trackId = SoulbeetDataSourceFactory.extractTrackIdFromUri(dataSpec.uri)
             ?: throw IOException("Invalid Soulbeet track URI: ${dataSpec.uri}")
-        val core = coreProvider()
-            ?: throw IOException("SoulbeetCoreProvider is not initialized")
+        val core = coreProvider() ?: try {
+            runBlocking {
+                withTimeoutOrNull(CORE_AWAIT_TIMEOUT_MS) {
+                    SoulbeetCoreProvider.awaitOrNull(CORE_AWAIT_TIMEOUT_MS)
+                }
+            }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Interrupted while awaiting SoulbeetCoreProvider for '$trackId'").apply {
+                initCause(e)
+            }
+        } ?: throw IOException("SoulbeetCoreProvider is not initialized")
 
         val source = try {
             runBlocking {
@@ -184,5 +196,9 @@ internal class SoulbeetDataSource(
                 httpSource to spec
             }
         }
+    }
+
+    companion object {
+        private const val CORE_AWAIT_TIMEOUT_MS: Long = 5_000L
     }
 }

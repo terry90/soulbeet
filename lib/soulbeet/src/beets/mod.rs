@@ -402,12 +402,17 @@ impl BeetsImporter {
         let autotag_off = *choice == DriverChoice::AsIs
             || self.state().report.as_ref().is_some_and(|r| !r.autotag);
         let beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
+        let dup_arg = if pretend {
+            "keep-no-remove"
+        } else {
+            "replace-same-path"
+        };
         let mut args: Vec<OsString> = vec![
             "-P".into(),
             "-c".into(),
             IMPORT_PY.into(),
             report_file.0.clone().into(),
-            "keep-no-remove".into(),
+            dup_arg.into(),
         ];
         match choice {
             DriverChoice::Auto => args.push("auto".into()),
@@ -1788,6 +1793,15 @@ mod tests {
                 .await;
             let args = driver_args_seen(d);
             let sep = args.iter().position(|a| a == "--").expect("missing --");
+            let expected_dup = if pretend {
+                "keep-no-remove"
+            } else {
+                "replace-same-path"
+            };
+            assert_eq!(
+                args[4], expected_dup,
+                "rematch duplicates mode mismatch for pretend={pretend}: {args:?}"
+            );
             assert!(
                 args[..sep].iter().any(|a| a == "--placement=in-place"),
                 "rematch must pass --placement=in-place before --: {args:?}"
@@ -1828,5 +1842,123 @@ mod tests {
             );
             assert_eq!(args[5], "register");
         }
+    }
+
+    #[test]
+    fn replace_same_path_dedupes_prior_db_rows_and_empty_albums_without_deleting_files() {
+        let script = r#"
+import ast, os, sys
+
+src = sys.stdin.read()
+tree = ast.parse(src, filename="import.py")
+
+# Extract DUPLICATES, KEEPS_LIBRARY, and _dedupe_same_path_items directly from import.py.
+wanted_assigns = {"DUPLICATES", "KEEPS_LIBRARY"}
+wanted_funcs = {"_dedupe_same_path_items"}
+ns = {}
+
+class _FakeUtil:
+    @staticmethod
+    def normpath(p):
+        return os.path.normpath(p)
+
+ns["util"] = _FakeUtil
+
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+        if names & wanted_assigns:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "import.py", "exec"), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in wanted_funcs:
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "import.py", "exec"), ns)
+
+assert "replace-same-path" in ns["DUPLICATES"]
+assert "replace-same-path" in ns["KEEPS_LIBRARY"]
+
+class FakeItem:
+    def __init__(self, lib, id, path, album_id=None):
+        self.lib = lib
+        self.id = id
+        self.path = path
+        self.album_id = album_id
+        self.removed_calls = []
+
+    def remove(self, delete=False, with_album=True):
+        self.removed_calls.append((delete, with_album))
+        self.lib._items = [i for i in self.lib._items if i.id != self.id]
+
+class FakeAlbum:
+    def __init__(self, lib, id):
+        self.lib = lib
+        self.id = id
+        self.removed_calls = []
+
+    def items(self):
+        return [i for i in self.lib._items if i.album_id == self.id]
+
+    def remove(self, delete=False, with_items=True):
+        self.removed_calls.append((delete, with_items))
+        self.lib._albums.pop(self.id, None)
+
+class FakeLib:
+    def __init__(self):
+        self._items = []
+        self._albums = {}
+
+    def items(self):
+        return list(self._items)
+
+    def get_album(self, aid):
+        return self._albums.get(aid)
+
+lib = FakeLib()
+# Prior album 10 has 2 tracks, both re-imported into new album 20.
+old_alb = FakeAlbum(lib, 10)
+# Prior album 11 has 2 tracks, only 1 of which shares a path with a newly imported singleton.
+partial_alb = FakeAlbum(lib, 11)
+new_alb = FakeAlbum(lib, 20)
+lib._albums = {10: old_alb, 11: partial_alb, 20: new_alb}
+
+old_a = FakeItem(lib, 1, b"/music/Artist/01.flac", album_id=10)
+old_b = FakeItem(lib, 2, b"/music/Artist/02.flac", album_id=10)
+old_c = FakeItem(lib, 3, b"/music/Other/01.flac", album_id=11)
+other_d = FakeItem(lib, 4, b"/music/Other/02.flac", album_id=11)
+new_a = FakeItem(lib, 5, b"/music/Artist/./01.flac", album_id=20)
+new_b = FakeItem(lib, 6, b"/music/Artist/02.flac", album_id=20)
+new_c = FakeItem(lib, 7, b"/music/Other/01.flac", album_id=None)
+lib._items = [old_a, old_b, old_c, other_d, new_a, new_b, new_c]
+
+ns["_dedupe_same_path_items"](lib, [new_a, new_b, new_c])
+
+remaining_ids = sorted(i.id for i in lib.items())
+assert remaining_ids == [4, 5, 6, 7], f"unexpected remaining items: {remaining_ids}"
+for removed in (old_a, old_b, old_c):
+    assert removed.removed_calls == [(False, False)], f"must remove DB-only: {removed.removed_calls}"
+assert 10 not in lib._albums and old_alb.removed_calls == [(False, False)]
+assert 11 in lib._albums and partial_alb.removed_calls == []
+assert 20 in lib._albums and new_alb.removed_calls == []
+"#;
+        let mut child = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("python3 must be available to validate import.py");
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(IMPORT_PY.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "import.py replace-same-path test failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

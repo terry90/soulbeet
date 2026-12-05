@@ -539,7 +539,7 @@ fn LibraryImportItemRow(
                 }
                 div { class: "mt-2 rounded-[8px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[12px] text-beet-text-tertiary",
                     div { class: "flex flex-wrap items-center gap-2 break-all",
-                        span { class: "text-beet-text-disabled", "Path:" }
+                        span { class: "text-beet-text-tertiary", "Path:" }
                         span { class: "tabular-nums-mono text-beet-text-secondary", "{item.source_path}" }
                     }
                 }
@@ -1013,6 +1013,14 @@ pub fn ActivityPage() -> Element {
         }
         loop {
             gloo_timers::future::TimeoutFuture::new(8000).await;
+            #[cfg(feature = "web")]
+            if web_sys::window()
+                .and_then(|w| w.document())
+                .map(|d| d.hidden())
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let has_active = import_jobs
                 .peek()
                 .iter()
@@ -1640,17 +1648,17 @@ pub fn ActivityPage() -> Element {
                                                         }
                                                         div { class: "mt-2 rounded-[8px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[12px] text-beet-text-tertiary",
                                                             div { class: "flex flex-wrap items-center gap-2 break-all",
-                                                                span { class: "text-beet-text-disabled", "Source:" }
+                                                                span { class: "text-beet-text-tertiary", "Source:" }
                                                                 span { class: "tabular-nums-mono text-beet-text-secondary", "{batch.source_path}" }
                                                             }
                                                             if is_external {
                                                                 div { class: "flex flex-wrap items-center gap-2 break-all",
-                                                                    span { class: "text-beet-text-disabled", "Target:" }
+                                                                    span { class: "text-beet-text-tertiary", "Target:" }
                                                                     span { class: "tabular-nums-mono text-beet-text-secondary", "{batch.target_path}" }
                                                                 }
                                                             }
                                                             div { class: "flex flex-wrap items-center gap-2 break-all",
-                                                                span { class: "text-beet-text-disabled", "Batch:" }
+                                                                span { class: "text-beet-text-tertiary", "Batch:" }
                                                                 span { class: "tabular-nums-mono text-beet-text-secondary", "{batch.id}" }
                                                             }
                                                         }

@@ -1,4 +1,4 @@
-use crate::use_auth;
+use crate::Auth;
 use api::{UpdateUserSettings, UserSettings};
 use dioxus::prelude::*;
 
@@ -32,11 +32,21 @@ impl From<&str> for SearchType {
 pub struct Settings {
     state: Signal<Option<UserSettings>>,
     loaded: Signal<bool>,
+    auth: Option<Auth>,
 }
 
 impl Settings {
     pub fn new(state: Signal<Option<UserSettings>>, loaded: Signal<bool>) -> Self {
-        Self { state, loaded }
+        Self {
+            state,
+            loaded,
+            auth: None,
+        }
+    }
+
+    pub fn with_auth(mut self, auth: Option<Auth>) -> Self {
+        self.auth = auth;
+        self
     }
 
     /// Get the current user settings, if loaded.
@@ -74,7 +84,10 @@ impl Settings {
         &mut self,
         update: UpdateUserSettings,
     ) -> Result<UserSettings, ServerFnError> {
-        let result = api::update_user_settings(update).await?;
+        let result = match self.auth {
+            Some(auth) => auth.call(api::update_user_settings(update)).await?,
+            None => api::update_user_settings(update).await?,
+        };
         self.state.set(Some(result.clone()));
         Ok(result)
     }
@@ -102,13 +115,14 @@ pub fn use_settings() -> Settings {
 /// Uses use_resource with auth dependency so settings refetch on login/logout.
 #[component]
 pub fn SettingsProvider(children: Element) -> Element {
-    let auth = use_auth();
+    let auth = try_use_context::<Auth>();
 
     let settings_resource = use_resource(move || async move {
+        let auth = auth?;
         if !auth.is_logged_in() {
             return None;
         }
-        api::get_user_settings().await.ok()
+        auth.call(api::get_user_settings()).await.ok()
     });
 
     let mut settings_state = use_signal(|| None::<UserSettings>);
@@ -122,7 +136,26 @@ pub fn SettingsProvider(children: Element) -> Element {
         loaded_signal.set(true);
     });
 
-    use_context_provider(|| Settings::new(settings_state, loaded_signal));
+    use_context_provider(|| Settings::new(settings_state, loaded_signal).with_auth(auth));
 
     rsx! { {children} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_provider_mounts_safely_without_auth_context() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                SettingsProvider {
+                    span { "ok" }
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("ok"), "{html}");
+    }
 }

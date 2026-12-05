@@ -1442,8 +1442,9 @@ async fn run_batch_worker(
                     ImportMode::Singleton
                 };
                 // CRITICAL SAFETY INVARIANT: Never call queue.forget() before rematching.
-                // rematch_in_place runs with --placement=in-place and duplicates=keep-no-remove,
-                // atomically replacing existing DB rows on match and leaving them intact on NoMatch.
+                // rematch_in_place runs with --placement=in-place and duplicates=replace-same-path,
+                // replacing prior same-path DB rows only after a match succeeds and leaving them
+                // intact on NoMatch, without ever deleting audio files on disk.
                 let result = queue
                     .rematch_in_place(
                         &target_path,

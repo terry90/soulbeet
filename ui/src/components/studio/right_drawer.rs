@@ -30,6 +30,71 @@ impl DrawerTab {
     }
 }
 
+/// Returns `(role, aria_modal)` attributes for the right contextual drawer.
+///
+/// On `< xl` overlay viewports the drawer behaves as a modal slide-over dialog;
+/// on `xl+` desktop viewports it docks inline as a non-modal `<aside>` landmark rail
+/// so global keyboard shortcuts remain active while the rail is open.
+fn drawer_dialog_attrs(is_overlay: bool) -> (Option<&'static str>, Option<&'static str>) {
+    if is_overlay {
+        (Some("dialog"), Some("true"))
+    } else {
+        (None, None)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct MediaQueryListenerGuard {
+    mql: web_sys::MediaQueryList,
+    cb: wasm_bindgen::closure::Closure<dyn FnMut()>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for MediaQueryListenerGuard {
+    fn drop(&mut self) {
+        use wasm_bindgen::JsCast;
+        let _ = self
+            .mql
+            .remove_event_listener_with_callback("change", self.cb.as_ref().unchecked_ref());
+    }
+}
+
+/// Tracks whether the viewport is currently below the Tailwind `xl` breakpoint (`max-width: 1279px`),
+/// defaulting to `false` (docked desktop landmark rail) on SSR and desktop viewports.
+fn use_is_overlay_viewport() -> Signal<bool> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let initial = web_sys::window()
+            .and_then(|w| w.match_media("(max-width: 1279px)").ok().flatten())
+            .is_some_and(|mql| mql.matches());
+        let mut is_overlay = use_signal(move || initial);
+        use_hook(move || {
+            use wasm_bindgen::closure::Closure;
+            use wasm_bindgen::JsCast;
+
+            let mql = web_sys::window()?
+                .match_media("(max-width: 1279px)")
+                .ok()
+                .flatten()?;
+            let mql_for_cb = mql.clone();
+            let runtime = dioxus::core::Runtime::current();
+            let scope_id = dioxus::core::current_scope_id();
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                runtime.in_scope(scope_id, || {
+                    is_overlay.set(mql_for_cb.matches());
+                });
+            });
+            let _ = mql.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref());
+            Some(std::rc::Rc::new(MediaQueryListenerGuard { mql, cb }))
+        });
+        is_overlay
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use_signal(|| false)
+    }
+}
+
 /// 320px right contextual studio drawer (inline on `xl+`, slide-over overlay on smaller viewports).
 #[component]
 pub fn StudioRightDrawer(
@@ -57,6 +122,7 @@ pub fn StudioRightDrawer(
 ) -> Element {
     // Hooks MUST run unconditionally before any early return (Dioxus 0.7 Rules of Hooks).
     let player = use_player();
+    let is_overlay_viewport = use_is_overlay_viewport();
 
     let Some(tab) = active_tab else {
         return rsx! {};
@@ -65,6 +131,7 @@ pub fn StudioRightDrawer(
     // Only subscribe to `PlayerState` once the drawer is open.
     let state = player.snapshot();
     let target_track = inspected_track.or_else(|| state.current_track.clone());
+    let (drawer_role, drawer_aria_modal) = drawer_dialog_attrs(is_overlay_viewport());
 
     rsx! {
         // Mobile/tablet backdrop for overlay mode (< xl)
@@ -74,8 +141,8 @@ pub fn StudioRightDrawer(
         }
 
         aside {
-            role: "dialog",
-            aria_modal: "true",
+            role: drawer_role,
+            aria_modal: drawer_aria_modal,
             aria_label: "Studio contextual drawer",
             class: "fixed right-0 top-0 bottom-0 lg:bottom-[calc(84px+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
@@ -779,5 +846,46 @@ mod tests {
         assert!(!paused_html.contains("beet-eq-bar"), "{paused_html}");
         assert!(!paused_html.contains("▶"), "{paused_html}");
         assert!(paused_html.contains("<svg"), "{paused_html}");
+    }
+
+    #[test]
+    fn drawer_is_non_modal_landmark_on_desktop_and_modal_dialog_in_overlay_mode() {
+        assert_eq!(drawer_dialog_attrs(false), (None, None));
+        assert_eq!(drawer_dialog_attrs(true), (Some("dialog"), Some("true")));
+
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(PlayerState::default);
+            let pos = use_signal(|| 0.0f64);
+            let dur = use_signal(|| 0.0f64);
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    StudioRightDrawer {
+                        active_tab: Some(DrawerTab::Queue),
+                        on_select_tab: move |_| {},
+                        on_close: move |_| {},
+                        on_fetch_lyrics: move |_| {},
+                        on_refresh_guard: move |_| {},
+                        on_open_guard_modal: move |_| {},
+                        on_keep: move |_| {},
+                        on_drop: move |_| {},
+                        on_rate: move |_| {},
+                        on_start_radio: move |_| {},
+                    }
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("<aside"), "{html}");
+        assert!(
+            html.contains("aria-label=\"Studio contextual drawer\""),
+            "{html}"
+        );
+        assert!(!html.contains("role=\"dialog\""), "{html}");
+        assert!(!html.contains("aria-modal=\"true\""), "{html}");
     }
 }

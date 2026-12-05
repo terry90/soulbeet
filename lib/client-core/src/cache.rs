@@ -233,10 +233,20 @@ impl CacheManager {
         self.enforce_budget_locked(None).await
     }
 
+    /// Acquires the internal cache mutex so `SyncEngine` can serialize offline file deletion
+    /// and pin reconciliation with concurrent downloads and LRU evictions.
+    pub(crate) async fn lock_cache(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.cache_lock.lock().await
+    }
+
     /// Recomputes `offline_downloads.pinned` flags after an external `offline_pins` deletion
     /// and enforces the disk budget if newly unpinned files exceed `max_bytes`.
     pub async fn reconcile_after_pin_removal(&self) -> CoreResult<usize> {
         let _guard = self.cache_lock.lock().await;
+        self.reconcile_after_pin_removal_locked().await
+    }
+
+    pub(crate) async fn reconcile_after_pin_removal_locked(&self) -> CoreResult<usize> {
         self.recompute_pin_flags_locked().await?;
         self.enforce_budget_locked(None).await
     }

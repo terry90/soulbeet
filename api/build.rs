@@ -3,25 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    let env_vars = get_env_vars();
-
     println!("cargo:rerun-if-changed=migrations");
-
-    if let Some((path, env_vars)) = env_vars {
-        println!("cargo:rerun-if-changed={}", path.display());
-        for (key, value) in env_vars {
-            println!("cargo:rustc-env={key}={value}");
-        }
-    }
-
     println!("cargo:rustc-env=SOULFUL_BUILD_ID={}", build_id());
-}
-
-fn get_env_vars() -> Option<(PathBuf, Vec<(String, String)>)> {
-    let path = dotenvy::dotenv().ok()?;
-
-    let env_vars: Vec<(String, String)> = dotenvy::vars().collect();
-    Some((path, env_vars))
 }
 
 /// The id `api::build_id::BUILD_ID` carries: `BUILD_ID` when set (the Docker

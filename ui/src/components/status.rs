@@ -49,7 +49,7 @@ pub fn StatusBanner(
 ) -> Element {
     rsx! {
         div { class: "mx-4 sm:mx-6 lg:mx-8 mt-2 px-3.5 py-2.5 bg-beet-surface-low border border-beet-border-subtle rounded-[12px] flex items-center gap-3 text-xs",
-            span { class: "w-1.5 h-1.5 rounded-full {dot_class} shrink-0" }
+            span { class: "w-1.5 h-1.5 rounded-full {dot_class} motion-reduce:animate-none shrink-0" }
             span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-text-tertiary uppercase tracking-wider shrink-0 hidden sm:inline", "{label}" }
             span { class: "text-beet-text-secondary flex-1 min-w-0 line-clamp-2 sm:line-clamp-1 break-words", "{message}" }
             {children}
@@ -87,7 +87,7 @@ impl Severity {
     fn dot(self) -> &'static str {
         match self {
             Severity::Fine => "bg-beet-leaf-solid",
-            Severity::Checking => "bg-beet-text-tertiary animate-pulse",
+            Severity::Checking => "bg-beet-text-tertiary animate-pulse motion-reduce:animate-none",
             Severity::Warning => "bg-beet-gold",
             Severity::Down => "bg-beet-crimson-text",
         }
@@ -120,7 +120,11 @@ fn downloader(health: &DownloaderHealth, meta: Option<&BackendMeta>) -> Service 
         )
     });
     let (severity, dot, state) = if health.online {
-        (Severity::Fine, "bg-beet-leaf-solid animate-pulse", "ONLINE")
+        (
+            Severity::Fine,
+            "bg-beet-leaf-solid animate-pulse motion-reduce:animate-none",
+            "ONLINE",
+        )
     } else if rate_limited {
         (Severity::Warning, "bg-beet-gold", "RATE-LIMITED")
     } else {
@@ -174,7 +178,7 @@ fn services(health: &SystemHealth, navidrome_status: NavidromeStatus) -> Vec<Ser
             Severity::Fine
         },
         dot: if health.navidrome_online {
-            "bg-beet-leaf-solid animate-pulse"
+            "bg-beet-leaf-solid animate-pulse motion-reduce:animate-none"
         } else {
             "bg-beet-crimson-text"
         },
@@ -230,7 +234,7 @@ pub fn SystemStatus(health: SystemHealth, navidrome_status: NavidromeStatus) -> 
     rsx! {
       details { class: "group/status mt-2.5 w-full text-xs text-beet-text-secondary",
         summary { class: "inline-flex items-center gap-2 min-h-[36px] px-3 py-1.5 max-w-full rounded-[8px] bg-beet-surface-low border border-beet-border-subtle cursor-pointer list-none hover:bg-beet-surface hover:border-beet-border-default hover:text-beet-text-primary transition-colors {FOCUS_RING} [&::-webkit-details-marker]:hidden",
-          span { class: "size-[6px] flex-none rounded-full {worst.dot()}", aria_hidden: "true" }
+          span { class: "size-[6px] flex-none rounded-full {worst.dot()} motion-reduce:animate-none", aria_hidden: "true" }
           span { class: "min-w-0", "{line}" }
           Chevron { class: "transition-transform duration-200 group-open/status:rotate-180 text-beet-text-tertiary" }
         }
@@ -238,7 +242,7 @@ pub fn SystemStatus(health: SystemHealth, navidrome_status: NavidromeStatus) -> 
           for service in services {
             li { key: "{service.name}", class: "flex items-baseline gap-2.5",
               span {
-                class: "size-[6px] flex-none rounded-full -translate-y-px {service.dot}",
+                class: "size-[6px] flex-none rounded-full -translate-y-px {service.dot} motion-reduce:animate-none",
                 aria_hidden: "true",
               }
               span { class: "min-w-0",

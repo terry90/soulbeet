@@ -97,14 +97,27 @@ pub fn diversify(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let target_exploration = (target_count as f64 * effective_exploration_budget).ceil() as usize;
+    let reserved_exploration = target_exploration.min(exploration_pool.len());
+    let max_regular = target_count.saturating_sub(reserved_exploration);
+
+    let mut regular_count = 0usize;
     let mut exploration_count = 0usize;
     let mut artist_cap_skipped = 0usize;
     let mut album_cap_skipped = 0usize;
     let mut genre_quota_skipped = 0usize;
+    let mut held_back_regular: Vec<Candidate> = Vec::new();
 
     for (candidate, is_exploration) in &all_sorted {
         if selected.len() >= target_count {
             break;
+        }
+
+        // Reserve slots for exploration candidates so regular candidates with
+        // higher scores cannot crowd out the effective exploration budget.
+        if !*is_exploration && regular_count >= max_regular {
+            held_back_regular.push(candidate.clone());
+            continue;
         }
 
         let act = artist_key(candidate);
@@ -150,13 +163,14 @@ pub fn diversify(
         update_genre_counts(&mut genre_counts, candidate, profile);
         if *is_exploration {
             exploration_count += 1;
+        } else {
+            regular_count += 1;
         }
         selected.push(candidate.clone());
     }
 
     // Step 3: Exploration backfill
     let mut backfill_count = 0usize;
-    let target_exploration = (target_count as f64 * effective_exploration_budget).ceil() as usize;
     if exploration_count < target_exploration && selected.len() < target_count {
         let deficit = target_exploration.saturating_sub(exploration_count);
         for c in &exploration_pool {
@@ -188,11 +202,56 @@ pub fn diversify(
             if let Some(alb_key) = alb {
                 *album_counts.entry(alb_key).or_default() += 1;
             }
+            update_genre_counts(&mut genre_counts, c, profile);
             selected.push(c.clone());
             backfill_count += 1;
         }
         if backfill_count > 0 {
             info!("Backfilled {} exploration candidates", backfill_count);
+        }
+    }
+
+    // If exploration candidates could not fill all reserved slots (e.g. artist/album caps),
+    // top up remaining slots from held-back regular candidates.
+    if selected.len() < target_count && !held_back_regular.is_empty() {
+        for candidate in &held_back_regular {
+            if selected.len() >= target_count {
+                break;
+            }
+            let act = artist_key(candidate);
+            let count = artist_counts.get(&act).copied().unwrap_or(0);
+            if count >= config.max_per_artist {
+                artist_cap_skipped += 1;
+                continue;
+            }
+            let alb = album_key(candidate);
+            if config.max_per_album > 0 {
+                if let Some(ref alb_key) = alb {
+                    let alb_count = album_counts.get(alb_key).copied().unwrap_or(0);
+                    if alb_count >= config.max_per_album {
+                        album_cap_skipped += 1;
+                        continue;
+                    }
+                }
+            }
+            if candidate.score < top_10_pct_score
+                && exceeds_genre_quota(
+                    &genre_targets,
+                    &genre_counts,
+                    candidate,
+                    selected.len(),
+                    target_count,
+                )
+            {
+                genre_quota_skipped += 1;
+                continue;
+            }
+            *artist_counts.entry(act).or_default() += 1;
+            if let Some(alb_key) = alb {
+                *album_counts.entry(alb_key).or_default() += 1;
+            }
+            update_genre_counts(&mut genre_counts, candidate, profile);
+            selected.push(candidate.clone());
         }
     }
 
@@ -205,7 +264,7 @@ pub fn diversify(
     info!(
         "Diversified to {} tracks ({} exploration, {} artists)",
         selected.len(),
-        exploration_count,
+        exploration_count + backfill_count,
         artist_counts.len(),
     );
 
@@ -496,5 +555,79 @@ mod tests {
         let mut tracks2: Vec<_> = got2.iter().map(|c| c.track.as_str()).collect();
         tracks2.sort();
         assert_eq!(tracks2, ["All Mine", "Mysterons"]);
+    }
+
+    #[test]
+    fn exploration_budget_is_enforced_even_when_regular_candidates_outscore_exploration() {
+        let mut config = ProfileConfig::from_profile(DiscoveryProfile::Balanced);
+        config.exploration_budget = 0.30;
+        let profile = UserMusicProfile {
+            repeat_ratio: 0.5, // uniqueness_nudge = 0.0 -> effective_exploration_budget = 0.30
+            ..Default::default()
+        };
+
+        let mut set = CandidateSet::new();
+        for i in 0..12 {
+            let c = candidate(
+                "catalog",
+                &format!("Regular Artist {i}"),
+                &format!("Regular Track {i}"),
+                0.95 - i as f64 * 0.01,
+            );
+            set.insert(c);
+        }
+        for i in 0..5 {
+            let mut c = candidate(
+                "catalog",
+                &format!("Explore Artist {i}"),
+                &format!("Explore Track {i}"),
+                0.40 - i as f64 * 0.01,
+            );
+            c.signals = vec!["tag_explore".into()];
+            set.insert(c);
+        }
+
+        let target_count = 10;
+        let (got, summary) = diversify(set, &profile, &config, target_count);
+        assert_eq!(got.len(), target_count);
+        let exploration_selected = got
+            .iter()
+            .filter(|c| c.signals.iter().any(|s| s.contains("tag_explore")))
+            .count();
+        let expected_target =
+            (target_count as f64 * summary.effective_exploration_budget).ceil() as usize;
+        assert_eq!(expected_target, 3);
+        assert_eq!(exploration_selected, expected_target);
+
+        // When exploration candidates collapse under max_per_artist, held-back regular
+        // candidates still fill the remaining slots up to target_count.
+        let mut set_capped = CandidateSet::new();
+        for i in 0..12 {
+            set_capped.insert(candidate(
+                "catalog",
+                &format!("Regular Artist {i}"),
+                &format!("Regular Track {i}"),
+                0.95 - i as f64 * 0.01,
+            ));
+        }
+        for i in 0..5 {
+            let mut c = candidate(
+                "catalog",
+                "Single Explore Artist",
+                &format!("Explore Track {i}"),
+                0.40 - i as f64 * 0.01,
+            );
+            c.signals = vec!["tag_explore".into()];
+            set_capped.insert(c);
+        }
+        let mut strict = config.clone();
+        strict.max_per_artist = 1;
+        let (got_capped, _) = diversify(set_capped, &profile, &strict, target_count);
+        assert_eq!(got_capped.len(), target_count);
+        let explore_capped = got_capped
+            .iter()
+            .filter(|c| c.signals.iter().any(|s| s.contains("tag_explore")))
+            .count();
+        assert_eq!(explore_capped, 1);
     }
 }

@@ -180,6 +180,7 @@ impl Sidecar {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| AirdcppError::Unreachable(e.without_url().to_string()))?;
         Ok(Sidecar {
@@ -418,5 +419,20 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let (base, seen) = crate::test_http::serve_with_headers(vec![(
+            Reply {
+                status: 302,
+                body: String::new(),
+            },
+            vec![("Location", "http://127.0.0.1:1/leak".into())],
+        )]);
+        let sidecar = Sidecar::new(connection(&base)).unwrap();
+        let err = sidecar.get::<serde_json::Value>("hubs").await.unwrap_err();
+        assert!(matches!(err, AirdcppError::Status { status: 302, .. }), "{err:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

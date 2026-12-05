@@ -927,6 +927,8 @@ pub(crate) async fn retag_tracks(
                         if let (Some(src_dir), Some(dst_dir)) =
                             (item.track.file.parent(), abs_new.parent())
                         {
+                            let _write_guard =
+                                queue.folder_locks().write(&item.track.folder_root).await;
                             item.warnings.extend(transfer_sidecars(
                                 &sidecars,
                                 src_dir,

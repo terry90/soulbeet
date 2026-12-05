@@ -39,6 +39,7 @@ jobs:
       tags: ${{ steps.meta.outputs.tags }}
       labels: ${{ steps.meta.outputs.labels }}
       rolling: ${{ steps.rolling.outputs.rolling }}
+      baseline_size: ${{ steps.baseline.outputs.size }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -69,6 +70,44 @@ jobs:
             *) rolling=false ;;
           esac
           echo "rolling=$rolling" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Docker Hub (for baseline size lookup)
+        if: github.event_name != 'pull_request' && steps.rolling.outputs.rolling == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      # Snapshot the previously-published :latest compressed size BEFORE the
+      # merge job overwrites :latest and :light, so size-check compares new vs
+      # prior instead of comparing the new image against itself.
+      - name: Record prior baseline image size
+        id: baseline
+        if: github.event_name != 'pull_request' && steps.rolling.outputs.rolling == 'true'
+        shell: bash
+        run: |
+          set -e
+          OLD_SIZE=$(docker manifest inspect "${{ env.IMAGE_NAME }}:latest" 2>/dev/null \
+            | python3 -c '
+          import json, sys, subprocess
+          m = json.load(sys.stdin)
+          if "manifests" in m:
+              for entry in m["manifests"]:
+                  plat = entry.get("platform", {})
+                  if plat.get("architecture") == "amd64" and plat.get("os") == "linux":
+                      digest = entry["digest"]
+                      ref = sys.argv[1].split(":")[0] + "@" + digest
+                      out = subprocess.run(["docker", "manifest", "inspect", ref], capture_output=True, text=True, check=True)
+                      child = json.loads(out.stdout)
+                      print(sum(layer.get("size", 0) for layer in child.get("layers", [])))
+                      sys.exit(0)
+              print(0)
+          else:
+              print(sum(layer.get("size", 0) for layer in m.get("layers", [])))
+          ' "${{ env.IMAGE_NAME }}:latest" || echo 0)
+          echo "Prior :latest compressed size (amd64): ${OLD_SIZE} bytes"
+          echo "size=${OLD_SIZE}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: [metadata, tests, e2e]
@@ -343,10 +382,8 @@ jobs:
           }
 
           NEW_SIZE=$(sum_compressed_size "${{ env.IMAGE_NAME }}:light")
-          # Baseline lookup: docker manifest inspect ${{ env.IMAGE_NAME }}:latest
-          # — prior :light on post-Phase-16 runs, single-tier :latest on the
-          # first run after this phase merges (D-CI-03 fallback).
-          OLD_SIZE=$(sum_compressed_size "${{ env.IMAGE_NAME }}:latest")
+          # Baseline recorded in the metadata job before merge overwrote :latest.
+          OLD_SIZE="${{ needs.metadata.outputs.baseline_size || '0' }}"
 
           NEW_MB=$((NEW_SIZE / 1024 / 1024))
           OLD_MB=$((OLD_SIZE / 1024 / 1024))

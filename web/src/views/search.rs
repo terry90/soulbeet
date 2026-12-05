@@ -1541,7 +1541,7 @@ pub fn SearchPage() -> Element {
                             // Leading search / spinner icon
                             div { class: "text-beet-text-tertiary shrink-0 flex items-center",
                                 if any_loading {
-                                    IconLoader { size: 18, class: "animate-spin text-beet-leaf-text".to_string() }
+                                    IconLoader { size: 18, class: "text-beet-leaf-text".to_string() }
                                 } else {
                                     IconSearch { size: 18 }
                                 }
@@ -1566,7 +1566,7 @@ pub fn SearchPage() -> Element {
                                 },
                                 autocomplete: "off",
                                 spellcheck: "false",
-                                class: "beet-pill-input w-full min-w-0 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none focus:outline-none focus-visible:outline-none py-2.5",
+                                class: "beet-pill-input w-full min-w-0 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:outline-none focus-visible:outline-none py-2.5",
                                 oninput: move |evt| {
                                     if direct_mode() && !offline_only {
                                         search.set(evt.value());
@@ -2013,7 +2013,7 @@ pub fn SearchPage() -> Element {
 
                                     if loading {
                                         div { class: "flex flex-col items-center justify-center py-12 gap-3",
-                                            div { class: "size-9 animate-spin rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
+                                            div { class: "size-9 animate-spin motion-reduce:animate-none rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
                                                 "Loading {artist_name} discography..."
                                             }
@@ -2313,7 +2313,7 @@ pub fn SearchPage() -> Element {
 
                                     if loading {
                                         div { class: "flex flex-col items-center justify-center py-12 gap-3",
-                                            div { class: "size-9 animate-spin rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
+                                            div { class: "size-9 animate-spin motion-reduce:animate-none rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
                                                 "Loading {title}..."
                                             }
@@ -2935,7 +2935,7 @@ pub fn SearchPage() -> Element {
                         }
                     } else if remote_loading() {
                         div { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle flex flex-col items-center justify-center py-12 gap-3",
-                            div { class: "size-9 animate-spin rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
+                            div { class: "size-9 animate-spin motion-reduce:animate-none rounded-full border-2 border-beet-border-default border-t-beet-leaf-text" }
                             p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
                                 "Searching catalog..."
                             }
@@ -3814,7 +3814,7 @@ fn AcquireActionPill(props: AcquireActionPillProps) -> Element {
         Some(stage) if stage.is_in_flight() => rsx! {
             span {
                 class: "inline-flex items-center gap-1.5 {h_cls} rounded-full bg-beet-accent-surface border border-beet-accent/35 text-beet-accent-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-wide shrink-0",
-                IconLoader { size: 12, class: "animate-spin".to_string() }
+                IconLoader { size: 12 }
                 span { "{stage.badge_label()}" }
             }
         },
@@ -4039,7 +4039,7 @@ fn CatalogAlbumRow(props: CatalogAlbumRowProps) -> Element {
                     match &props.detail {
                         None => rsx! {
                             div { class: "flex items-center justify-center py-5 gap-2.5 text-beet-text-tertiary",
-                                IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                                IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                                 span { class: "tabular-nums-mono text-[11px]", "Loading tracklist..." }
                             }
                         },
@@ -4176,9 +4176,6 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
     let edition_count = props.editions.len();
     rsx! {
         div {
-            role: "dialog",
-            aria_modal: "true",
-            aria_label: "Select album edition",
             class: "w-full max-w-2xl rounded-[16px] bg-beet-surface-low border border-beet-border-subtle shadow-2xl overflow-hidden flex flex-col max-h-[min(85dvh,100%)]",
             onclick: move |evt: MouseEvent| evt.stop_propagation(),
 
@@ -4213,7 +4210,7 @@ pub(crate) fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> 
             div { class: "p-4 overflow-y-auto space-y-2.5",
                 if props.loading {
                     div { class: "py-10 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                        IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                         span { "Loading official audio editions..." }
                     }
                 } else if let Some(ref err) = props.error {
@@ -4374,6 +4371,8 @@ pub(crate) fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> 
     rsx! {
         dialog {
             id: "{dialog_id}",
+            aria_modal: "true",
+            aria_label: "Select album edition",
             class: "m-0 h-full w-full max-h-none max-w-none bg-transparent text-beet-text-primary backdrop:bg-beet-sunken/75 backdrop:backdrop-blur-md",
             onmounted: open,
             oncancel: move |evt| {
@@ -4622,5 +4621,29 @@ mod tests {
         if let Ok(dump_path) = std::env::var("SOULBEET_DUMP_EDITION_PICKER_HTML") {
             std::fs::write(dump_path, &html).expect("write edition picker SSR HTML");
         }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn album_editions_picker_modal_does_not_nest_duplicate_dialog_roles() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                AlbumEditionsPickerModal {
+                    album_title: "Agents of Fortune".to_string(),
+                    album_artist: "Blue Öyster Cult".to_string(),
+                    active_edition_id: None,
+                    editions: vec![],
+                    loading: false,
+                    error: None,
+                    on_select: move |_| {},
+                    on_close: move |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("<dialog id=\"album-editions-picker-dialog\""), "{html}");
+        assert!(html.contains("aria-label=\"Select album edition\""), "{html}");
+        assert!(!html.contains("role=\"dialog\""), "{html}");
     }
 }

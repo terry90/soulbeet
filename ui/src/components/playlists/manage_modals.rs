@@ -1,10 +1,14 @@
 //! Playlist management modals: Create/Edit Playlist and searchable Add-to-Playlist.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use dioxus::prelude::*;
 
 use crate::{
     friendly_error, use_auth, IconCheck, IconListMusic, IconLoader, IconPlus, IconSearch, Modal,
 };
+
+static NEXT_PLAYLIST_FORM_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Lightweight playlist choice passed into [`AddToPlaylistModal`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +36,14 @@ pub fn CreateEditPlaylistModal(
 ) -> Element {
     let auth = use_auth();
     let is_edit = editing_playlist_id.is_some();
+    let form_id = use_hook(|| {
+        format!(
+            "playlist-form-{}",
+            NEXT_PLAYLIST_FORM_ID.fetch_add(1, Ordering::Relaxed)
+        )
+    });
+    let name_input_id = format!("{form_id}-name");
+    let desc_input_id = format!("{form_id}-description");
 
     let mut name = use_signal(move || initial_name);
     let mut comment = use_signal(move || initial_comment);
@@ -116,8 +128,7 @@ pub fn CreateEditPlaylistModal(
     };
 
     let can_submit = !name().trim().is_empty() && !busy();
-    let mut submit_form = submit.clone();
-    let mut submit_btn = submit;
+    let mut submit_form = submit;
 
     rsx! {
         Modal {
@@ -153,10 +164,10 @@ pub fn CreateEditPlaylistModal(
                         "Cancel"
                     }
                     button {
-                        r#type: "button",
+                        r#type: "submit",
+                        form: "{form_id}",
                         disabled: !can_submit,
                         class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none transition-[color,background-color,border-color,filter] cursor-pointer",
-                        onclick: move |_| submit_btn(),
                         if busy() {
                             IconLoader { size: 14 }
                         }
@@ -166,6 +177,7 @@ pub fn CreateEditPlaylistModal(
             },
 
             form {
+                id: "{form_id}",
                 class: "space-y-4",
                 onsubmit: move |evt| {
                     evt.prevent_default();
@@ -177,10 +189,13 @@ pub fn CreateEditPlaylistModal(
                     }
                 }
                 div { class: "space-y-1.5",
-                    label { class: "block text-[12px] font-medium text-beet-text-secondary",
+                    label {
+                        r#for: "{name_input_id}",
+                        class: "block text-[12px] font-medium text-beet-text-secondary",
                         "Name"
                     }
                     input {
+                        id: "{name_input_id}",
                         r#type: "text",
                         value: "{name}",
                         placeholder: "Late Night Drive",
@@ -191,10 +206,13 @@ pub fn CreateEditPlaylistModal(
                     }
                 }
                 div { class: "space-y-1.5",
-                    label { class: "block text-[12px] font-medium text-beet-text-secondary",
+                    label {
+                        r#for: "{desc_input_id}",
+                        class: "block text-[12px] font-medium text-beet-text-secondary",
                         "Description"
                     }
                     textarea {
+                        id: "{desc_input_id}",
                         rows: 3,
                         value: "{comment}",
                         placeholder: "Optional notes about this playlist...",
@@ -304,6 +322,7 @@ pub fn AddToPlaylistModal(
                     IconSearch { size: 14, class: "text-beet-text-tertiary".to_string() }
                     input {
                         r#type: "text",
+                        aria_label: "Filter playlists",
                         value: "{filter}",
                         placeholder: "Filter playlists...",
                         class: "flex-1 bg-transparent text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary focus:outline-none",
@@ -321,6 +340,7 @@ pub fn AddToPlaylistModal(
                         },
                         input {
                             r#type: "text",
+                            aria_label: "New playlist name",
                             value: "{new_name}",
                             placeholder: "New playlist name...",
                             autofocus: true,
@@ -412,5 +432,57 @@ pub fn AddToPlaylistModal(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Auth;
+
+    #[test]
+    fn create_edit_playlist_modal_associates_labels_and_submits_via_form_attribute() {
+        let mut dom = VirtualDom::new(|| {
+            let auth_sig = use_signal(|| None);
+            use_context_provider(|| Auth::new(auth_sig));
+            rsx! {
+                CreateEditPlaylistModal {
+                    on_saved: |_| {},
+                    on_close: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let form_start = html
+            .find("<form id=\"playlist-form-")
+            .expect("form should have an id");
+        let rest = &html[form_start + "<form id=\"".len()..];
+        let form_id = &rest[..rest.find('"').unwrap()];
+        assert!(html.contains(&format!("type=\"submit\" form=\"{form_id}\"")), "{html}");
+        assert!(html.contains(&format!("for=\"{form_id}-name\"")), "{html}");
+        assert!(html.contains(&format!("id=\"{form_id}-name\"")), "{html}");
+        assert!(html.contains(&format!("for=\"{form_id}-description\"")), "{html}");
+        assert!(html.contains(&format!("id=\"{form_id}-description\"")), "{html}");
+    }
+
+    #[test]
+    fn add_to_playlist_modal_labels_filter_input() {
+        let mut dom = VirtualDom::new(|| {
+            let auth_sig = use_signal(|| None);
+            use_context_provider(|| Auth::new(auth_sig));
+            rsx! {
+                AddToPlaylistModal {
+                    item_label: "Night Drive".to_string(),
+                    song_ids: vec!["s1".to_string()],
+                    playlists: vec![],
+                    on_added: |_| {},
+                    on_close: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("aria-label=\"Filter playlists\""), "{html}");
     }
 }

@@ -284,7 +284,7 @@ pub fn MixDetailPage(slug: String) -> Element {
 
             if loading() {
                 div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                     span { "Loading mix tracklist..." }
                 }
             } else if let Some(err) = error() {

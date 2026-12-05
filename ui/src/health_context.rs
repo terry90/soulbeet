@@ -36,6 +36,20 @@ pub fn use_system_health() -> Health {
     use_context::<Health>()
 }
 
+fn is_document_hidden() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .map(|d| d.hidden())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
+
 /// Provider component that polls system health while a user is logged in.
 #[component]
 pub fn HealthProvider(children: Element) -> Element {
@@ -44,7 +58,7 @@ pub fn HealthProvider(children: Element) -> Element {
 
     let mut poll = use_future(move || async move {
         loop {
-            if auth.is_logged_in() {
+            if auth.is_logged_in() && !is_document_hidden() {
                 if let Ok(health) = auth.call(api::get_system_health()).await {
                     state.set(health);
                 }

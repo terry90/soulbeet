@@ -95,6 +95,7 @@ import org.soulbeet.media.SoulbeetWorkScheduler
 import java.io.File
 import java.lang.ref.WeakReference
 import java.time.LocalTime
+import java.util.concurrent.ConcurrentHashMap
 
 enum class AppTab(val label: String) {
     HOME("Home"),
@@ -466,7 +467,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var coverArtWarmJob: Job? = null
     private var lyricsJob: Job? = null
     private var lyricsFetchSeq: Long = 0L
-    private val pinOperationJobs = mutableMapOf<FfiPinTarget, Job>()
+    private val pinOperationJobs = ConcurrentHashMap<FfiPinTarget, Job>()
     private var eventListenerAttachedCore: WeakReference<CoreClient>? = null
 
     private val shareController = ShareController(
@@ -511,7 +512,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val core = SoulbeetCoreProvider.getOrNull()
                 core?.setOfflineOnly(cfg.offlineOnly)
                 if (cfg.isConfigured && !cfg.offlineOnly) {
-                    if (core != null && _uiState.value.connectState?.connected != true) {
+                    if (core != null && (
+                            _uiState.value.connectState?.connected != true ||
+                                _uiState.value.transferSnapshot?.connected != true
+                            )
+                    ) {
                         connectWsIfOnline(core, cfg)
                     }
                     if (_uiState.value.contextualMixes.isEmpty()) {
@@ -696,13 +701,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Verified! Persist session + Navidrome credentials only now.
             val resolvedUser = bootstrap.username.ifBlank { username }
-            prefsStore.saveSession(
-                serverUrl = serverUrl,
-                authKind = authKind,
-                authToken = authToken,
-                username = resolvedUser,
-                navidrome = bootstrap.navidrome,
-            )
+            try {
+                prefsStore.saveSession(
+                    serverUrl = serverUrl,
+                    authKind = authKind,
+                    authToken = authToken,
+                    username = resolvedUser,
+                    navidrome = bootstrap.navidrome,
+                )
+            } catch (e: Exception) {
+                withContext(Dispatchers.IO) {
+                    runCatching { core.shutdown() }
+                    SoulbeetCoreProvider.clear(closeExisting = true)
+                    SoulbeetCoreProvider.markUnconfigured()
+                }
+                throw e
+            }
 
             attachCoreListener(core)
             SoulbeetWorkScheduler.schedulePeriodicSync(
@@ -795,10 +809,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SoulbeetCoreProvider.clear(closeExisting = true)
                 SoulbeetCoreProvider.markUnconfigured()
 
-                // 4. Wipe local SQLite mirror/outbox so another user never sees previous account data
+                // 4. Wipe local SQLite mirror/outbox and offline caches so another user never sees previous account data
                 val dbDir = File(appContext.filesDir, "soulbeet_core")
                 listOf("client_core.db", "client_core.db-wal", "client_core.db-shm").forEach { name ->
                     runCatching { File(dbDir, name).delete() }
+                }
+                runCatching {
+                    File(appContext.filesDir, "audio_cache").listFiles()?.forEach { it.deleteRecursively() }
+                }
+                runCatching {
+                    File(appContext.cacheDir, "cover_art").listFiles()?.forEach { it.deleteRecursively() }
                 }
 
                 // 5. Clear stored session credentials
@@ -1132,15 +1152,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { renewedToken ->
                     if (!renewedToken.isNullOrBlank()) {
                         val cfg = _uiState.value.config
-                        withContext(Dispatchers.IO) {
-                            prefsStore.saveSession(
-                                serverUrl = cfg.serverUrl,
-                                authKind = StoredAuthKind.COOKIE,
-                                authToken = renewedToken,
-                                username = cfg.username,
-                                navidrome = cfg.navidrome,
-                            )
+                        val saveRes = withContext(Dispatchers.IO) {
+                            runCatching {
+                                prefsStore.saveSession(
+                                    serverUrl = cfg.serverUrl,
+                                    authKind = StoredAuthKind.COOKIE,
+                                    authToken = renewedToken,
+                                    username = cfg.username,
+                                    navidrome = cfg.navidrome,
+                                )
+                            }
                         }
+                        if (saveRes.isFailure) {
+                            val saveErr = saveRes.exceptionOrNull()
+                            _uiState.update {
+                                it.copy(
+                                    passwordChangeInFlight = false,
+                                    passwordChangeError = "Password updated on server, but saving the renewed session securely failed: ${saveErr?.localizedMessage ?: "Keystore error"}. Please sign in again.",
+                                )
+                            }
+                            return@fold
+                        }
+                        val updatedCfg = cfg.copy(
+                            authKind = StoredAuthKind.COOKIE,
+                            authToken = renewedToken,
+                        )
+                        connectWsIfOnline(core, updatedCfg, force = true)
                     }
                     _uiState.update {
                         it.copy(
@@ -1235,10 +1272,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val liveState = withContext(Dispatchers.IO) {
                 runCatching { core.connectState() }.getOrNull()
             }
-            if (liveState != null) {
-                _uiState.update { it.copy(connectState = liveState) }
+            val liveTransfers = withContext(Dispatchers.IO) {
+                runCatching { core.transferSnapshot() }.getOrNull()
             }
-            if (force || liveState?.connected != true) {
+            if (liveState != null || liveTransfers != null) {
+                _uiState.update {
+                    it.copy(
+                        connectState = liveState ?: it.connectState,
+                        transferSnapshot = liveTransfers ?: it.transferSnapshot,
+                    )
+                }
+            }
+            if (force || liveState?.connected != true || liveTransfers?.connected != true) {
                 connectWsIfOnline(core, cfg, force = force)
             }
         }
@@ -2326,9 +2371,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hiddenTriageIds.update { it - keysToRelease }
         }
         if (enqueued && action.mode == PendingDropMode.DeleteFromLibrary && action.trackId.isNotBlank()) {
-            mediaBridge.removeTrackFromQueue(action.trackId)
             val trackPinTarget = FfiPinTarget.Track(action.trackId)
-            val activePinJob = pinOperationJobs.remove(trackPinTarget)
+            val activePinJob = withContext(Dispatchers.Main.immediate) {
+                mediaBridge.removeTrackFromQueue(action.trackId)
+                pinOperationJobs.remove(trackPinTarget)
+            }
             activePinJob?.cancel()
             if (activePinJob != null) {
                 withTimeoutOrNull(1_500L) {
@@ -4225,36 +4272,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         force: Boolean = false,
     ) {
         if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) return
-        if (!force && connectWsJob?.isActive == true) return
-        if (!force && _uiState.value.connectState?.connected == true) return
-        connectWsJob?.cancel()
-        connectWsJob = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { core.connectWs(heartbeatIntervalSecs = 30uL) }
-            }
-            val transfersResult = withContext(Dispatchers.IO) {
-                runCatching { core.connectTransfersWs() }
-            }
-            result.onFailure { err ->
-                android.util.Log.w("SoulbeetConnect", "Failed to connect Soulbeet Connect WebSocket", err)
-                if (force) {
-                    showNotice("Could not reconnect to Soulbeet Connect", isError = true)
+        val needConnect = force || _uiState.value.connectState?.connected != true
+        val needTransfers = force || _uiState.value.transferSnapshot?.connected != true
+
+        if (needConnect && (force || connectWsJob?.isActive != true)) {
+            connectWsJob?.cancel()
+            connectWsJob = viewModelScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { core.connectWs(heartbeatIntervalSecs = 30uL) }
+                }
+                result.onFailure { err ->
+                    android.util.Log.w("SoulbeetConnect", "Failed to connect Soulbeet Connect WebSocket", err)
+                    if (force) {
+                        showNotice("Could not reconnect to Soulbeet Connect", isError = true)
+                    }
+                }
+                val liveState = withContext(Dispatchers.IO) {
+                    runCatching { core.connectState() }.getOrNull()
+                }
+                if (liveState != null) {
+                    _uiState.update { st -> st.copy(connectState = liveState) }
                 }
             }
-            transfersResult.onFailure { err ->
-                android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
-            }
-            val liveState = withContext(Dispatchers.IO) {
-                runCatching { core.connectState() }.getOrNull()
-            }
-            val liveTransfers = withContext(Dispatchers.IO) {
-                runCatching { core.transferSnapshot() }.getOrNull()
-            }
-            _uiState.update { st ->
-                st.copy(
-                    connectState = liveState ?: st.connectState,
-                    transferSnapshot = liveTransfers ?: st.transferSnapshot,
-                )
+        }
+
+        if (needTransfers && (force || connectTransfersWsJob?.isActive != true)) {
+            connectTransfersWsJob?.cancel()
+            connectTransfersWsJob = viewModelScope.launch {
+                val transfersResult = withContext(Dispatchers.IO) {
+                    runCatching { core.connectTransfersWs() }
+                }
+                transfersResult.onFailure { err ->
+                    android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
+                }
+                val liveTransfers = withContext(Dispatchers.IO) {
+                    runCatching { core.transferSnapshot() }.getOrNull()
+                }
+                if (liveTransfers != null) {
+                    _uiState.update { st -> st.copy(transferSnapshot = liveTransfers) }
+                }
             }
         }
     }

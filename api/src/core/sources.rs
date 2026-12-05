@@ -594,7 +594,7 @@ impl Searches {
     pub fn runs(&self, id: &str) -> bool {
         self.line
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .runs
             .iter()
             .any(|run| run.id == id)
@@ -788,7 +788,7 @@ impl Searches {
     fn is_stopped(&self, id: &str) -> bool {
         self.line
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .runs
             .iter()
             .any(|run| run.id == id && run.stop)

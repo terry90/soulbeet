@@ -8,6 +8,7 @@ use serde::Deserialize;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::sync::{Mutex as TokioMutex, RwLock};
 
+use crate::cache::CacheManager;
 use crate::db::{
     get_cursor, now_unix, replace_playlist_tracks_tx, set_cursor, upsert_album_exec,
     upsert_artist_exec, upsert_discovery_track_tx, upsert_playlist_exec, upsert_track_exec,
@@ -36,6 +37,7 @@ pub struct SyncEngine {
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
+    cache: CacheManager,
     sync_lock: Arc<TokioMutex<()>>,
 }
 
@@ -46,6 +48,7 @@ impl SyncEngine {
         soulbeet_base_url: Option<String>,
         soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
         navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
+        cache: CacheManager,
     ) -> Self {
         Self {
             pool,
@@ -53,6 +56,7 @@ impl SyncEngine {
             soulbeet_base_url,
             soulbeet_auth,
             navidrome,
+            cache,
             sync_lock: Arc::new(TokioMutex::new(())),
         }
     }
@@ -500,24 +504,31 @@ impl SyncEngine {
             .filter(|id| !id.starts_with("mix:") && !synced_playlist_ids.contains(id))
             .collect();
         if !deleted_playlist_ids.is_empty() {
+            let mut pins_removed = false;
             let mut tx = self.pool.begin().await?;
             for pl_id in deleted_playlist_ids {
                 sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
                     .bind(&pl_id)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query(
+                let pin_res = sqlx::query(
                     "DELETE FROM offline_pins WHERE target_kind = 'playlist' AND target_id = ?",
                 )
                 .bind(&pl_id)
                 .execute(&mut *tx)
                 .await?;
+                if pin_res.rows_affected() > 0 {
+                    pins_removed = true;
+                }
                 sqlx::query("DELETE FROM playlists WHERE id = ?")
                     .bind(&pl_id)
                     .execute(&mut *tx)
                     .await?;
             }
             tx.commit().await?;
+            if pins_removed {
+                self.cache.reconcile_after_pin_removal().await?;
+            }
         }
 
         // 4. Starred reconciliation for songs, albums, and artists (atomic SQL NOT EXISTS outbox protection)
@@ -677,8 +688,10 @@ impl SyncEngine {
         synced_album_ids: &HashSet<String>,
         synced_track_ids: &HashSet<String>,
     ) -> CoreResult<()> {
+        let _cache_guard = self.cache.lock_cache().await;
         let mut tx = self.pool.begin().await?;
         let mut orphan_audio_paths: Vec<String> = Vec::new();
+        let mut pins_removed = false;
 
         let local_track_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM tracks")
             .fetch_all(&mut *tx)
@@ -689,12 +702,15 @@ impl SyncEngine {
                     .bind(&tid)
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query(
+                let pin_res = sqlx::query(
                     "DELETE FROM offline_pins WHERE target_kind = 'track' AND target_id = ?",
                 )
                 .bind(&tid)
                 .execute(&mut *tx)
                 .await?;
+                if pin_res.rows_affected() > 0 {
+                    pins_removed = true;
+                }
                 if let Some(local_path) = sqlx::query_scalar::<_, String>(
                     "SELECT local_path FROM offline_downloads WHERE track_id = ?",
                 )
@@ -720,12 +736,15 @@ impl SyncEngine {
             .await?;
         for aid in local_album_ids {
             if !synced_album_ids.contains(&aid) {
-                sqlx::query(
+                let pin_res = sqlx::query(
                     "DELETE FROM offline_pins WHERE target_kind = 'album' AND target_id = ?",
                 )
                 .bind(&aid)
                 .execute(&mut *tx)
                 .await?;
+                if pin_res.rows_affected() > 0 {
+                    pins_removed = true;
+                }
                 sqlx::query("DELETE FROM albums WHERE id = ?")
                     .bind(&aid)
                     .execute(&mut *tx)
@@ -738,12 +757,15 @@ impl SyncEngine {
             .await?;
         for arid in local_artist_ids {
             if !synced_artist_ids.contains(&arid) {
-                sqlx::query(
+                let pin_res = sqlx::query(
                     "DELETE FROM offline_pins WHERE target_kind = 'artist' AND target_id = ?",
                 )
                 .bind(&arid)
                 .execute(&mut *tx)
                 .await?;
+                if pin_res.rows_affected() > 0 {
+                    pins_removed = true;
+                }
                 sqlx::query("DELETE FROM artists WHERE id = ?")
                     .bind(&arid)
                     .execute(&mut *tx)
@@ -762,7 +784,7 @@ impl SyncEngine {
         sqlx::query("DELETE FROM offline_downloads WHERE track_id NOT IN (SELECT id FROM tracks)")
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
+        let dangling_pin_res = sqlx::query(
             r#"
             DELETE FROM offline_pins
             WHERE (target_kind = 'track' AND target_id NOT IN (SELECT id FROM tracks))
@@ -773,11 +795,17 @@ impl SyncEngine {
         )
         .execute(&mut *tx)
         .await?;
+        if dangling_pin_res.rows_affected() > 0 {
+            pins_removed = true;
+        }
 
         tx.commit().await?;
 
         for path in orphan_audio_paths {
             let _ = tokio::fs::remove_file(&path).await;
+        }
+        if pins_removed {
+            self.cache.reconcile_after_pin_removal_locked().await?;
         }
         Ok(())
     }
@@ -1272,24 +1300,31 @@ impl SyncEngine {
                 .filter(|id| !active_synthetic_ids.contains(id))
                 .collect();
             if !stale.is_empty() {
+                let mut pins_removed = false;
                 let mut tx = self.pool.begin().await?;
                 for id in stale {
                     sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
                         .bind(&id)
                         .execute(&mut *tx)
                         .await?;
-                    sqlx::query(
+                    let pin_res = sqlx::query(
                         "DELETE FROM offline_pins WHERE target_kind = 'playlist' AND target_id = ?",
                     )
                     .bind(&id)
                     .execute(&mut *tx)
                     .await?;
+                    if pin_res.rows_affected() > 0 {
+                        pins_removed = true;
+                    }
                     sqlx::query("DELETE FROM playlists WHERE id = ?")
                         .bind(&id)
                         .execute(&mut *tx)
                         .await?;
                 }
                 tx.commit().await?;
+                if pins_removed {
+                    self.cache.reconcile_after_pin_removal().await?;
+                }
             }
         }
 

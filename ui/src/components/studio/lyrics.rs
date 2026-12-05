@@ -221,8 +221,34 @@ pub fn find_active_lyric_line(lines: &[NormalizedLyricLine], position_ms: i64) -
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn scroll_lyric_line_into_view(idx: usize) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(el) = window
+        .document()
+        .and_then(|d| d.get_element_by_id(&format!("beet-lyric-line-{idx}")))
+    else {
+        return;
+    };
+    let prefers_reduced = window
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
+        .is_some_and(|mql| mql.matches());
+    let opts = web_sys::ScrollIntoViewOptions::new();
+    opts.set_behavior(if prefers_reduced {
+        web_sys::ScrollBehavior::Auto
+    } else {
+        web_sys::ScrollBehavior::Smooth
+    });
+    opts.set_block(web_sys::ScrollLogicalPosition::Center);
+    el.scroll_into_view_with_scroll_into_view_options(&opts);
+}
+
 /// Interactive karaoke / plain lyrics drawer panel.
-/// Subscribes directly to `player.position_signal()` so 4–10Hz audio ticks only re-render
+/// Subscribes directly to `player.position_signal()` so 4-10Hz audio ticks only re-render
 /// this panel when visible, never the outer studio shell.
 #[component]
 pub fn LyricsPanel(
@@ -234,40 +260,35 @@ pub fn LyricsPanel(
     #[props(default)] on_fetch: Option<EventHandler<()>>,
 ) -> Element {
     let player = use_player();
-    // Memoized so 4–10Hz `position_signal()` ticks never re-parse or re-sort lyrics.
+    // Memoized so 4-10Hz `position_signal()` ticks never re-parse or re-sort lyrics.
     let normalized = use_memo(move || normalize_track_lyrics(&lyrics.read()));
-    let (is_synced, lines) = normalized.read().clone();
-
-    // Only subscribe to high-frequency position updates when synced lyrics are actually displayed.
-    let active_idx = if is_synced && !lines.is_empty() {
-        let pos_ms = (*player.position_signal().read() * 1000.0).round() as i64;
-        find_active_lyric_line(&lines, pos_ms)
-    } else {
-        None
-    };
-
-    // Auto-scroll active synced line into view on wasm32 whenever the active index changes.
-    let mut last_scrolled_idx = use_signal(|| None::<usize>);
-    #[cfg(target_arch = "wasm32")]
-    {
-        if active_idx != *last_scrolled_idx.peek() {
-            last_scrolled_idx.set(active_idx);
-            if let Some(idx) = active_idx {
-                let elem_id = format!("beet-lyric-line-{idx}");
-                if let Some(el) = web_sys::window()
-                    .and_then(|w| w.document())
-                    .and_then(|d| d.get_element_by_id(&elem_id))
-                {
-                    let opts = web_sys::ScrollIntoViewOptions::new();
-                    opts.set_behavior(web_sys::ScrollBehavior::Smooth);
-                    opts.set_block(web_sys::ScrollLogicalPosition::Center);
-                    el.scroll_into_view_with_scroll_into_view_options(&opts);
-                }
-            }
+    let active_idx_memo = use_memo(move || {
+        let (is_synced, lines) = normalized.read().clone();
+        if is_synced && !lines.is_empty() {
+            let pos_ms = (*player.position_signal().read() * 1000.0).round() as i64;
+            find_active_lyric_line(&lines, pos_ms)
+        } else {
+            None
         }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = &mut last_scrolled_idx;
+    });
+
+    // Auto-scroll active synced line into view inside an effect so render stays side-effect free
+    // and respects `prefers-reduced-motion: reduce`.
+    let mut last_scrolled_idx = use_signal(|| None::<usize>);
+    use_effect(move || {
+        let current = active_idx_memo();
+        if current == *last_scrolled_idx.peek() {
+            return;
+        }
+        last_scrolled_idx.set(current);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(idx) = current {
+            scroll_lyric_line_into_view(idx);
+        }
+    });
+
+    let (is_synced, lines) = normalized.read().clone();
+    let active_idx = active_idx_memo();
 
     if !has_track {
         return rsx! {
@@ -293,7 +314,7 @@ pub fn LyricsPanel(
                 for i in 0..7 {
                     div {
                         key: "{i}",
-                        class: "h-4 rounded bg-beet-surface-high animate-pulse",
+                        class: "h-4 rounded bg-beet-surface-high animate-pulse motion-reduce:animate-none",
                         style: format!("width: {}%;", 55 + (i * 11) % 35),
                     }
                 }
@@ -392,7 +413,7 @@ pub fn LyricsPanel(
                             let line_class = if is_active {
                                 "text-beet-leaf-text font-semibold text-[16px] bg-beet-leaf-surface/70 border-l-2 border-beet-leaf-solid pl-3 py-2"
                             } else if is_past {
-                                "text-beet-text-disabled hover:text-beet-text-secondary text-[14px] border-l-2 border-transparent pl-3 py-1.5"
+                                "text-beet-text-tertiary hover:text-beet-text-secondary text-[14px] border-l-2 border-transparent pl-3 py-1.5"
                             } else {
                                 "text-beet-text-secondary hover:text-beet-text-primary text-[14px] border-l-2 border-transparent pl-3 py-1.5"
                             };

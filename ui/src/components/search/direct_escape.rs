@@ -92,7 +92,7 @@ pub fn DirectSearchEscape(
                     }
                     div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                         TextInput {
-                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                             placeholder: "Artist",
                             aria_label: "Direct search artist",
                             value: artist(),
@@ -100,7 +100,7 @@ pub fn DirectSearchEscape(
                             on_enter: move |_| submit(),
                         }
                         TextInput {
-                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-disabled",
+                            class: "text-[12px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                             placeholder: "Track title",
                             aria_label: "Direct search title",
                             value: title(),

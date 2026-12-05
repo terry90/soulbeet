@@ -290,8 +290,20 @@ impl Queue {
     /// waits when YouTube paused this server.
     async fn work(self: Arc<Self>) {
         loop {
+            // Pin and register our Notify waiter BEFORE checking `self.standing.paused()`,
+            // so a `notify_waiters()` call arriving between the check and `select!` cannot be lost.
+            let pause_started = self.standing.pause_started();
+            tokio::pin!(pause_started);
+            let pause_already_fired = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(std::future::Future::poll(pause_started.as_mut(), cx).is_ready())
+            })
+            .await;
+
             if let Some(pause) = self.standing.paused() {
                 self.fail_queued(&ended::paused(pause));
+            }
+            if pause_already_fired {
+                continue;
             }
             let wait = {
                 let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -302,14 +314,14 @@ impl Queue {
                 None => {
                     tokio::select! {
                         () = self.queued.notified() => {}
-                        () = self.standing.pause_started() => {}
+                        () = &mut pause_started => {}
                     }
                     continue;
                 }
                 Some(wait) if !wait.is_zero() => {
                     tokio::select! {
                         () = sleep(wait) => {}
-                        () = self.standing.pause_started() => {}
+                        () = &mut pause_started => {}
                     }
                     continue;
                 }

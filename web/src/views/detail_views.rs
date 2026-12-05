@@ -165,21 +165,21 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             .map(|p| (p.name.clone(), p.comment.clone(), p.public));
         (id.clone(), meta)
     });
-    {
+    use_effect(use_reactive(&id, move |current_id| {
         let current_meta = studio
             .playlists
             .read()
             .iter()
-            .find(|p| p.id == id)
+            .find(|p| p.id == current_id)
             .map(|p| (p.name.clone(), p.comment.clone(), p.public));
         let (prev_id, prev_meta) = prev_playlist_sig.peek().clone();
-        if prev_id != id {
-            prev_playlist_sig.set((id.clone(), current_meta));
+        if prev_id != current_id {
+            prev_playlist_sig.set((current_id, current_meta));
         } else if current_meta.is_some() && current_meta != prev_meta {
-            prev_playlist_sig.set((id.clone(), current_meta));
+            prev_playlist_sig.set((current_id, current_meta));
             reload_tick += 1;
         }
-    }
+    }));
 
     let handle_delete = move |_| {
         if busy_mutation() {
@@ -226,7 +226,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
 
             if loading() && summary.read().is_none() {
                 div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                     span { "Loading playlist..." }
                 }
             } else if let Some(err) = error() {
@@ -812,7 +812,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
 
             if loading() && album.read().is_none() {
                 div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                     span { "Loading album..." }
                 }
             } else if let Some(err) = error() {
@@ -1141,7 +1141,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                             });
                                                         },
                                                         if busy {
-                                                            IconLoader { size: 13, class: "animate-spin".to_string() }
+                                                            IconLoader { size: 13 }
                                                         } else {
                                                             IconDownload { size: 13 }
                                                         }
@@ -1166,7 +1166,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
 
                                 if edition_detail_loading() {
                                     div { class: "py-6 flex items-center justify-center gap-2 text-beet-text-tertiary text-[12px]",
-                                        IconLoader { size: 15, class: "animate-spin text-beet-leaf-text".to_string() }
+                                        IconLoader { size: 15, class: "text-beet-leaf-text".to_string() }
                                         span { "Loading edition tracklist..." }
                                     }
                                 } else if let Some(ref err) = edition_detail_error() {
@@ -1407,7 +1407,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
 
             if loading() && artist.read().is_none() {
                 div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                     span { "Loading artist..." }
                 }
             } else if let Some(err) = error() {
@@ -1520,7 +1520,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                             });
                                         },
                                         if radio_busy() {
-                                            IconLoader { size: 15, class: "animate-spin".to_string() }
+                                            IconLoader { size: 15 }
                                         } else {
                                             IconRadio { size: 15 }
                                         }

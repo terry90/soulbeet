@@ -142,6 +142,14 @@ pub fn DiscoverPage() -> Element {
     use_future(move || async move {
         loop {
             gloo_timers::future::TimeoutFuture::new(2500).await;
+            #[cfg(feature = "web")]
+            if web_sys::window()
+                .and_then(|w| w.document())
+                .map(|d| d.hidden())
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let server_running = progress_res
                 .peek()
                 .as_ref()

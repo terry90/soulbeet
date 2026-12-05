@@ -33,6 +33,7 @@ const OPEN_METEO_FORECAST_BASE_URL: &str = "https://api.open-meteo.com";
 const OPEN_METEO_GEOCODING_BASE_URL: &str = "https://geocoding-api.open-meteo.com";
 
 const HTTP_TIMEOUT: Duration = Duration::from_millis(2_500);
+const MAX_WEATHER_JSON_BYTES: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 512;
 const GEO_HIT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const WEATHER_HIT_TTL: Duration = Duration::from_secs(30 * 60);
@@ -42,12 +43,22 @@ pub(crate) const MAX_WEATHER_CITY_CHARS: usize = 100;
 
 static WEATHER_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(HTTP_TIMEOUT)
         .timeout(HTTP_TIMEOUT)
         .user_agent("Soulbeet/1.0")
         .build()
         .expect("failed to build weather HTTP client")
 });
+
+async fn read_capped_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<T, String> {
+    let bytes = crate::capped_body::read_capped(resp, MAX_WEATHER_JSON_BYTES)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
 
 #[derive(Debug, Clone)]
 struct CacheEntry<T> {
@@ -252,7 +263,20 @@ fn header_public_ip(headers: &HeaderMap, name: &str, rightmost_csv: bool) -> Opt
 /// `x-real-ip` (set by nginx/NPM), then the rightmost valid public IP in `x-forwarded-for`
 /// (appended by the trusted reverse proxy), then `cf-connecting-ip`. Strictly parses via
 /// `IpAddr::from_str` and normalizes IPv4-mapped IPv6 addresses.
+///
+/// Returns `None` when `TRUST_PROXY_HEADERS` is disabled so direct-exposure deployments do
+/// not trust spoofable client-supplied forwarding headers.
 pub(crate) fn extract_public_client_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    extract_public_client_ip_if_trusted(headers, crate::config::trust_proxy_headers())
+}
+
+fn extract_public_client_ip_if_trusted(
+    headers: &HeaderMap,
+    trust_proxy_headers: bool,
+) -> Option<IpAddr> {
+    if !trust_proxy_headers {
+        return None;
+    }
     if let Some(ip) = header_public_ip(headers, "x-real-ip", false) {
         return Some(ip);
     }
@@ -310,7 +334,7 @@ async fn fetch_geo_location_from(
         );
         return None;
     }
-    let body: GeoJsResponse = match resp.json().await {
+    let body: GeoJsResponse = match read_capped_json(resp).await {
         Ok(b) => b,
         Err(e) => {
             debug!("GeoJS JSON parse failed for {client_ip:?}: {e}");
@@ -385,7 +409,7 @@ async fn fetch_raw_weather_from(
         );
         return None;
     }
-    let body: OpenMeteoForecastResponse = match resp.json().await {
+    let body: OpenMeteoForecastResponse = match read_capped_json(resp).await {
         Ok(b) => b,
         Err(e) => {
             debug!("Open-Meteo forecast JSON parse failed: {e}");
@@ -616,7 +640,7 @@ pub(crate) async fn geocode_city_with_base(
         ));
     }
 
-    let body: OpenMeteoGeocodingResponse = resp.json().await.map_err(|e| {
+    let body: OpenMeteoGeocodingResponse = read_capped_json(resp).await.map_err(|e| {
         Failure::new(
             FailureCode::MetadataUnavailable,
             Stage::Input,
@@ -1053,5 +1077,59 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(blank.code, FailureCode::InvalidInput);
+    }
+
+    #[test]
+    fn extract_public_client_ip_returns_none_when_proxy_headers_untrusted() {
+        let h = headers(&[
+            ("x-real-ip", "9.9.9.9"),
+            ("x-forwarded-for", "8.8.8.8"),
+            ("cf-connecting-ip", "1.1.1.1"),
+        ]);
+        assert_eq!(
+            extract_public_client_ip_if_trusted(&h, true),
+            Some(IpAddr::from_str("9.9.9.9").unwrap())
+        );
+        assert_eq!(extract_public_client_ip_if_trusted(&h, false), None);
+    }
+
+    #[tokio::test]
+    async fn weather_http_client_refuses_redirects_and_oversized_json() {
+        // Redirects must not be followed (treated as non-success).
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let redir_err = geocode_city_with_base("Paris", None, &format!("http://{redir_addr}"))
+            .await
+            .unwrap_err();
+        assert_eq!(redir_err.code, FailureCode::MetadataUnavailable);
+
+        // Oversized JSON (> 64 KiB) must be rejected cleanly.
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let big_addr = listener2.local_addr().unwrap();
+        tokio::spawn(async move {
+            let padding = "a".repeat(MAX_WEATHER_JSON_BYTES + 1024);
+            let body = format!(r#"{{"results":[],"pad":"{padding}"}}"#);
+            while let Ok((mut stream, _)) = listener2.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let big_err = geocode_city_with_base("Paris", None, &format!("http://{big_addr}"))
+            .await
+            .unwrap_err();
+        assert_eq!(big_err.code, FailureCode::MetadataUnavailable);
     }
 }

@@ -1,6 +1,7 @@
 package org.soulbeet.app.data
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
@@ -25,17 +26,22 @@ object SecretCipher {
 
     fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) return ""
-        val secretKey = getOrCreateKey() ?: return plaintext
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-            val iv = cipher.iv
-            val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(iv.size + ciphertext.size)
-            System.arraycopy(iv, 0, combined, 0, iv.size)
-            System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
-            PREFIX_V1 + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse { plaintext }
+        val secretKey = getOrCreateKey()
+        return try {
+            encryptWithKey(secretKey, plaintext)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            deleteKeyAlias()
+            val regeneratedKey = getOrCreateKey()
+            try {
+                encryptWithKey(regeneratedKey, plaintext)
+            } catch (retryErr: Exception) {
+                throw SecurityException("Failed to encrypt session secret after key rotation", retryErr)
+            }
+        } catch (e: SecurityException) {
+            throw e
+        } catch (e: Exception) {
+            throw SecurityException("Failed to encrypt session secret with Android Keystore", e)
+        }
     }
 
     fun decrypt(stored: String): String {
@@ -44,35 +50,79 @@ object SecretCipher {
             // Backward compatibility with any unencrypted value
             return stored
         }
-        val secretKey = getOrCreateKey() ?: return ""
-        return runCatching {
+        val secretKey = runCatching { getOrCreateKey() }.getOrNull() ?: return ""
+        return try {
             val payload = Base64.decode(stored.removePrefix(PREFIX_V1), Base64.NO_WRAP)
-            if (payload.size <= IV_LENGTH_BYTES) return@runCatching ""
+            if (payload.size <= IV_LENGTH_BYTES) return ""
             val iv = payload.copyOfRange(0, IV_LENGTH_BYTES)
             val ciphertext = payload.copyOfRange(IV_LENGTH_BYTES, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-        }.getOrDefault("")
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            deleteKeyAlias()
+            ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
-    private fun getOrCreateKey(): SecretKey? = runCatching {
-        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+    private fun encryptWithKey(secretKey: SecretKey, plaintext: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ciphertext.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+        return PREFIX_V1 + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
 
-        val keyGenerator = KeyGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_AES,
-            KEYSTORE_PROVIDER,
-        )
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        keyGenerator.init(spec)
-        keyGenerator.generateKey()
-    }.getOrNull()
+    @Synchronized
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = try {
+            KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        } catch (e: Exception) {
+            throw SecurityException("Failed to open Android Keystore", e)
+        }
+
+        val existing = try {
+            keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+            null
+        } catch (e: Exception) {
+            throw SecurityException("Failed to load session secret key from Android Keystore", e)
+        }
+        if (existing != null) return existing
+
+        return try {
+            val keyGenerator = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES,
+                KEYSTORE_PROVIDER,
+            )
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGenerator.init(spec)
+            keyGenerator.generateKey()
+        } catch (e: Exception) {
+            throw SecurityException("Failed to generate session secret key in Android Keystore", e)
+        }
+    }
+
+    @Synchronized
+    private fun deleteKeyAlias() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+    }
 }

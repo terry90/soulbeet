@@ -365,6 +365,48 @@ impl ConnectClient {
         self.disconnect_locked().await;
     }
 
+    /// Synchronously invalidates the active generation and aborts Connect socket tasks.
+    /// Returns the newly claimed generation so `finish_offline_disconnect` can clear
+    /// state without clobbering a newer `connect()` session.
+    pub(crate) fn abort_sync(&self) -> u64 {
+        let gen = self.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut guard = self
+                .cancel_tx
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(true);
+            }
+        }
+        {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for handle in tasks.drain(..) {
+                handle.abort();
+            }
+        }
+        gen
+    }
+
+    pub(crate) async fn finish_offline_disconnect(&self, aborted_gen: u64) {
+        let _op_guard = self.connect_op_lock.lock().await;
+        if self.conn_gen.load(Ordering::SeqCst) != aborted_gen {
+            return;
+        }
+        let disconnected = {
+            let mut out_guard = self.outbound_tx.write().await;
+            let mut st = self.state.write().await;
+            *out_guard = None;
+            clear_state_on_disconnect(&mut st)
+        };
+        if let Some(st) = disconnected {
+            let _ = self.state_tx.send(st);
+        }
+    }
+
     async fn disconnect_locked(&self) {
         self.conn_gen.fetch_add(1, Ordering::SeqCst);
         {

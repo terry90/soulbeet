@@ -1013,6 +1013,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                 let _ = done.send(outcome);
             }
             Work::RelocateFile { file, done } => {
+                let _write_guard = shared.folder_locks.write(&key).await;
                 let outcome = AssertUnwindSafe(shared.relocate_file(&key, &file))
                     .catch_unwind()
                     .await
@@ -1028,6 +1029,7 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                             )),
                         }
                     });
+                drop(_write_guard);
                 let _ = done.send(outcome);
             }
             Work::Prune { done } => {
@@ -1563,9 +1565,10 @@ impl Shared {
                 && job.placement == ImportPlacement::CopyOnly
                 && !imported_files.is_empty();
 
-            let (evicted, deferred_emit, scan_user) = {
+            let (mut evicted, deferred_emit, deferred_kept, scan_user) = {
                 let _emit = self.emit_lock.lock().await;
                 let mut deferred_emit: Option<(UserId, Vec<DownloadProgress>)> = None;
+                let mut deferred_kept: Option<Arc<ImportJob>> = None;
                 let mut scan_user: Option<UserId> = None;
                 let (evicted, dropped) = if let Some((user_id, imp_rows, skip_rows)) =
                     partitioned_rows
@@ -1591,14 +1594,10 @@ impl Shared {
                         last_run,
                         ..job.clone()
                     });
-                    // Clear old retry entries for the already-imported rows and keep
-                    // only the remaining skipped rows + files.
+                    // Clear old retry entries for the already-imported rows.
                     let rec_imp = self
                         .retries
                         .record_with_attention(&Arc::new(settled_job.clone()), false, false);
-                    let rec_skip = self
-                        .retries
-                        .record_with_attention(&kept_job, has_remaining, true);
 
                     let done_imp_rows = rows_for_done(&imp_rows, &settled_job, &outcome);
                     if let Some(import) = settled_job.stored() {
@@ -1621,18 +1620,24 @@ impl Shared {
 
                     let mut all_rows = done_imp_rows;
                     all_rows.extend(done_skip_rows);
+                    let mut dropped = rec_imp.dropped;
+                    let mut evicted = rec_imp.evicted;
                     if copy_only_partial_cleanup {
+                        // Defer inserting kept_job into retries until CopyOnly cleanup completes
+                        // (under the second emit_lock alongside deferred_emit) so a fast retry
+                        // cannot race ahead and get overwritten by stale ImportSkipped rows.
+                        deferred_kept = Some(kept_job);
                         deferred_emit = Some((user_id, all_rows));
                     } else {
+                        let rec_skip = self
+                            .retries
+                            .record_with_attention(&kept_job, has_remaining, true);
+                        dropped.extend(rec_skip.dropped);
+                        evicted.extend(rec_skip.evicted);
                         self.deps
                             .emit(&user_id, DownloadEvent::Progress(all_rows))
                             .await;
                     }
-
-                    let mut dropped = rec_imp.dropped;
-                    dropped.extend(rec_skip.dropped);
-                    let mut evicted = rec_imp.evicted;
-                    evicted.extend(rec_skip.evicted);
                     (evicted, dropped)
                 } else {
                     let kept_job = Arc::new(ImportJob {
@@ -1646,9 +1651,15 @@ impl Shared {
                         last_run,
                         ..job.clone()
                     });
-                    let rec = self
-                        .retries
-                        .record_with_attention(&kept_job, has_remaining, true);
+                    let (evicted, dropped) = if copy_only_partial_cleanup {
+                        deferred_kept = Some(kept_job.clone());
+                        (Vec::new(), Vec::new())
+                    } else {
+                        let rec = self
+                            .retries
+                            .record_with_attention(&kept_job, has_remaining, true);
+                        (rec.evicted, rec.dropped)
+                    };
                     if let Some(owner) = &kept_job.owner {
                         let rows = if has_remaining {
                             partial_skipped_rows(&owner.rows, &kept_job, &outcome)
@@ -1678,10 +1689,10 @@ impl Shared {
                                 .await;
                         }
                     }
-                    (rec.evicted, rec.dropped)
+                    (evicted, dropped)
                 };
                 self.dismiss(dropped);
-                (evicted, deferred_emit, scan_user)
+                (evicted, deferred_emit, deferred_kept, scan_user)
             };
 
             if let Some(user) = scan_user {
@@ -1702,11 +1713,20 @@ impl Shared {
                     }
                 }
             }
-            if let Some((user_id, rows)) = deferred_emit {
+            if deferred_kept.is_some() || deferred_emit.is_some() {
                 let _emit = self.emit_lock.lock().await;
-                self.deps
-                    .emit(&user_id, DownloadEvent::Progress(rows))
-                    .await;
+                if let Some(kept_job) = deferred_kept {
+                    let rec = self
+                        .retries
+                        .record_with_attention(&kept_job, has_remaining, true);
+                    self.dismiss(rec.dropped);
+                    evicted.extend(rec.evicted);
+                }
+                if let Some((user_id, rows)) = deferred_emit {
+                    self.deps
+                        .emit(&user_id, DownloadEvent::Progress(rows))
+                        .await;
+                }
             }
             self.cleanup_evicted(evicted).await;
             self.clear_in_flight(library);
@@ -4028,5 +4048,37 @@ mod tests {
             2,
             "refused rematch must not needlessly break shared hardlinks"
         );
+    }
+
+    #[tokio::test]
+    async fn relocate_file_waits_for_folder_write_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        let peer = tmp.path().join("peer");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&peer).unwrap();
+        let file = lib.join("track.flac");
+        std::fs::write(&file, b"audio").unwrap();
+
+        let (queue, _stub, _deps) = queue(StubImporter::new());
+        let read_guard = queue.folder_locks().read_pair(&lib, &peer).await;
+
+        let q2 = queue.clone();
+        let lib2 = lib.clone();
+        let file2 = file.clone();
+        let handle = tokio::spawn(async move { q2.relocate_file(&lib2, &file2).await });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            !handle.is_finished(),
+            "relocate_file must block while folder read lock is held"
+        );
+
+        drop(read_guard);
+        let reloc = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("relocate_file should finish after read guard drops")
+            .unwrap();
+        assert!(reloc.failure.is_none(), "{:?}", reloc.failure);
     }
 }

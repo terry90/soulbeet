@@ -27,8 +27,8 @@ pub use taste::{build_profile, ProfileBuild};
 
 /// Keeps one signal from crowding out the others in the blend.
 pub const MAX_CANDIDATES_PER_SIGNAL: usize = 500;
-/// One hour: a generator still running then is given up on for this run.
-const GENERATOR_TIMEOUT: Duration = Duration::from_secs(3600);
+/// 15 minutes: a generator still running then is given up on for this run.
+const GENERATOR_TIMEOUT: Duration = Duration::from_secs(900);
 /// Facts are read for this many candidates per one wanted, the best scored first.
 const ENRICHED_PER_WANTED: usize = 3;
 
@@ -148,14 +148,19 @@ pub async fn recommend(
         generators.len(),
         target_count
     );
+    let outcomes = futures::future::join_all(generators.iter().map(|generator| async move {
+        let outcome =
+            tokio::time::timeout(GENERATOR_TIMEOUT, generator.generate(profile, config)).await;
+        (generator, outcome)
+    }))
+    .await;
+
     let mut sets = Vec::new();
-    for generator in generators {
+    for (generator, outcome) in outcomes {
         let name = generator.name();
-        let Ok(output) =
-            tokio::time::timeout(GENERATOR_TIMEOUT, generator.generate(profile, config)).await
-        else {
-            warn!("Generator '{name}' timed out after 1 h");
-            errors.record(generator.label(), "timed out after 1 h");
+        let Ok(output) = outcome else {
+            warn!("Generator '{name}' timed out after 15 min");
+            errors.record(generator.label(), "timed out after 15 min");
             continue;
         };
         info!(
@@ -498,8 +503,79 @@ mod tests {
         let e = &report.source_errors[0];
         assert_eq!(
             (e.source.as_str(), e.message.as_str()),
-            ("Stuck radio", "timed out after 1 h")
+            ("Stuck radio", "timed out after 15 min")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn generators_run_concurrently_and_preserve_input_order() {
+        struct DelayedGenerator {
+            name: &'static str,
+            label: &'static str,
+            delay: Duration,
+            track: &'static str,
+        }
+
+        #[async_trait::async_trait]
+        impl CandidateGenerator for DelayedGenerator {
+            fn name(&self) -> &'static str {
+                self.name
+            }
+            fn label(&self) -> &'static str {
+                self.label
+            }
+            fn weight(&self) -> f64 {
+                0.5
+            }
+            async fn generate(&self, _: &UserMusicProfile, _: &ProfileConfig) -> GeneratorOutput {
+                tokio::time::sleep(self.delay).await;
+                let mut set = CandidateSet::new();
+                set.insert(candidate(self.name, self.label, self.track, 1.0));
+                GeneratorOutput {
+                    candidates: set,
+                    signals: vec![],
+                    errors: SourceErrors::default(),
+                }
+            }
+        }
+
+        let slow: Arc<dyn CandidateGenerator> = Arc::new(DelayedGenerator {
+            name: "first",
+            label: "First Gen",
+            delay: Duration::from_secs(20),
+            track: "t1",
+        });
+        let fast: Arc<dyn CandidateGenerator> = Arc::new(DelayedGenerator {
+            name: "second",
+            label: "Second Gen",
+            delay: Duration::from_secs(5),
+            track: "t2",
+        });
+
+        let started = tokio::time::Instant::now();
+        let (got, report) = recommend(
+            &seeded(),
+            &[slow, fast],
+            &FakeKnowledge::default(),
+            &balanced(),
+            10,
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(got.len(), 2);
+        // Concurrent execution takes ~20s (max), not ~25s (sum).
+        assert!(
+            elapsed < Duration::from_secs(24),
+            "generators ran sequentially: {elapsed:?}"
+        );
+        let pipeline_names: Vec<&str> = report
+            .pipeline_reports
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(pipeline_names, vec!["first", "second"]);
+        assert!(report.sources.ends_with(&["First Gen".to_string(), "Second Gen".to_string()]));
     }
 
     #[tokio::test]
