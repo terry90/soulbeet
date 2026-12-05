@@ -1266,7 +1266,7 @@ fn filter_rejection(
         (&mut dropped.not_lossless, REASON_FORMAT_FILTERED)
     } else if filters
         .max_queue_length
-        .is_some_and(|max| !facts.source_queue_length.is_some_and(|queue| queue <= max))
+        .is_some_and(|max| facts.source_queue_length.is_none_or(|queue| queue > max))
     {
         (&mut dropped.queue_length, "queue_length")
     } else {

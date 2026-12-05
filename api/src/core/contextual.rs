@@ -1595,7 +1595,7 @@ fn matches_selection_rules(
         let Some(cutoff) = now.checked_sub_signed(chrono::Duration::days(i64::from(days))) else {
             return false;
         };
-        if !parse_rfc3339_utc(song.played.as_deref()).is_some_and(|dt| dt <= cutoff) {
+        if parse_rfc3339_utc(song.played.as_deref()).is_none_or(|dt| dt > cutoff) {
             return false;
         }
     }
@@ -1628,7 +1628,7 @@ fn matches_selection_rules(
         let Some(cutoff) = now.checked_sub_signed(chrono::Duration::days(i64::from(days))) else {
             return false;
         };
-        if !parse_rfc3339_utc(song.created.as_deref()).is_some_and(|dt| dt >= cutoff) {
+        if parse_rfc3339_utc(song.created.as_deref()).is_none_or(|dt| dt < cutoff) {
             return false;
         }
     }

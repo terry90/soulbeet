@@ -117,7 +117,7 @@ fn extract_header(root: &Value) -> (Option<String>, Option<String>) {
 
 fn is_bullet_separator(text: &str) -> bool {
     let t = text.trim();
-    t == "•" || t == "·" || t == "\u{2022}"
+    t == "•" || t == "·"
 }
 
 fn is_four_digit_year(text: &str) -> bool {
