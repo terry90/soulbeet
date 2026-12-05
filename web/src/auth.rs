@@ -48,15 +48,25 @@ enum BootProbeOutcome {
 fn classify_boot_probe(result: Result<Option<AuthResponse>, ServerFnError>) -> BootProbeOutcome {
     match result {
         Ok(Some(user)) => BootProbeOutcome::SignedIn(user),
-        Ok(None) | Err(ServerFnError::ServerError { code: 401, .. }) => BootProbeOutcome::SignedOut,
+        Ok(None)
+        | Err(ServerFnError::ServerError { code: 401, .. })
+        | Err(ServerFnError::Request(dioxus::fullstack::RequestError::Status(_, 401))) => {
+            BootProbeOutcome::SignedOut
+        }
         Err(err) => BootProbeOutcome::ReachabilityError(friendly_error(&err)),
     }
 }
 
 #[component]
 pub fn AuthProvider(children: Element) -> Element {
-    let mut auth_state = use_resource(move || async move { api::get_current_user().await });
+    let auth_state = use_resource(move || async move { api::get_current_user().await });
+    render_auth_provider(auth_state, children)
+}
 
+fn render_auth_provider(
+    mut auth_state: Resource<Result<Option<AuthResponse>, ServerFnError>>,
+    children: Element,
+) -> Element {
     let auth_signal = use_signal(|| None::<AuthResponse>);
     let mut initialized = use_signal(|| false);
     let mut boot_error = use_signal(|| None::<String>);
@@ -67,11 +77,16 @@ pub fn AuthProvider(children: Element) -> Element {
     // its address must not be taken for signed out and sent to the login.
     // HTTP 401 from /api/auth/me means unauthenticated (proceed to login),
     // whereas transport / 5xx failures preserve playback state and offer retry.
+    // Subscribe via `auth_state.state()` (not `.finished()`, which peeks without
+    // subscribing) so the effect always re-runs when the initial probe or a
+    // retry transitions from Pending to Ready.
     use_effect(move || {
-        if !auth_state.finished() {
+        let state = auth_state.state().cloned();
+        let maybe_result = auth_state.read().clone();
+        if !matches!(state, UseResourceState::Ready) {
             return;
         }
-        if let Some(result) = auth_state.read().clone() {
+        if let Some(result) = maybe_result {
             retrying.set(false);
             match classify_boot_probe(result) {
                 BootProbeOutcome::SignedIn(user) => {
@@ -177,6 +192,12 @@ mod tests {
             })),
             BootProbeOutcome::SignedOut
         );
+        assert_eq!(
+            classify_boot_probe(Err(ServerFnError::Request(
+                dioxus::fullstack::RequestError::Status("Unauthorized".to_string(), 401)
+            ))),
+            BootProbeOutcome::SignedOut
+        );
         assert!(matches!(
             classify_boot_probe(Err(ServerFnError::ServerError {
                 message: "Service Unavailable".to_string(),
@@ -185,5 +206,76 @@ mod tests {
             })),
             BootProbeOutcome::ReachabilityError(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn auth_provider_transitions_from_pending_spinner_to_children_on_401() {
+        #[component]
+        fn Harness() -> Element {
+            let auth_state = use_resource(|| async {
+                tokio::task::yield_now().await;
+                Err(ServerFnError::ServerError {
+                    message: "HTTP 401: No auth token found".to_string(),
+                    code: 401,
+                    details: None,
+                })
+            });
+            render_auth_provider(auth_state, rsx! { p { "Login Form Ready" } })
+        }
+
+        let mut dom = VirtualDom::new(Harness);
+        dom.rebuild_in_place();
+        assert!(
+            !dioxus::ssr::render(&dom).contains("Login Form Ready"),
+            "children must stay hidden while probe is pending"
+        );
+
+        for _ in 0..4 {
+            tokio::time::timeout(std::time::Duration::from_secs(1), dom.wait_for_work())
+                .await
+                .expect("resource completion must schedule VirtualDom work");
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            if dioxus::ssr::render(&dom).contains("Login Form Ready") {
+                return;
+            }
+        }
+        panic!(
+            "AuthProvider stayed stuck on boot spinner after 401: {}",
+            dioxus::ssr::render(&dom)
+        );
+    }
+
+    #[tokio::test]
+    async fn auth_provider_transitions_from_pending_spinner_to_retry_screen_on_503() {
+        #[component]
+        fn Harness() -> Element {
+            let auth_state = use_resource(|| async {
+                tokio::task::yield_now().await;
+                Err(ServerFnError::ServerError {
+                    message: "Service Unavailable".to_string(),
+                    code: 503,
+                    details: None,
+                })
+            });
+            render_auth_provider(auth_state, rsx! { p { "Login Form Ready" } })
+        }
+
+        let mut dom = VirtualDom::new(Harness);
+        dom.rebuild_in_place();
+        for _ in 0..4 {
+            tokio::time::timeout(std::time::Duration::from_secs(1), dom.wait_for_work())
+                .await
+                .expect("resource completion must schedule VirtualDom work");
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            let html = dioxus::ssr::render(&dom);
+            if html.contains("Could not reach Soulbeet") {
+                assert!(!html.contains("Login Form Ready"));
+                return;
+            }
+        }
+        panic!(
+            "AuthProvider stayed stuck on boot spinner after 503: {}",
+            dioxus::ssr::render(&dom)
+        );
     }
 }
