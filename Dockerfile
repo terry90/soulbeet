@@ -7,7 +7,7 @@ ARG TIER=light
 # Build Tailwind CSS in the official Node 22 image (runs in parallel with Rust setup).
 # The lockfile lists the oxide and lightningcss native packages of every platform,
 # and npm ci installs the one for this arch (amd64 or arm64).
-FROM node:22-bookworm-slim AS css-builder
+FROM node:26-bookworm-slim AS css-builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -18,7 +18,7 @@ COPY desktop/src ./desktop/src
 RUN npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
 
 # Build Stage
-FROM rust:1.91-bookworm AS builder
+FROM rust:1.99-bookworm AS builder
 ARG TARGETARCH
 
 # Install build dependencies
@@ -73,7 +73,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
 RUN mkdir -p /empty_data /empty_plugins \
   && chmod 0755 /empty_data /empty_plugins
 
-FROM python:3.11-slim-bookworm AS beets-builder
+FROM python:3.15-slim-bookworm AS beets-builder
 
 # Re-declare so the ARG is in scope within this stage (Dockerfile ARG scoping).
 ARG TIER=light
@@ -139,7 +139,7 @@ RUN sed -i '1s|^.*$|#!/usr/bin/python3|' $VIRTUAL_ENV/bin/beet
 # Only when the tier sets YTDLP=true (full). They go in a tree of their own, /opt/ytdlp, apart
 # from beets' venv, so neither one's pins touch the other's. Same base as beets-builder, for the
 # runtime's CPython 3.11. /out is empty for the other tiers, so their images do not grow.
-FROM python:3.11-slim-bookworm AS ytdlp-builder
+FROM python:3.15-slim-bookworm AS ytdlp-builder
 ARG TIER=light
 COPY build/tiers/${TIER}.env /tmp/tier.env
 COPY build/requirements-ytdlp.txt /tmp/requirements-ytdlp.txt
@@ -159,7 +159,7 @@ RUN . /tmp/tier.env \
 
 # Static ffmpeg binaries (consumed by chroma-native when FFMPEG=true).
 # Declared before chroma-native so the bind-mount forward-reference resolves.
-FROM docker.io/mwader/static-ffmpeg:8.0.1 AS ffmpeg-stage
+FROM docker.io/mwader/static-ffmpeg:9.1 AS ffmpeg-stage
 
 # --- Chroma native deps (libchromaprint + libav* shared libs) ---
 # Empty for TIER=light (APT_EXTRAS=""); populated for medium/full.
