@@ -107,71 +107,64 @@ pub fn SeasonalHeroCard(
 
     if has_detail_route {
         return rsx! {
-            div {
-                role: "button",
-                tabindex: "0",
-                aria_label: "{card_aria_label}",
-                class: "group relative overflow-hidden rounded-[16px] border border-beet-border-default hover:border-beet-border-strong bg-beet-surface text-left transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid {class}",
+            article {
+                class: "group relative rounded-[16px] border border-beet-border-default hover:border-beet-border-strong bg-beet-surface text-left transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.99] {class}",
                 style: "{section_style}",
-                onclick: move |_| {
-                    if let Some(open_cb) = &on_open {
-                        open_cb.call(());
+
+                div {
+                    class: "absolute inset-0 overflow-hidden rounded-[16px] pointer-events-none",
+                    aria_hidden: "true",
+                    if let Some(url) = show_art {
+                        img {
+                            src: "{url}",
+                            alt: "",
+                            aria_hidden: "true",
+                            class: "absolute inset-0 w-full h-full object-cover",
+                            loading: "lazy",
+                            decoding: "async",
+                            onerror: move |_| failed_art_url.set(Some(url.clone())),
+                        }
+                    } else if let (Some(slug), Some(theme)) = (procedural_slug.as_deref(), procedural_theme) {
+                        div {
+                            class: "absolute inset-0",
+                            style: "background:{theme.background};",
+                            {render_mix_sleeve_art(slug, &format!("hero-{hero_instance_id}-{slug}"))}
+                        }
+                    } else {
+                        div {
+                            class: "absolute inset-0",
+                            style: "background-image: radial-gradient(circle at 82% 24%, rgba(168, 27, 168, 0.32), transparent 56%), radial-gradient(circle at 18% 85%, rgba(0, 229, 141, 0.16), transparent 52%);",
+                        }
                     }
-                },
-                onkeydown: move |evt: KeyboardEvent| {
-                    if !evt.is_auto_repeating()
-                        && (matches!(evt.key(), Key::Enter)
-                            || matches!(evt.key(), Key::Character(ref s) if s == " "))
+
                     {
-                        evt.prevent_default();
+                        let hero_scrim = if has_photo_art {
+                            "linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 94%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 78%, transparent) 54%, color-mix(in srgb, var(--beet-canvas) 42%, transparent) 100%), linear-gradient(0deg, color-mix(in srgb, var(--beet-canvas) 86%, transparent) 0%, transparent 55%)"
+                        } else {
+                            "linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 80%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 44%, transparent) 54%, color-mix(in srgb, var(--beet-canvas) 6%, transparent) 100%)"
+                        };
+                        rsx! {
+                            div {
+                                class: "absolute inset-0",
+                                style: "background: {hero_scrim};",
+                            }
+                        }
+                    }
+                }
+
+                button {
+                    r#type: "button",
+                    aria_label: "{card_aria_label}",
+                    class: "absolute inset-0 z-0 rounded-[16px] cursor-pointer",
+                    onclick: move |_| {
                         if let Some(open_cb) = &on_open {
                             open_cb.call(());
                         }
-                    }
-                },
-
-                if let Some(url) = show_art {
-                    img {
-                        src: "{url}",
-                        alt: "",
-                        aria_hidden: "true",
-                        class: "absolute inset-0 w-full h-full object-cover",
-                        loading: "lazy",
-                        decoding: "async",
-                        onerror: move |_| failed_art_url.set(Some(url.clone())),
-                    }
-                } else if let (Some(slug), Some(theme)) = (procedural_slug.as_deref(), procedural_theme) {
-                    div {
-                        class: "absolute inset-0 pointer-events-none",
-                        aria_hidden: "true",
-                        style: "background:{theme.background};",
-                        {render_mix_sleeve_art(slug, &format!("hero-{hero_instance_id}-{slug}"))}
-                    }
-                } else {
-                    div {
-                        class: "absolute inset-0 pointer-events-none",
-                        aria_hidden: "true",
-                        style: "background-image: radial-gradient(circle at 82% 24%, rgba(168, 27, 168, 0.32), transparent 56%), radial-gradient(circle at 18% 85%, rgba(0, 229, 141, 0.16), transparent 52%);",
-                    }
+                    },
                 }
 
-                {
-                    let hero_scrim = if has_photo_art {
-                        "linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 94%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 78%, transparent) 54%, color-mix(in srgb, var(--beet-canvas) 42%, transparent) 100%), linear-gradient(0deg, color-mix(in srgb, var(--beet-canvas) 86%, transparent) 0%, transparent 55%)"
-                    } else {
-                        "linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 80%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 44%, transparent) 54%, color-mix(in srgb, var(--beet-canvas) 6%, transparent) 100%)"
-                    };
-                    rsx! {
-                        div {
-                            class: "absolute inset-0 pointer-events-none",
-                            aria_hidden: "true",
-                            style: "background: {hero_scrim};",
-                        }
-                    }
-                }
-
-                // Balanced DESIGN.md typography & spacing: Space Grotesk display + Commit Mono metadata, zero buttons
-                div { class: "relative z-10 p-5 sm:p-6 flex flex-col justify-between gap-4 max-w-[74%] sm:max-w-lg",
+                // Balanced DESIGN.md typography & spacing: Space Grotesk display + Commit Mono metadata
+                div { class: "relative z-10 pointer-events-none p-5 sm:p-6 flex flex-col justify-between gap-4 max-w-[74%] sm:max-w-lg",
                     div { class: "space-y-1.5",
                         h2 { class: "text-[24px] sm:text-[30px] font-bold leading-[1.12] tracking-[-0.025em] text-beet-text-primary",
                             "{title}"
@@ -361,11 +354,17 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        assert!(html.contains("role=\"button\""), "{html}");
+        assert!(html.contains("<article"), "{html}");
+        assert!(!html.contains("role=\"button\""), "{html}");
         assert!(html.contains("var(--beet-canvas)"), "{html}");
         assert!(html.contains("NOV 19 - DEC 24"), "{html}");
         assert!(!html.contains("AUTO-CLEANS"), "{html}");
-        assert!(!html.contains("<button"), "hero card with detail route should stay button-free: {html}");
+        assert_eq!(
+            html.matches("<button").count(),
+            1,
+            "hero card with detail route should render only the stretched primary button: {html}"
+        );
+        assert!(!html.contains("role=\"group\""), "{html}");
     }
 
     #[test]

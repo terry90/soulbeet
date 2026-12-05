@@ -1,7 +1,10 @@
 package org.soulbeet.media
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -42,6 +45,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiException
@@ -730,6 +734,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var progressPollingJob: Job? = null
     private var trackRefreshJob: Job? = null
+    private var transientRetryJob: Job? = null
+    private var transientRetryCount: Int = 0
+    private var transientRetryMediaId: String? = null
     private var currentTrackContext: TrackActionContext? = null
     private var trackContextGeneration: Long = 0L
     private val activePrefetchParents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -797,9 +804,37 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val currentPlayer = player
-        persistSessionDetached(coreOrNull(), captureSessionSnapshot(currentPlayer))
-        if (currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0) {
-            stopSelf()
+        val snapshot = captureSessionSnapshot(currentPlayer)
+        val core = coreOrNull()
+        val shouldStop = currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0
+        if (!shouldStop) {
+            persistSessionDetached(core, snapshot)
+            return
+        }
+        serviceScope.launch {
+            try {
+                if (core != null && snapshot != null) {
+                    withTimeoutOrNull(TASK_REMOVED_SAVE_TIMEOUT_MS) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                PlaybackSessionStore.saveSession(
+                                    core = core,
+                                    queueTrackIds = snapshot.queueTrackIds,
+                                    currentIndex = snapshot.currentIndex,
+                                    positionMs = snapshot.positionMs,
+                                    isPlaying = snapshot.isPlaying,
+                                    sourceLabel = snapshot.sourceLabel,
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                val p = player
+                if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
+                    stopSelf()
+                }
+            }
         }
     }
 
@@ -808,6 +843,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         progressPollingJob = null
         trackRefreshJob?.cancel()
         trackRefreshJob = null
+        resetTransientRetryState()
 
         val currentPlayer = player
         val snapshot = captureSessionSnapshot(currentPlayer)?.copy(isPlaying = false)
@@ -1129,6 +1165,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
 
             if (isPlaying) {
+                resetTransientRetryState()
                 startProgressPolling()
             } else {
                 progressPollingJob?.cancel()
@@ -1151,6 +1188,31 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             repository.setLastError(error.localizedMessage ?: "Playback failed")
             val currentPlayer = player ?: return
             val core = coreOrNull() ?: return
+            val currentItemId = currentPlayer.currentMediaItem?.mediaId
+            if (currentItemId != transientRetryMediaId) {
+                transientRetryJob?.cancel()
+                transientRetryJob = null
+                transientRetryMediaId = currentItemId
+                transientRetryCount = 0
+            }
+            if (isTransientNetworkOrIoError(error) &&
+                !core.isOfflineOnly() &&
+                isDeviceOnline() &&
+                transientRetryCount < MAX_TRANSIENT_PLAYBACK_RETRIES
+            ) {
+                val attempt = ++transientRetryCount
+                val backoffMs = TRANSIENT_RETRY_BACKOFF_MS.getOrElse(attempt - 1) { 2_000L }
+                transientRetryJob?.cancel()
+                transientRetryJob = serviceScope.launch {
+                    delay(backoffMs)
+                    val activePlayer = player ?: return@launch
+                    if (activePlayer !== currentPlayer) return@launch
+                    if (activePlayer.currentMediaItem?.mediaId != currentItemId) return@launch
+                    activePlayer.prepare()
+                    activePlayer.play()
+                }
+                return
+            }
             if (isOfflineOrNetworkFailure(error) || core.isOfflineOnly()) {
                 skipToNextCachedTrack(currentPlayer, core)
             }
@@ -1158,6 +1220,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     }
 
     private fun handleTrackTransition(currentPlayer: ExoPlayer, mediaItem: MediaItem?) {
+        resetTransientRetryState()
         trackRefreshJob?.cancel()
         trackRefreshJob = null
         val expectedGeneration = ++trackContextGeneration
@@ -1501,10 +1564,35 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
+    private fun resetTransientRetryState() {
+        transientRetryJob?.cancel()
+        transientRetryJob = null
+        transientRetryCount = 0
+        transientRetryMediaId = null
+    }
+
+    private fun isDeviceOnline(): Boolean = runCatching {
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching true
+        val network = cm.activeNetwork ?: return@runCatching false
+        val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
+    private fun isTransientNetworkOrIoError(error: PlaybackException): Boolean {
+        if (error.cause is OfflineTrackUnavailableException) return false
+        return error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
+    }
+
     private fun isOfflineOrNetworkFailure(error: PlaybackException): Boolean =
         error.cause is OfflineTrackUnavailableException ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+            error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
 
     private data class SessionSnapshot(
         val queueTrackIds: List<String>,
@@ -1543,6 +1631,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     companion object {
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L
         private const val DETACHED_SAVE_TIMEOUT_MS: Long = 2_000L
+        private const val TASK_REMOVED_SAVE_TIMEOUT_MS: Long = 1_500L
+        private const val MAX_TRANSIENT_PLAYBACK_RETRIES: Int = 2
+        private val TRANSIENT_RETRY_BACKOFF_MS: LongArray = longArrayOf(1_000L, 2_000L)
         private const val MAX_COVER_ART_PREFETCH_BATCH: Int = 24
         private const val COVER_ART_PREFETCH_CONCURRENCY: Int = 2
         private const val COVER_ART_PREFETCH_SIZE_PX: UInt = 512u

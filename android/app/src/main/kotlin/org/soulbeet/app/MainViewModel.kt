@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,6 +40,7 @@ import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
+import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
 import org.soulbeet.app.data.PendingDropUndoController
@@ -272,7 +275,6 @@ data class AppUiState(
     val connectError: String? = null,
     val selectedTab: AppTab = AppTab.HOME,
     val playback: MediaPlaybackUiState = MediaPlaybackUiState(),
-    val livePositionMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = 0,
     val currentTrackDetails: FfiTrack? = null,
@@ -436,6 +438,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
+    val playbackPositionMs: StateFlow<Long> = mediaBridge.playbackPositionMs
+
+    private val cachePolicyMutex = Mutex()
+    private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
+
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
     private val inFlightTriageIds: MutableSet<String> = mutableSetOf()
     private var localSearchJob: Job? = null
@@ -537,7 +544,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(
                         playback = pb,
-                        livePositionMs = if (!pb.isPlaying) pb.positionMs else state.livePositionMs,
                     )
                 }
                 if (trackChanged || queueChanged) {
@@ -549,11 +555,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        viewModelScope.launch {
-            mediaBridge.playbackPositionMs.collectLatest { pos ->
-                _uiState.update { it.copy(livePositionMs = pos) }
-            }
-        }
         viewModelScope.launch {
             mediaBridge.shuffleEnabled.collectLatest { sh ->
                 _uiState.update { it.copy(shuffleEnabled = sh) }
@@ -768,6 +769,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             libraryTracksActionJob?.cancel()
             libraryTracksActionJob = null
             libraryTracksGen.incrementAndGet()
+            librarySnapshotGen.incrementAndGet()
             coverArtWarmJob?.cancel()
             coverArtWarmJob = null
             pinOperationJobs.values.forEach { it.cancel() }
@@ -940,6 +942,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = appContext,
                     qualityProfile = profileKey,
                 )
+            }
+        }
+    }
+
+    fun setCacheMaxAudioBytes(maxBytes: Long) {
+        if (maxBytes <= 0L) return
+        viewModelScope.launch {
+            prefsStore.setCacheMaxAudioBytes(maxBytes)
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core != null) {
+                withContext(Dispatchers.IO) {
+                    cachePolicyMutex.withLock {
+                        val currentPolicy = runCatching { core.cachePolicy() }.getOrNull()
+                            ?: return@withLock
+                        runCatching {
+                            core.setCachePolicy(currentPolicy.copy(maxBytes = maxBytes.toULong()))
+                        }
+                    }
+                }
+                refreshLibrarySnapshot(refreshTracks = false)
+            }
+            showNotice("Offline cache limit set to ${FormattingUtils.formatBytes(maxBytes)}")
+        }
+    }
+
+    fun clearUnpinnedCache() {
+        viewModelScope.launch {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            var clearFailed = false
+            val clearedBytes = withContext(Dispatchers.IO) {
+                cachePolicyMutex.withLock {
+                    val before = runCatching { core.cacheStats().unpinnedAudioBytes.toLong() }
+                        .getOrDefault(0L)
+                    if (before <= 0L) return@withLock 0L
+                    val prevPolicy = runCatching { core.cachePolicy() }.getOrNull()
+                        ?: return@withLock 0L
+                    val purgeResult = try {
+                        runCatching { core.setCachePolicy(prevPolicy.copy(maxBytes = 0uL)) }
+                    } finally {
+                        runCatching { core.setCachePolicy(prevPolicy) }
+                    }
+                    if (purgeResult.isFailure) {
+                        clearFailed = true
+                        return@withLock 0L
+                    }
+                    val after = runCatching { core.cacheStats().unpinnedAudioBytes.toLong() }
+                        .getOrDefault(0L)
+                    (before - after).coerceAtLeast(0L)
+                }
+            }
+            refreshLibrarySnapshot(refreshTracks = false)
+            when {
+                clearFailed -> showNotice("Failed to clear unpinned cache")
+                clearedBytes > 0L ->
+                    showNotice("Cleared ${FormattingUtils.formatBytes(clearedBytes)} of unpinned cache")
+                else -> showNotice("No unpinned cache to clear")
             }
         }
     }
@@ -4046,7 +4104,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
             val pb = _uiState.value.playback
-            val snap = buildPlaybackSnapshot(pb, _uiState.value.livePositionMs)
+            val currentPosMs = playbackPositionMs.value.takeIf { it > 0L } ?: pb.positionMs
+            val snap = buildPlaybackSnapshot(pb, currentPosMs)
             runCatching {
                 core.connectTransferPlaybackTo(targetDeviceId, snap)
             }.onSuccess {
@@ -4066,7 +4125,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun pushConnectPlaybackSnapshot(pb: MediaPlaybackUiState) {
         val core = SoulbeetCoreProvider.getOrNull() ?: return
         if (core.isOfflineOnly() || _uiState.value.connectState?.connected != true) return
-        val snap = buildPlaybackSnapshot(pb, _uiState.value.livePositionMs)
+        val currentPosMs = playbackPositionMs.value.takeIf { it > 0L } ?: pb.positionMs
+        val snap = buildPlaybackSnapshot(pb, currentPosMs)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { core.connectUpdateState(snap) }
         }
@@ -4317,6 +4377,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshLibrarySnapshot(refreshTracks: Boolean = true) {
         val core = SoulbeetCoreProvider.getOrNull() ?: return
+        val gen = librarySnapshotGen.incrementAndGet()
         val hidden = hiddenTriageIds.value
 
         withContext(Dispatchers.IO) {
@@ -4447,7 +4508,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 null
             }
 
+            if (librarySnapshotGen.get() != gen) return@withContext
+
             _uiState.update { state ->
+                if (librarySnapshotGen.get() != gen) return@update state
                 val mergedPins = buildList {
                     for (pin in pins) {
                         if (pin.target !in state.unpinningTargets) {
@@ -4473,12 +4537,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cur
                     }
                 }
-                val applyTracks = refreshedTracks != null &&
-                    !state.libraryTracksLoading &&
-                    libraryTracksGen.get() == tracksGenBefore
-                val updatedTracks = if (applyTracks) refreshedTracks!!.first else state.libraryTracks
-                val updatedTotal = if (applyTracks) refreshedTracks!!.second else state.libraryTracksTotal
-                val updatedNextOffset = if (applyTracks) refreshedTracks!!.third else state.libraryTracksNextOffset
+                val tracksToApply = refreshedTracks?.takeIf {
+                    !state.libraryTracksLoading && libraryTracksGen.get() == tracksGenBefore
+                }
+                val applyTracks = tracksToApply != null
+                val updatedTracks = tracksToApply?.first ?: state.libraryTracks
+                val updatedTotal = tracksToApply?.second ?: state.libraryTracksTotal
+                val updatedNextOffset = tracksToApply?.third ?: state.libraryTracksNextOffset
                 val updatedHasMore = if (applyTracks) {
                     updatedTracks.isNotEmpty() && updatedNextOffset.toLong() < updatedTotal
                 } else {
@@ -4687,17 +4752,22 @@ internal fun mergeLocalSearchResults(
     local: FfiSearchResults,
     isOfflineOnly: Boolean,
 ): FfiSearchResults {
-    val preserveRemote = !isOfflineOnly &&
+    val preserved = if (!isOfflineOnly &&
         current != null &&
         current.query.trim().equals(local.query.trim(), ignoreCase = true)
-    return if (preserveRemote) {
+    ) {
+        current
+    } else {
+        null
+    }
+    return if (preserved != null) {
         local.copy(
             offlineOnly = false,
-            onlineTracks = current!!.onlineTracks,
-            onlineAlbums = current.onlineAlbums,
-            onlineArtists = current.onlineArtists,
-            remoteProvider = current.remoteProvider,
-            remoteFallbackUsed = current.remoteFallbackUsed,
+            onlineTracks = preserved.onlineTracks,
+            onlineAlbums = preserved.onlineAlbums,
+            onlineArtists = preserved.onlineArtists,
+            remoteProvider = preserved.remoteProvider,
+            remoteFallbackUsed = preserved.remoteFallbackUsed,
         )
     } else {
         local.copy(offlineOnly = isOfflineOnly)

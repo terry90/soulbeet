@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::download_icon::{DownloadIcon, DownloadRowState};
 use super::inline_track_panel::InlineTrackPanel;
-use crate::CoverArt;
+use crate::{ArtFallbackKind, CoverImage};
 
 /// The year the album first came out and its release types, as
 /// "2003 · Album · Live"; None when it has neither.
@@ -51,8 +51,17 @@ pub fn AlbumResult(props: Props) -> Element {
 
                 // Cover art
                 div {
-                    class: "shrink-0",
-                    CoverArt { album: album.clone() }
+                    class: "w-20 h-20 shrink-0 rounded-md overflow-hidden border border-white/5",
+                    CoverImage {
+                        src: album.cover_url.clone().or_else(|| {
+                            album.mbid.as_ref().map(|mbid| {
+                                format!("https://coverartarchive.org/release/{mbid}/front-250")
+                            })
+                        }),
+                        alt: format!("Cover for {}", album.title),
+                        kind: ArtFallbackKind::Album,
+                        icon_size: 28,
+                    }
                 }
 
                 // Album info

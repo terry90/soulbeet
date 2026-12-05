@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
+use futures::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
 use sqlx::{Sqlite, SqlitePool, Transaction};
@@ -25,6 +26,7 @@ const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
 const CURSOR_GENRES_JSON: &str = "genres_json";
 pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
 const ALBUM_PAGE_SIZE: usize = 250;
+const ALBUM_DETAIL_CONCURRENCY: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
 const RATING_SYNC_PAGE_SIZE: usize = 500;
 
@@ -209,18 +211,19 @@ impl SyncEngine {
                     .get_album_list2("alphabeticalByName", ALBUM_PAGE_SIZE, offset)
                     .await?;
                 let count = page.len();
-                let mut page_details = Vec::with_capacity(count);
+                let mut album_ids = Vec::with_capacity(count);
                 for summary in page {
-                    if cancelled.load(Ordering::Relaxed) {
-                        return Ok(report);
-                    }
                     if let Some(c) = &summary.created {
                         if is_timestamp_newer(c, &newest_created) {
                             newest_created = c.clone();
                         }
                     }
-                    let detail = subsonic.get_album(&summary.id).await?;
-                    page_details.push(detail);
+                    album_ids.push(summary.id);
+                }
+                let page_details =
+                    fetch_album_details_batch(&subsonic, album_ids, cancelled).await?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(report);
                 }
                 if !page_details.is_empty() {
                     let mut tx = self.pool.begin().await?;
@@ -254,7 +257,7 @@ impl SyncEngine {
                     .await?;
                 let count = page.len();
                 let mut page_had_new = false;
-                let mut page_details = Vec::new();
+                let mut album_ids = Vec::new();
                 for summary in page {
                     if cancelled.load(Ordering::Relaxed) {
                         return Ok(report);
@@ -283,8 +286,12 @@ impl SyncEngine {
                             newest_created = c.clone();
                         }
                     }
-                    let detail = subsonic.get_album(&summary.id).await?;
-                    page_details.push(detail);
+                    album_ids.push(summary.id);
+                }
+                let page_details =
+                    fetch_album_details_batch(&subsonic, album_ids, cancelled).await?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(report);
                 }
                 if !page_details.is_empty() {
                     let mut tx = self.pool.begin().await?;
@@ -304,7 +311,7 @@ impl SyncEngine {
             // Refresh recently played albums (single page) for updated play counts / metadata.
             if !cancelled.load(Ordering::Relaxed) {
                 let recent_page = subsonic.get_album_list2("recent", DELTA_PAGE_SIZE, 0).await?;
-                let mut recent_details = Vec::new();
+                let mut recent_album_ids = Vec::new();
                 for summary in recent_page {
                     if cancelled.load(Ordering::Relaxed) {
                         return Ok(report);
@@ -317,8 +324,12 @@ impl SyncEngine {
                             newest_created = c.clone();
                         }
                     }
-                    let detail = subsonic.get_album(&summary.id).await?;
-                    recent_details.push(detail);
+                    recent_album_ids.push(summary.id);
+                }
+                let recent_details =
+                    fetch_album_details_batch(&subsonic, recent_album_ids, cancelled).await?;
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(report);
                 }
                 if !recent_details.is_empty() {
                     let mut tx = self.pool.begin().await?;
@@ -1594,6 +1605,55 @@ fn slugify(input: &str) -> String {
         }
     }
     out.trim_end_matches('-').to_string()
+}
+
+fn is_missing_album_error(err: &CoreError) -> bool {
+    matches!(
+        err,
+        CoreError::ServerHttp {
+            status: 404 | 410,
+            ..
+        } | CoreError::Subsonic { code: 70, .. }
+    )
+}
+
+async fn fetch_album_details_batch(
+    subsonic: &SubsonicClient,
+    album_ids: Vec<String>,
+    cancelled: &AtomicBool,
+) -> CoreResult<Vec<SubsonicAlbumDetail>> {
+    if album_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut results = Vec::with_capacity(album_ids.len());
+    let mut stream = futures::stream::iter(album_ids)
+        .map(|album_id| async move {
+            if cancelled.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            match subsonic.get_album(&album_id).await {
+                Ok(detail) => Ok(Some(detail)),
+                Err(err) if is_missing_album_error(&err) => {
+                    tracing::warn!(
+                        album_id = %album_id,
+                        "skipping missing album during sync: {err}"
+                    );
+                    Ok(None)
+                }
+                Err(err) => Err(err),
+            }
+        })
+        .buffer_unordered(ALBUM_DETAIL_CONCURRENCY);
+
+    while let Some(res) = stream.next().await {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Some(detail) = res? {
+            results.push(detail);
+        }
+    }
+    Ok(results)
 }
 
 #[cfg(test)]

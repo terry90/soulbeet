@@ -46,6 +46,49 @@ impl std::fmt::Debug for AppConfigValues {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub struct AppConfigState {
+    pub slskd_url: Option<String>,
+    #[serde(default)]
+    pub slskd_api_key: Option<String>,
+    #[serde(default)]
+    pub slskd_api_key_configured: bool,
+}
+
+impl std::fmt::Debug for AppConfigState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfigState")
+            .field("slskd_url", &self.slskd_url)
+            .field(
+                "slskd_api_key",
+                &self.slskd_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("slskd_api_key_configured", &self.slskd_api_key_configured)
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub struct AppConfigUpdate {
+    pub slskd_url: Option<String>,
+    pub slskd_api_key: Option<String>,
+    #[serde(default)]
+    pub clear_slskd_api_key: bool,
+}
+
+impl std::fmt::Debug for AppConfigUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfigUpdate")
+            .field("slskd_url", &self.slskd_url)
+            .field(
+                "slskd_api_key",
+                &self.slskd_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("clear_slskd_api_key", &self.clear_slskd_api_key)
+            .finish()
+    }
+}
+
 /// Decrypts a stored `slskd_api_key` value, transparently returning legacy plaintext
 /// values stored before at-rest encryption was enabled.
 #[cfg(feature = "server")]
@@ -82,35 +125,33 @@ pub(crate) fn validate_slskd_url(raw: &str) -> Result<String, String> {
 }
 
 #[cfg(feature = "server")]
-pub(crate) async fn load_app_config_in(
-    db: &sqlx::SqlitePool,
-    key: &crate::secret_key::SecretKey,
-) -> Result<AppConfigValues, String> {
+pub(crate) async fn load_app_config_in(db: &sqlx::SqlitePool) -> Result<AppConfigState, String> {
     use crate::models::app_config::keys;
 
     let slskd_url = AppConfig::get_in(db, keys::SLSKD_URL).await?;
-    let slskd_api_key = AppConfig::get_in(db, keys::SLSKD_API_KEY)
+    let slskd_api_key_configured = AppConfig::get_in(db, keys::SLSKD_API_KEY)
         .await?
-        .map(|stored| decrypt_slskd_api_key(key, &stored));
+        .is_some_and(|stored| !stored.trim().is_empty());
 
-    Ok(AppConfigValues {
+    Ok(AppConfigState {
         slskd_url,
-        slskd_api_key,
+        slskd_api_key: None,
+        slskd_api_key_configured,
     })
 }
 
 #[get("/api/config", _: AdminSession)]
-pub async fn get_app_config() -> Result<AppConfigValues, ServerFnError> {
-    load_app_config_in(&crate::db::DB, crate::secret_key::current())
+pub async fn get_app_config() -> Result<AppConfigState, ServerFnError> {
+    load_app_config_in(&crate::db::DB)
         .await
         .map_err(server_error)
 }
 
 #[cfg(feature = "server")]
-pub(crate) async fn apply_app_config_update_in(
+pub(crate) async fn save_app_config_in(
     db: &sqlx::SqlitePool,
     key: &crate::secret_key::SecretKey,
-    config: &AppConfigValues,
+    config: &AppConfigUpdate,
 ) -> Result<(), String> {
     use crate::models::app_config::keys;
     use crate::services::SLSKD_ENV_BOOTSTRAPPED_KEY;
@@ -130,10 +171,10 @@ pub(crate) async fn apply_app_config_update_in(
         AppConfig::set_in(db, SLSKD_ENV_BOOTSTRAPPED_KEY, "true").await?;
     }
 
-    if let Some(v) = &config.slskd_api_key {
-        if v.trim().is_empty() {
-            AppConfig::delete_in(db, keys::SLSKD_API_KEY).await?;
-        } else {
+    if config.clear_slskd_api_key {
+        AppConfig::delete_in(db, keys::SLSKD_API_KEY).await?;
+    } else if let Some(v) = &config.slskd_api_key {
+        if !v.trim().is_empty() {
             let encrypted = crate::crypto::encrypt(key, v)?;
             AppConfig::set_in(db, keys::SLSKD_API_KEY, &encrypted).await?;
         }
@@ -142,11 +183,25 @@ pub(crate) async fn apply_app_config_update_in(
     Ok(())
 }
 
+#[cfg(all(test, feature = "server"))]
+pub(crate) async fn apply_app_config_update_in(
+    db: &sqlx::SqlitePool,
+    key: &crate::secret_key::SecretKey,
+    config: &AppConfigValues,
+) -> Result<(), String> {
+    let update = AppConfigUpdate {
+        slskd_url: config.slskd_url.clone(),
+        slskd_api_key: config.slskd_api_key.clone(),
+        clear_slskd_api_key: false,
+    };
+    save_app_config_in(db, key, &update).await
+}
+
 #[post("/api/config", _: AdminSession)]
-pub async fn update_app_config(config: AppConfigValues) -> Result<AppConfigValues, ServerFnError> {
+pub async fn update_app_config(config: AppConfigUpdate) -> Result<AppConfigState, ServerFnError> {
     use crate::services::reload_providers;
 
-    apply_app_config_update_in(&crate::db::DB, crate::secret_key::current(), &config)
+    save_app_config_in(&crate::db::DB, crate::secret_key::current(), &config)
         .await
         .map_err(server_error)?;
 
@@ -172,6 +227,18 @@ mod tests {
         assert!(rendered.contains("http://slskd:5030"), "{rendered}");
         assert!(rendered.contains("[REDACTED]"), "{rendered}");
         assert!(!rendered.contains("super-secret-api-key"), "{rendered}");
+
+        let update = AppConfigUpdate {
+            slskd_url: Some("http://slskd:5030".to_string()),
+            slskd_api_key: Some("super-secret-api-key".to_string()),
+            clear_slskd_api_key: false,
+        };
+        let update_rendered = format!("{update:?}");
+        assert!(update_rendered.contains("[REDACTED]"), "{update_rendered}");
+        assert!(
+            !update_rendered.contains("super-secret-api-key"),
+            "{update_rendered}"
+        );
 
         let empty = AppConfigValues::default();
         let empty_rendered = format!("{empty:?}");
@@ -208,17 +275,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slskd_api_key_encrypts_at_rest_and_reads_legacy_plaintext() {
+    async fn slskd_api_key_encrypts_at_rest_never_returns_plaintext_and_supports_keep_or_clear() {
         let db = test_db::migrated().await;
         let key = SecretKey::new("k".repeat(32));
 
-        // Save via apply_app_config_update_in: stored value in SQLite must be encrypted.
-        apply_app_config_update_in(
+        // Initial state: unconfigured.
+        let initial = load_app_config_in(&db).await.unwrap();
+        assert_eq!(initial.slskd_api_key, None);
+        assert!(!initial.slskd_api_key_configured);
+
+        // Save via save_app_config_in: stored value in SQLite must be encrypted.
+        save_app_config_in(
             &db,
             &key,
-            &AppConfigValues {
+            &AppConfigUpdate {
                 slskd_url: Some("http://slskd:5030".to_string()),
                 slskd_api_key: Some("my-secret-key".to_string()),
+                clear_slskd_api_key: false,
             },
         )
         .await
@@ -230,46 +303,88 @@ mod tests {
             .unwrap();
         assert_ne!(raw_db_key, "my-secret-key");
         assert_eq!(
-            crate::crypto::decrypt(&key, &raw_db_key).unwrap(),
+            decrypt_slskd_api_key(&key, &raw_db_key),
             "my-secret-key"
         );
 
-        let loaded = load_app_config_in(&db, &key).await.unwrap();
+        // GET /api/config must NEVER return plaintext key, only configured=true.
+        let loaded = load_app_config_in(&db).await.unwrap();
         assert_eq!(loaded.slskd_url.as_deref(), Some("http://slskd:5030"));
-        assert_eq!(loaded.slskd_api_key.as_deref(), Some("my-secret-key"));
+        assert_eq!(loaded.slskd_api_key, None);
+        assert!(loaded.slskd_api_key_configured);
 
-        // Invalid URL fails without clobbering existing stored key.
-        assert!(apply_app_config_update_in(
+        // Saving with empty/None slskd_api_key and clear_slskd_api_key=false preserves stored key.
+        save_app_config_in(
             &db,
             &key,
-            &AppConfigValues {
-                slskd_url: Some("http://user:pass@slskd:5030".to_string()),
-                slskd_api_key: Some("new-key".to_string()),
-            },
-        )
-        .await
-        .is_err());
-        let after_invalid = load_app_config_in(&db, &key).await.unwrap();
-        assert_eq!(after_invalid.slskd_api_key.as_deref(), Some("my-secret-key"));
-
-        // Legacy plaintext stored directly in app_config still reads cleanly.
-        AppConfig::set_in(&db, keys::SLSKD_API_KEY, "legacy-plain-key")
-            .await
-            .unwrap();
-        let legacy = load_app_config_in(&db, &key).await.unwrap();
-        assert_eq!(legacy.slskd_api_key.as_deref(), Some("legacy-plain-key"));
-
-        // Clearing via empty string deletes the key.
-        apply_app_config_update_in(
-            &db,
-            &key,
-            &AppConfigValues {
-                slskd_url: None,
+            &AppConfigUpdate {
+                slskd_url: Some("http://slskd:5031".to_string()),
                 slskd_api_key: Some("   ".to_string()),
+                clear_slskd_api_key: false,
             },
         )
         .await
         .unwrap();
-        assert_eq!(AppConfig::get_in(&db, keys::SLSKD_API_KEY).await.unwrap(), None);
+        let still_stored = AppConfig::get_in(&db, keys::SLSKD_API_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decrypt_slskd_api_key(&key, &still_stored), "my-secret-key");
+
+        // Invalid URL fails without clobbering existing stored key.
+        assert!(save_app_config_in(
+            &db,
+            &key,
+            &AppConfigUpdate {
+                slskd_url: Some("http://user:pass@slskd:5030".to_string()),
+                slskd_api_key: Some("new-key".to_string()),
+                clear_slskd_api_key: false,
+            },
+        )
+        .await
+        .is_err());
+        let after_invalid = AppConfig::get_in(&db, keys::SLSKD_API_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decrypt_slskd_api_key(&key, &after_invalid), "my-secret-key");
+
+        // Legacy plaintext stored directly in app_config still decrypts cleanly and reports configured.
+        AppConfig::set_in(&db, keys::SLSKD_API_KEY, "legacy-plain-key")
+            .await
+            .unwrap();
+        let legacy = load_app_config_in(&db).await.unwrap();
+        assert_eq!(legacy.slskd_api_key, None);
+        assert!(legacy.slskd_api_key_configured);
+        assert_eq!(
+            decrypt_slskd_api_key(
+                &key,
+                &AppConfig::get_in(&db, keys::SLSKD_API_KEY)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            ),
+            "legacy-plain-key"
+        );
+
+        // Explicit clear_slskd_api_key=true deletes the key.
+        save_app_config_in(
+            &db,
+            &key,
+            &AppConfigUpdate {
+                slskd_url: None,
+                slskd_api_key: Some("ignored-when-clearing".to_string()),
+                clear_slskd_api_key: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            AppConfig::get_in(&db, keys::SLSKD_API_KEY).await.unwrap(),
+            None
+        );
+        let after_clear = load_app_config_in(&db).await.unwrap();
+        assert_eq!(after_clear.slskd_api_key, None);
+        assert!(!after_clear.slskd_api_key_configured);
     }
 }

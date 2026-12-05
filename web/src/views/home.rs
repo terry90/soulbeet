@@ -632,12 +632,9 @@ pub fn HomePage() -> Element {
                         h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                             "Jump Back In"
                         }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",
-                            onclick: move |_| {
-                                nav.push(Route::LibraryPage {});
-                            },
+                        Link {
+                            to: Route::LibraryPage {},
+                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary",
                             span { "Open Library" }
                             IconArrowRight { size: 13 }
                         }
@@ -646,25 +643,12 @@ pub fn HomePage() -> Element {
                     div { class: "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3",
                         for alb in recent_albums.iter().take(4) {
                             {
-                                let aid_open = alb.id.clone();
-                                let aid_key = alb.id.clone();
                                 let aid_play = alb.id.clone();
                                 let aname = alb.name.clone();
                                 rsx! {
-                                    div {
+                                    article {
                                         key: "home-alb-{alb.id}",
-                                        role: "button",
-                                        tabindex: "0",
-                                        class: "group flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            nav.push(Route::AlbumDetailPage { id: aid_open.clone() });
-                                        },
-                                        onkeydown: move |evt: KeyboardEvent| {
-                                            if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                evt.prevent_default();
-                                                nav.push(Route::AlbumDetailPage { id: aid_key.clone() });
-                                            }
-                                        },
+                                        class: "group relative flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
                                         div { class: "w-12 h-12 rounded-[8px] overflow-hidden bg-beet-surface-low border border-beet-border-subtle shrink-0 flex items-center justify-center",
                                             CoverImage {
                                                 src: alb.cover_art_url.clone(),
@@ -674,7 +658,9 @@ pub fn HomePage() -> Element {
                                             }
                                         }
                                         div { class: "min-w-0 flex-1",
-                                            p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
+                                            Link {
+                                                to: Route::AlbumDetailPage { id: alb.id.clone() },
+                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
                                                 "{alb.name}"
                                             }
                                             p { class: "text-[12px] text-beet-text-secondary truncate",
@@ -685,15 +671,9 @@ pub fn HomePage() -> Element {
                                             r#type: "button",
                                             aria_label: format!("Play {}", alb.name),
                                             title: format!("Play {}", alb.name),
-                                            class: "min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                                            onclick: move |evt: MouseEvent| {
-                                                evt.stop_propagation();
+                                            class: "relative z-10 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                                            onclick: move |_| {
                                                 play_album.call((aid_play.clone(), aname.clone()));
-                                            },
-                                            onkeydown: move |evt: KeyboardEvent| {
-                                                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                    evt.stop_propagation();
-                                                }
                                             },
                                             IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                         }
@@ -704,8 +684,6 @@ pub fn HomePage() -> Element {
 
                         for pl in jump_playlists.iter() {
                             {
-                                let pid_open = pl.id.clone();
-                                let pid_key = pl.id.clone();
                                 let pid_play = pl.id.clone();
                                 let pname = pl.name.clone();
                                 let category = pl.category;
@@ -721,20 +699,9 @@ pub fn HomePage() -> Element {
                                 );
                                 let pl_cover_url = pl.cover_art_url(300);
                                 rsx! {
-                                    div {
+                                    article {
                                         key: "home-pl-{pl.id}",
-                                        role: "button",
-                                        tabindex: "0",
-                                        class: "group flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            nav.push(Route::PlaylistDetailPage { id: pid_open.clone() });
-                                        },
-                                        onkeydown: move |evt: KeyboardEvent| {
-                                            if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                evt.prevent_default();
-                                                nav.push(Route::PlaylistDetailPage { id: pid_key.clone() });
-                                            }
-                                        },
+                                        class: "group relative flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
                                         div { class: "w-12 h-12 rounded-[8px] overflow-hidden border border-beet-border-subtle shrink-0 flex items-center justify-center",
                                             PlaylistArtwork {
                                                 mix_slug,
@@ -745,7 +712,9 @@ pub fn HomePage() -> Element {
                                             }
                                         }
                                         div { class: "min-w-0 flex-1",
-                                            p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
+                                            Link {
+                                                to: Route::PlaylistDetailPage { id: pl.id.clone() },
+                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
                                                 "{pl.name}"
                                             }
                                             div { class: "flex items-center gap-1.5 mt-0.5",
@@ -763,15 +732,9 @@ pub fn HomePage() -> Element {
                                             r#type: "button",
                                             aria_label: format!("Play {}", pl.name),
                                             title: format!("Play {}", pl.name),
-                                            class: "min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                                            onclick: move |evt: MouseEvent| {
-                                                evt.stop_propagation();
+                                            class: "relative z-10 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 sm:w-8 sm:h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 [@media(hover:none)]:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                                            onclick: move |_| {
                                                 play_playlist.call((pid_play.clone(), pname.clone()));
-                                            },
-                                            onkeydown: move |evt: KeyboardEvent| {
-                                                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                    evt.stop_propagation();
-                                                }
                                             },
                                             IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                         }
@@ -831,12 +794,9 @@ pub fn HomePage() -> Element {
                                 "{visible_triage.len()} PENDING"
                             }
                         }
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-accent-text hover:underline cursor-pointer",
-                            onclick: move |_| {
-                                nav.push(Route::DiscoverPage {});
-                            },
+                        Link {
+                            to: Route::DiscoverPage {},
+                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-accent-text hover:underline",
                             span { "Open Triage Deck" }
                             IconArrowRight { size: 13 }
                         }
@@ -909,12 +869,9 @@ pub fn HomePage() -> Element {
                     id_prefix: "home".to_string(),
                     show_owned_pct: true,
                     header_action: Some(rsx! {
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary cursor-pointer",
-                            onclick: move |_| {
-                                nav.push(Route::DiscoverPage {});
-                            },
+                        Link {
+                            to: Route::DiscoverPage {},
+                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary",
                             span { "Explore Discover" }
                             IconArrowRight { size: 13 }
                         }
@@ -1003,12 +960,9 @@ pub fn HomePage() -> Element {
                         }
                     }
                     div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
-                        button {
-                            r#type: "button",
-                            class: "h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 cursor-pointer",
-                            onclick: move |_| {
-                                nav.push(Route::SearchPage {});
-                            },
+                        Link {
+                            to: Route::SearchPage {},
+                            class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105",
                             "Search & Acquire"
                         }
                         if !show_admin_checklist {
@@ -1020,12 +974,9 @@ pub fn HomePage() -> Element {
                                 span { "Import Existing Library" }
                             }
                         }
-                        button {
-                            r#type: "button",
-                            class: "h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium cursor-pointer",
-                            onclick: move |_| {
-                                nav.push(Route::DiscoverPage {});
-                            },
+                        Link {
+                            to: Route::DiscoverPage {},
+                            class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium",
                             "Configure Taste DNA"
                         }
                     }

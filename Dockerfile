@@ -4,20 +4,33 @@
 # pre-tiering image shape (FR-16-07).
 ARG TIER=light
 
+# Build Tailwind CSS in the official Node 22 image (runs in parallel with Rust setup).
+# The lockfile lists the oxide and lightningcss native packages of every platform,
+# and npm ci installs the one for this arch (amd64 or arm64).
+FROM node:22-bookworm-slim AS css-builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/assets/input.css ./web/assets/input.css
+COPY web/src ./web/src
+COPY ui/src ./ui/src
+COPY desktop/src ./desktop/src
+RUN npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
+
 # Build Stage
 FROM rust:1.91-bookworm AS builder
+ARG TARGETARCH
 
-# Install build dependencies + Node 22 (distro Node 18 is too old for Tailwind v4 oxide)
-RUN apt-get update && apt-get install -y \
+# Install build dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
   pkg-config \
   libssl-dev \
-  curl \
-  && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-  && apt-get install -y nodejs \
   && rm -rf /var/lib/apt/lists/*
 
 # Install Dioxus CLI
-RUN cargo install dioxus-cli@0.7.4 --locked
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    cargo install dioxus-cli@0.7.4 --locked
 
 # Create app directory
 WORKDIR /app
@@ -35,13 +48,8 @@ COPY lib/client-core/Cargo.toml lib/client-core/
 # Copy source code
 COPY . .
 
-# Install Tailwind from the committed lockfile, so every build of a commit gets
-# the same Tailwind. The lock lists the oxide and lightningcss native packages
-# of every platform, and npm ci installs the one for this arch (amd64 or arm64).
-RUN npm ci --no-audit --no-fund
-
-# Build the Tailwind CSS
-RUN npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
+# Copy compiled Tailwind CSS from the Node 22 stage
+COPY --from=css-builder /app/web/assets/tailwind.css ./web/assets/tailwind.css
 
 # The build's id, which an open tab compares with its own to tell that the
 # server was updated (api/build.rs). .git is not in the build context, so CI
@@ -49,8 +57,15 @@ RUN npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
 # Without it the id is the version plus a hash of the Rust sources.
 ARG BUILD_ID
 
-# Build the application
-RUN dx bundle --package web --release
+# Build the application with BuildKit Cargo caches, then copy the bundle out of
+# the mounted /app/target directory so the runtime stage can copy it.
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/app/target,sharing=locked \
+    rm -rf /app/target/dx/web/release/web /out/server \
+    && dx bundle --package web --release \
+    && mkdir -p /out \
+    && cp -a /app/target/dx/web/release/web /out/server
 
 # Create empty directories for data and beets-plugin drop-in to be copied to
 # runtime. The /empty_plugins copy guarantees /data/beets-plugins exists even
@@ -209,7 +224,7 @@ COPY --from=ytdlp-builder /out/ /
 WORKDIR /app
 
 # Copy artifacts from builder
-COPY --from=builder /app/target/dx/web/release/web /app/server
+COPY --from=builder /out/server /app/server
 # Ship the templated beets_config.yaml from the beets-builder stage rather
 # than the raw committed file, so the `plugins:` line matches the active tier.
 COPY --from=beets-builder /beets_config.yaml /app/beets_config.yaml

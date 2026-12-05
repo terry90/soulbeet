@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,7 +25,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -71,13 +75,17 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
@@ -100,6 +108,7 @@ import org.soulbeet.app.ui.components.UndoDropSnackbar
 @Composable
 fun NowPlayingSheet(
     state: AppUiState,
+    playbackPositionMs: StateFlow<Long>,
     artAuthority: String,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -137,16 +146,13 @@ fun NowPlayingSheet(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val haptics = LocalHapticFeedback.current
     val pb = state.playback
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var showCodecInfo by remember { mutableStateOf(false) }
     var showPreviewInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableFloatStateOf(0f) }
 
-    val durationMs = pb.durationMs.coerceAtLeast(1L)
-    val displayPosMs = if (isScrubbing) scrubPositionMs.toLong() else state.livePositionMs.coerceIn(0L, durationMs)
     val codecBadge = remember(state.currentTrackDetails, pb.audioQualityProfile) {
         FormattingUtils.formatCodecBadge(
             suffix = state.currentTrackDetails?.suffix,
@@ -177,7 +183,7 @@ fun NowPlayingSheet(
         val midGlowColor = colors.surfaceLow.copy(alpha = 0.45f)
         val baseCanvasColor = colors.canvas
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithCache {
@@ -197,12 +203,22 @@ fun NowPlayingSheet(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
+            val viewportHeight = maxHeight
+            val artworkSize = minOf(276.dp, (viewportHeight * 0.34f).coerceAtLeast(160.dp))
+            val lyricsPanelHeight = (viewportHeight * 0.40f).coerceIn(180.dp, 360.dp)
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = (viewportHeight - 24.dp).coerceAtLeast(0.dp)),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
                 // --- Top 20%: Dismiss, Playing From Context, Expiry Badge ---
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -259,12 +275,12 @@ fun NowPlayingSheet(
                 if (state.showLyricsPanel) {
                     SyncedLyricsPanel(
                         state = state,
-                        positionMs = displayPosMs,
+                        playbackPositionMs = playbackPositionMs,
                         onSeekTo = onSeekTo,
                         onFetchLyrics = onFetchLyrics,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            .height(lyricsPanelHeight)
                             .padding(vertical = 12.dp),
                     )
                 } else {
@@ -272,7 +288,7 @@ fun NowPlayingSheet(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            .padding(vertical = 12.dp)
                             .pointerInput(pb.currentTrackId) {
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
@@ -298,7 +314,7 @@ fun NowPlayingSheet(
                                 coverArtId = pb.coverArtId,
                                 artAuthority = artAuthority,
                                 fallbackTitle = pb.title.ifBlank { "Soulbeet" },
-                                size = 276.dp,
+                                size = artworkSize,
                                 shape = SoulbeetShapes.lg,
                             )
                             if (pb.isPendingDiscovery) {
@@ -441,76 +457,17 @@ fun NowPlayingSheet(
                     }
 
                     // Scrubber + Commit Mono timestamps + Tappable Codec Pill
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Slider(
-                            value = displayPosMs.toFloat(),
-                            onValueChange = {
-                                isScrubbing = true
-                                scrubPositionMs = it
-                            },
-                            onValueChangeFinished = {
-                                isScrubbing = false
-                                onSeekTo(scrubPositionMs.toLong())
-                            },
-                            valueRange = 0f..durationMs.toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = colors.leafGlow,
-                                activeTrackColor = colors.leafSolid,
-                                inactiveTrackColor = colors.surfaceHighest,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = FormattingUtils.formatDurationMs(displayPosMs),
-                                style = type.monoSm,
-                                color = colors.textMuted,
-                            )
-                            Surface(
-                                onClick = { showCodecInfo = !showCodecInfo },
-                                color = colors.surfaceHigh,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(1.dp, colors.borderDefault),
-                            ) {
-                                Text(
-                                    text = codecBadge,
-                                    style = type.monoXs,
-                                    color = colors.leafText,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                            Text(
-                                text = FormattingUtils.formatDurationMs(pb.durationMs),
-                                style = type.monoSm,
-                                color = colors.textMuted,
-                            )
-                        }
-
-                        if (showCodecInfo) {
-                            Surface(
-                                color = colors.surface,
-                                shape = SoulbeetShapes.sm,
-                                border = BorderStroke(1.dp, colors.borderSubtle),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp),
-                            ) {
-                                val srcDesc = if (pb.isOfflineCached) "Local Offline Cache" else "Navidrome OpenSubsonic Stream"
-                                val origFmt = state.currentTrackDetails?.suffix?.uppercase() ?: "AUDIO"
-                                val origBitrate = state.currentTrackDetails?.bitRate?.let { "${it} kbps" } ?: "Variable"
-                                Text(
-                                    text = "SIGNAL CHAIN: $codecBadge · Source $origFmt ($origBitrate) · $srcDesc",
-                                    style = type.monoXs,
-                                    color = colors.textSecondary,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
-                    }
+                    NowPlayingScrubberSection(
+                        playbackPositionMs = playbackPositionMs,
+                        durationMs = pb.durationMs,
+                        codecBadge = codecBadge,
+                        showCodecInfo = showCodecInfo,
+                        isOfflineCached = pb.isOfflineCached,
+                        originalSuffix = state.currentTrackDetails?.suffix,
+                        originalBitRate = state.currentTrackDetails?.bitRate,
+                        onToggleCodecInfo = { showCodecInfo = !showCodecInfo },
+                        onSeekTo = onSeekTo,
+                    )
 
                     // Context-Aware Soulbeet Curation Row (Pending Discovery vs Permanent Library)
                     if (pb.currentTrackId != null) {
@@ -557,7 +514,10 @@ fun NowPlayingSheet(
                                         )
                                     }
                                     IconButton(
-                                        onClick = onStarToggle,
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onStarToggle()
+                                        },
                                         modifier = Modifier.size(48.dp),
                                     ) {
                                         Icon(
@@ -628,7 +588,10 @@ fun NowPlayingSheet(
                             )
                         }
                         Surface(
-                            onClick = onTogglePlayPause,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onTogglePlayPause()
+                            },
                             color = colors.leafSolid,
                             shape = CircleShape,
                             modifier = Modifier.size(64.dp),
@@ -725,6 +688,7 @@ fun NowPlayingSheet(
                         }
                     }
                 }
+                }
             }
 
             // Always render 5-second Undo snackbar / status notice ABOVE NowPlayingSheet content
@@ -775,9 +739,106 @@ fun NowPlayingSheet(
 }
 
 @Composable
+private fun NowPlayingScrubberSection(
+    playbackPositionMs: StateFlow<Long>,
+    durationMs: Long,
+    codecBadge: String,
+    showCodecInfo: Boolean,
+    isOfflineCached: Boolean,
+    originalSuffix: String?,
+    originalBitRate: Long?,
+    onToggleCodecInfo: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val livePositionMs by playbackPositionMs.collectAsStateWithLifecycle()
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableFloatStateOf(0f) }
+
+    val safeDurationMs = durationMs.coerceAtLeast(1L)
+    val displayPosMs = if (isScrubbing) {
+        scrubPositionMs.toLong()
+    } else {
+        livePositionMs.coerceIn(0L, safeDurationMs)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Slider(
+            value = displayPosMs.toFloat(),
+            onValueChange = {
+                isScrubbing = true
+                scrubPositionMs = it
+            },
+            onValueChangeFinished = {
+                isScrubbing = false
+                onSeekTo(scrubPositionMs.toLong())
+            },
+            valueRange = 0f..safeDurationMs.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = colors.leafGlow,
+                activeTrackColor = colors.leafSolid,
+                inactiveTrackColor = colors.surfaceHighest,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = FormattingUtils.formatDurationMs(displayPosMs),
+                style = type.monoSm,
+                color = colors.textMuted,
+            )
+            Surface(
+                onClick = onToggleCodecInfo,
+                color = colors.surfaceHigh,
+                shape = SoulbeetShapes.full,
+                border = BorderStroke(1.dp, colors.borderDefault),
+            ) {
+                Text(
+                    text = codecBadge,
+                    style = type.monoXs,
+                    color = colors.leafText,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            Text(
+                text = FormattingUtils.formatDurationMs(durationMs),
+                style = type.monoSm,
+                color = colors.textMuted,
+            )
+        }
+
+        if (showCodecInfo) {
+            Surface(
+                color = colors.surface,
+                shape = SoulbeetShapes.sm,
+                border = BorderStroke(1.dp, colors.borderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+            ) {
+                val srcDesc = if (isOfflineCached) "Local Offline Cache" else "Navidrome OpenSubsonic Stream"
+                val origFmt = originalSuffix?.uppercase() ?: "AUDIO"
+                val origBitrate = originalBitRate?.let { "${it} kbps" } ?: "Variable"
+                Text(
+                    text = "SIGNAL CHAIN: $codecBadge · Source $origFmt ($origBitrate) · $srcDesc",
+                    style = type.monoXs,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SyncedLyricsPanel(
     state: AppUiState,
-    positionMs: Long,
+    playbackPositionMs: StateFlow<Long>,
     onSeekTo: (Long) -> Unit,
     onFetchLyrics: () -> Unit,
     modifier: Modifier = Modifier,
@@ -786,6 +847,7 @@ private fun SyncedLyricsPanel(
     val type = LocalSoulbeetTypography.current
     val lyrics = state.lyricsData
     val listState = rememberLazyListState()
+    val positionMs by playbackPositionMs.collectAsStateWithLifecycle()
 
     val activeIndex = remember(lyrics, positionMs) {
         if (lyrics != null && lyrics.synced) {
@@ -904,6 +966,8 @@ private fun UpNextQueueSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1049,6 +1113,8 @@ private fun ConnectDevicesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

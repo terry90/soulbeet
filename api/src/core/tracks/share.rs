@@ -291,21 +291,39 @@ impl SourceShareContext {
             .iter()
             .filter_map(|t| t.song_id.clone())
             .collect();
-        let pending_paths = pending_discovery
-            .iter()
-            .filter_map(|t| std::fs::canonicalize(&t.path).ok())
+        let pending_raw_paths: Vec<String> = pending_discovery
+            .into_iter()
+            .map(|t| t.path)
             .collect();
 
         let legacy_raw = LegacyFolder::unmigrated_paths_for_user_in(db, user_id)
             .await
             .map_err(|e| database_failure(Stage::Share, e))?;
-        let mut unmigrated_legacy_roots = Vec::new();
-        for raw in legacy_raw {
-            let p = canonical_folder_path(Path::new(&raw)).unwrap_or_else(|_| PathBuf::from(raw));
-            if !unmigrated_legacy_roots.contains(&p) {
-                unmigrated_legacy_roots.push(p);
+
+        let (pending_paths, unmigrated_legacy_roots) = tokio::task::spawn_blocking(move || {
+            let pending_paths: HashSet<PathBuf> = pending_raw_paths
+                .into_iter()
+                .filter_map(|raw| std::fs::canonicalize(&raw).ok())
+                .collect();
+            let mut unmigrated_legacy_roots = Vec::new();
+            for raw in legacy_raw {
+                let p =
+                    canonical_folder_path(Path::new(&raw)).unwrap_or_else(|_| PathBuf::from(raw));
+                if !unmigrated_legacy_roots.contains(&p) {
+                    unmigrated_legacy_roots.push(p);
+                }
             }
-        }
+            (pending_paths, unmigrated_legacy_roots)
+        })
+        .await
+        .map_err(|e| {
+            Failure::new(
+                FailureCode::ShareFailed,
+                Stage::Share,
+                RetryAdvice::SameSourceLater,
+                format!("Could not resolve library paths: {e}"),
+            )
+        })?;
 
         Ok(Self {
             policy_folders,
@@ -477,10 +495,22 @@ impl RecipientCheckCtx {
             .await
             .map_err(|e| database_failure(Stage::Share, e))?;
         let pending_song_ids = pending.iter().filter_map(|t| t.song_id.clone()).collect();
-        let pending_paths = pending
-            .iter()
-            .filter_map(|t| std::fs::canonicalize(&t.path).ok())
-            .collect();
+        let pending_raw_paths: Vec<String> = pending.into_iter().map(|t| t.path).collect();
+        let pending_paths = tokio::task::spawn_blocking(move || {
+            pending_raw_paths
+                .into_iter()
+                .filter_map(|raw| std::fs::canonicalize(&raw).ok())
+                .collect()
+        })
+        .await
+        .map_err(|e| {
+            Failure::new(
+                FailureCode::ShareFailed,
+                Stage::Share,
+                RetryAdvice::SameSourceLater,
+                format!("Could not resolve pending discovery paths: {e}"),
+            )
+        })?;
         Ok(Self {
             user_id: user_id.to_string(),
             target_root,
@@ -685,7 +715,10 @@ pub(crate) async fn check_share_target_in(
 
     let mut valid_recipients: Vec<(usize, RecipientCheckCtx)> = Vec::new();
     for (idx, (u, folder)) in candidates.iter().enumerate() {
-        if let Ok(root) = canonical_folder_path(Path::new(&folder.path)) {
+        let folder_path = PathBuf::from(&folder.path);
+        if let Ok(Ok(root)) =
+            tokio::task::spawn_blocking(move || canonical_folder_path(&folder_path)).await
+        {
             let rctx = RecipientCheckCtx::load(guard.db, &u.id, root).await?;
             valid_recipients.push((idx, rctx));
         }
@@ -886,17 +919,31 @@ pub(crate) async fn share_tracks(
                     format!("{} does not have a music library folder configured", user.username),
                 )
             })?;
-        let target_root = canonical_folder_path(Path::new(&folder.path)).map_err(|e| {
-            Failure::new(
-                FailureCode::ShareFailed,
-                Stage::Share,
-                RetryAdvice::NotRetryable,
-                format!(
-                    "Recipient {}'s library folder path could not be resolved: {e}",
-                    user.username
-                ),
-            )
-        })?;
+        let folder_path = PathBuf::from(&folder.path);
+        let target_root = tokio::task::spawn_blocking(move || canonical_folder_path(&folder_path))
+            .await
+            .map_err(|e| {
+                Failure::new(
+                    FailureCode::ShareFailed,
+                    Stage::Share,
+                    RetryAdvice::SameSourceLater,
+                    format!(
+                        "Recipient {}'s library folder path could not be resolved: {e}",
+                        user.username
+                    ),
+                )
+            })?
+            .map_err(|e| {
+                Failure::new(
+                    FailureCode::ShareFailed,
+                    Stage::Share,
+                    RetryAdvice::NotRetryable,
+                    format!(
+                        "Recipient {}'s library folder path could not be resolved: {e}",
+                        user.username
+                    ),
+                )
+            })?;
         recipients.push(CheckedRecipient { user, target_root });
     }
 

@@ -8,6 +8,9 @@ services:
     image: ${SOULBEET_IMAGE:-docker.io/docccccc/soulbeet}:${SOULBEET_TAG:-latest}
     container_name: soulbeet
     restart: unless-stopped
+    # Optional: run non-root once host volumes (./soulbeet-data, downloads, music) are
+    # chowned to match the target UID:GID. The image sets HOME=/tmp so beets works under any UID.
+    # user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "${SOULBEET_PORT:-9765}:9765"
     environment:

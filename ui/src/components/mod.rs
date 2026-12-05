@@ -1,11 +1,9 @@
 pub mod album;
 pub mod confirm_modal;
-pub mod cover_art;
 pub mod dashboard;
 pub mod discovery;
 pub mod downloads;
 pub mod error_display;
-pub mod footer;
 pub mod glow;
 pub mod icons;
 pub mod login;
@@ -31,10 +29,8 @@ pub mod whats_new;
 
 pub use album::{Album, AlbumHeader};
 pub use confirm_modal::*;
-pub use cover_art::*;
 pub use downloads::*;
 pub use error_display::*;
-pub use footer::Footer;
 pub use glow::{BackgroundGlows, GlowColor, GlowSpread};
 pub use icons::*;
 pub use login::Login;

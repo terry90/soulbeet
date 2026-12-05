@@ -6,6 +6,7 @@ pub mod command_palette;
 pub mod cover_image;
 pub mod i18n;
 pub mod lyrics;
+pub mod menu;
 pub mod player_bar;
 pub mod right_drawer;
 pub mod share_modal;
@@ -28,6 +29,7 @@ pub use lyrics::{
     find_active_lyric_line, normalize_track_lyrics, parse_lrc_lines, LyricsPanel,
     NormalizedLyricLine,
 };
+pub use menu::{focus_studio_menu_item, restore_focus_to_trigger, MenuTriggerRef, StudioMenu};
 pub use player_bar::{ConnectHubStatus, StudioPlayerBar};
 pub use right_drawer::{DrawerTab, StudioRightDrawer};
 pub use share_modal::{ShareModal, ShareModalTarget};

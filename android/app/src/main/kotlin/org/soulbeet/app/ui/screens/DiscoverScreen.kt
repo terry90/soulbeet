@@ -46,8 +46,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -259,6 +261,7 @@ private fun SwipeableTriageCard(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val haptics = LocalHapticFeedback.current
     var dragX by remember(item.discovery.id) { mutableFloatStateOf(0f) }
 
     val reasonText = remember(item.discovery.reasonJson) {
@@ -290,8 +293,14 @@ private fun SwipeableTriageCard(
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         when {
-                            dragX > 160f -> onKeep()
-                            dragX < -160f -> onDrop()
+                            dragX > 160f -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onKeep()
+                            }
+                            dragX < -160f -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDrop()
+                            }
                         }
                         dragX = 0f
                     },
@@ -355,7 +364,10 @@ private fun SwipeableTriageCard(
                         shape = SoulbeetShapes.md,
                     )
                     Surface(
-                        onClick = onPreview,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPreview()
+                        },
                         color = colors.scrim,
                         shape = CircleShape,
                         modifier = Modifier.size(48.dp),
@@ -511,9 +523,10 @@ private fun TasteDnaCard(
                 color = colors.textSecondary,
             )
 
+            val savedWeatherCity = profile?.weatherCity?.trim()?.takeIf { it.isNotEmpty() }
             val weatherLabel = when {
                 liveWeatherLocationEnabled -> "Weather: Live (Approx.)"
-                !profile?.weatherCity.isNullOrBlank() -> "Weather: ${profile!!.weatherCity!!.trim()}"
+                savedWeatherCity != null -> "Weather: $savedWeatherCity"
                 else -> "Weather: Auto (IP)"
             }
             Text(
@@ -522,9 +535,10 @@ private fun TasteDnaCard(
                 color = colors.textMuted,
             )
 
-            if (!profile?.inferredLocalTags.isNullOrEmpty()) {
+            val localTags = profile?.inferredLocalTags.orEmpty()
+            if (localTags.isNotEmpty()) {
                 Text(
-                    text = profile!!.inferredLocalTags.take(5).joinToString(" · "),
+                    text = localTags.take(5).joinToString(" · "),
                     style = type.bodySm,
                     color = colors.textMuted,
                 )

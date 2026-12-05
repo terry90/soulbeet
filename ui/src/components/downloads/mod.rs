@@ -470,7 +470,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
             }
             button {
               r#type: "button",
-              class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer shrink-0",
+              class: "w-10 h-10 rounded-full inline-flex items-center justify-center bg-beet-surface border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors cursor-pointer shrink-0",
               aria_label: "Close downloads",
               onmounted: move |e| close_button.set(Some(e.data())),
               onclick: move |_| close_drawer(),
@@ -526,7 +526,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
             button {
               r#type: "button",
               disabled: clearable_count == 0,
-              class: "w-full h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid disabled:opacity-40 disabled:cursor-not-allowed",
+              class: "w-full h-10 px-4 rounded-[10px] bg-beet-surface border border-beet-border-subtle text-beet-text-secondary text-[13px] font-medium transition-colors cursor-pointer enabled:hover:bg-beet-surface-high enabled:hover:border-beet-border-default enabled:hover:text-beet-text-primary disabled:opacity-40 disabled:cursor-not-allowed",
               onclick: move |_| clear_finished_rows(props.downloads, auth),
               if clearable_count > 0 {
                 "Clear completed ({clearable_count})"
@@ -580,7 +580,7 @@ pub fn InlineTransfers(
                     if clearable_count > 0 {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-beet-surface-high/80 border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer",
+                            class: "inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-[10px] bg-beet-surface-high/80 border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer",
                             onclick: move |_| clear_finished_rows(downloads, auth),
                             "Clear completed ({clearable_count})"
                         }

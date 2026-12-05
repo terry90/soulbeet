@@ -7,7 +7,7 @@ use api::{
 use dioxus::prelude::*;
 
 use super::panel::{
-    ListRow, LoadError, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS,
+    ListRow, LoadError, Loading, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS,
     COMPACT_SECONDARY_BUTTON_CLASS, LABEL_CLASS, PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS,
 };
 use super::sign_in_methods::{NavidromeSection, PasswordSection, SingleSignOnSection};
@@ -136,7 +136,11 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
               }
             }
           },
-          None => rsx! {},
+          None => rsx! {
+            div { class: "mt-6",
+              Loading {}
+            }
+          },
         }
       }
     }

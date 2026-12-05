@@ -42,7 +42,6 @@ echo "Bumping version from $CURRENT_VERSION to $NEW_VERSION"
 # we don't care about atomic versioning, set everything to the same version
 FILES=(
     "desktop/Cargo.toml"
-    "mobile/Cargo.toml"
     "api/Cargo.toml"
     "lib/soulbeet/Cargo.toml"
     "lib/shared/Cargo.toml"

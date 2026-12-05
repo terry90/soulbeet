@@ -34,16 +34,21 @@ pub fn AppConfigManager() -> Element {
     rsx! {
         AppConfigForm {
             initial_slskd_url: config.slskd_url.unwrap_or_default(),
-            initial_slskd_api_key: config.slskd_api_key.unwrap_or_default(),
+            initial_slskd_api_key_configured: config.slskd_api_key_configured,
         }
     }
 }
 
 #[component]
-fn AppConfigForm(initial_slskd_url: String, initial_slskd_api_key: String) -> Element {
+fn AppConfigForm(
+    initial_slskd_url: String,
+    initial_slskd_api_key_configured: bool,
+) -> Element {
     let auth = use_auth();
     let mut slskd_url = use_signal(|| initial_slskd_url.clone());
-    let mut slskd_api_key = use_signal(|| initial_slskd_api_key.clone());
+    let mut slskd_api_key = use_signal(String::new);
+    let mut slskd_api_key_configured = use_signal(|| initial_slskd_api_key_configured);
+    let mut clear_slskd_api_key = use_signal(|| false);
     let mut error = use_signal(String::new);
     let mut success_msg = use_signal(String::new);
     let mut saving = use_signal(|| false);
@@ -57,18 +62,38 @@ fn AppConfigForm(initial_slskd_url: String, initial_slskd_api_key: String) -> El
         error.set(String::new());
         success_msg.set(String::new());
 
-        let config = api::AppConfigValues {
+        let entered_key = slskd_api_key();
+        let clear_key = clear_slskd_api_key();
+        let config = api::AppConfigUpdate {
             slskd_url: Some(slskd_url()),
-            slskd_api_key: Some(slskd_api_key()),
+            slskd_api_key: if clear_key || entered_key.trim().is_empty() {
+                None
+            } else {
+                Some(entered_key)
+            },
+            clear_slskd_api_key: clear_key,
         };
 
         spawn(async move {
             match auth.call(api::update_app_config(config)).await {
-                Ok(_) => success_msg.set("Configuration saved".to_string()),
+                Ok(updated) => {
+                    slskd_api_key.set(String::new());
+                    slskd_api_key_configured.set(updated.slskd_api_key_configured);
+                    clear_slskd_api_key.set(false);
+                    success_msg.set("Configuration saved".to_string());
+                }
                 Err(e) => error.set(friendly_error(&e)),
             }
             saving.set(false);
         });
+    };
+
+    let key_placeholder = if clear_slskd_api_key() {
+        "API key will be cleared on save"
+    } else if slskd_api_key_configured() {
+        "Configured (leave blank to keep)"
+    } else {
+        "Enter slskd API key"
     };
 
     rsx! {
@@ -96,9 +121,34 @@ fn AppConfigForm(initial_slskd_url: String, initial_slskd_api_key: String) -> El
                                 TextInput {
                                     id: "slskd-api-key",
                                     value: slskd_api_key(),
-                                    oninput: move |v| slskd_api_key.set(v),
-                                    placeholder: "Enter slskd API key",
+                                    oninput: move |v: String| {
+                                        if !v.trim().is_empty() {
+                                            clear_slskd_api_key.set(false);
+                                        }
+                                        slskd_api_key.set(v);
+                                    },
+                                    placeholder: key_placeholder,
                                     kind: FieldKind::Password,
+                                }
+                                if slskd_api_key_configured() {
+                                    label {
+                                        r#for: "clear-slskd-api-key",
+                                        class: "mt-2 flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer",
+                                        input {
+                                            id: "clear-slskd-api-key",
+                                            r#type: "checkbox",
+                                            class: "w-4 h-4 shrink-0 accent-beet-leaf-solid cursor-pointer",
+                                            checked: clear_slskd_api_key(),
+                                            onchange: move |e| {
+                                                let checked = e.checked();
+                                                clear_slskd_api_key.set(checked);
+                                                if checked {
+                                                    slskd_api_key.set(String::new());
+                                                }
+                                            },
+                                        }
+                                        "Clear saved API key"
+                                    }
                                 }
                             }
                         }
@@ -175,16 +225,17 @@ mod tests {
             rsx! {
                 AppConfigForm {
                     initial_slskd_url: "http://slskd:5030".to_string(),
-                    initial_slskd_api_key: "secret".to_string(),
+                    initial_slskd_api_key_configured: true,
                 }
             }
         });
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
-        for id in ["slskd-url", "slskd-api-key"] {
+        for id in ["slskd-url", "slskd-api-key", "clear-slskd-api-key"] {
             assert!(html.contains(&format!("for=\"{id}\"")), "{id} in {html}");
             assert!(html.contains(&format!("id=\"{id}\"")), "{id} in {html}");
         }
         assert!(html.contains("value=\"http://slskd:5030\""), "{html}");
+        assert!(html.contains("Configured (leave blank to keep)"), "{html}");
     }
 }

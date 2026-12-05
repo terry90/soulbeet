@@ -113,7 +113,7 @@ test('a user who never takes lossy files is not offered them', async ({ context,
   await page.getByRole('option', { name: 'Never use it', exact: true }).click();
   expect((await saved).ok()).toBeTruthy();
 
-  await page.getByRole('link', { name: 'Search' }).click();
+  await page.getByRole('link', { name: 'Search', exact: true }).click();
   await autoDownload(page, semaphoreGardens.title);
 
   // Soulseek has no peer for it, and YouTube Music is not asked.

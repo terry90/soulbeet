@@ -3,16 +3,19 @@
 //! - `/album/:id` (`AlbumDetailPage`)
 //! - `/artist/:id` (`ArtistDetailPage`)
 
+use std::collections::HashMap;
+
 use dioxus::prelude::*;
 use shared::download::DownloadQuery;
 use shared::metadata::{AlbumEdition, CatalogAlbumDetail};
 use shared::recommendation::SeedRadioRequest;
 use ui::{
-    format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
-    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconChevronLeft, IconCopy,
-    IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal,
-    IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconShuffle, IconTrash2, IconUser,
-    IconX, PlayerTrack, PlaylistArtwork, ShareModalTarget, TrackRow, TrackRowState,
+    format_duration, friendly_error, resolve_playlist_mix_sleeve_slug, restore_focus_to_trigger,
+    use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconChevronLeft,
+    IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
+    IconMoreHorizontal, IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconShuffle,
+    IconTrash2, IconUser, IconX, MenuTriggerRef, PlayerTrack, PlaylistArtwork, ShareModalTarget,
+    StudioMenu, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -61,6 +64,55 @@ pub(crate) fn DetailBackPill(
     }
 }
 
+/// Reusable detail-view shimmer skeleton: hero artwork square/circle, title/meta bars,
+/// action pill placeholders, and 6 track-row shimmers using existing Studio surface tokens.
+#[component]
+pub(crate) fn DetailPageSkeleton(
+    #[props(default)] round_art: bool,
+    #[props(default = "Loading details".to_string())] label: String,
+) -> Element {
+    let art_shape = if round_art {
+        "rounded-full"
+    } else {
+        "rounded-[12px]"
+    };
+    let row_widths = ["w-2/5", "w-1/2", "w-1/3", "w-3/5", "w-2/5", "w-1/2"];
+
+    rsx! {
+        div {
+            role: "status",
+            aria_label: "{label}",
+            class: "space-y-6 animate-pulse motion-reduce:animate-none",
+            section { class: "rounded-[16px] bg-beet-surface-low border border-beet-border-subtle p-5 sm:p-6 flex flex-col sm:flex-row items-start sm:items-end gap-5",
+                div { class: "w-28 h-28 sm:w-36 sm:h-36 {art_shape} bg-beet-surface-high border border-beet-border-subtle shrink-0" }
+                div { class: "flex-1 min-w-0 w-full space-y-3",
+                    div { class: "h-4 w-24 rounded-full bg-beet-surface-high" }
+                    div { class: "h-8 w-3/5 max-w-sm rounded-[8px] bg-beet-surface-high" }
+                    div { class: "h-4 w-2/5 max-w-xs rounded-[6px] bg-beet-surface" }
+                    div { class: "flex items-center gap-2.5 pt-1",
+                        div { class: "h-10 w-24 rounded-full bg-beet-surface-high" }
+                        div { class: "h-10 w-28 rounded-full bg-beet-surface" }
+                    }
+                }
+            }
+            div { class: "space-y-1.5",
+                for (idx, w_cls) in row_widths.iter().enumerate() {
+                    div {
+                        key: "detail-skel-row-{idx}",
+                        class: "flex items-center gap-3 px-3 py-2.5 rounded-[10px] bg-beet-surface-low/70 border border-beet-border-subtle/50",
+                        div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
+                        div { class: "flex-1 min-w-0 space-y-2",
+                            div { class: "h-3.5 {w_cls} rounded bg-beet-surface-high" }
+                            div { class: "h-3 w-1/4 rounded bg-beet-surface" }
+                        }
+                        div { class: "hidden sm:block w-10 h-3 rounded bg-beet-surface-high shrink-0" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Full Playlist Detail view (`/playlist/:id`) with Play, Shuffle, Rename/Edit, Duplicate,
 /// Delete (for static user playlists), and per-track Move Up / Move Down / Remove / Add to playlist.
 #[component]
@@ -80,6 +132,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     let mut loading = use_signal(|| true);
     let mut error = use_signal(|| None::<String>);
     let mut menu_open = use_signal(|| false);
+    let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let mut confirm_delete_open = use_signal(|| false);
     let mut busy_mutation = use_signal(|| false);
     let mut req_id = use_signal(|| 0u64);
@@ -225,10 +278,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             }
 
             if loading() && summary.read().is_none() {
-                div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                    span { "Loading playlist..." }
-                }
+                DetailPageSkeleton { label: "Loading playlist".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
@@ -355,12 +405,6 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     // Overflow Menu (`Rename / Edit`, `Duplicate`, `Delete Playlist`)
                                     div {
                                         class: "relative",
-                                        onkeydown: move |evt: KeyboardEvent| {
-                                            if matches!(evt.key(), Key::Escape) && menu_open() {
-                                                evt.prevent_default();
-                                                menu_open.set(false);
-                                            }
-                                        },
                                         button {
                                             r#type: "button",
                                             aria_haspopup: "menu",
@@ -368,20 +412,27 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                             aria_label: "Playlist actions",
                                             title: "Playlist actions",
                                             class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                            onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
+                                            onkeydown: move |evt: KeyboardEvent| {
+                                                if evt.key() == Key::ArrowDown && !menu_open() {
+                                                    evt.prevent_default();
+                                                    menu_open.set(true);
+                                                } else if evt.key() == Key::Escape && menu_open() {
+                                                    evt.prevent_default();
+                                                    menu_open.set(false);
+                                                    restore_focus_to_trigger(menu_trigger_el.read().clone());
+                                                }
+                                            },
                                             onclick: move |_| menu_open.toggle(),
                                             IconMoreHorizontal { size: 18 }
                                         }
 
                                         if menu_open() {
-                                            div {
-                                                class: "fixed inset-0 z-40",
-                                                aria_hidden: "true",
-                                                onclick: move |_| menu_open.set(false),
-                                            }
-                                            div {
-                                                role: "menu",
-                                                aria_label: "Playlist options",
-                                                class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                            StudioMenu {
+                                                aria_label: "Playlist options".to_string(),
+                                                popover_class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52".to_string(),
+                                                trigger_el: menu_trigger_el.read().clone(),
+                                                on_close: move |_| menu_open.set(false),
                                                 if is_static_editable {
                                                     button {
                                                         r#type: "button",
@@ -669,6 +720,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut art_failed = use_signal(|| false);
     let mut album_menu_open = use_signal(|| false);
+    let mut album_menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let mut req_id = use_signal(|| 0u64);
 
     // Release-group Editions Picker & switched-edition tracklist preview
@@ -811,10 +863,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
             DetailBackPill {}
 
             if loading() && album.read().is_none() {
-                div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                    span { "Loading album..." }
-                }
+                DetailPageSkeleton { label: "Loading album".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
@@ -951,12 +1000,6 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             // Overflow Menu (`Add to Queue`, `Add to Playlist`, `Share Album`, mobile `Editions`)
                                             div {
                                                 class: "relative",
-                                                onkeydown: move |evt: KeyboardEvent| {
-                                                    if matches!(evt.key(), Key::Escape) && album_menu_open() {
-                                                        evt.prevent_default();
-                                                        album_menu_open.set(false);
-                                                    }
-                                                },
                                                 button {
                                                     r#type: "button",
                                                     aria_haspopup: "menu",
@@ -964,20 +1007,27 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                     aria_label: "Album actions",
                                                     title: "Album actions",
                                                     class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                    onmounted: move |evt| album_menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
+                                                    onkeydown: move |evt: KeyboardEvent| {
+                                                        if evt.key() == Key::ArrowDown && !album_menu_open() {
+                                                            evt.prevent_default();
+                                                            album_menu_open.set(true);
+                                                        } else if evt.key() == Key::Escape && album_menu_open() {
+                                                            evt.prevent_default();
+                                                            album_menu_open.set(false);
+                                                            restore_focus_to_trigger(album_menu_trigger_el.read().clone());
+                                                        }
+                                                    },
                                                     onclick: move |_| album_menu_open.toggle(),
                                                     IconMoreHorizontal { size: 18 }
                                                 }
 
                                                 if album_menu_open() {
-                                                    div {
-                                                        class: "fixed inset-0 z-40",
-                                                        aria_hidden: "true",
-                                                        onclick: move |_| album_menu_open.set(false),
-                                                    }
-                                                    div {
-                                                        role: "menu",
-                                                        aria_label: "Album options",
-                                                        class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                    StudioMenu {
+                                                        aria_label: "Album options".to_string(),
+                                                        popover_class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52".to_string(),
+                                                        trigger_el: album_menu_trigger_el.read().clone(),
+                                                        on_close: move |_| album_menu_open.set(false),
                                                         button {
                                                             r#type: "button",
                                                             role: "menuitem",
@@ -1332,6 +1382,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut req_id = use_signal(|| 0u64);
     let mut open_album_menu = use_signal(|| None::<String>);
+    let mut album_menu_triggers = use_hook(|| CopyValue::new(HashMap::<String, MenuTriggerRef>::new()));
 
     use_effect(move || {
         let artist_id = target_id();
@@ -1406,9 +1457,9 @@ pub fn ArtistDetailPage(id: String) -> Element {
             DetailBackPill {}
 
             if loading() && artist.read().is_none() {
-                div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                    span { "Loading artist..." }
+                DetailPageSkeleton {
+                    round_art: true,
+                    label: "Loading artist".to_string(),
                 }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -1552,38 +1603,23 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4",
                                     for alb in alb_list {
                                         {
-                                            let aid_open = alb.id.clone();
-                                            let aid_key = alb.id.clone();
                                             let aid_play = alb.id.clone();
                                             let aname_play = alb.name.clone();
+                                            let aid_mount = alb.id.clone();
                                             let aid_menu_btn = alb.id.clone();
+                                            let aid_menu_key = alb.id.clone();
                                             let aid_menu_play = alb.id.clone();
                                             let aname_menu_play = alb.name.clone();
                                             let aid_del = alb.id.clone();
                                             let aname_del = alb.name.clone();
                                             let aartist_del = alb.artist.clone();
                                             let is_menu_open = open_album_menu.read().as_deref() == Some(alb.id.as_str());
+                                            let trigger_ref = album_menu_triggers.read().get(&alb.id).cloned();
                                             let track_word = if alb.song_count == 1 { "track" } else { "tracks" };
                                             rsx! {
-                                                div {
+                                                article {
                                                     key: "art-alb-{alb.id}",
-                                                    role: "button",
-                                                    tabindex: "0",
-                                                    class: "group relative rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default p-3 text-left transition-colors cursor-pointer space-y-2.5",
-                                                    onclick: move |_| {
-                                                        nav.push(Route::AlbumDetailPage { id: aid_open.clone() });
-                                                    },
-                                                    onkeydown: move |evt: KeyboardEvent| {
-                                                        if matches!(evt.key(), Key::Escape) && is_menu_open {
-                                                            evt.prevent_default();
-                                                            open_album_menu.set(None);
-                                                            return;
-                                                        }
-                                                        if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                            evt.prevent_default();
-                                                            nav.push(Route::AlbumDetailPage { id: aid_key.clone() });
-                                                        }
-                                                    },
+                                                    class: "group relative rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default p-3 text-left transition-colors space-y-2.5",
                                                     div { class: "aspect-square rounded-[8px] overflow-hidden bg-beet-surface-low flex items-center justify-center relative",
                                                         CoverImage {
                                                             src: alb.cover_art_url.clone(),
@@ -1595,22 +1631,20 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                             r#type: "button",
                                                             aria_label: format!("Play {}", alb.name),
                                                             title: format!("Play {}", alb.name),
-                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
-                                                            onclick: move |evt: MouseEvent| {
-                                                                evt.stop_propagation();
+                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                            onclick: move |_| {
                                                                 play_album.call((aid_play.clone(), aname_play.clone()));
-                                                            },
-                                                            onkeydown: move |evt: KeyboardEvent| {
-                                                                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                    evt.stop_propagation();
-                                                                }
                                                             },
                                                             IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
                                                         }
                                                     }
                                                     div { class: "flex items-start justify-between gap-1.5",
                                                         div { class: "min-w-0 flex-1",
-                                                            p { class: "text-[14px] font-semibold text-beet-text-primary truncate", "{alb.name}" }
+                                                            Link {
+                                                                to: Route::AlbumDetailPage { id: alb.id.clone() },
+                                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
+                                                                "{alb.name}"
+                                                            }
                                                             p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary truncate",
                                                                 if let Some(yr) = alb.year {
                                                                     "{yr} · {alb.song_count} {track_word}"
@@ -1626,43 +1660,35 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                                 aria_expanded: if is_menu_open { "true" } else { "false" },
                                                                 aria_label: format!("Actions for {}", alb.name),
                                                                 title: format!("Actions for {}", alb.name),
-                                                                class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                                                                onclick: move |evt: MouseEvent| {
-                                                                    evt.stop_propagation();
+                                                                class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                                onmounted: move |evt| {
+                                                                    album_menu_triggers.write().insert(aid_mount.clone(), MenuTriggerRef(evt.data()));
+                                                                },
+                                                                onkeydown: move |evt: KeyboardEvent| {
+                                                                    if evt.key() == Key::ArrowDown && !is_menu_open {
+                                                                        evt.prevent_default();
+                                                                        open_album_menu.set(Some(aid_menu_key.clone()));
+                                                                    } else if evt.key() == Key::Escape && is_menu_open {
+                                                                        evt.prevent_default();
+                                                                        open_album_menu.set(None);
+                                                                        restore_focus_to_trigger(album_menu_triggers.read().get(&aid_menu_key).cloned());
+                                                                    }
+                                                                },
+                                                                onclick: move |_| {
                                                                     if open_album_menu.peek().as_deref() == Some(aid_menu_btn.as_str()) {
                                                                         open_album_menu.set(None);
                                                                     } else {
                                                                         open_album_menu.set(Some(aid_menu_btn.clone()));
                                                                     }
                                                                 },
-                                                                onkeydown: move |evt: KeyboardEvent| {
-                                                                    if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                        evt.stop_propagation();
-                                                                    }
-                                                                },
                                                                 IconMoreHorizontal { size: 16 }
                                                             }
                                                             if is_menu_open {
-                                                                div {
-                                                                    class: "fixed inset-0 z-40",
-                                                                    aria_hidden: "true",
-                                                                    onclick: move |evt: MouseEvent| {
-                                                                        evt.stop_propagation();
-                                                                        open_album_menu.set(None);
-                                                                    },
-                                                                }
-                                                                div {
-                                                                    role: "menu",
+                                                                StudioMenu {
                                                                     aria_label: format!("Options for {}", alb.name),
-                                                                    class: "absolute right-0 top-full mt-1 z-50 w-44 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                                                                    onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                                                                    onkeydown: move |evt: KeyboardEvent| {
-                                                                        if matches!(evt.key(), Key::Enter)
-                                                                            || matches!(evt.key(), Key::Character(ref s) if s == " ")
-                                                                        {
-                                                                            evt.stop_propagation();
-                                                                        }
-                                                                    },
+                                                                    popover_class: "absolute right-0 top-full mt-1 z-50 w-44".to_string(),
+                                                                    trigger_el: trigger_ref,
+                                                                    on_close: move |_| open_album_menu.set(None),
                                                                     button {
                                                                         r#type: "button",
                                                                         role: "menuitem",

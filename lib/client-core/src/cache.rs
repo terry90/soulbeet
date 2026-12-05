@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use image::{ImageReader, Limits, RgbaImage};
 use reqwest::Client;
 use sqlx::SqlitePool;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{Mutex as TokioMutex, RwLock};
+use tokio::sync::{watch, Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
 use crate::db::now_unix;
@@ -65,6 +65,91 @@ impl Drop for PartFileGuard {
     }
 }
 
+#[derive(Clone)]
+enum CoverArtFlightOutcome {
+    Pending,
+    Cached(PathBuf),
+    Failed(CoverArtFlightError),
+}
+
+#[derive(Clone)]
+enum CoverArtFlightError {
+    ServerHttp { status: u16, body: String },
+    Subsonic { code: i64, message: String },
+    InvalidInput(String),
+    Offline(String),
+    NotConfigured(&'static str),
+    Other(String),
+}
+
+impl CoverArtFlightError {
+    fn from_core_error(err: &CoreError) -> Self {
+        match err {
+            CoreError::ServerHttp { status, body } => Self::ServerHttp {
+                status: *status,
+                body: body.clone(),
+            },
+            CoreError::Subsonic { code, message } => Self::Subsonic {
+                code: *code,
+                message: message.clone(),
+            },
+            CoreError::InvalidInput(msg) => Self::InvalidInput(msg.clone()),
+            CoreError::Offline(msg) => Self::Offline(msg.clone()),
+            CoreError::NotConfigured(msg) => Self::NotConfigured(msg),
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    fn into_core_error(self) -> CoreError {
+        match self {
+            Self::ServerHttp { status, body } => CoreError::ServerHttp { status, body },
+            Self::Subsonic { code, message } => CoreError::Subsonic { code, message },
+            Self::InvalidInput(msg) => CoreError::InvalidInput(msg),
+            Self::Offline(msg) => CoreError::Offline(msg),
+            Self::NotConfigured(msg) => CoreError::NotConfigured(msg),
+            Self::Other(msg) => CoreError::Io(std::io::Error::other(msg)),
+        }
+    }
+}
+
+type CoverArtInFlightMap = HashMap<String, Arc<watch::Receiver<CoverArtFlightOutcome>>>;
+
+struct CoverArtInFlightGuard {
+    key: String,
+    in_flight: Arc<StdMutex<CoverArtInFlightMap>>,
+    entry_rx: Arc<watch::Receiver<CoverArtFlightOutcome>>,
+    tx: Option<watch::Sender<CoverArtFlightOutcome>>,
+}
+
+impl CoverArtInFlightGuard {
+    fn finish(mut self, outcome: CoverArtFlightOutcome) {
+        self.remove_from_map();
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(outcome);
+        }
+    }
+
+    fn remove_from_map(&self) {
+        let mut map = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = map.get(&self.key) {
+            if Arc::ptr_eq(existing, &self.entry_rx) {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl Drop for CoverArtInFlightGuard {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            self.remove_from_map();
+        }
+    }
+}
+
 /// Manages offline audio downloads, profile-aware streaming URLs, explicit pinning,
 /// disk-budget LRU eviction (never evicting pinned tracks), and local cover-art caching.
 #[derive(Clone)]
@@ -78,6 +163,7 @@ pub struct CacheManager {
     cache_lock: Arc<TokioMutex<()>>,
     active_parts: Arc<StdMutex<HashSet<PathBuf>>>,
     verified_cover_art_paths: Arc<StdMutex<HashSet<String>>>,
+    cover_art_in_flight: Arc<StdMutex<CoverArtInFlightMap>>,
 }
 
 impl CacheManager {
@@ -99,6 +185,7 @@ impl CacheManager {
             cache_lock: Arc::new(TokioMutex::new(())),
             active_parts: Arc::new(StdMutex::new(HashSet::new())),
             verified_cover_art_paths: Arc::new(StdMutex::new(HashSet::new())),
+            cover_art_in_flight: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -1067,35 +1154,100 @@ impl CacheManager {
 
     /// Same as [`Self::get_or_fetch_cover_art`], returning `(path, newly_fetched)` so callers can
     /// avoid emitting cache-change notifications on cache hits.
+    ///
+    /// Concurrent misses for the same `cover_art_id` coalesce through a single-flight map so only
+    /// one remote HTTP fetch executes while concurrent callers await the shared result.
     pub async fn get_or_fetch_cover_art_with_status(
         &self,
         cover_art_id: &str,
         size: Option<u32>,
         offline_only: bool,
     ) -> CoreResult<(PathBuf, bool)> {
-        // Perform local lookup and any placeholder pixel check outside `cache_lock`.
-        if let Some(local) = self.cover_art_local_path(cover_art_id).await? {
-            let local_str = local.display().to_string();
-            let _guard = self.cache_lock.lock().await;
-            let res = sqlx::query(
-                "UPDATE cover_art_cache SET last_accessed_at = ? WHERE cover_art_id = ? AND local_path = ?",
-            )
-            .bind(now_unix())
-            .bind(cover_art_id)
-            .bind(&local_str)
-            .execute(&self.pool)
-            .await;
-            if res.map(|r| r.rows_affected() > 0).unwrap_or(false)
-                && tokio::fs::try_exists(&local).await.unwrap_or(false)
-            {
-                return Ok((local, false));
+        loop {
+            // Perform local lookup and any placeholder pixel check outside `cache_lock`.
+            if let Some(local) = self.cover_art_local_path(cover_art_id).await? {
+                let local_str = local.display().to_string();
+                let _guard = self.cache_lock.lock().await;
+                let res = sqlx::query(
+                    "UPDATE cover_art_cache SET last_accessed_at = ? WHERE cover_art_id = ? AND local_path = ?",
+                )
+                .bind(now_unix())
+                .bind(cover_art_id)
+                .bind(&local_str)
+                .execute(&self.pool)
+                .await;
+                if res.map(|r| r.rows_affected() > 0).unwrap_or(false)
+                    && tokio::fs::try_exists(&local).await.unwrap_or(false)
+                {
+                    return Ok((local, false));
+                }
+            }
+            if offline_only {
+                return Err(CoreError::Offline(format!(
+                    "cover art {cover_art_id} not cached"
+                )));
+            }
+
+            let follower_rx = {
+                let mut map = self
+                    .cover_art_in_flight
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(existing) = map.get(cover_art_id) {
+                    Ok(existing.as_ref().clone())
+                } else {
+                    let (tx, rx) = watch::channel(CoverArtFlightOutcome::Pending);
+                    let entry_rx = Arc::new(rx);
+                    map.insert(cover_art_id.to_string(), entry_rx.clone());
+                    Err(CoverArtInFlightGuard {
+                        key: cover_art_id.to_string(),
+                        in_flight: self.cover_art_in_flight.clone(),
+                        entry_rx,
+                        tx: Some(tx),
+                    })
+                }
+            };
+
+            match follower_rx {
+                Ok(mut rx) => {
+                    match rx
+                        .wait_for(|v| !matches!(v, CoverArtFlightOutcome::Pending))
+                        .await
+                    {
+                        Ok(outcome) => match outcome.clone() {
+                            CoverArtFlightOutcome::Cached(path) => return Ok((path, false)),
+                            CoverArtFlightOutcome::Failed(err) => {
+                                return Err(err.into_core_error());
+                            }
+                            CoverArtFlightOutcome::Pending => continue,
+                        },
+                        // Leader was cancelled before finishing: re-check cache or become leader.
+                        Err(_) => continue,
+                    }
+                }
+                Err(flight_guard) => {
+                    let result = self.fetch_and_store_cover_art(cover_art_id, size).await;
+                    match &result {
+                        Ok(path) => {
+                            flight_guard.finish(CoverArtFlightOutcome::Cached(path.clone()));
+                        }
+                        Err(err) => {
+                            flight_guard.finish(CoverArtFlightOutcome::Failed(
+                                CoverArtFlightError::from_core_error(err),
+                            ));
+                        }
+                    }
+                    return result.map(|path| (path, true));
+                }
             }
         }
-        if offline_only {
-            return Err(CoreError::Offline(format!(
-                "cover art {cover_art_id} not cached"
-            )));
-        }
+    }
+
+    async fn fetch_and_store_cover_art(
+        &self,
+        cover_art_id: &str,
+        size: Option<u32>,
+    ) -> CoreResult<PathBuf> {
         let creds = self
             .navidrome
             .read()
@@ -1228,7 +1380,7 @@ impl CacheManager {
 
         self.enforce_cover_art_budget_locked(Some(cover_art_id))
             .await?;
-        Ok((final_path, true))
+        Ok(final_path)
     }
 
     async fn enforce_cover_art_budget_locked(

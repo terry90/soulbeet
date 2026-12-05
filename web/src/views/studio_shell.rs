@@ -41,6 +41,59 @@ fn count_needs_attention(
 }
 
 /// Outer layout component wired into Dioxus Router for all authenticated routes.
+#[cfg(feature = "web")]
+const OLED_MODE_STORAGE_KEY: &str = "soulbeet_oled_mode";
+
+/// Reactive True-Black OLED theme toggle provided by [`StudioShell`].
+#[derive(Clone, Copy)]
+pub(crate) struct OledMode(pub Signal<bool>);
+
+fn load_oled_mode() -> bool {
+    #[cfg(feature = "web")]
+    {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .and_then(|s| s.get_item(OLED_MODE_STORAGE_KEY).ok().flatten())
+            .as_deref()
+            == Some("true")
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        false
+    }
+}
+
+fn apply_oled_attr(enabled: bool) {
+    #[cfg(feature = "web")]
+    {
+        if let Some(root) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            let _ = root.set_attribute("data-oled", if enabled { "true" } else { "false" });
+        }
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = enabled;
+    }
+}
+
+/// Persists `soulbeet_oled_mode` in `localStorage` and updates the active OLED signal + `<html>` attribute.
+pub(crate) fn set_web_oled_mode(mut oled: Signal<bool>, enabled: bool) {
+    oled.set(enabled);
+    #[cfg(feature = "web")]
+    {
+        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = storage.set_item(
+                OLED_MODE_STORAGE_KEY,
+                if enabled { "true" } else { "false" },
+            );
+        }
+    }
+    apply_oled_attr(enabled);
+}
+
 #[component]
 pub fn StudioShell() -> Element {
     rsx! {
@@ -147,10 +200,25 @@ fn StudioShellContent() -> Element {
     let search_prefill = use_signal(|| None::<(String, String)>);
     let settings_tab_request = use_signal(|| None::<SettingsTab>);
     let sso_link_notice = use_signal(|| None::<api::auth::SsoLinkResult>);
+    let mut oled_mode = use_signal(|| false);
     use_context_provider(|| SearchReset(search_reset));
     use_context_provider(|| SearchPrefill(search_prefill));
     use_context_provider(|| SettingsTabRequest(settings_tab_request));
     use_context_provider(|| SsoLinkNotice(sso_link_notice));
+    use_context_provider(|| OledMode(oled_mode));
+
+    // Hydrate persisted OLED preference after mount so SSR and initial WASM DOM agree.
+    use_effect(move || {
+        let saved = load_oled_mode();
+        if saved {
+            oled_mode.set(true);
+        }
+        apply_oled_attr(saved);
+    });
+
+    use_effect(move || {
+        apply_oled_attr(oled_mode());
+    });
 
     // Changelog / "What's new" check (preserved from ui::Layout)
     let seen = use_resource(move || async move { auth.call(api::get_changelog_seen()).await });
@@ -240,7 +308,9 @@ fn StudioShellContent() -> Element {
         // Pin the shell to the live layout viewport (`fixed inset-0`) instead of `h-screen`
         // (`100vh`). On iOS Safari and iOS Home Screen Web Apps, `100vh` can exceed the
         // visible viewport height, pushing `StudioMobileNav` off the bottom edge of the screen.
-        div { class: "fixed inset-0 overflow-hidden flex flex-col bg-beet-canvas text-beet-text-primary",
+        div {
+            "data-oled": if oled_mode() { "true" } else { "false" },
+            class: "fixed inset-0 overflow-hidden flex flex-col bg-beet-canvas text-beet-text-primary",
             // Main 3-Pane Body (Left Rail + Center Stage + Right Drawer)
             div { class: "flex-1 min-h-0 flex overflow-hidden",
                 StudioSidebar {
@@ -405,6 +475,7 @@ fn StudioShellContent() -> Element {
                 },
                 on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                 on_album_click: move |album| studio.navigate_to_album(nav, album),
+                route_key: Some(route.to_string()),
                 connect_devices: (studio.connect_devices)(),
                 connect_status: (studio.connect_status)(),
                 local_device_id: (studio.local_device_id)(),
@@ -453,16 +524,16 @@ fn StudioShellContent() -> Element {
             {
                 let has_active_drop = active_drop.is_some();
                 let toast_position_cls = if has_active_drop {
-                    "pointer-events-none fixed bottom-[calc(232px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(220px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(168px+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
+                    "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+var(--beet-snackbar-stack-h)+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
                 } else {
-                    "pointer-events-none fixed bottom-[calc(164px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(152px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(100px+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
+                    "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] inset-x-0 z-50 flex justify-center px-4"
                 };
                 rsx! {
                     if let Some(drop_item) = active_drop {
                         {
                             let drop_key = drop_item.key.clone();
                             rsx! {
-                                div { class: "pointer-events-none fixed bottom-[calc(164px+env(safe-area-inset-bottom,0px))] md:bottom-[calc(152px+env(safe-area-inset-bottom,0px))] lg:bottom-[calc(100px+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
+                                div { class: "pointer-events-none fixed bottom-[calc(var(--beet-bottom-chrome-h)+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-50 px-4 w-full max-w-md",
                                     div { class: "pointer-events-auto",
                                         UndoSnackbar {
                                             message: drop_item.snackbar_message(),

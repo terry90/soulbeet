@@ -50,13 +50,15 @@ pub(crate) fn connect_options(database_url: &str) -> Result<SqliteConnectOptions
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
-        .busy_timeout(BUSY_TIMEOUT))
+        .busy_timeout(BUSY_TIMEOUT)
+        .pragma("cache_size", "-16000")
+        .pragma("temp_store", "MEMORY"))
 }
 
 #[cfg(feature = "server")]
 pub(crate) fn pool_options() -> SqlitePoolOptions {
     SqlitePoolOptions::new()
-        .max_connections(5)
+        .max_connections(10)
         .idle_timeout(IDLE_TIMEOUT)
         .max_lifetime(MAX_LIFETIME)
 }
@@ -261,6 +263,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sync, 1); // NORMAL
+        let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(cache_size, -16000);
+        let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(temp_store, 2); // MEMORY
     }
 
     #[tokio::test]

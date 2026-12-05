@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use shared::metadata::Album;
 
-use crate::CoverArt;
+use crate::{ArtFallbackKind, CoverImage};
 
 #[derive(Props, PartialEq, Clone)]
 pub struct Props {
@@ -10,9 +10,23 @@ pub struct Props {
 
 #[component]
 pub fn AlbumHeader(props: Props) -> Element {
+    let cover_url = props.album.cover_url.clone().or_else(|| {
+        props
+            .album
+            .mbid
+            .as_ref()
+            .map(|mbid| format!("https://coverartarchive.org/release/{mbid}/front-250"))
+    });
     rsx! {
       div { class: "flex items-start gap-4 p-4 border-b border-beet-border-subtle",
-        CoverArt { album: props.album.clone() }
+        div { class: "w-20 h-20 flex-shrink-0 rounded-md overflow-hidden border border-white/5",
+          CoverImage {
+            src: cover_url,
+            alt: format!("Cover for {}", props.album.title),
+            kind: ArtFallbackKind::Album,
+            icon_size: 28,
+          }
+        }
         div { class: "flex-grow min-w-0",
           h3 { class: "text-[20px] font-bold text-beet-text-primary font-display truncate",
             "{props.album.title}"
