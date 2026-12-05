@@ -280,7 +280,7 @@ pub fn LibraryImportModal(
             div { class: "flex items-center justify-end gap-2",
                 button {
                     r#type: "button",
-                    class: "h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                    class: "h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold cursor-pointer hover:brightness-105 transition-[filter]",
                     onclick: move |_| close_modal(),
                     "Done"
                 }
@@ -292,14 +292,14 @@ pub fn LibraryImportModal(
                 button {
                     r#type: "button",
                     disabled: starting(),
-                    class: "h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                    class: "h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                     onclick: move |_| close_modal(),
                     "Cancel"
                 }
                 button {
                     r#type: "button",
                     disabled: !can_start,
-                    class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                    class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                     onclick: handle_start,
                     if starting() {
                         IconLoader { size: 14 }
@@ -364,7 +364,7 @@ pub fn LibraryImportModal(
                             button {
                                 r#type: "button",
                                 disabled: starting() || (custom_mode && custom_path_empty),
-                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                class: "inline-flex items-center gap-2 h-9 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                 onclick: move |_| trigger_rescan(),
                                 IconRefreshCw { size: 14 }
                                 span { "Retry scan" }
@@ -482,7 +482,7 @@ pub fn LibraryImportModal(
                                                 button {
                                                     r#type: "button",
                                                     aria_expanded: show_sample(),
-                                                    class: "inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                                    class: "inline-flex items-center gap-2 h-8 px-3 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer",
                                                     onclick: move |_| {
                                                         let next = !*show_sample.peek();
                                                         show_sample.set(next);
@@ -547,9 +547,9 @@ pub fn LibraryImportModal(
                             disabled: starting(),
                             aria_expanded: custom_mode,
                             class: if custom_mode {
-                                "w-full min-h-[44px] px-4 py-3 rounded-t-[11px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid"
+                                "w-full min-h-[44px] px-4 py-3 rounded-t-[11px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             } else {
-                                "w-full min-h-[44px] px-4 py-3 rounded-[11px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid"
+                                "w-full min-h-[44px] px-4 py-3 rounded-[11px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface/60 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             },
                             onclick: move |_| {
                                 if *starting.peek() {
@@ -603,7 +603,7 @@ pub fn LibraryImportModal(
                                     button {
                                         r#type: "button",
                                         disabled: scanning() || starting() || custom_path_empty,
-                                        class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                        class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed shrink-0",
                                         onclick: move |_| trigger_rescan(),
                                         IconRefreshCw { size: 14 }
                                         span { "Rescan" }

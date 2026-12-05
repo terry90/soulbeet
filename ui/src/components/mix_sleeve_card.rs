@@ -2303,7 +2303,6 @@ pub fn MixSleeveCard(
     };
     let art_prefix = format!("{base_prefix}-{instance_id}-{}", mix.slug);
     let slug_for_open = mix.slug.clone();
-    let slug_for_key = mix.slug.clone();
     let card_aria_label = if on_open.is_some() {
         format!("Open {title}")
     } else {
@@ -2312,49 +2311,36 @@ pub fn MixSleeveCard(
 
     if layout == MixSleeveLayout::Square {
         return rsx! {
-            div {
-                role: "button",
-                tabindex: "0",
-                aria_label: "{card_aria_label}",
-                class: "group relative w-full h-[164px] sm:h-[176px] overflow-hidden rounded-[14px] border text-left flex flex-col justify-end transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.985] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+            article {
+                class: "group relative w-full h-[164px] sm:h-[176px] rounded-[14px] border text-left flex flex-col justify-end transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.985]",
                 style: "background:{theme.background};border-color:{theme.border};",
-                onclick: move |_| {
-                    if let Some(open_cb) = &on_open {
-                        open_cb.call(slug_for_open.clone());
-                    } else {
-                        on_play.call(slug_for_open.clone());
-                    }
-                },
-                onkeydown: move |evt: KeyboardEvent| {
-                    if !evt.is_auto_repeating()
-                        && (matches!(evt.key(), Key::Enter)
-                            || matches!(evt.key(), Key::Character(ref s) if s == " "))
-                    {
-                        evt.prevent_default();
-                        if let Some(open_cb) = &on_open {
-                            open_cb.call(slug_for_key.clone());
-                        } else {
-                            on_play.call(slug_for_key.clone());
-                        }
-                    }
-                },
 
-                // Full-bleed centered procedural sleeve art (inset-0 so gradients never cut off at the bottom)
+                // Clipped background artwork & scrim layer so the card button's focus ring is never clipped
                 div {
-                    class: "absolute inset-0 pointer-events-none",
+                    class: "absolute inset-0 overflow-hidden rounded-[14px] pointer-events-none",
                     "aria-hidden": "true",
                     {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Square)}
+                    div {
+                        class: "absolute inset-0",
+                        style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.0) 0%, rgba(11, 4, 20, 0.06) 52%, rgba(11, 4, 20, 0.68) 100%);",
+                    }
                 }
 
-                // Soft bottom scrim grounding crisp typography without dulling the centered graphic
-                div {
-                    class: "absolute inset-0 pointer-events-none",
-                    aria_hidden: "true",
-                    style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.0) 0%, rgba(11, 4, 20, 0.06) 52%, rgba(11, 4, 20, 0.68) 100%);",
+                button {
+                    r#type: "button",
+                    aria_label: "{card_aria_label}",
+                    class: "absolute inset-0 z-0 rounded-[14px] cursor-pointer",
+                    onclick: move |_| {
+                        if let Some(open_cb) = &on_open {
+                            open_cb.call(slug_for_open.clone());
+                        } else {
+                            on_play.call(slug_for_open.clone());
+                        }
+                    },
                 }
 
-                // Minimal unified title + Commit Mono track count (zero buttons, zero top chips)
-                div { class: "relative z-10 px-3.5 pb-3.5 pt-5 min-w-0",
+                // Minimal unified title + Commit Mono track count
+                div { class: "relative z-10 pointer-events-none px-3.5 pb-3.5 pt-5 min-w-0",
                     h3 { class: "text-[15px] font-bold tracking-[-0.02em] leading-tight text-beet-text-primary truncate",
                         "{title}"
                     }
@@ -2369,49 +2355,36 @@ pub fn MixSleeveCard(
     }
 
     rsx! {
-        div {
-            role: "button",
-            tabindex: "0",
-            aria_label: "{card_aria_label}",
-            class: "group relative w-full h-full overflow-hidden rounded-[14px] border text-left flex flex-col justify-between p-5 transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+        article {
+            class: "group relative w-full h-full rounded-[14px] border text-left flex flex-col justify-between p-5 transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99]",
             style: "background:{theme.background};border-color:{theme.border};min-height:164px;",
-            onclick: move |_| {
-                if let Some(open_cb) = &on_open {
-                    open_cb.call(slug_for_open.clone());
-                } else {
-                    on_play.call(slug_for_open.clone());
-                }
-            },
-            onkeydown: move |evt: KeyboardEvent| {
-                if !evt.is_auto_repeating()
-                    && (matches!(evt.key(), Key::Enter)
-                        || matches!(evt.key(), Key::Character(ref s) if s == " "))
-                {
-                    evt.prevent_default();
-                    if let Some(open_cb) = &on_open {
-                        open_cb.call(slug_for_key.clone());
-                    } else {
-                        on_play.call(slug_for_key.clone());
-                    }
-                }
-            },
 
-            // Procedural vector sleeve layer breathing unobstructed on the right
+            // Clipped procedural vector sleeve & directional scrim layer
             div {
-                class: "absolute inset-0 pointer-events-none",
+                class: "absolute inset-0 overflow-hidden rounded-[14px] pointer-events-none",
                 "aria-hidden": "true",
                 {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide)}
+                div {
+                    class: "absolute inset-0",
+                    style: "background:linear-gradient(95deg, rgba(11, 4, 20, 0.56) 0%, rgba(11, 4, 20, 0.24) 56%, rgba(11, 4, 20, 0.04) 100%);",
+                }
             }
 
-            // Original luminous directional left scrim so the artwork shines cleanly
-            div {
-                class: "absolute inset-0 pointer-events-none",
-                aria_hidden: "true",
-                style: "background:linear-gradient(95deg, rgba(11, 4, 20, 0.56) 0%, rgba(11, 4, 20, 0.24) 56%, rgba(11, 4, 20, 0.04) 100%);",
+            button {
+                r#type: "button",
+                aria_label: "{card_aria_label}",
+                class: "absolute inset-0 z-0 rounded-[14px] cursor-pointer",
+                onclick: move |_| {
+                    if let Some(open_cb) = &on_open {
+                        open_cb.call(slug_for_open.clone());
+                    } else {
+                        on_play.call(slug_for_open.clone());
+                    }
+                },
             }
 
-            // Original balanced typography & Commit Mono telemetry without the redundant play button
-            div { class: "relative z-10 flex flex-col justify-between h-full w-full",
+            // Original balanced typography & Commit Mono telemetry
+            div { class: "relative z-10 pointer-events-none flex flex-col justify-between h-full w-full",
                 div { class: "flex items-center gap-2 min-w-0",
                     span {
                         class: "min-w-0 truncate tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] px-2.5 py-[3px] rounded-full inline-flex items-center border",

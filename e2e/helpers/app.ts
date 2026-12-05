@@ -142,7 +142,7 @@ export async function configureInstance(page: Page, slskdUrl: string, musicDir: 
   await openConfigTab(page);
 
   await page.getByPlaceholder('http://localhost:5030').fill(slskdUrl);
-  await page.getByPlaceholder('Enter slskd API key').fill(slskdApiKey);
+  await page.locator('#slskd-api-key').fill(slskdApiKey);
   await page.getByRole('button', { name: 'Save Configuration' }).click();
 
   await expect(page.getByText('Configuration saved')).toBeVisible();

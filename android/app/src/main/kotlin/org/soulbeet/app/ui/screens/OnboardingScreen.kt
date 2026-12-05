@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,8 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
+import java.net.URI
+import java.util.Locale
 
 @Composable
 fun OnboardingScreen(
@@ -173,6 +176,34 @@ fun OnboardingScreen(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (isCleartextNonPrivateUrl(serverUrl)) {
+                    Surface(
+                        color = colors.goldSurface,
+                        shape = SoulbeetShapes.sm,
+                        border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = colors.gold,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Unencrypted HTTP URL on a public host. Prefer HTTPS outside your local network.",
+                                style = type.bodySm,
+                                color = colors.gold,
+                            )
+                        }
+                    }
+                }
 
                 if (authMode == 0) {
                     OutlinedTextField(
@@ -323,4 +354,47 @@ fun OnboardingScreen(
             }
         }
     }
+}
+
+internal fun isCleartextNonPrivateUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true)) return false
+    val host = runCatching { URI(trimmed).host }
+        .getOrNull()
+        ?.trim()
+        ?.trimStart('[')
+        ?.trimEnd(']')
+        ?.lowercase(Locale.ROOT)
+        ?: trimmed.substring(7)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('@')
+            .let { authority ->
+                if (authority.startsWith("[")) {
+                    authority.substringAfter('[').substringBefore(']')
+                } else {
+                    authority.substringBefore(':')
+                }
+            }
+            .trim()
+            .lowercase(Locale.ROOT)
+    if (host.isEmpty()) return false
+    if (host == "localhost" ||
+        host.startsWith("127.") ||
+        host.startsWith("10.") ||
+        host.startsWith("192.168.") ||
+        host.startsWith("100.") ||
+        host.endsWith(".local") ||
+        host.endsWith(".lan")
+    ) {
+        return false
+    }
+    if (host.startsWith("172.")) {
+        val secondOctet = host.removePrefix("172.").substringBefore('.').toIntOrNull()
+        if (secondOctet != null && secondOctet in 16..31) {
+            return false
+        }
+    }
+    return true
 }

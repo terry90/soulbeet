@@ -26,10 +26,10 @@ pub fn Toggle(
             aria_checked: if on { "true" } else { "false" },
             aria_label: aria_label,
             disabled,
-            class: "group inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[8px] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:shadow-none",
+            class: "group inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[8px] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed",
             onclick: move |e| onclick.call(e),
             span {
-                class: "relative inline-flex items-center w-[44px] h-[24px] rounded-full transition-colors group-focus-visible:ring-2 group-focus-visible:ring-beet-leaf-solid group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-beet-surface {track_class}",
+                class: "relative inline-flex items-center w-[44px] h-[24px] rounded-full transition-colors {track_class}",
                 span {
                     class: "absolute top-1/2 -translate-y-1/2 left-[1px] w-[20px] h-[20px] bg-beet-text-primary rounded-full transition-transform {knob_offset}",
                 }

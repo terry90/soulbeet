@@ -19,7 +19,7 @@ use super::toggle::{save_switch, Toggle};
 use crate::auth::use_auth;
 use crate::{friendly_error, IconLibrary, IconSparkles, SelectOption, StudioSelect};
 
-const FOCUS_RING: &str = "focus:border-beet-leaf-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
+const FOCUS_RING: &str = "focus:border-beet-leaf-solid";
 
 fn save_toggle_with_feedback<F>(
     on: Signal<bool>,
@@ -584,7 +584,7 @@ pub fn FolderManager(
                                                                 r#type: "button",
                                                                 aria_pressed: if active { "true" } else { "false" },
                                                                 class: format!(
-                                                                    "shrink-0 min-h-[36px] h-9 min-w-[72px] px-3 text-[12px] tabular-nums-mono font-semibold rounded-[8px] cursor-pointer transition-colors text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid {}",
+                                                                    "shrink-0 min-h-[36px] h-9 min-w-[72px] px-3 text-[12px] tabular-nums-mono font-semibold rounded-[8px] cursor-pointer transition-colors text-center {}",
                                                                     if active { active_pill } else { "bg-beet-surface border border-beet-border-default text-beet-text-tertiary hover:text-beet-text-primary" }
                                                                 ),
                                                                 onclick: move |_| {

@@ -26,20 +26,47 @@ pub struct NavidromeHistory {
     now: DateTime<Utc>,
 }
 
+/// Maximum number of `all_songs()` attempts when Navidrome mutates mid-pagination.
+const MAX_ALL_SONGS_ATTEMPTS: usize = 3;
+/// Delay between `all_songs()` retry attempts after an incomplete page read.
+const INCOMPLETE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Every present song of the library through `all_songs`, with this user's annotations:
 /// Navidrome joins this user's `play_count`, `play_date`, `rating` and `starred` onto each song
 /// (`withAnnotation`, persistence/sql_annotations.go:62-90 in 0.64.2; :17-41 at fa46aefa).
-/// `Incomplete` when the pages held fewer songs than Navidrome counts, since a part of the
-/// history would be missing. The artist rows follow, as they hold the artist MBIDs from
-/// Navidrome 0.55.0 on.
+/// Retries up to 2 times when the pages hold fewer songs than Navidrome counts (e.g. a scan
+/// mutated the library mid-pagination), returning `Incomplete` if all attempts remain short.
+/// The artist rows follow, as they hold the artist MBIDs from Navidrome 0.55.0 on.
 pub async fn read(client: &NavidromeClient) -> Result<NavidromeHistory, HistoryError> {
-    let page = client.all_songs().await?;
-    if (page.songs.len() as u64) < page.total {
-        return Err(HistoryError::Incomplete {
-            read: page.songs.len(),
-            total: page.total,
-        });
-    }
+    read_with_retry_delay(client, INCOMPLETE_RETRY_DELAY).await
+}
+
+async fn read_with_retry_delay(
+    client: &NavidromeClient,
+    retry_delay: std::time::Duration,
+) -> Result<NavidromeHistory, HistoryError> {
+    let mut attempt = 0;
+    let page = loop {
+        attempt += 1;
+        let page = client.all_songs().await?;
+        if (page.songs.len() as u64) >= page.total {
+            break page;
+        }
+        if attempt >= MAX_ALL_SONGS_ATTEMPTS {
+            return Err(HistoryError::Incomplete {
+                read: page.songs.len(),
+                total: page.total,
+            });
+        }
+        tracing::warn!(
+            "Navidrome song read was incomplete ({}/{}); retrying attempt {}/{}",
+            page.songs.len(),
+            page.total,
+            attempt + 1,
+            MAX_ALL_SONGS_ATTEMPTS
+        );
+        tokio::time::sleep(retry_delay).await;
+    };
     let artists = client.list_artists().await?;
     Ok(NavidromeHistory::from_songs(
         page.songs,
@@ -119,11 +146,12 @@ impl NavidromeHistory {
         }
     }
 
-    /// Played songs the user did not rate 1 or 2. A period keeps those whose last play falls
-    /// inside it. Navidrome keeps one last-played date per song (`IncPlayCount` sets
-    /// `max(play_date, ts)`, sql_annotations.go), so a period counts all of a song's plays
-    /// when its last play falls inside it: an approximation. AllTime keeps every seed song.
-    fn seed_songs(&self, period: TimePeriod) -> Vec<&NativeSong> {
+    /// Played songs the user did not rate 1 or 2, paired with their effective seed weight.
+    /// A bounded period keeps only songs whose last play falls inside it. For `AllTime`, when
+    /// no played non-disliked songs exist, falls back to starred or highly-rated (`rating >= 4`)
+    /// songs (weighted 1 each), and if still empty, to all non-disliked library songs (weighted
+    /// 1 each) so newly imported unplayed libraries can still generate mixes.
+    fn seed_songs(&self, period: TimePeriod) -> Vec<(&NativeSong, u64)> {
         let days = match period {
             TimePeriod::Week => Some(7),
             TimePeriod::Month => Some(30),
@@ -133,13 +161,32 @@ impl NavidromeHistory {
             TimePeriod::AllTime => None,
         };
         let since = days.map(|d| self.now - Duration::days(d));
-        self.songs
+        let played: Vec<(&NativeSong, u64)> = self
+            .songs
             .iter()
             .filter(|s| s.play_count > 0 && !disliked(s))
             .filter(|s| match since {
                 Some(since) => s.play_date.is_some_and(|d| d >= since),
                 None => true,
             })
+            .map(|s| (s, s.play_count))
+            .collect();
+        if !played.is_empty() || period != TimePeriod::AllTime {
+            return played;
+        }
+        let favoured: Vec<(&NativeSong, u64)> = self
+            .songs
+            .iter()
+            .filter(|s| !disliked(s) && (s.starred || s.rating >= 4))
+            .map(|s| (s, 1))
+            .collect();
+        if !favoured.is_empty() {
+            return favoured;
+        }
+        self.songs
+            .iter()
+            .filter(|s| !disliked(s))
+            .map(|s| (s, 1))
             .collect()
     }
 }
@@ -157,7 +204,7 @@ impl ListeningHistory for NavidromeHistory {
     ) -> Result<Vec<PlayedArtist>, HistoryError> {
         let mut by_key: HashMap<String, usize> = HashMap::new();
         let mut artists: Vec<PlayedArtist> = Vec::new();
-        for song in self.seed_songs(period) {
+        for (song, weight) in self.seed_songs(period) {
             let artist = self.artist_of(song);
             let key = match &artist.mbid {
                 Some(mbid) => mbid.to_lowercase(),
@@ -167,7 +214,7 @@ impl ListeningHistory for NavidromeHistory {
                 artists.push(PlayedArtist { artist, plays: 0 });
                 artists.len() - 1
             });
-            artists[at].plays += song.play_count;
+            artists[at].plays += weight;
         }
         artists.sort_by(|a, b| {
             b.plays
@@ -184,26 +231,28 @@ impl ListeningHistory for NavidromeHistory {
         count: usize,
     ) -> Result<Vec<PlayedTrack>, HistoryError> {
         let mut songs = self.seed_songs(period);
-        songs.sort_by(|a, b| {
-            b.play_count
-                .cmp(&a.play_count)
+        songs.sort_by(|(a, wa), (b, wb)| {
+            wb.cmp(wa)
+                .then_with(|| b.rating.cmp(&a.rating))
+                .then_with(|| b.starred.cmp(&a.starred))
                 .then_with(|| b.play_date.cmp(&a.play_date))
                 .then_with(|| a.id.cmp(&b.id))
         });
         Ok(songs
             .into_iter()
             .take(count)
-            .map(|s| PlayedTrack {
+            .map(|(s, weight)| PlayedTrack {
                 track: self.track_ref(s),
-                plays: s.play_count,
+                plays: weight,
             })
             .collect())
     }
 
     async fn listens(&self, count: usize) -> Result<Vec<Listen>, HistoryError> {
         let mut played: Vec<(&NativeSong, DateTime<Utc>)> = self
-            .seed_songs(TimePeriod::AllTime)
-            .into_iter()
+            .songs
+            .iter()
+            .filter(|s| s.play_count > 0 && !disliked(s))
             .filter_map(|s| Some((s, s.play_date?)))
             .collect();
         played.sort_by_key(|p| std::cmp::Reverse(p.1));
@@ -709,7 +758,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_library_read_short_of_its_count_is_incomplete() {
+    async fn a_library_read_short_of_its_count_retries_and_then_returns_incomplete() {
         let login = r#"{"id":"8uY3tR6eW9qA2sD5fG8hJ1","name":"Alice","username":"alice","isAdmin":false,"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.c2ln"}"#;
         let page = serde_json::to_string(&[serde_json::json!({
             "id": "1", "path": "a.flac", "title": "t", "size": 1, "libraryId": 1,
@@ -717,13 +766,27 @@ mod tests {
             "artist": "a", "album": "b", "albumArtist": "a",
         })])
         .unwrap();
-        let (url, _) = serve_with_headers(vec![
+        let (url, seen) = serve_with_headers(vec![
             (
                 Reply {
                     status: 200,
                     body: login.into(),
                 },
                 vec![],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: page.clone(),
+                },
+                vec![("X-Total-Count", "2".into())],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: page.clone(),
+                },
+                vec![("X-Total-Count", "2".into())],
             ),
             (
                 Reply {
@@ -739,11 +802,133 @@ mod tests {
             .password("secret-password")
             .build()
             .unwrap();
-        let err = read(&client).await.err().unwrap();
+        let err = read_with_retry_delay(&client, std::time::Duration::from_millis(1))
+            .await
+            .err()
+            .unwrap();
         assert!(
             matches!(err, HistoryError::Incomplete { read: 1, total: 2 }),
             "{err:?}"
         );
+        let song_calls = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.target.starts_with("/api/song"))
+            .count();
+        assert_eq!(song_calls, MAX_ALL_SONGS_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn read_recovers_when_incomplete_all_songs_succeeds_on_retry() {
+        let login = r#"{"id":"8uY3tR6eW9qA2sD5fG8hJ1","name":"Alice","username":"alice","isAdmin":false,"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.c2ln"}"#;
+        let sh = ("ar-sh", "Static Harbor");
+        let short_page =
+            serde_json::to_string(&[credited_json("1", "Northern Line", &[sh], sh)]).unwrap();
+        let full_page = serde_json::to_string(&[
+            credited_json("1", "Northern Line", &[sh], sh),
+            credited_json("2", "Undertow", &[sh], sh),
+        ])
+        .unwrap();
+        let artists = serde_json::to_string(&serde_json::json!([
+            {"id": "ar-sh", "name": "Static Harbor", "mbzArtistId": SH, "missing": false}
+        ]))
+        .unwrap();
+        let (url, seen) = serve_with_headers(vec![
+            (
+                Reply {
+                    status: 200,
+                    body: login.into(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: short_page,
+                },
+                vec![("X-Total-Count", "2".into())],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: full_page,
+                },
+                vec![("X-Total-Count", "2".into())],
+            ),
+            (
+                Reply {
+                    status: 200,
+                    body: artists,
+                },
+                vec![],
+            ),
+        ]);
+        let client = NavidromeClientBuilder::new()
+            .base_url(&url)
+            .username("alice")
+            .password("secret-password")
+            .build()
+            .unwrap();
+        let h = read_with_retry_delay(&client, std::time::Duration::from_millis(1))
+            .await
+            .unwrap();
+        let tracks = h.top_tracks(TimePeriod::AllTime, 10).await.unwrap();
+        assert_eq!(tracks.len(), 2);
+        let song_calls = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.target.starts_with("/api/song"))
+            .count();
+        assert_eq!(song_calls, 2);
+    }
+
+    #[tokio::test]
+    async fn unplayed_library_falls_back_to_favourites_then_non_disliked_songs_weighted_one() {
+        // Case 1: No plays, but starred/rated >= 4 songs exist -> prefer those over unrated songs.
+        let with_favs = history(vec![
+            song("1", "Static Harbor", "Starred Track", 0, None, 0, true),
+            song("2", "Vela Norte", "Rated Four", 0, None, 4, false),
+            song("3", "Marrow Choir", "Unrated Song", 0, None, 0, false),
+            song("4", "Disliked Band", "Disliked Star", 0, None, 1, true),
+        ]);
+        let fav_artists = with_favs.top_artists(TimePeriod::AllTime, 10).await.unwrap();
+        let got: Vec<(&str, u64)> = fav_artists
+            .iter()
+            .map(|a| (a.artist.name.as_str(), a.plays))
+            .collect();
+        assert_eq!(got, [("Static Harbor", 1), ("Vela Norte", 1)]);
+        // Bounded periods must stay empty when nothing was played in that window.
+        assert!(with_favs
+            .top_artists(TimePeriod::Month, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(with_favs.listens(10).await.unwrap().is_empty());
+
+        // Case 2: Newly imported library with zero plays and zero stars/ratings -> all non-disliked songs weighted 1.
+        let fresh_library = history(vec![
+            song("1", "Static Harbor", "Track A", 0, None, 0, false),
+            song("2", "Static Harbor", "Track B", 0, None, 3, false),
+            song("3", "Vela Norte", "Track C", 0, None, 0, false),
+            song("4", "Disliked Band", "Skip Me", 0, None, 2, false),
+        ]);
+        let fresh_artists = fresh_library
+            .top_artists(TimePeriod::AllTime, 10)
+            .await
+            .unwrap();
+        let got: Vec<(&str, u64)> = fresh_artists
+            .iter()
+            .map(|a| (a.artist.name.as_str(), a.plays))
+            .collect();
+        assert_eq!(got, [("Static Harbor", 2), ("Vela Norte", 1)]);
+        let fresh_tracks = fresh_library
+            .top_tracks(TimePeriod::AllTime, 10)
+            .await
+            .unwrap();
+        assert_eq!(fresh_tracks.len(), 3);
+        assert!(fresh_tracks.iter().all(|t| t.plays == 1));
     }
 
     #[tokio::test]

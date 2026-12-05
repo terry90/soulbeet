@@ -4,7 +4,6 @@ members = [
   "ui",
   "web",
   "desktop",
-  # "mobile",
   "api",
   "lib/soulbeet",
   "lib/client-core",
@@ -34,4 +33,6 @@ inherits = "dev"
 inherits = "dev"
 
 [profile.release]
+lto = "thin"
+codegen-units = 1
 strip = "debuginfo"

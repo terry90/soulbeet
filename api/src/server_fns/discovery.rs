@@ -1963,7 +1963,7 @@ pub async fn generate_discovery_playlist_internal(
                         duplicates: Duplicates::AsConfigured,
                         last_run: None,
                         lock_retries: 0,
-                        placement: soulbeet::ImportPlacement::Default,
+                        placement: soulbeet::ImportPlacement::CopyOnly,
                     })
                     .await
                     .wait()
@@ -2001,8 +2001,8 @@ pub async fn generate_discovery_playlist_internal(
                     }
                 }
 
-                let new_files = &outcome.new_files;
-                if new_files.is_empty() {
+                let imported_paths = imported_destination_paths(&discovery_target, &outcome);
+                if imported_paths.is_empty() {
                     warn!(
                         "Could not find imported file for '{}' - {} in {}",
                         qt.artist, qt.track, profile_path
@@ -2010,13 +2010,13 @@ pub async fn generate_discovery_playlist_internal(
                     stats.imports_file_missing += 1;
                     continue;
                 }
-                for rel in new_files {
+                for dest in imported_paths {
                     DiscoveryTrackRow::create(
                         None,
                         &qt.track,
                         &qt.artist,
                         qt.album.as_deref().unwrap_or(""),
-                        &discovery_target.join(rel).to_string_lossy(),
+                        &dest.to_string_lossy(),
                         folder_id,
                         &profile_name,
                     )
@@ -2898,7 +2898,7 @@ async fn generate_seasonal_packs_with_work(
                         duplicates: Duplicates::AsConfigured,
                         last_run: None,
                         lock_retries: 0,
-                        placement: soulbeet::ImportPlacement::Default,
+                        placement: soulbeet::ImportPlacement::CopyOnly,
                     })
                     .await
                     .wait()
@@ -2922,17 +2922,17 @@ async fn generate_seasonal_packs_with_work(
                     }
                 }
 
-                let new_files = &outcome.new_files;
-                if new_files.is_empty() {
+                let imported_paths = imported_destination_paths(&seasonal_dir, &outcome);
+                if imported_paths.is_empty() {
                     continue;
                 }
-                for rel in new_files {
+                for dest in imported_paths {
                     DiscoveryTrackRow::create_with_context(
                         None,
                         &qt.track,
                         &qt.artist,
                         qt.album.as_deref().unwrap_or(""),
-                        &seasonal_dir.join(rel).to_string_lossy(),
+                        &dest.to_string_lossy(),
                         &folder.id,
                         &profile_label,
                         DiscoveryTrackContext {
@@ -3007,18 +3007,73 @@ fn run_outcome(
     }
 }
 
+/// Destination file paths produced by an `ImportQueue` discovery import.
+/// Prefers the paths reported directly by `ImportOutcome::Imported` so re-imports or
+/// in-place replacements are not missed by directory snapshot diffing, falling back to
+/// `outcome.new_files` when the importer reported no items.
+#[cfg(feature = "server")]
+fn imported_destination_paths(
+    target: &std::path::Path,
+    outcome: &crate::import_queue::JobOutcome,
+) -> Vec<std::path::PathBuf> {
+    if let soulbeet::ImportOutcome::Imported { items, .. } = &outcome.result.outcome {
+        let reported: Vec<std::path::PathBuf> = items
+            .iter()
+            .filter(|item| !item.path.as_os_str().is_empty())
+            .map(|item| {
+                if item.path.is_absolute() {
+                    item.path.clone()
+                } else {
+                    target.join(&item.path)
+                }
+            })
+            .collect();
+        if !reported.is_empty() {
+            return reported;
+        }
+    }
+    outcome
+        .new_files
+        .iter()
+        .map(|rel| {
+            if rel.is_absolute() {
+                rel.clone()
+            } else {
+                target.join(rel)
+            }
+        })
+        .collect()
+}
+
+/// True when `status` reflects a finished Navidrome scan.
+///
+/// When a pre-scan baseline `before` was observed from Navidrome, compares strictly
+/// on Navidrome's own clock (`status.last_scan > prev`) so cross-host clock skew
+/// cannot cause false timeouts. Falls back to `triggered_at` (floored to whole
+/// seconds) only when no pre-scan baseline was available.
+#[cfg(feature = "server")]
+fn scan_completed_after_trigger(
+    status: &soulbeet::navidrome::models::ScanStatus,
+    before: Option<chrono::DateTime<chrono::Utc>>,
+    triggered_at: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if status.scanning {
+        return false;
+    }
+    match before {
+        Some(prev) => status.last_scan > prev,
+        None => {
+            let triggered_floor =
+                chrono::DateTime::from_timestamp(triggered_at.timestamp(), 0).unwrap_or(triggered_at);
+            status.last_scan >= triggered_floor
+        }
+    }
+}
+
 /// Starts a Navidrome scan of `imported` new tracks for `user`, whose client
 /// is `navi`, with scan::start_scan_for and the linked accounts `navidrome`
-/// gives, and waits up to two minutes for it to end. Returns whether the scan
-/// was started.
-///
-/// The scan runs in a goroutine and startScan answers at once, so "not
-/// scanning" alone can be read before it begins: the wait is for a scan that
-/// ended after the one recorded before it. The scan status is the server's,
-/// so `navi` reads the end of a scan another account started. When that
-/// cannot be read the scan is still started, only not waited for. With no
-/// linked account that may start one, the tracks wait for Navidrome's own
-/// scan.
+/// gives, and waits up to two minutes for it to complete cleanly. Returns
+/// `true` only when the triggered scan finished without error.
 #[cfg(feature = "server")]
 async fn scan_imports(
     db: &sqlx::SqlitePool,
@@ -3027,15 +3082,38 @@ async fn scan_imports(
     navi: &Arc<soulbeet::navidrome::NavidromeClient>,
     imported: u32,
 ) -> bool {
+    scan_imports_with_poll(
+        db,
+        navidrome,
+        user,
+        navi,
+        imported,
+        tokio::time::Duration::from_secs(3),
+        40,
+    )
+    .await
+}
+
+#[cfg(feature = "server")]
+async fn scan_imports_with_poll(
+    db: &sqlx::SqlitePool,
+    navidrome: &dyn crate::core::index::NavidromeOf,
+    user: &UserId,
+    navi: &Arc<soulbeet::navidrome::NavidromeClient>,
+    imported: u32,
+    poll_interval: tokio::time::Duration,
+    max_polls: u32,
+) -> bool {
     use crate::core::scan::{start_scan_for, ScanStart, SCAN_ROLES};
 
     let before = match navi.get_scan_status().await {
         Ok(status) => Some(status.last_scan),
         Err(e) => {
-            warn!("Failed to read Navidrome scan status, not waiting for the scan: {e}");
+            warn!("Failed to read initial Navidrome scan status before triggering scan: {e}");
             None
         }
     };
+    let triggered_at = chrono::Utc::now();
     match start_scan_for(db, navidrome, &SCAN_ROLES, user, navi).await {
         Ok(ScanStart::Started) => {}
         Ok(ScanStart::NoAccount) => {
@@ -3053,25 +3131,35 @@ async fn scan_imports(
         "Triggered Navidrome library scan after {} discovery imports",
         imported
     );
-    let Some(before) = before else {
-        return true;
-    };
-    // Poll every 3s, at most 2 min
-    for _ in 0..40u32 {
-        tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+    let mut consecutive_errors: u32 = 0;
+    for _ in 0..max_polls {
+        tokio::time::sleep(poll_interval).await;
         match navi.get_scan_status().await {
-            Ok(status) if status.ended_after(before) => {
+            Ok(status) if scan_completed_after_trigger(&status, before, triggered_at) => {
                 if !status.error.is_empty() {
                     warn!("Navidrome scan reported an error: {}", status.error);
+                    return false;
                 }
                 info!("Navidrome scan ended after {} items", status.count);
-                break;
+                return true;
             }
-            Ok(_) => continue,
-            Err(_) => break,
+            Ok(_) => {
+                consecutive_errors = 0;
+                continue;
+            }
+            Err(e) => {
+                consecutive_errors += 1;
+                warn!(
+                    "Failed to poll Navidrome scan status after triggering scan ({consecutive_errors}/3): {e}"
+                );
+                if consecutive_errors >= 3 {
+                    return false;
+                }
+            }
         }
     }
-    true
+    warn!("Timed out waiting for Navidrome scan to finish after {imported} discovery imports");
+    false
 }
 
 /// Create or update smart playlists in Navidrome for each discovery profile.
@@ -3474,7 +3562,8 @@ pub async fn get_engine_reports() -> Result<Vec<ReportEntry>, ServerFnError> {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::{
-        run_database_failure, run_outcome, scan_imports, search_candidate, settle_poll,
+        run_database_failure, run_outcome, scan_completed_after_trigger, scan_imports,
+        scan_imports_with_poll, search_candidate, settle_poll,
         stop_waiting, CandidateSearch, QueuedTrack, FAILED_STATE_CONFIRM,
     };
     use crate::core::discovery::{
@@ -4392,25 +4481,159 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scan_status_that_cannot_be_read_still_starts_the_scan() {
+    async fn a_scan_status_that_cannot_be_read_still_starts_the_scan_and_returns_false_on_poll_error()
+    {
         use crate::test_navidrome::{user_body, NavidromeFor, NavidromeStub};
 
-        // getLastScanTime's `Internal Error` (server/subsonic/library_scanning.go:16-21); the scan
-        // is accepted.
+        // getLastScanTime's `Internal Error` (server/subsonic/library_scanning.go:16-21):
+        // startScan is still invoked, and repeated poll errors return false instead of falsely
+        // reporting scan completion.
         let navi = NavidromeStub::start();
         navi.answer(
             "/rest/getScanStatus",
-            &[r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Internal Error"}}}"#],
+            &[
+                r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Internal Error"}}}"#,
+                r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Internal Error"}}}"#,
+                r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Internal Error"}}}"#,
+                r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"Internal Error"}}}"#,
+            ],
         );
         navi.answer("/rest/getUser", &[&user_body(true)]);
         let db = crate::db::test_db::migrated().await;
         let client = navi.client();
         let navidrome = NavidromeFor(Ok(client.clone()));
         let user = crate::auth::UserId::new(&format!("alice-{}", uuid::Uuid::new_v4()));
-        assert!(scan_imports(&db, &navidrome, &user, &client, 3).await);
+        assert!(
+            !scan_imports_with_poll(
+                &db,
+                &navidrome,
+                &user,
+                &client,
+                3,
+                tokio::time::Duration::from_millis(1),
+                4,
+            )
+            .await
+        );
         assert_eq!(
             navi.asked(),
-            vec!["/rest/getScanStatus", "/rest/getUser", "/rest/startScan"]
+            vec![
+                "/rest/getScanStatus",
+                "/rest/getUser",
+                "/rest/startScan",
+                "/rest/getScanStatus",
+                "/rest/getScanStatus",
+                "/rest/getScanStatus",
+            ]
+        );
+    }
+
+    #[test]
+    fn scan_completed_after_trigger_checks_scanning_triggered_at_and_baseline() {
+        use soulbeet::navidrome::models::ScanStatus;
+
+        let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&chrono::Utc);
+        let triggered = parse("2026-12-05T10:00:00.500Z");
+        let before = Some(parse("2026-12-05T09:55:00Z"));
+
+        let status = |scanning: bool, ts: &str| ScanStatus {
+            scanning,
+            count: 100,
+            last_scan: parse(ts),
+            error: String::new(),
+            elapsed_time: 0,
+        };
+
+        // Still scanning -> false even with newer timestamp.
+        assert!(!scan_completed_after_trigger(
+            &status(true, "2026-12-05T10:00:05Z"),
+            before,
+            triggered
+        ));
+        // Unchanged baseline -> false.
+        assert!(!scan_completed_after_trigger(
+            &status(false, "2026-12-05T09:55:00Z"),
+            before,
+            triggered
+        ));
+        // Strictly newer than Navidrome baseline even if Navidrome's clock lags Soulbeet -> true.
+        assert!(scan_completed_after_trigger(
+            &status(false, "2026-12-05T09:59:59Z"),
+            before,
+            triggered
+        ));
+        // Equal to baseline (e.g. Navidrome clock ahead of Soulbeet) -> false.
+        assert!(!scan_completed_after_trigger(
+            &status(false, "2026-12-05T10:00:10Z"),
+            Some(parse("2026-12-05T10:00:10Z")),
+            triggered
+        ));
+        // No baseline available: requires >= triggered_at (floored) and !scanning.
+        assert!(!scan_completed_after_trigger(
+            &status(false, "2026-12-05T09:59:59Z"),
+            None,
+            triggered
+        ));
+        assert!(scan_completed_after_trigger(
+            &status(false, "2026-12-05T10:00:00Z"),
+            None,
+            triggered
+        ));
+    }
+
+    #[tokio::test]
+    async fn scan_imports_returns_false_on_timeout_and_true_when_scan_completes() {
+        use crate::test_navidrome::{subsonic_ok, user_body, NavidromeFor, NavidromeStub};
+
+        let stale_ts = (chrono::Utc::now() - chrono::Duration::seconds(60)).to_rfc3339();
+        let fresh_ts = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+        let status_body = |scanning: bool, ts: &str| {
+            subsonic_ok(&format!(
+                r#""scanStatus":{{"scanning":{scanning},"count":10,"lastScan":"{ts}"}}"#
+            ))
+        };
+
+        // Timeout case: stays scanning through max_polls -> returns false.
+        let navi_timeout = NavidromeStub::start();
+        let b0 = status_body(false, &stale_ts);
+        let b_scanning = status_body(true, &stale_ts);
+        navi_timeout.answer("/rest/getScanStatus", &[&b0, &b_scanning, &b_scanning]);
+        navi_timeout.answer("/rest/getUser", &[&user_body(true)]);
+        let db = crate::db::test_db::migrated().await;
+        let client_timeout = navi_timeout.client();
+        let navidrome_timeout = NavidromeFor(Ok(client_timeout.clone()));
+        let user = crate::auth::UserId::new(&format!("alice-{}", uuid::Uuid::new_v4()));
+        assert!(
+            !scan_imports_with_poll(
+                &db,
+                &navidrome_timeout,
+                &user,
+                &client_timeout,
+                2,
+                tokio::time::Duration::from_millis(1),
+                2,
+            )
+            .await
+        );
+
+        // Success case: finishes with last_scan >= triggered_at and > before -> returns true.
+        let navi_ok = NavidromeStub::start();
+        let b_done = status_body(false, &fresh_ts);
+        navi_ok.answer("/rest/getScanStatus", &[&b0, &b_scanning, &b_done]);
+        navi_ok.answer("/rest/getUser", &[&user_body(true)]);
+        let client_ok = navi_ok.client();
+        let navidrome_ok = NavidromeFor(Ok(client_ok.clone()));
+        assert!(
+            scan_imports_with_poll(
+                &db,
+                &navidrome_ok,
+                &user,
+                &client_ok,
+                2,
+                tokio::time::Duration::from_millis(1),
+                3,
+            )
+            .await
         );
     }
 

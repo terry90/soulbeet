@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,9 +82,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -491,6 +495,7 @@ fun TrackRow(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val haptics = LocalHapticFeedback.current
     var dragOffsetX by remember(title, artist) { mutableFloatStateOf(0f) }
     val currentKeepClick by rememberUpdatedState(onKeepClick)
     val currentDropClick by rememberUpdatedState(onDropClick)
@@ -500,8 +505,14 @@ fun TrackRow(
             detectHorizontalDragGestures(
                 onDragEnd = {
                     when {
-                        dragOffsetX > 140f -> currentKeepClick?.invoke()
-                        dragOffsetX < -140f -> currentDropClick?.invoke()
+                        dragOffsetX > 140f -> {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentKeepClick?.invoke()
+                        }
+                        dragOffsetX < -140f -> {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentDropClick?.invoke()
+                        }
                     }
                     dragOffsetX = 0f
                 },
@@ -657,7 +668,10 @@ fun TrackRow(
 
                     isPendingDiscovery && onKeepClick != null && onDropClick != null -> {
                         IconButton(
-                            onClick = onDropClick,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropClick()
+                            },
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
@@ -669,7 +683,10 @@ fun TrackRow(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         IconButton(
-                            onClick = onKeepClick,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onKeepClick()
+                            },
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(
@@ -691,7 +708,10 @@ fun TrackRow(
                         }
                         if (onStarClick != null) {
                             IconButton(
-                                onClick = onStarClick,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStarClick()
+                                },
                                 modifier = Modifier.size(48.dp),
                             ) {
                                 Icon(
@@ -829,6 +849,7 @@ fun DiscoveryCurationRow(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val haptics = LocalHapticFeedback.current
     val disabledAlpha = if (enabled) 1f else 0.5f
 
     Row(
@@ -837,7 +858,10 @@ fun DiscoveryCurationRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
-            onClick = onDrop,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onDrop()
+            },
             enabled = enabled,
             color = colors.crimsonSurface,
             border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.35f)),
@@ -869,7 +893,10 @@ fun DiscoveryCurationRow(
         }
 
         Surface(
-            onClick = onStarAndKeep,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onStarAndKeep()
+            },
             enabled = enabled,
             color = colors.accentSurface,
             border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
@@ -889,7 +916,10 @@ fun DiscoveryCurationRow(
         }
 
         Button(
-            onClick = onKeep,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onKeep()
+            },
             enabled = enabled,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             colors = ButtonDefaults.buttonColors(
@@ -1543,6 +1573,8 @@ fun MultiListenerGuardSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1795,6 +1827,8 @@ fun AlbumDeleteGuardSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),

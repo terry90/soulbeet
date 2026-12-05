@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -109,6 +112,7 @@ import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiTrackSort
 import java.text.NumberFormat
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     state: AppUiState,
@@ -136,6 +140,7 @@ fun LibraryScreen(
     onRetryLibraryTracks: () -> Unit,
     onPlayAllLibraryTracks: () -> Unit,
     onPlayShuffledLibraryTracks: () -> Unit,
+    onTriggerSync: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -171,9 +176,14 @@ fun LibraryScreen(
             }
     }
 
+    PullToRefreshBox(
+        isRefreshing = state.isSyncing,
+        onRefresh = onTriggerSync,
+        modifier = modifier.fillMaxSize(),
+    ) {
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
@@ -843,6 +853,7 @@ fun LibraryScreen(
             }
         }
     }
+    }
 
     if (showCreatePlaylistDialog) {
         PlaylistFormDialog(
@@ -1122,7 +1133,12 @@ internal fun ContainerDetailSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -507,6 +507,7 @@ pub fn StudioPlayerBar(
     #[props(default)] on_inspect_current: Option<EventHandler<()>>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
     #[props(default)] on_album_click: Option<EventHandler<String>>,
+    #[props(default)] route_key: Option<String>,
     #[props(default)] initial_mobile_sheet_open: bool,
     #[props(default)] initial_connect_open: bool,
 ) -> Element {
@@ -514,6 +515,13 @@ pub fn StudioPlayerBar(
     let state = player.snapshot();
     let mut connect_open = use_signal(move || initial_connect_open);
     let mut now_playing_open = use_signal(move || initial_mobile_sheet_open);
+    let mut last_route_key = use_signal(|| route_key.clone());
+    if *last_route_key.peek() != route_key {
+        last_route_key.set(route_key.clone());
+        if *now_playing_open.peek() {
+            now_playing_open.set(false);
+        }
+    }
     let mut failed_art = use_signal(|| None::<String>);
 
     let current = state.current_track.clone();

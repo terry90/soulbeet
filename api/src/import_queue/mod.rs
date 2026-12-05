@@ -440,6 +440,11 @@ type UserRows = Vec<(UserId, Vec<DownloadProgress>)>;
 struct Shared {
     targets: Mutex<HashMap<PathBuf, TargetEntry>>,
     next_generation: AtomicU64,
+    /// Staged paths of ownerless jobs currently sleeping on a delayed `LibraryLocked` retry,
+    /// keyed by a unique token so `active_staging_paths()` keeps protecting them from the
+    /// orphan reaper without blocking the per-library worker.
+    delayed_ownerless_paths: Mutex<HashMap<u64, Vec<PathBuf>>>,
+    next_delayed_token: AtomicU64,
     deps: Arc<dyn QueueDeps>,
     /// Row events are built and sent under this lock, from the job states
     /// at that moment, so a late event can never show an older state.
@@ -450,6 +455,24 @@ struct Shared {
     /// Per-folder `RwLock` barrier coordinating CoW + in-place mutators (write)
     /// with hardlink creators like `share_tracks` and `migrate_legacy` (read).
     folder_locks: FolderMutationLocks,
+}
+
+/// Removes a sleeping ownerless job's paths from `delayed_ownerless_paths` once re-enqueued
+/// or dropped.
+struct DelayedPathsGuard {
+    shared: Arc<Shared>,
+    token: u64,
+}
+
+impl Drop for DelayedPathsGuard {
+    fn drop(&mut self) {
+        let mut map = self
+            .shared
+            .delayed_ownerless_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.remove(&self.token);
+    }
 }
 
 /// A handle on the queue; clones share it.
@@ -476,6 +499,8 @@ impl ImportQueue {
             shared: Arc::new(Shared {
                 targets: Mutex::new(HashMap::new()),
                 next_generation: AtomicU64::new(0),
+                delayed_ownerless_paths: Mutex::new(HashMap::new()),
+                next_delayed_token: AtomicU64::new(0),
                 deps,
                 emit_lock: tokio::sync::Mutex::new(()),
                 retries: RetryStore::default(),
@@ -867,8 +892,8 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
         }
         match item {
             Work::Import(waiting) => {
-                let Waiting { job, state } = *waiting;
-                let mut outcome = AssertUnwindSafe(shared.execute(&key, &job))
+                let Waiting { mut job, state } = *waiting;
+                let outcome = AssertUnwindSafe(shared.execute(&key, &job))
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| {
@@ -876,38 +901,59 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                         JobOutcome::of(ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into()))
                     });
                 // Ownerless imports (Discovery staging, background promotes) have no UI Retry
-                // store, so retry bounded beets SQLite lock errors inline before finishing.
-                if job.owner.is_none() {
-                    let mut retries = 0usize;
-                    while matches!(
+                // store, so reschedule bounded beets SQLite lock errors asynchronously instead
+                // of sleeping inline and starving other queued jobs for this library.
+                if job.owner.is_none()
+                    && matches!(
                         outcome.result.outcome,
                         ImportOutcome::Failed {
                             kind: FailKind::LibraryLocked,
                             ..
                         }
-                    ) {
-                        let Some(wait) = shared.lock_waits.get(retries).copied() else {
-                            break;
-                        };
-                        retries += 1;
+                    )
+                {
+                    if let Some(wait) = shared.lock_waits.get(job.lock_retries).copied() {
+                        job.lock_retries += 1;
                         warn!(
                             "Ownerless import into {} hit locked library DB; retrying in {:?} ({}/{})",
                             key.display(),
                             wait,
-                            retries,
+                            job.lock_retries,
                             shared.lock_waits.len()
                         );
-                        tokio::time::sleep(wait).await;
-                        outcome = AssertUnwindSafe(shared.execute(&key, &job))
-                            .catch_unwind()
-                            .await
-                            .unwrap_or_else(|_| {
-                                warn!("Import into {} panicked", key.display());
-                                JobOutcome::of(ImportResult::failed(
-                                    FailKind::Beets,
-                                    WORKER_STOPPED.into(),
-                                ))
-                            });
+                        let delayed_paths: Vec<PathBuf> = job
+                            .sources
+                            .iter()
+                            .chain(job.files.iter())
+                            .cloned()
+                            .collect();
+                        let token = shared.next_delayed_token.fetch_add(1, Ordering::Relaxed);
+                        {
+                            let mut delayed = shared
+                                .delayed_ownerless_paths
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            delayed.insert(token, delayed_paths);
+                        }
+                        let delayed_guard = DelayedPathsGuard {
+                            shared: shared.clone(),
+                            token,
+                        };
+                        state.send_replace(JobState::Queued { position: 0 });
+                        shared.clear_in_flight(&key);
+                        let retry_queue = ImportQueue {
+                            shared: shared.clone(),
+                        };
+                        let retry_key = key.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            retry_queue.enqueue(
+                                retry_key,
+                                Work::Import(Box::new(Waiting { job, state })),
+                            );
+                            drop(delayed_guard);
+                        });
+                        continue;
                     }
                 }
                 shared.finish(&key, &job, outcome, &state).await;
@@ -1107,7 +1153,8 @@ impl Shared {
     }
 
     /// Every staged source and file path currently referenced by a pending retry
-    /// entry, a queued import job, or an in-flight import job.
+    /// entry, a queued import job, an in-flight import job, or a sleeping ownerless
+    /// lock-retry job.
     fn active_staging_paths(&self) -> HashSet<PathBuf> {
         let mut paths = self.retries.all_kept_paths();
         let targets = self.targets();
@@ -1119,6 +1166,13 @@ impl Shared {
                     paths.extend(waiting.job.files.iter().cloned());
                 }
             }
+        }
+        let delayed = self
+            .delayed_ownerless_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for list in delayed.values() {
+            paths.extend(list.iter().cloned());
         }
         paths
     }
@@ -4080,5 +4134,57 @@ mod tests {
             .expect("relocate_file should finish after read guard drops")
             .unwrap();
         assert!(reloc.failure.is_none(), "{:?}", reloc.failure);
+    }
+
+    #[tokio::test]
+    async fn locked_ownerless_job_yields_worker_to_queued_job_while_waiting_to_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let src1 = file(tmp.path(), "dl/ownerless_locked.flac");
+        let src2 = file(tmp.path(), "dl/second_job.flac");
+
+        let stub = Arc::new(StubImporter::new());
+        // First call (job 1 attempt 1) hits LibraryLocked; second call (job 2) and third
+        // call (job 1 retry) succeed immediately.
+        stub.script(ImportResult::failed(
+            FailKind::LibraryLocked,
+            "sqlite3.OperationalError: database is locked".into(),
+        ));
+        let deps = RecordingDeps::new(stub.clone());
+        let queue = ImportQueue::with_lock_waits(deps, vec![Duration::from_millis(300)]);
+
+        let h1 = queue.submit(job(src1.clone(), &lib)).await;
+        let h2 = queue.submit(job(src2.clone(), &lib)).await;
+
+        let started = std::time::Instant::now();
+        let out2 = tokio::time::timeout(Duration::from_millis(150), h2.wait())
+            .await
+            .expect("second job must proceed without waiting for ownerless lock retry backoff");
+        assert!(
+            matches!(out2.result.outcome, ImportOutcome::Imported { .. }),
+            "expected second job to import, got {:?}",
+            out2.result.outcome
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "second job waited too long: {:?}",
+            started.elapsed()
+        );
+        // While job 1 is sleeping on its lock retry timer, its staged file remains protected.
+        assert!(
+            queue.active_staging_paths().contains(&src1),
+            "sleeping ownerless job path must stay in active_staging_paths"
+        );
+
+        let out1 = tokio::time::timeout(Duration::from_secs(2), h1.wait())
+            .await
+            .expect("ownerless job should complete after retry backoff");
+        assert!(
+            matches!(out1.result.outcome, ImportOutcome::Imported { .. }),
+            "expected ownerless job to import on retry, got {:?}",
+            out1.result.outcome
+        );
+        assert_eq!(stub.calls(), 3);
     }
 }

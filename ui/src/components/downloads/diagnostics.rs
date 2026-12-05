@@ -191,9 +191,9 @@ pub fn JobDiagnosticsPanel(
     };
 
     let toggle_class = if failed {
-        "inline-flex items-center gap-1.5 min-h-[32px] h-8 px-3 rounded-[8px] text-[12px] font-medium bg-beet-crimson-surface/80 text-beet-crimson-text border border-beet-crimson-text/30 hover:bg-beet-crimson-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer"
+        "inline-flex items-center gap-1.5 min-h-[32px] h-8 px-3 rounded-[8px] text-[12px] font-medium bg-beet-crimson-surface/80 text-beet-crimson-text border border-beet-crimson-text/30 hover:bg-beet-crimson-surface transition-colors cursor-pointer"
     } else {
-        "inline-flex items-center gap-1.5 min-h-[32px] h-8 px-3 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 text-beet-text-secondary border border-beet-border-subtle hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer"
+        "inline-flex items-center gap-1.5 min-h-[32px] h-8 px-3 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 text-beet-text-secondary border border-beet-border-subtle hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors cursor-pointer"
     };
 
     rsx! {
@@ -209,7 +209,7 @@ pub fn JobDiagnosticsPanel(
                 if open() && !loading() {
                     button {
                         r#type: "button",
-                        class: "inline-flex items-center justify-center min-h-[32px] h-8 px-2.5 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer",
+                        class: "inline-flex items-center justify-center min-h-[32px] h-8 px-2.5 rounded-[8px] text-[12px] font-medium bg-beet-surface-high/60 border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high hover:border-beet-border-default transition-colors cursor-pointer",
                         onclick: refresh,
                         "Refresh"
                     }

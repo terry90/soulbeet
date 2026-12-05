@@ -18,10 +18,9 @@ use shared::download::MatchChoices;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
 use soulbeet::navidrome::models::NativeSong;
 use soulbeet::{
-    BeetsTrackInfo, DriverChoice, ImportMode, ImportOutcome, RegisterDuplicates, RegisterOutcome,
-    SkipReason, TagEdits,
+    BeetsTrackInfo, DriverChoice, ImportMode, ImportOutcome, SkipReason, TagEdits,
 };
-use tracing::{info, warn};
+use tracing::info;
 
 use super::{
     can_trigger_scan, find_sidecars, is_inside_discovery, transfer_sidecars, trigger_and_wait_scan,
@@ -297,58 +296,6 @@ fn album_rematch_sources(
         vec![parent_dir.to_path_buf()]
     } else {
         group.iter().map(|t| t.file.clone()).collect()
-    }
-}
-
-/// Restores an album directory group into beets DB after a skipped/failed rematch using
-/// album batch registration (preserving album membership instead of demoting to singletons).
-async fn restore_album_group(
-    queue: &ImportQueue,
-    folder_root: &Path,
-    parent_dir: &Path,
-    group: &[CheckedTrack],
-) {
-    let (sources, mode) = if group.len() >= 2
-        && all_dir_audio_selected(folder_root, parent_dir, group)
-    {
-        (vec![parent_dir.to_path_buf()], ImportMode::Album)
-    } else if group.len() == 1 {
-        if let RegisterOutcome::Failed(e) = queue.register_in_place(folder_root, &group[0].file).await
-        {
-            warn!(
-                "Could not restore beets entry for {} after failed rematch: {e}",
-                group[0].file.display()
-            );
-        }
-        return;
-    } else {
-        (
-            group.iter().map(|t| t.file.clone()).collect(),
-            ImportMode::Singleton,
-        )
-    };
-
-    let res = queue
-        .register_in_place_batch(folder_root, sources, mode, RegisterDuplicates::KeepNoRemove)
-        .await;
-    match res.outcome {
-        ImportOutcome::Imported { .. } => {}
-        other => {
-            warn!(
-                "Could not restore beets album entries for {} after failed rematch ({other}); falling back to per-file registration",
-                parent_dir.display()
-            );
-            for track in group {
-                if let RegisterOutcome::Failed(e) =
-                    queue.register_in_place(folder_root, &track.file).await
-                {
-                    warn!(
-                        "Could not restore beets entry for {} after failed rematch: {e}",
-                        track.file.display()
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -724,13 +671,10 @@ pub(crate) async fn retag_tracks(
                     continue;
                 }
 
-                // Forget existing beets items for this album group first so beets does not
-                // treat the directory as a duplicate of itself; restore via album batch
-                // registration if rematch skips or fails. CoW hardlink isolation runs inside
-                // ImportQueue under the folder's write lock.
-                for track in &group {
-                    let _ = queue.forget(&folder_root, &track.file).await;
-                }
+                // rematch_in_place runs atomically with --placement=in-place and
+                // duplicates=replace-same-path, so existing beets rows stay intact if
+                // rematch skips or fails without needing a pre-forget/restore dance.
+                // CoW hardlink isolation runs inside ImportQueue under the folder's write lock.
                 let sources = album_rematch_sources(&folder_root, &parent_dir, &group);
                 let res = queue
                     .rematch_in_place(
@@ -764,7 +708,6 @@ pub(crate) async fn retag_tracks(
                         }
                     }
                     ImportOutcome::Skipped(SkipReason::NoMatch { candidates }) => {
-                        restore_album_group(queue, &folder_root, &parent_dir, &group).await;
                         let msg = match candidates {
                             Some(n) => format!(
                                 "No close MusicBrainz match ({n} candidates); file tags unchanged"
@@ -785,7 +728,6 @@ pub(crate) async fn retag_tracks(
                         }
                     }
                     other => {
-                        restore_album_group(queue, &folder_root, &parent_dir, &group).await;
                         let msg = format!("Could not re-match album: {other}");
                         for track in group {
                             entries[track.idx] = Some(RetagEntry::err(
@@ -808,7 +750,6 @@ pub(crate) async fn retag_tracks(
             album_mode: false,
         } => {
             for track in checked {
-                let _ = queue.forget(&track.folder_root, &track.file).await;
                 let res = queue
                     .rematch_in_place(
                         &track.folder_root,
@@ -834,9 +775,6 @@ pub(crate) async fn retag_tracks(
                         });
                     }
                     ImportOutcome::Skipped(SkipReason::NoMatch { candidates }) => {
-                        let _ = queue
-                            .register_in_place(&track.folder_root, &track.file)
-                            .await;
                         let msg = match candidates {
                             Some(n) => format!(
                                 "No close MusicBrainz match ({n} candidates); file tags unchanged"
@@ -855,15 +793,6 @@ pub(crate) async fn retag_tracks(
                         ));
                     }
                     other => {
-                        if let RegisterOutcome::Failed(e) = queue
-                            .register_in_place(&track.folder_root, &track.file)
-                            .await
-                        {
-                            warn!(
-                                "Could not restore beets entry for {} after failed rematch: {e}",
-                                track.file.display()
-                            );
-                        }
                         entries[track.idx] = Some(RetagEntry::err(
                             track.song.id,
                             Failure::new(
@@ -1042,7 +971,8 @@ mod tests {
     use shared::download::{DownloadEvent, MatchKind};
     use shared::system::ImporterHealth;
     use soulbeet::{
-        DuplicateRun, ForgetOutcome, ImportResult, MusicImporter, PruneOutcome, Relocation,
+        DuplicateRun, ForgetOutcome, ImportResult, MusicImporter, PruneOutcome, RegisterDuplicates,
+        RegisterOutcome, Relocation,
     };
     use sqlx::SqlitePool;
     use std::collections::VecDeque;
@@ -1053,7 +983,6 @@ mod tests {
 
     struct RecordingImporter {
         results: Mutex<VecDeque<ImportResult>>,
-        batch_results: Mutex<VecDeque<ImportResult>>,
         rematches: Mutex<Vec<RematchCall>>,
         register_batches: Mutex<Vec<RegisterBatchCall>>,
         registers: Mutex<Vec<(PathBuf, PathBuf)>>,
@@ -1064,18 +993,6 @@ mod tests {
         fn new(results: Vec<ImportResult>) -> Arc<Self> {
             Arc::new(Self {
                 results: Mutex::new(results.into()),
-                batch_results: Mutex::new(VecDeque::new()),
-                rematches: Mutex::new(Vec::new()),
-                register_batches: Mutex::new(Vec::new()),
-                registers: Mutex::new(Vec::new()),
-                forgets: Mutex::new(Vec::new()),
-            })
-        }
-
-        fn with_batch_results(results: Vec<ImportResult>, batch_results: Vec<ImportResult>) -> Arc<Self> {
-            Arc::new(Self {
-                results: Mutex::new(results.into()),
-                batch_results: Mutex::new(batch_results.into()),
                 rematches: Mutex::new(Vec::new()),
                 register_batches: Mutex::new(Vec::new()),
                 registers: Mutex::new(Vec::new()),
@@ -1147,11 +1064,7 @@ mod tests {
                 mode,
                 duplicates,
             ));
-            self.batch_results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(imported)
+            imported()
         }
 
         async fn inspect_file(
@@ -1364,9 +1277,11 @@ mod tests {
         }
 
         let canon_alice = std::fs::canonicalize(lib.root.join("music/alice")).unwrap();
-        // Both tracks were forgotten before rematch, rematch ran once in Album mode on dir A/,
-        // and rollback restored via register_in_place_batch in ImportMode::Album (zero singleton registers!).
-        assert_eq!(importer.forgets.lock().unwrap().len(), 2);
+        // Atomic rematch_in_place never forgets existing beets entries or runs rollback registration.
+        assert!(
+            importer.forgets.lock().unwrap().is_empty(),
+            "rematch must not forget existing beets entries before rematch_in_place"
+        );
         let rematches = importer.rematches.lock().unwrap();
         assert_eq!(rematches.len(), 1);
         assert_eq!(rematches[0].1, vec![canon_alice.join("A")]);
@@ -1375,13 +1290,12 @@ mod tests {
 
         assert!(
             importer.registers.lock().unwrap().is_empty(),
-            "album rollback must not demote tracks via singleton register_in_place"
+            "rematch failure must not call register_in_place"
         );
-        let rollbacks = importer.register_batches.lock().unwrap();
-        assert_eq!(rollbacks.len(), 1);
-        assert_eq!(rollbacks[0].0, canon_alice);
-        assert_eq!(rollbacks[0].1, vec![canon_alice.join("A")]);
-        assert_eq!(rollbacks[0].2, ImportMode::Album);
+        assert!(
+            importer.register_batches.lock().unwrap().is_empty(),
+            "rematch failure must not call register_in_place_batch"
+        );
     }
 
     #[tokio::test]
@@ -1645,7 +1559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn album_rematch_restore_falls_back_to_per_file_register_when_batch_is_skipped() {
+    async fn singleton_rematch_no_match_does_not_forget_or_reregister() {
         let lib = Library::new().await;
         lib.song("s2", "alice/A/y.flac", b"audio2");
         let navi = NavidromeStub::start();
@@ -1656,11 +1570,7 @@ mod tests {
         let navidrome = NavidromeFor(Ok(navi.client()));
         let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
 
-        let skipped_batch = ImportResult {
-            outcome: ImportOutcome::Skipped(SkipReason::AlreadyInLibrary { existing: vec![] }),
-            ..no_match(0)
-        };
-        let importer = RecordingImporter::with_batch_results(vec![no_match(1)], vec![skipped_batch]);
+        let importer = RecordingImporter::new(vec![no_match(1)]);
         let queue = ImportQueue::new(Arc::new(TestQueueDeps {
             db: lib.db.clone(),
             importer: importer.clone(),
@@ -1674,10 +1584,10 @@ mod tests {
             &test_ctx("alice"),
             &Origin::Ui,
             RetagRequest {
-                selection: TrackSelection::Album("al1".into()),
+                selection: TrackSelection::Songs(vec!["s2".into()]),
                 mode: RetagMode::Rematch {
                     choice: DriverChoice::Auto,
-                    album_mode: true,
+                    album_mode: false,
                 },
                 dry_run: false,
                 relocate: false,
@@ -1686,19 +1596,17 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(report.entries.len(), 2);
-        assert!(report.entries.iter().all(|e| e.outcome.is_err()));
-
-        let rollbacks = importer.register_batches.lock().unwrap();
-        assert_eq!(rollbacks.len(), 1);
-        assert_eq!(rollbacks[0].3, RegisterDuplicates::KeepNoRemove);
-
-        let fallback = importer.registers.lock().unwrap();
+        assert_eq!(report.entries.len(), 1);
         assert_eq!(
-            fallback.len(),
-            2,
-            "skipped album rollback must fall back to per-file register_in_place: {fallback:?}"
+            report.entries[0].outcome.as_ref().unwrap_err().code,
+            FailureCode::ImportNoMatch
         );
+        assert!(importer.forgets.lock().unwrap().is_empty());
+        assert!(importer.registers.lock().unwrap().is_empty());
+        assert!(importer.register_batches.lock().unwrap().is_empty());
+        let rematches = importer.rematches.lock().unwrap();
+        assert_eq!(rematches.len(), 1);
+        assert_eq!(rematches[0].2, ImportMode::Singleton);
     }
 
     #[tokio::test]
