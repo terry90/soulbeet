@@ -457,11 +457,12 @@ impl SoulseekClientBuilder {
             .ok_or(SoulseekError::NotConfigured(MissingSetting::Url))?;
         let base_url = Url::parse(base_url_str.trim_end_matches('/'))?;
 
-        // Build HTTP client with proper timeouts
+        // Build HTTP client with proper timeouts and no redirects (SSRF / credential leak guard)
         let client = Client::builder()
             .connect_timeout(StdDuration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
             .timeout(StdDuration::from_secs(HTTP_REQUEST_TIMEOUT_SECS))
             .pool_idle_timeout(StdDuration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| SoulseekError::Api {
                 status: 0,
@@ -710,14 +711,21 @@ impl SoulseekClient {
         }
     }
 
-    /// Evicts expired or abandoned searches from `active_searches` and returns their slskd IDs
-    /// for best-effort background cleanup.
+    /// Maximum expired searches evicted and deleted in slskd per background sweep.
+    const MAX_BACKGROUND_DELETES: usize = 32;
+
+    /// Evicts up to `MAX_BACKGROUND_DELETES` expired or abandoned searches from `active_searches`
+    /// and returns their slskd IDs for best-effort background cleanup, leaving any overflow in
+    /// `active_searches` for the next sweep instead of silently dropping them.
     async fn take_expired_searches(&self) -> Vec<String> {
         let now = Utc::now();
         let mut active = self.active_searches.lock().await;
         let mut to_remove = Vec::new();
         let mut slskd_ids = Vec::new();
         for (id, ctx) in active.iter() {
+            if to_remove.len() >= Self::MAX_BACKGROUND_DELETES {
+                break;
+            }
             let past_deadline = now - ctx.start_time > ctx.timeout + CANCEL_GRACE;
             let stale_stopped = ctx
                 .stopped_at
@@ -736,7 +744,6 @@ impl SoulseekClient {
     /// Spawns detached best-effort `DELETE /api/v0/searches/{id}` requests for expired searches
     /// without blocking new searches or tripping the circuit breaker.
     fn spawn_expired_search_cleanup(&self, expired: Vec<String>) {
-        const MAX_BACKGROUND_DELETES: usize = 32;
         if expired.is_empty() {
             return;
         }
@@ -745,7 +752,7 @@ impl SoulseekClient {
             let base_url = self.base_url.clone();
             let api_key = self.api_key.clone();
             handle.spawn(async move {
-                for slskd_id in expired.into_iter().take(MAX_BACKGROUND_DELETES) {
+                for slskd_id in expired {
                     let Ok(url) = base_url.join(&format!("api/v0/searches/{slskd_id}")) else {
                         continue;
                     };
@@ -4859,5 +4866,62 @@ mod tests {
 
         let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
         assert_eq!(body["searchText"], "Les Rallizes 77 Live");
+    }
+
+    #[tokio::test]
+    async fn take_expired_searches_caps_each_sweep_without_dropping_overflow() {
+        let client = client_at("http://127.0.0.1:5030");
+        let expired_time = Utc::now() - Duration::seconds(600);
+        {
+            let mut active = client.active_searches.lock().await;
+            for i in 0..40 {
+                let id = format!("s-{i}");
+                active.insert(
+                    id.clone(),
+                    SearchContext {
+                        artist: String::new(),
+                        album: None,
+                        tracks: vec![],
+                        query_text: "q".into(),
+                        edition_fallback: None,
+                        retry_texts: vec![],
+                        retried: 0,
+                        retried_texts_sent: vec![],
+                        slskd_id: id,
+                        keep_below_floor: false,
+                        start_time: expired_time,
+                        timeout: Duration::seconds(30),
+                        stop_requested: false,
+                        stopped_at: None,
+                        cancelled: false,
+                        priority: SearchPriority::default(),
+                        direct_scope: None,
+                    },
+                );
+            }
+        }
+
+        let first_batch = client.take_expired_searches().await;
+        assert_eq!(first_batch.len(), SoulseekClient::MAX_BACKGROUND_DELETES);
+        assert_eq!(client.active_searches.lock().await.len(), 8);
+
+        let second_batch = client.take_expired_searches().await;
+        assert_eq!(second_batch.len(), 8);
+        assert!(client.active_searches.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn redirects_are_not_followed() {
+        let (url, seen) = crate::test_http::serve_with_headers(vec![(
+            Reply {
+                status: 302,
+                body: String::new(),
+            },
+            vec![("Location", "http://127.0.0.1:1/leak".into())],
+        )]);
+        let client = client_at(&url);
+        let err = client.get_download("peer", "id").await.unwrap_err();
+        assert!(matches!(err, SoulseekError::Api { status: 302, .. }), "{err:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

@@ -40,4 +40,4 @@ Connect Claude, ChatGPT or another AI assistant to Soulbeet, then ask for music 
 - **You were signed out**: This update signs everyone out once, so sign in again.
 - **For admins**: Only the `admin` account keeps admin rights; see Upgrading in the README.
 
-[How to set it up](https://github.com/terry90/soulbeet#mcp-server)
+[How to set it up](https://github.com/terry90/soulbeet/blob/master/docs/mcp.md)

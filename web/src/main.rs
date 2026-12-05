@@ -9,8 +9,8 @@ use views::navidrome_banner;
 use views::{
     leave_login, ActivityPage, AlbumDetailPage, ArtistDetailPage, DashboardPage, DiscoverPage,
     HomePage, LibraryPage, LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage,
-    MixDetailPage, PlaylistDetailPage, ReturnTo, SearchPage, SettingsPage, SsoLinkResultPage,
-    StudioShell,
+    MixDetailPage, NotFoundPage, PlaylistDetailPage, ReturnTo, SearchPage, SettingsPage,
+    SsoLinkResultPage, StudioShell,
 };
 
 mod auth;
@@ -62,6 +62,8 @@ pub enum Route {
             SettingsPage {},
             #[route("/settings/sso/:code")]
             SsoLinkResultPage { code: String },
+            #[route("/:..segments")]
+            NotFoundPage { segments: Vec<String> },
 }
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
@@ -69,15 +71,86 @@ const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
 
 #[cfg(feature = "server")]
 fn server_bind_addr() -> std::net::SocketAddr {
-    let ip = std::env::var("IP")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
-    let port = std::env::var("PORT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(8080);
-    std::net::SocketAddr::new(ip, port)
+    let cfg = &*api::config::CONFIG;
+    let ip: std::net::IpAddr = cfg.ip.parse().unwrap_or_else(|e| {
+        dioxus::logger::tracing::warn!(
+            "Invalid IP '{}' in configuration ({e}), falling back to 0.0.0.0",
+            cfg.ip
+        );
+        std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
+    });
+    std::net::SocketAddr::new(ip, cfg.port)
+}
+
+#[cfg(feature = "server")]
+fn apply_security_headers(
+    mut response: axum::response::Response,
+    hsts: bool,
+) -> axum::response::Response {
+    use axum::http::header::{
+        HeaderValue, CONTENT_SECURITY_POLICY, REFERRER_POLICY, STRICT_TRANSPORT_SECURITY,
+        X_CONTENT_TYPE_OPTIONS,
+    };
+
+    let headers = response.headers_mut();
+    headers
+        .entry(X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers
+        .entry(CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
+    if hsts {
+        headers
+            .entry(STRICT_TRANSPORT_SECURITY)
+            .or_insert(HeaderValue::from_static("max-age=31536000"));
+    }
+    response
+}
+
+#[cfg(feature = "server")]
+async fn security_headers(response: axum::response::Response) -> axum::response::Response {
+    let hsts = api::config::CONFIG
+        .public_url()
+        .is_some_and(|res| res.as_ref().is_ok_and(|url| url.is_https()));
+    apply_security_headers(response, hsts)
+}
+
+#[cfg(feature = "server")]
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            dioxus::logger::tracing::error!("Failed to install Ctrl+C signal handler: {e}");
+            std::future::pending::<()>().await;
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(e) => {
+                dioxus::logger::tracing::error!("Failed to install SIGTERM signal handler: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {
+            dioxus::logger::tracing::info!("Received SIGINT, starting graceful shutdown");
+        }
+        _ = terminate => {
+            dioxus::logger::tracing::info!("Received SIGTERM, starting graceful shutdown");
+        }
+    }
 }
 
 fn main() {
@@ -128,15 +201,10 @@ fn main() {
                 dioxus::logger::tracing::warn!("MCP stays off: {}", reason.message);
             }
 
-            // Only the app's pages get the framing header: the consent
-            // page sets its own policy.
             let router = compression::compress(
                 dioxus::server::router(App)
                     .layer(axum::middleware::from_fn(
                         api::ws_diagnostics::log_ws_upgrade_rejection,
-                    ))
-                    .layer(axum::middleware::map_response(
-                        api::connection::deny_framing,
                     ))
                     .merge(api::connection::router(
                         api::connection::ConnectionState::live(),
@@ -145,6 +213,7 @@ fn main() {
                     .merge(api::healthz::router())
                     .merge(api::cover_art::router())
                     .merge(api::navidrome_proxy::router())
+                    .layer(axum::middleware::map_response(security_headers))
                     .layer(CookieManagerLayer::new()),
             );
 
@@ -152,12 +221,37 @@ fn main() {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .unwrap_or_else(|e| panic!("Failed to bind to address {addr}: {e}"));
+            dioxus::logger::tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                build_id = api::build_id::BUILD_ID,
+                bind_addr = %addr,
+                database_url = %api::config::CONFIG.database_url(),
+                "Soulbeet server listening"
+            );
             axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
+            .with_graceful_shutdown(shutdown_signal())
             .await
             .expect("axum server exited with error");
+
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                api::ledger::LEDGER.applied(),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    dioxus::logger::tracing::warn!("Ledger settle during shutdown failed: {e}");
+                }
+                Err(_) => {
+                    dioxus::logger::tracing::warn!("Timed out waiting for ledger to settle during shutdown");
+                }
+            }
+            api::db::DB.close().await;
+            dioxus::logger::tracing::info!("Soulbeet server shut down cleanly");
         });
     }
 
@@ -174,7 +268,7 @@ fn App() -> Element {
         document::Link { rel: "icon", href: ui::LOGO, r#type: "image/svg+xml" }
         fonts::Fonts {}
         document::Link { rel: "stylesheet", href: MAIN_CSS }
-        document::Title { "SoulBeet Studio" }
+        document::Title { "Soulbeet" }
 
         AuthProvider {
             SettingsProvider {
@@ -505,6 +599,49 @@ mod tests {
         assert!(
             response.ends_with("127.0.0.1"),
             "expected ConnectInfo<SocketAddr> to populate OptionalPeerAddr with 127.0.0.1, got: {response}"
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn security_headers_sets_defaults_preserves_custom_csp_and_gates_hsts() {
+        use axum::http::header::{
+            HeaderValue, CONTENT_SECURITY_POLICY, REFERRER_POLICY, STRICT_TRANSPORT_SECURITY,
+            X_CONTENT_TYPE_OPTIONS,
+        };
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let resp_http = apply_security_headers(StatusCode::OK.into_response(), false);
+        assert_eq!(resp_http.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            resp_http.headers()[REFERRER_POLICY],
+            "strict-origin-when-cross-origin"
+        );
+        assert_eq!(
+            resp_http.headers()[CONTENT_SECURITY_POLICY],
+            "frame-ancestors 'none'"
+        );
+        assert!(resp_http.headers().get(STRICT_TRANSPORT_SECURITY).is_none());
+
+        let resp_https = apply_security_headers(StatusCode::OK.into_response(), true);
+        assert_eq!(
+            resp_https.headers()[STRICT_TRANSPORT_SECURITY],
+            "max-age=31536000"
+        );
+
+        let custom_csp = (
+            StatusCode::OK,
+            [(
+                CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("default-src 'none'; sandbox"),
+            )],
+        )
+            .into_response();
+        let preserved = apply_security_headers(custom_csp, false);
+        assert_eq!(
+            preserved.headers()[CONTENT_SECURITY_POLICY],
+            "default-src 'none'; sandbox"
         );
     }
 }

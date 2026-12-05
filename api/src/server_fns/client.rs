@@ -39,6 +39,15 @@ static ALBUM_CURATION_IDEMPOTENCY: LazyLock<Mutex<AlbumCurationIdempotencyMap>> 
     LazyLock::new(Default::default);
 
 #[cfg(feature = "server")]
+fn is_cross_site_fetch(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
+}
+
+#[cfg(feature = "server")]
 fn extract_idempotency_key(headers: &axum::http::HeaderMap) -> Option<String> {
     headers
         .get("x-idempotency-key")
@@ -372,7 +381,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
 /// When LRCLIB returns lyrics and the audio file resolves inside one of the caller's library
 /// folders without an existing `.lrc` sidecar, saves the sidecar best-effort so Navidrome serves
 /// it natively on future plays.
-#[get("/api/client/lyrics?song_id&artist&title", auth: AuthSession)]
+#[get("/api/client/lyrics?song_id&artist&title", auth: AuthSession, headers: axum::http::HeaderMap)]
 pub async fn get_track_lyrics(
     song_id: String,
     artist: Option<String>,
@@ -469,9 +478,12 @@ pub async fn get_track_lyrics(
     }
 
     // Best-effort: cache the .lrc sidecar next to the audio file when safely inside the user's
-    // own library folder and not already present. Never fail the HTTP response.
-    if let Some(native) = native_song {
-        cache_lrc_sidecar_best_effort(&auth.0, &native, fetched.content).await;
+    // own library folder and not already present. Skip disk writes on cross-site GET requests.
+    // Never fail the HTTP response.
+    if !is_cross_site_fetch(&headers) {
+        if let Some(native) = native_song {
+            cache_lrc_sidecar_best_effort(&auth.0, &native, fetched.content).await;
+        }
     }
 
     Ok(vec![parsed])
@@ -743,5 +755,24 @@ mod tests {
         assert!(!looks_like_internal_navidrome_url(
             "http://192.168.1.50:4533"
         ));
+    }
+
+    #[test]
+    fn detects_cross_site_fetch_header_for_lyrics_sidecar_guard() {
+        let mut headers = axum::http::HeaderMap::new();
+        assert!(!is_cross_site_fetch(&headers));
+
+        for val in ["cross-site", "Cross-Site", "  CROSS-SITE  "] {
+            headers.insert("sec-fetch-site", val.parse().unwrap());
+            assert!(is_cross_site_fetch(&headers), "expected cross-site for {val}");
+        }
+
+        for val in ["same-origin", "same-site", "none", ""] {
+            headers.insert("sec-fetch-site", val.parse().unwrap());
+            assert!(
+                !is_cross_site_fetch(&headers),
+                "expected non-cross-site for {val}"
+            );
+        }
     }
 }

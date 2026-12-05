@@ -849,6 +849,9 @@
   .min-h-\[60px\] {
     min-height: 60px;
   }
+  .min-h-\[60vh\] {
+    min-height: 60vh;
+  }
   .min-h-dvh {
     min-height: 100dvh;
   }
@@ -1194,6 +1197,9 @@
   }
   .cursor-wait {
     cursor: wait;
+  }
+  .touch-none {
+    touch-action: none;
   }
   .resize-none {
     resize: none;
@@ -4115,6 +4121,9 @@
     .sm\:text-\[21px\] {
       font-size: 21px;
     }
+    .sm\:text-\[28px\] {
+      font-size: 28px;
+    }
     .sm\:text-\[30px\] {
       font-size: 30px;
     }
@@ -4376,8 +4385,14 @@
     .\[\@media\(hover\:none\)\]\:h-9 {
       height: calc(var(--spacing) * 9);
     }
+    .\[\@media\(hover\:none\)\]\:h-10 {
+      height: calc(var(--spacing) * 10);
+    }
     .\[\@media\(hover\:none\)\]\:w-9 {
       width: calc(var(--spacing) * 9);
+    }
+    .\[\@media\(hover\:none\)\]\:w-10 {
+      width: calc(var(--spacing) * 10);
     }
     .\[\@media\(hover\:none\)\]\:opacity-100 {
       opacity: 100%;

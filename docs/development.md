@@ -15,7 +15,7 @@ This page covers running Soulbeet (server/web, desktop app, and Android app) fro
    ```
 4. Run the server, core, and Python tests (the Python tests need Python 3.11+ with beets and pytest installed):
    ```bash
-   cargo test --workspace --features server,dioxus/server --lib
+   cargo test --workspace --exclude desktop --features server,dioxus/server --lib
    cargo test -p soulbeet --lib
    cargo test -p client-core
    python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import
@@ -47,7 +47,7 @@ By default it binds `0.0.0.0:9766` (trusted LAN only) so you can open `http://12
 
 On Linux, install the development packages checked by `pkg-config` (`mpv`, `webkit2gtk-4.1`, `gtk+-3.0`, `dbus-1`):
 
-- **Debian / Ubuntu**: `libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev`
+- **Debian / Ubuntu**: `libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev`
 - **Fedora**: `mpv-libs-devel webkit2gtk4.1-devel gtk3-devel dbus-devel`
 - **Arch Linux**: `mpv webkit2gtk-4.1 gtk3 dbus`
 
@@ -66,7 +66,7 @@ Build a release Linux bundle and AppDir (and `.AppImage` when `appimagetool` is 
 
 ## Android and Android Auto (`android/`)
 
-Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`), Android NDK (auto-discovered from `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/`), and Android SDK (API 35).
+Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`), Android NDK (auto-discovered from `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/`), and Android SDK (API 36).
 
 1. Cross-compile `lib/client-core` into JNI `.so` libraries and generate UniFFI Kotlin bindings (`android/core-bindings/`):
    ```bash
@@ -81,7 +81,7 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
 
 ## Refreshing the screenshots
 
-The pictures in [screenshots](../screenshots) (`home.png`, `discover.png`, `search.png`, `library.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, two folders, and the version check. The downloader and beets report their real health.
+The pictures in [screenshots](../screenshots) (`home.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, two folders, and the version check. The downloader and beets report their real health.
 
 1. Build the app (the stack runs the release binary) from the repository root:
    ```bash

@@ -43,6 +43,8 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.91"
+          targets: wasm32-unknown-unknown
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -56,6 +58,18 @@ jobs:
       # Without feature unification from the other crates, to catch missing features.
       - name: Test soulbeet on its own
         run: cargo test -p soulbeet --lib --locked
+
+      # Run all client-core unit, engine, and UniFFI integration tests.
+      - name: Test client-core
+        run: cargo test -p client-core --locked
+
+      # Ensure the browser WASM frontend compiles cleanly without server features.
+      - name: Check web WASM target
+        run: cargo check -p web --target wasm32-unknown-unknown --no-default-features --features web --locked
+
+      # Enforce zero clippy warnings across the headless workspace.
+      - name: Lint workspace
+        run: cargo clippy --workspace --exclude desktop --features server,dioxus/server --all-targets --locked -- -D warnings
 
   desktop:
     runs-on: ubuntu-latest

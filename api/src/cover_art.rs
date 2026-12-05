@@ -6,14 +6,15 @@
 //! and gray star placeholders (both raw and resized) with `404 Not Found` so the
 //! frontend renders Soulbeet's own Midnight Studio fallback artwork.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::{
     extract::{Path, Query},
     http::{
-        header::{CACHE_CONTROL, CONTENT_TYPE, VARY},
-        HeaderName, HeaderValue, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, VARY},
+        HeaderMap, HeaderName, HeaderValue, StatusCode,
     },
     response::{IntoResponse, Response},
     routing::get,
@@ -37,8 +38,54 @@ const NAVIDROME_ALBUM_PLACEHOLDER_FNV1A: u64 = 0xbed0_ba17_fa90_9643;
 const NAVIDROME_ARTIST_PLACEHOLDER_LEN: u64 = 546;
 const NAVIDROME_ARTIST_PLACEHOLDER_FNV1A: u64 = 0xa027_5d7a_1708_302f;
 
+const PLACEHOLDER_CACHE_MAX: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PlaceholderCacheKey {
+    id: String,
+    size: Option<u32>,
+    etag_or_len: String,
+}
+
+struct PlaceholderVerdictCache {
+    seq: u64,
+    entries: HashMap<PlaceholderCacheKey, (u64, bool)>,
+}
+
+impl PlaceholderVerdictCache {
+    fn new() -> Self {
+        Self {
+            seq: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    fn get(&self, key: &PlaceholderCacheKey) -> Option<bool> {
+        self.entries.get(key).map(|(_, verdict)| *verdict)
+    }
+
+    fn insert(&mut self, key: PlaceholderCacheKey, is_placeholder: bool) {
+        self.seq = self.seq.wrapping_add(1);
+        if !self.entries.contains_key(&key) && self.entries.len() >= PLACEHOLDER_CACHE_MAX {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (seq, _))| *seq)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(key, (self.seq, is_placeholder));
+    }
+}
+
+static PLACEHOLDER_CACHE: LazyLock<Mutex<PlaceholderVerdictCache>> =
+    LazyLock::new(|| Mutex::new(PlaceholderVerdictCache::new()));
+
 static COVER_ART_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .connect_timeout(Duration::from_secs(5))
         .build()
@@ -117,6 +164,19 @@ fn bad_gateway_no_store() -> Response {
         .into_response()
 }
 
+fn not_modified_response(cache_control: &'static str, etag: Option<&HeaderValue>) -> Response {
+    let mut builder = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
+        .header(VARY, VARY_AUTH);
+    if let Some(etag) = etag {
+        builder = builder.header(ETAG, etag.clone());
+    }
+    builder
+        .body(axum::body::Body::empty())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 fn cache_control_for_id(id: &str) -> &'static str {
     if id.starts_with("pl-") || id.starts_with("ar-") {
         "private, max-age=3600"
@@ -143,6 +203,7 @@ async fn get_cover_art(
     auth: AuthSession,
     Path(id): Path<String>,
     Query(query): Query<CoverArtQuery>,
+    req_headers: HeaderMap,
 ) -> Response {
     let Some(valid_id) = validate_cover_art_id(&id) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -154,9 +215,22 @@ async fn get_cover_art(
         Err(_) => return unconfigured_not_found(),
     };
 
-    let Some(req) = build_cover_art_request(&COVER_ART_CLIENT, &navidrome, valid_id, size) else {
+    proxy_cover_art_with(&COVER_ART_CLIENT, &navidrome, valid_id, size, &req_headers).await
+}
+
+async fn proxy_cover_art_with(
+    client: &reqwest::Client,
+    navidrome: &soulbeet::NavidromeClient,
+    valid_id: &str,
+    size: Option<u32>,
+    req_headers: &HeaderMap,
+) -> Response {
+    let Some(mut req) = build_cover_art_request(client, navidrome, valid_id, size) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    if let Some(inm) = req_headers.get(IF_NONE_MATCH) {
+        req = req.header(IF_NONE_MATCH, inm.clone());
+    }
 
     let mut resp = match req.send().await {
         Ok(resp) => resp,
@@ -167,6 +241,13 @@ async fn get_cover_art(
     };
 
     let status = resp.status();
+    let cache_control = cache_control_for_id(valid_id);
+    let upstream_etag = resp.headers().get(ETAG).cloned();
+
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return not_modified_response(cache_control, upstream_etag.as_ref());
+    }
+
     if !status.is_success() {
         if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             tracing::warn!("Cover art upstream returned transient status {status} for {valid_id}");
@@ -215,24 +296,52 @@ async fn get_cover_art(
         return placeholder_not_found();
     }
 
-    let cache_control = cache_control_for_id(valid_id);
-
     // Fast-path byte match before offloading image decoding to a blocking thread.
     if is_exact_navidrome_placeholder_bytes(&bytes) {
         return placeholder_not_found();
     }
 
-    let check_bytes = bytes;
-    let (bytes, is_placeholder) = match tokio::task::spawn_blocking(move || {
-        let placeholder = is_decoded_placeholder(&check_bytes);
-        (check_bytes, placeholder)
-    })
-    .await
-    {
-        Ok(res) => res,
-        Err(err) => {
-            tracing::warn!("Cover art placeholder check task failed for {valid_id}: {err}");
-            return bad_gateway_no_store();
+    let etag_or_len = upstream_etag
+        .as_ref()
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|e| format!("etag:{e}"))
+        .unwrap_or_else(|| format!("len:{}:fnv:{:016x}", bytes.len(), fnv1a_64(&bytes)));
+    let cache_key = PlaceholderCacheKey {
+        id: valid_id.to_string(),
+        size,
+        etag_or_len,
+    };
+
+    let cached_verdict = PLACEHOLDER_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&cache_key);
+
+    let (bytes, is_placeholder) = match cached_verdict {
+        Some(verdict) => (bytes, verdict),
+        None => {
+            let check_bytes = bytes;
+            let (bytes, verdict) = match tokio::task::spawn_blocking(move || {
+                let placeholder = is_decoded_placeholder(&check_bytes);
+                (check_bytes, placeholder)
+            })
+            .await
+            {
+                Ok(res) => res,
+                Err(err) => {
+                    tracing::warn!(
+                        "Cover art placeholder check task failed for {valid_id}: {err}"
+                    );
+                    return bad_gateway_no_store();
+                }
+            };
+            PLACEHOLDER_CACHE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(cache_key, verdict);
+            (bytes, verdict)
         }
     };
 
@@ -240,17 +349,18 @@ async fn get_cover_art(
         return placeholder_not_found();
     }
 
-    (
-        StatusCode::OK,
-        [
-            (CONTENT_TYPE, HeaderValue::from_static(content_type)),
-            (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
-            (CACHE_CONTROL, HeaderValue::from_static(cache_control)),
-            (VARY, VARY_AUTH),
-        ],
-        bytes,
-    )
-        .into_response()
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, HeaderValue::from_static(content_type))
+        .header(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"))
+        .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
+        .header(VARY, VARY_AUTH);
+    if let Some(etag) = upstream_etag {
+        builder = builder.header(ETAG, etag);
+    }
+    builder
+        .body(axum::body::Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -842,5 +952,135 @@ mod tests {
         assert!(pw_query.contains("u=alice"), "{pw_query}");
         assert!(pw_query.contains("t="), "{pw_query}");
         assert!(pw_query.contains("s="), "{pw_query}");
+    }
+
+    #[test]
+    fn placeholder_verdict_cache_bounds_entries_at_capacity() {
+        let mut cache = PlaceholderVerdictCache::new();
+        for i in 0..(PLACEHOLDER_CACHE_MAX + 50) {
+            cache.insert(
+                PlaceholderCacheKey {
+                    id: format!("al-{i}"),
+                    size: Some(300),
+                    etag_or_len: format!("etag:v{i}"),
+                },
+                i.is_multiple_of(2),
+            );
+        }
+        assert_eq!(cache.entries.len(), PLACEHOLDER_CACHE_MAX);
+        // Oldest entries were evicted, newest remain.
+        assert_eq!(
+            cache.get(&PlaceholderCacheKey {
+                id: "al-0".to_string(),
+                size: Some(300),
+                etag_or_len: "etag:v0".to_string(),
+            }),
+            None
+        );
+        let last = PLACEHOLDER_CACHE_MAX + 49;
+        assert_eq!(
+            cache.get(&PlaceholderCacheKey {
+                id: format!("al-{last}"),
+                size: Some(300),
+                etag_or_len: format!("etag:v{last}"),
+            }),
+            Some(last.is_multiple_of(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn cover_art_forwards_if_none_match_returns_304_and_refuses_redirects() {
+        use axum::routing::get as axum_get;
+
+        let cover_img = RgbaImage::from_fn(128, 128, |x, y| {
+            Rgba([((x * 2) as u8), ((y * 2) as u8), 100, 255])
+        });
+        let cover_bytes = std::sync::Arc::new(encode_image(&cover_img, ImageFormat::Png));
+        let cover_for_route = cover_bytes.clone();
+
+        let app = Router::new().route(
+            "/rest/getCoverArt",
+            axum_get(move |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| {
+                let bytes = cover_for_route.clone();
+                async move {
+                    if q.get("id").map(String::as_str) == Some("al-redirect") {
+                        return Response::builder()
+                            .status(StatusCode::FOUND)
+                            .header(axum::http::header::LOCATION, "http://169.254.169.254/latest")
+                            .body(axum::body::Body::empty())
+                            .unwrap();
+                    }
+                    if headers.get(IF_NONE_MATCH).and_then(|v| v.to_str().ok())
+                        == Some("\"etag-42\"")
+                    {
+                        return Response::builder()
+                            .status(StatusCode::NOT_MODIFIED)
+                            .header(ETAG, "\"etag-42\"")
+                            .body(axum::body::Body::empty())
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "image/png")
+                        .header(ETAG, "\"etag-42\"")
+                        .body(axum::body::Body::from((*bytes).clone()))
+                        .unwrap()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let base = format!("http://{addr}");
+        let navidrome = soulbeet::NavidromeClientBuilder::new()
+            .base_url(&base)
+            .username("alice")
+            .password("secret")
+            .build()
+            .unwrap();
+
+        // First request returns 200 OK with ETag.
+        let resp_ok =
+            proxy_cover_art_with(&COVER_ART_CLIENT, &navidrome, "al-ok", Some(256), &HeaderMap::new())
+                .await;
+        assert_eq!(resp_ok.status(), StatusCode::OK);
+        assert_eq!(
+            resp_ok.headers().get(ETAG).and_then(|v| v.to_str().ok()),
+            Some("\"etag-42\"")
+        );
+
+        // Conditional request forwards If-None-Match and returns 304 Not Modified with ETag & Cache-Control.
+        let mut cond_headers = HeaderMap::new();
+        cond_headers.insert(IF_NONE_MATCH, HeaderValue::from_static("\"etag-42\""));
+        let resp_304 =
+            proxy_cover_art_with(&COVER_ART_CLIENT, &navidrome, "al-ok", Some(256), &cond_headers)
+                .await;
+        assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            resp_304.headers().get(ETAG).and_then(|v| v.to_str().ok()),
+            Some("\"etag-42\"")
+        );
+        assert_eq!(
+            resp_304
+                .headers()
+                .get(CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=86400")
+        );
+
+        // Redirect from upstream is NOT followed (returns 404 placeholder_not_found).
+        let resp_redir = proxy_cover_art_with(
+            &COVER_ART_CLIENT,
+            &navidrome,
+            "al-redirect",
+            Some(256),
+            &HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(resp_redir.status(), StatusCode::NOT_FOUND);
     }
 }

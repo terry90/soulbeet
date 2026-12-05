@@ -35,6 +35,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ART_BYTES: usize = 10 * 1024 * 1024;
 /// Hard cap on LRCLIB JSON response body size (512 KiB).
 const MAX_LYRICS_BYTES: usize = 512 * 1024;
+/// Hard cap on MusicBrainz JSON response body size (1 MiB).
+const MAX_MUSICBRAINZ_BYTES: usize = 1024 * 1024;
 
 async fn read_capped_json<T: serde::de::DeserializeOwned>(
     mut resp: reqwest::Response,
@@ -98,7 +100,11 @@ pub(crate) trait ExtrasFetcher: Send + Sync {
 
 /// Live HTTP fetcher backed by Cover Art Archive, MusicBrainz, and LRCLIB.
 pub(crate) struct LiveExtrasFetcher {
+    /// No-redirect client used for MusicBrainz and LRCLIB API calls.
     client: reqwest::Client,
+    /// Redirect-following client used exclusively for Cover Art Archive, which
+    /// responds with 307 redirects to archive.org image storage.
+    caa_client: reqwest::Client,
     caa_base: String,
     mb_base: String,
     lrclib_base: String,
@@ -122,12 +128,20 @@ impl LiveExtrasFetcher {
     pub(crate) fn with_bases(caa_base: String, mb_base: String, lrclib_base: String) -> Self {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(FETCH_TIMEOUT)
             .build()
             .expect("failed to build track extras HTTP client");
+        let caa_client = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(FETCH_TIMEOUT)
+            .build()
+            .expect("failed to build cover art archive HTTP client");
         Self {
             client,
+            caa_client,
             caa_base,
             mb_base,
             lrclib_base,
@@ -173,7 +187,7 @@ impl LiveExtrasFetcher {
         for suffix in ["front-500", "front"] {
             let url = format!("{}/release/{mbid}/{suffix}", self.caa_base);
             let mut resp = self
-                .client
+                .caa_client
                 .get(&url)
                 .send()
                 .await
@@ -246,10 +260,8 @@ impl LiveExtrasFetcher {
                 resp.status().as_u16()
             ));
         }
-        let body: MbRecordingReleases = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse MusicBrainz recording response: {e}"))?;
+        let body: MbRecordingReleases =
+            read_capped_json(resp, MAX_MUSICBRAINZ_BYTES, "MusicBrainz recording").await?;
         Ok(pick_best_release(&body.releases))
     }
 
@@ -283,10 +295,8 @@ impl LiveExtrasFetcher {
                 resp.status().as_u16()
             ));
         }
-        let body: MbReleaseSearch = resp
-            .json()
-            .await
-            .map_err(|e| format!("Failed to parse MusicBrainz release search response: {e}"))?;
+        let body: MbReleaseSearch =
+            read_capped_json(resp, MAX_MUSICBRAINZ_BYTES, "MusicBrainz release search").await?;
         Ok(body
             .releases
             .into_iter()
@@ -1802,5 +1812,71 @@ mod tests {
             .as_ref()
             .expect_err("non-pending discovery file must be refused");
         assert_eq!(err.code, FailureCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn musicbrainz_and_lrclib_refuse_redirects_and_oversized_json_while_caa_follows_redirects()
+    {
+        use axum::http::{header::LOCATION, StatusCode};
+        use axum::routing::get;
+        use axum::Router;
+
+        let app = Router::new()
+            .route(
+                "/ws/2/recording/mbid-oversized",
+                get(|| async {
+                    let pad = "x".repeat(MAX_MUSICBRAINZ_BYTES + 1024);
+                    format!(r#"{{"releases":[],"pad":"{pad}"}}"#)
+                }),
+            )
+            .route(
+                "/ws/2/recording/mbid-redirect",
+                get(|| async { (StatusCode::FOUND, [(LOCATION, "/ws/2/recording/other")]) }),
+            )
+            .route(
+                "/api/get",
+                get(|| async { (StatusCode::FOUND, [(LOCATION, "/other")]) }),
+            )
+            .route(
+                "/release/rel-1/front-500",
+                get(|| async { (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, "/cdn/front.jpg")]) }),
+            )
+            .route(
+                "/cdn/front.jpg",
+                get(|| async { vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10] }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let fetcher = LiveExtrasFetcher::with_bases(base.clone(), base.clone(), base);
+
+        let oversized = fetcher.release_mbid_for_recording("mbid-oversized").await;
+        assert!(
+            oversized.as_ref().is_err_and(|e| e.contains("byte limit")),
+            "expected size cap error, got {oversized:?}"
+        );
+
+        let mb_redir = fetcher.release_mbid_for_recording("mbid-redirect").await;
+        assert!(
+            mb_redir.as_ref().is_err_and(|e| e.contains("HTTP 302")),
+            "expected MusicBrainz redirect to not be followed, got {mb_redir:?}"
+        );
+
+        let lrc_redir = fetcher.fetch_lyrics("Artist", "Title", None, None).await;
+        assert!(
+            lrc_redir.as_ref().is_err_and(|e| e.contains("HTTP 302")),
+            "expected LRCLIB redirect to not be followed, got {lrc_redir:?}"
+        );
+
+        let caa_art = fetcher
+            .fetch_cover_art(Some("rel-1"), None, "Artist", "Album")
+            .await
+            .unwrap()
+            .expect("CAA redirect should still be followed");
+        assert_eq!(caa_art.ext, "jpg");
     }
 }

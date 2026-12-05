@@ -304,15 +304,20 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
     let mut open = use_signal(|| auto_open);
     let mut last_auto_open = use_signal(|| auto_open);
 
-    if auto_open != last_auto_open() {
-        last_auto_open.set(auto_open);
-        if auto_open {
-            open.set(true);
+    use_effect(use_reactive(&auto_open, move |is_auto_open| {
+        if is_auto_open != *last_auto_open.peek() {
+            last_auto_open.set(is_auto_open);
+            if is_auto_open {
+                open.set(true);
+            }
         }
-    }
+    }));
 
     let (dot_class, summary) = match storage.level {
-        HealthLevel::Checking => ("bg-beet-text-tertiary animate-pulse", "Checking..."),
+        HealthLevel::Checking => (
+            "bg-beet-text-tertiary animate-pulse motion-reduce:animate-none",
+            "Checking...",
+        ),
         HealthLevel::Ready => ("bg-beet-leaf-solid", "Healthy"),
         HealthLevel::Degraded => ("bg-beet-gold", "Warnings detected"),
         HealthLevel::Broken => ("bg-beet-crimson-text", "Storage error"),

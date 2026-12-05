@@ -36,7 +36,12 @@ pub fn resolve_adopted(
         _ => String::new(),
     };
     let remote_name = components.last().copied().ok_or(Unresolved::NotOnDisk)?;
-    let path = resolve_in_folder(remote_name, &download_base.join(&folder), exclude)?;
+    let path = resolve_in_folder(
+        remote_name,
+        &download_base.join(&folder),
+        download_base,
+        exclude,
+    )?;
     if !is_inside(&path, download_base) {
         warn!(
             "Refusing {}: it is not a file inside the download folder {}",
@@ -126,13 +131,18 @@ pub fn resolve_in_destination(
         .rsplit('/')
         .find(|s| !s.is_empty())
         .ok_or(Unresolved::NotOnDisk)?;
+    if !is_plain_remote_name(remote_name, &[remote_name]) {
+        warn!("Refusing to look for remote file '{filename}': unsafe basename '{remote_name}'");
+        return Err(Unresolved::NotOnDisk);
+    }
 
     let staged = soulbeet::slskd::staged_destination(destination, filename);
     if staged != destination {
-        match resolve_in_folder(remote_name, &base.join(&staged), exclude) {
+        match resolve_in_folder(remote_name, &base.join(&staged), base, exclude) {
             Ok(path) => return Ok(path),
             Err(staged_err) => {
-                return match resolve_in_folder(remote_name, &base.join(destination), exclude) {
+                return match resolve_in_folder(remote_name, &base.join(destination), base, exclude)
+                {
                     Ok(path) => Ok(path),
                     Err(flat_err) => {
                         if staged_err == Unresolved::Claimed || flat_err == Unresolved::Claimed {
@@ -146,24 +156,37 @@ pub fn resolve_in_destination(
         }
     }
 
-    resolve_in_folder(remote_name, &base.join(destination), exclude)
+    resolve_in_folder(remote_name, &base.join(destination), base, exclude)
 }
 
 #[cfg(feature = "server")]
 fn resolve_in_folder(
     remote_name: &str,
     folder: &Path,
+    base: &Path,
     exclude: &HashSet<FileId>,
 ) -> Result<PathBuf, Unresolved> {
+    let normalized = remote_name.replace('\\', "/");
+    let components: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if components.len() != 1 || !is_plain_remote_name(&normalized, &components) {
+        warn!("Refusing to look for remote file '{remote_name}': unsafe basename");
+        return Err(Unresolved::NotOnDisk);
+    }
+
     let names = landing_names(remote_name);
 
     let mut excluded = false;
-    let mut usable = |path: &PathBuf| match path.is_file().then(|| file_id(path)).flatten() {
-        Some(id) if exclude.contains(&id) => {
-            excluded = true;
-            false
+    let mut usable = |path: &PathBuf| {
+        match (is_inside(path, base) && is_inside(path, folder))
+            .then(|| file_id(path))
+            .flatten()
+        {
+            Some(id) if exclude.contains(&id) => {
+                excluded = true;
+                false
+            }
+            id => id.is_some(),
         }
-        id => id.is_some(),
     };
     if let Some(plain) = names.iter().map(|n| folder.join(n)).find(&mut usable) {
         return Ok(plain);
@@ -474,5 +497,47 @@ mod tests {
         )
         .unwrap();
         assert_eq!(flat_resolved, flat_dir.join("01.flac"));
+    }
+
+    #[test]
+    fn resolve_in_destination_rejects_unsafe_names_symlinks_and_escapes() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("downloads");
+        let batch = base.join("Batch");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(&batch).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.flac"), b"secret").unwrap();
+
+        let none = HashSet::new();
+
+        // Unsafe basenames (`..`, `.`, drive letter) are refused.
+        for bad in ["..", ".", "C:", r"music\..", "music/."] {
+            assert_eq!(
+                resolve_in_destination(bad, &base, "Batch", &none),
+                Err(Unresolved::NotOnDisk),
+                "expected {bad} to be rejected"
+            );
+        }
+
+        // Symlinked file inside the batch folder pointing outside `base` is refused.
+        std::os::unix::fs::symlink(outside.join("secret.flac"), batch.join("secret.flac")).unwrap();
+        assert_eq!(
+            resolve_in_destination("secret.flac", &base, "Batch", &none),
+            Err(Unresolved::NotOnDisk)
+        );
+
+        // Symlinked batch folder pointing outside `base` is refused.
+        std::os::unix::fs::symlink(&outside, base.join("LinkedBatch")).unwrap();
+        assert_eq!(
+            resolve_in_destination("secret.flac", &base, "LinkedBatch", &none),
+            Err(Unresolved::NotOnDisk)
+        );
+
+        // Destination stepping outside `base` via `..` is refused.
+        assert_eq!(
+            resolve_in_destination("secret.flac", &base, "../outside", &none),
+            Err(Unresolved::NotOnDisk)
+        );
     }
 }

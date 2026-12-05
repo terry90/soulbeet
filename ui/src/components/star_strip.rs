@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 
 use crate::IconStar;
@@ -62,6 +64,7 @@ pub fn StarStrip(
     #[props(default)] class: String,
 ) -> Element {
     let mut hover_rating = use_signal(|| None::<u8>);
+    let mut star_refs = use_signal(|| -> [Option<Rc<MountedData>>; 5] { [None, None, None, None, None] });
     let clamped = rating.min(5);
     let effective_rating = if disabled {
         clamped
@@ -71,8 +74,8 @@ pub fn StarStrip(
     let active_tab_star = roving_tab_star(clamped);
 
     let (icon_size, btn_class) = match size {
-        StarStripSize::Compact => (14u32, "w-6 h-6"),
-        StarStripSize::Standard => (18u32, "w-8 h-8"),
+        StarStripSize::Compact => (14u32, "w-6 h-6 [@media(hover:none)]:w-9 [@media(hover:none)]:h-9"),
+        StarStripSize::Standard => (18u32, "w-8 h-8 [@media(hover:none)]:w-10 [@media(hover:none)]:h-10"),
     };
 
     rsx! {
@@ -90,10 +93,17 @@ pub fn StarStrip(
                     evt.stop_propagation();
                     hover_rating.set(None);
                     on_rate.call(next);
+                    let focus_idx = (roving_tab_star(next) - 1) as usize;
+                    if let Some(target) = star_refs.peek()[focus_idx].clone() {
+                        spawn(async move {
+                            let _ = target.set_focus(true).await;
+                        });
+                    }
                 }
             },
             for star in 1u8..=5u8 {
                 {
+                    let idx = (star - 1) as usize;
                     let is_filled = star <= effective_rating;
                     let is_selected = clamped == star;
                     let tab_index = if disabled || star != active_tab_star {
@@ -129,6 +139,9 @@ pub fn StarStrip(
                             aria_label: "{label}",
                             title: "{label}",
                             class: "inline-flex items-center justify-center rounded-md transition-[color,transform] duration-150 {btn_class} {color_class} {cursor_class}",
+                            onmounted: move |evt| {
+                                star_refs.write()[idx] = Some(evt.data());
+                            },
                             onmouseenter: move |_| {
                                 if !disabled {
                                     hover_rating.set(Some(star));
@@ -196,5 +209,24 @@ mod tests {
         assert_eq!(html.matches("tabindex=\"-1\"").count(), 4, "{html}");
         assert!(html.contains("Clear 5-star rating"), "{html}");
         assert!(html.contains("aria-checked=\"true\""), "{html}");
+    }
+
+    #[test]
+    fn compact_star_strip_expands_touch_targets_on_coarse_pointers() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StarStrip {
+                    rating: 3,
+                    size: StarStripSize::Compact,
+                    on_rate: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(
+            html.contains("[@media(hover:none)]:w-9 [@media(hover:none)]:h-9"),
+            "{html}"
+        );
     }
 }

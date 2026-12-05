@@ -12,9 +12,9 @@ use crate::{
     IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic, IconPause,
     IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
     IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar, IconThumbsDown,
-    IconTrash2, IconVolume1, IconVolume2, IconVolumeX, PlayerTrack, RepeatMode,
-    AUTOPLAY_BLOCKED_RESUME_LABEL, AUTOPLAY_BLOCKED_RESUME_TOOLTIP, DISCOVERY_PREVIEW_BADGE_LABEL,
-    DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+    IconTrash2, IconVolume1, IconVolume2, IconVolumeX, PlayerTrack, RepeatMode, StarStrip,
+    StarStripSize, AUTOPLAY_BLOCKED_RESUME_LABEL, AUTOPLAY_BLOCKED_RESUME_TOOLTIP,
+    DISCOVERY_PREVIEW_BADGE_LABEL, DISCOVERY_PREVIEW_BADGE_TOOLTIP,
 };
 
 use super::DrawerTab;
@@ -240,7 +240,7 @@ fn PlayerScrubber(
                     value: "{display_pos:.1}",
                     disabled: !can_seek,
                     aria_label: "Seek playback position",
-                    class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default",
+                    class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default touch-none",
                     oninput: move |evt| {
                         if let Ok(next) = evt.value().parse::<f64>() {
                             let clamped = next.clamp(0.0, max_dur);
@@ -422,7 +422,7 @@ fn PlayerVolumeSlider(volume: f32, muted: bool, on_change: EventHandler<f32>) ->
                 step: "0.02",
                 value: "{effective_vol:.2}",
                 aria_label: "Volume",
-                class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer",
+                class: "absolute inset-0 w-full h-full opacity-0 cursor-pointer touch-none",
                 oninput: move |evt| {
                     if let Ok(v) = evt.value().parse::<f32>() {
                         is_dragging.set(true);
@@ -1554,30 +1554,14 @@ pub fn StudioPlayerBar(
                                             }
 
                                             // 1-5 Star Rating Strip
-                                            div {
-                                                role: "group",
-                                                aria_label: "Rate track",
-                                                class: "flex items-center gap-0.5",
-                                                for star_val in 1u8..=5u8 {
-                                                    {
-                                                        let t_rate = track.clone();
-                                                        let filled = star_val <= current_rating;
-                                                        let next_rating = if current_rating == star_val { 0 } else { star_val };
-                                                        rsx! {
-                                                            button {
-                                                                key: "sheet-star-{star_val}",
-                                                                r#type: "button",
-                                                                aria_label: format!("Rate {star_val} out of 5 stars"),
-                                                                aria_pressed: if filled { "true" } else { "false" },
-                                                                class: if filled {
-                                                                    "min-w-[36px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] text-beet-gold cursor-pointer transition-colors"
-                                                                } else {
-                                                                    "min-w-[36px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] text-beet-text-tertiary hover:text-beet-gold/80 cursor-pointer transition-colors"
-                                                                },
-                                                                onclick: move |_| on_rate.call((t_rate.clone(), next_rating)),
-                                                                IconStar { size: 18, filled }
-                                                            }
-                                                        }
+                                            {
+                                                let t_rate = track.clone();
+                                                rsx! {
+                                                    StarStrip {
+                                                        rating: current_rating,
+                                                        size: StarStripSize::Standard,
+                                                        aria_label: "Rate track".to_string(),
+                                                        on_rate: move |next_rating| on_rate.call((t_rate.clone(), next_rating)),
                                                     }
                                                 }
                                             }
@@ -1840,6 +1824,8 @@ mod tests {
         assert!(html.contains("Open Queue"), "{html}");
         assert!(html.contains("FLAC 24-bit"), "{html}");
         assert!(html.contains("tabindex=\"-1\""), "{html}");
+        assert!(html.contains("touch-none"), "{html}");
+        assert!(html.contains("role=\"radiogroup\""), "{html}");
         let footer_end = html
             .find("</footer>")
             .expect("footer element should close before the modal sheet");

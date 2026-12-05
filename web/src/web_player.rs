@@ -5200,10 +5200,20 @@ pub async fn fetch_browser_coarse_coords(interactive_prompt: bool) -> BrowserGeo
         use wasm_bindgen::closure::Closure;
         use wasm_bindgen::JsCast;
 
-        type GeoClosures = (
-            Closure<dyn FnMut(web_sys::Position)>,
-            Closure<dyn FnMut(web_sys::PositionError)>,
-        );
+        struct GeoWatchGuard {
+            geolocation: web_sys::Geolocation,
+            watch_id: i32,
+            _on_success: Closure<dyn FnMut(web_sys::Position)>,
+            _on_error: Closure<dyn FnMut(web_sys::PositionError)>,
+        }
+
+        impl Drop for GeoWatchGuard {
+            fn drop(&mut self) {
+                // Cancel the browser watch BEFORE dropping the JS closures so late
+                // callbacks cannot fire after timeout, completion, or unmount.
+                let _ = self.geolocation.clear_watch(self.watch_id);
+            }
+        }
 
         let Some(window) = web_sys::window() else {
             return BrowserGeoResult::Unavailable;
@@ -5219,11 +5229,8 @@ pub async fn fetch_browser_coarse_coords(interactive_prompt: bool) -> BrowserGeo
 
         let (tx, rx) = futures::channel::oneshot::channel::<BrowserGeoResult>();
         let tx_cell = Rc::new(std::cell::RefCell::new(Some(tx)));
-        let closures_holder: Rc<std::cell::RefCell<Option<GeoClosures>>> =
-            Rc::new(std::cell::RefCell::new(None));
 
         let tx_ok = Rc::clone(&tx_cell);
-        let holder_ok = Rc::clone(&closures_holder);
         let on_success =
             Closure::<dyn FnMut(web_sys::Position)>::new(move |pos: web_sys::Position| {
                 let coords = pos.coords();
@@ -5234,15 +5241,9 @@ pub async fn fetch_browser_coarse_coords(interactive_prompt: bool) -> BrowserGeo
                 if let Some(sender) = tx_ok.borrow_mut().take() {
                     let _ = sender.send(res);
                 }
-                if let Some(taken) = holder_ok.borrow_mut().take() {
-                    wasm_bindgen_futures::spawn_local(async move {
-                        drop(taken);
-                    });
-                }
             });
 
         let tx_err = Rc::clone(&tx_cell);
-        let holder_err = Rc::clone(&closures_holder);
         let on_error =
             Closure::<dyn FnMut(web_sys::PositionError)>::new(move |err: web_sys::PositionError| {
                 let res = if err.code() == web_sys::PositionError::PERMISSION_DENIED {
@@ -5253,23 +5254,21 @@ pub async fn fetch_browser_coarse_coords(interactive_prompt: bool) -> BrowserGeo
                 if let Some(sender) = tx_err.borrow_mut().take() {
                     let _ = sender.send(res);
                 }
-                if let Some(taken) = holder_err.borrow_mut().take() {
-                    wasm_bindgen_futures::spawn_local(async move {
-                        drop(taken);
-                    });
-                }
             });
 
-        let call_res = geolocation.get_current_position_with_error_callback_and_options(
+        let Ok(watch_id) = geolocation.watch_position_with_error_callback_and_options(
             on_success.as_ref().unchecked_ref(),
             Some(on_error.as_ref().unchecked_ref()),
             &options,
-        );
-        if call_res.is_err() {
+        ) else {
             return BrowserGeoResult::Unavailable;
-        }
-        // Keep closures alive until the browser invokes either callback.
-        *closures_holder.borrow_mut() = Some((on_success, on_error));
+        };
+        let _guard = GeoWatchGuard {
+            geolocation,
+            watch_id,
+            _on_success: on_success,
+            _on_error: on_error,
+        };
 
         let wait_ms: u32 = if interactive_prompt { 30_000 } else { 2_500 };
         let timeout = gloo_timers::future::TimeoutFuture::new(wait_ms);
@@ -5277,7 +5276,10 @@ pub async fn fetch_browser_coarse_coords(interactive_prompt: bool) -> BrowserGeo
         futures::pin_mut!(timeout);
         match futures::future::select(rx, timeout).await {
             futures::future::Either::Left((Ok(res), _)) => res,
-            _ => BrowserGeoResult::Unavailable,
+            _ => {
+                let _ = tx_cell.borrow_mut().take();
+                BrowserGeoResult::Unavailable
+            }
         }
     }
     #[cfg(not(target_arch = "wasm32"))]

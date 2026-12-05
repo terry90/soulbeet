@@ -19,14 +19,13 @@ services:
       # (at least 32 random bytes, for example openssl rand -hex 32).
       # Passed on only when it is set.
       - SECRET_KEY
-      # Your Navidrome server URL on the Docker network (use http://navidrome:4533 when
-      # running the navidrome service below, or your host/LAN Navidrome URL).
+      # Optional: uncomment NAVIDROME_URL and SLSKD_URL together with the commented-out
+      # navidrome / slskd services below (and depends_on), or point them at existing host/LAN instances.
       # Set ND_MUSICFOLDER=/music/_default on Navidrome so per-user hardlinked libraries
       # under /music/<username> do not duplicate.
-      - NAVIDROME_URL=http://navidrome:4533
+      # - NAVIDROME_URL=http://navidrome:4533
       - NAVIDROME_MUSIC_PATH=/music
-      # Optional: auto-bootstrap initial slskd connection (still editable in Settings afterwards).
-      - SLSKD_URL=http://slskd:5030
+      # - SLSKD_URL=http://slskd:5030
       # - SLSKD_API_KEY
       # - BEETS_ALBUM_MODE=auto
       # - BEETS_CONFIG=/config/config.yaml # Needs the ./beets:/config volume below

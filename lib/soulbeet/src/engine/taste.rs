@@ -372,6 +372,63 @@ fn merge(base: &mut UserMusicProfile, other: UserMusicProfile) {
         *weights.entry(tag.name).or_default() += tag.weight * MERGED_GENRE_WEIGHT;
     }
     base.genre_distribution = normalised(weights);
+
+    // Recompute comfort and exploration zones from the merged genre distribution,
+    // then merge in related exploration tags (and fallback comfort tags if genres are empty)
+    // from both histories so secondary history tag zones are never dropped.
+    let mut comfort = Vec::new();
+    let mut exploration = Vec::new();
+    let mut cumulative = 0.0;
+    for tag in &base.genre_distribution {
+        let name = tag.name.to_lowercase();
+        if cumulative < COMFORT_SHARE {
+            if !comfort.contains(&name) {
+                comfort.push(name);
+            }
+        } else if tag.weight > MIN_EXPLORATION_WEIGHT
+            && !comfort.contains(&name)
+            && !exploration.contains(&name)
+        {
+            exploration.push(name);
+        }
+        cumulative += tag.weight;
+    }
+    let old_base_comfort = std::mem::take(&mut base.tag_comfort_zone);
+    if comfort.is_empty() {
+        let mut a_iter = old_base_comfort.into_iter();
+        let mut b_iter = other.tag_comfort_zone.into_iter();
+        loop {
+            let (a, b) = (a_iter.next(), b_iter.next());
+            if a.is_none() && b.is_none() {
+                break;
+            }
+            for tag in a.into_iter().chain(b) {
+                let tag = tag.to_lowercase();
+                if !comfort.contains(&tag) {
+                    comfort.push(tag);
+                }
+            }
+        }
+    }
+    let mut a_exp = std::mem::take(&mut base.tag_exploration_zone).into_iter();
+    let mut b_exp = other.tag_exploration_zone.into_iter();
+    loop {
+        let (a, b) = (a_exp.next(), b_exp.next());
+        if a.is_none() && b.is_none() {
+            break;
+        }
+        for tag in a.into_iter().chain(b) {
+            let tag = tag.to_lowercase();
+            if !comfort.contains(&tag) && !exploration.contains(&tag) {
+                exploration.push(tag);
+            }
+        }
+    }
+    comfort.truncate(COMFORT_TAGS);
+    exploration.truncate(EXPLORATION_TAGS);
+    base.tag_comfort_zone = comfort;
+    base.tag_exploration_zone = exploration;
+
     union(
         &mut base.momentum_artists,
         other.momentum_artists,
@@ -687,5 +744,51 @@ mod tests {
             .map(|m| (m.name.as_str(), m.momentum_score, m.mbid.as_deref()))
             .collect();
         assert_eq!(momentum, [("Vela Norte", 1.0, Some(VN))]);
+    }
+
+    #[test]
+    fn merge_recomputes_and_merges_tag_zones_from_both_histories() {
+        let mut base = UserMusicProfile {
+            genre_distribution: vec![tag("shoegaze", 1.0)],
+            tag_comfort_zone: vec!["shoegaze".into()],
+            tag_exploration_zone: vec!["dream pop".into()],
+            ..Default::default()
+        };
+        let other = UserMusicProfile {
+            genre_distribution: vec![tag("jazz", 0.8), tag("ambient", 0.2)],
+            tag_comfort_zone: vec!["jazz".into()],
+            tag_exploration_zone: vec!["bebop".into()],
+            ..Default::default()
+        };
+
+        merge(&mut base, other);
+
+        // Merged weights: shoegaze = 1.0 / 1.5 (0.667), jazz = 0.4 / 1.5 (0.267), ambient = 0.1 / 1.5 (0.067).
+        assert_eq!(base.tag_comfort_zone, vec!["shoegaze"]);
+        assert!(base.tag_exploration_zone.contains(&"jazz".to_string()));
+        assert!(base.tag_exploration_zone.contains(&"ambient".to_string()));
+        assert!(base.tag_exploration_zone.contains(&"dream pop".to_string()));
+        assert!(base.tag_exploration_zone.contains(&"bebop".to_string()));
+        assert!(
+            base.tag_exploration_zone
+                .iter()
+                .all(|t| !base.tag_comfort_zone.contains(t)),
+            "comfort tags must not duplicate into exploration zone"
+        );
+
+        // When base has no genres, secondary history's comfort and exploration zones are preserved.
+        let mut empty_base = UserMusicProfile::default();
+        let secondary = UserMusicProfile {
+            genre_distribution: vec![tag("ambient", 0.7), tag("drone", 0.3)],
+            tag_comfort_zone: vec!["ambient".into()],
+            tag_exploration_zone: vec!["drone".into(), "dark ambient".into()],
+            ..Default::default()
+        };
+        merge(&mut empty_base, secondary);
+        assert_eq!(empty_base.tag_comfort_zone, vec!["ambient"]);
+        assert_eq!(
+            empty_base.tag_exploration_zone,
+            vec!["drone", "dark ambient"]
+        );
     }
 }

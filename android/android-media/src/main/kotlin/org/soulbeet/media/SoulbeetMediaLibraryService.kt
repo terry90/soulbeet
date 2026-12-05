@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.OptIn
@@ -764,8 +765,18 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         exoPlayer.addListener(playerListener)
         player = exoPlayer
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, exoPlayer, libraryCallback)
-            .build()
+        val sessionBuilder = MediaLibrarySession.Builder(this, exoPlayer, libraryCallback)
+        packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val sessionActivityPendingIntent = PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            sessionBuilder.setSessionActivity(sessionActivityPendingIntent)
+        }
+        mediaLibrarySession = sessionBuilder.build()
 
         // Refresh Android Auto custom layout live when Settings change the secondary library action.
         serviceScope.launch {

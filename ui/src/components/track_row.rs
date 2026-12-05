@@ -353,11 +353,12 @@ pub fn TrackRow(
                 }
             }
 
-            // Primary Artwork Thumbnail Button (phrasing-content children only)
+            // Primary Artwork Thumbnail Button (pointer convenience; title button is the single keyboard Tab stop)
             button {
                 r#type: "button",
+                tabindex: "-1",
+                aria_hidden: "true",
                 disabled: !can_primary_click,
-                aria_label: "{play_aria_label}",
                 class: if can_primary_click {
                     "relative w-10 h-10 sm:w-11 sm:h-11 rounded-[6px] overflow-hidden bg-beet-surface shrink-0 flex items-center justify-center cursor-pointer border"
                 } else {
@@ -372,7 +373,7 @@ pub fn TrackRow(
                 if let Some(url) = show_art {
                     img {
                         src: "{url}",
-                        alt: "Cover for {title}",
+                        alt: "",
                         class: "w-full h-full object-cover",
                         loading: "lazy",
                         decoding: "async",
@@ -420,6 +421,7 @@ pub fn TrackRow(
                     button {
                         r#type: "button",
                         disabled: !can_primary_click,
+                        aria_label: "{play_aria_label}",
                         class: if can_primary_click {
                             "text-[14px] sm:text-[15px] font-medium leading-[1.35] truncate text-left cursor-pointer {title_class}"
                         } else {

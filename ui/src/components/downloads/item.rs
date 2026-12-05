@@ -458,19 +458,19 @@ fn TechnicalDetailsSection(
             div { class: "mt-2 rounded-[10px] bg-beet-sunken/70 border border-beet-border-subtle p-3 space-y-2 text-[11px] text-beet-text-tertiary",
                 if let Some(name) = backend_name {
                     div { class: "flex flex-wrap items-center gap-1.5",
-                        span { class: "text-beet-text-disabled", "Service:" }
+                        span { class: "text-beet-text-tertiary", "Service:" }
                         span { class: "text-beet-text-secondary", "{name}" }
                     }
                 }
                 if !source.is_empty() {
                     div { class: "flex flex-wrap items-center gap-1.5 break-all",
-                        span { class: "text-beet-text-disabled", "Source:" }
+                        span { class: "text-beet-text-tertiary", "Source:" }
                         span { class: "tabular-nums-mono text-beet-text-secondary", "{source}" }
                     }
                 }
                 if !remote_path.is_empty() {
                     div { class: "tabular-nums-mono break-all text-[11px]",
-                        span { class: "text-beet-text-disabled", "File: " }
+                        span { class: "text-beet-text-tertiary", "File: " }
                         "{remote_path}"
                     }
                 }

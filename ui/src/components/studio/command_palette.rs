@@ -268,7 +268,7 @@ fn CommandPaletteDialog(
                             value: "{current_query}",
                             placeholder: "Jump to view, control playback, or search catalog…",
                             autocomplete: "off",
-                            class: "flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
+                            class: "beet-pill-input flex-1 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none",
                             oninput: move |evt| {
                                 query.set(evt.value());
                                 selected_idx.set(0);

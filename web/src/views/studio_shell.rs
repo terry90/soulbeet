@@ -233,8 +233,10 @@ fn StudioShellContent() -> Element {
     let current_manual_modal = studio.manual_choice_modal.read().clone();
     let current_toast = studio.toast_notice.read().clone();
     let hide_topbar_search = matches!(route, Route::SearchPage {});
+    let page_title = route_page_title(&route);
 
     rsx! {
+        document::Title { "{page_title}" }
         // Pin the shell to the live layout viewport (`fixed inset-0`) instead of `h-screen`
         // (`100vh`). On iOS Safari and iOS Home Screen Web Apps, `100vh` can exceed the
         // visible viewport height, pushing `StudioMobileNav` off the bottom edge of the screen.
@@ -523,7 +525,7 @@ fn StudioShellContent() -> Element {
                         }
                     },
                     div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
-                        IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                         span { "Verifying file status and playlists..." }
                     }
                 }
@@ -566,7 +568,7 @@ fn StudioShellContent() -> Element {
                         }
                     },
                     div { class: "py-6 flex items-center justify-center gap-2.5 text-[13px] text-beet-text-secondary",
-                        IconLoader { size: 16, class: "animate-spin text-beet-leaf-text".to_string() }
+                        IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
                         span { "Verifying tracks on disk and in playlists..." }
                     }
                 }
@@ -708,6 +710,23 @@ fn StudioShellContent() -> Element {
                 }
             }
         }
+    }
+}
+
+fn route_page_title(route: &Route) -> &'static str {
+    match route {
+        Route::HomePage {} => "Home · Soulbeet",
+        Route::DiscoverPage {} => "Discover · Soulbeet",
+        Route::SearchPage {} => "Search · Soulbeet",
+        Route::LibraryPage {} | Route::DashboardPage {} => "Library · Soulbeet",
+        Route::MixDetailPage { .. } => "Mix · Soulbeet",
+        Route::PlaylistDetailPage { .. } => "Playlist · Soulbeet",
+        Route::AlbumDetailPage { .. } => "Album · Soulbeet",
+        Route::ArtistDetailPage { .. } => "Artist · Soulbeet",
+        Route::ActivityPage {} => "Activity · Soulbeet",
+        Route::SettingsPage {} | Route::SsoLinkResultPage { .. } => "Settings · Soulbeet",
+        Route::NotFoundPage { .. } => "Not Found · Soulbeet",
+        _ => "Soulbeet",
     }
 }
 
@@ -1359,5 +1378,27 @@ mod tests {
         assert_eq!(shell_count, 4);
         // Shell (TopBar/Sidebar/MobileNav), Activity, and Downloads Drawer all agree
         assert_eq!(shell_count, dl_count + extra_count);
+    }
+
+    #[test]
+    fn route_page_title_uses_soulbeet_casing_for_all_views() {
+        assert_eq!(route_page_title(&Route::HomePage {}), "Home · Soulbeet");
+        assert_eq!(
+            route_page_title(&Route::DiscoverPage {}),
+            "Discover · Soulbeet"
+        );
+        assert_eq!(route_page_title(&Route::SearchPage {}), "Search · Soulbeet");
+        assert_eq!(
+            route_page_title(&Route::LibraryPage {}),
+            "Library · Soulbeet"
+        );
+        assert_eq!(
+            route_page_title(&Route::ActivityPage {}),
+            "Activity · Soulbeet"
+        );
+        assert_eq!(
+            route_page_title(&Route::SettingsPage {}),
+            "Settings · Soulbeet"
+        );
     }
 }

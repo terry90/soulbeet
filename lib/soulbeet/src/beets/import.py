@@ -4,13 +4,17 @@
 #   python -P -c <this file> REPORT DUPLICATES CHOICE -- <beet args>
 #
 # DUPLICATES is one of
-#   as-configured    beets handles duplicates as its config says
-#   report-removals  where the config says remove, beets keeps the library's
-#                    earlier copy and the report names the removal it wanted
-#   skip             beets skips a task whose music the library already has,
-#                    whatever its config says
-#   replace          beets keeps every earlier copy and the report names each
-#                    as a removal it wanted, whatever its config says
+#   as-configured      beets handles duplicates as its config says
+#   report-removals    where the config says remove, beets keeps the library's
+#                      earlier copy and the report names the removal it wanted
+#   skip               beets skips a task whose music the library already has,
+#                      whatever its config says
+#   replace            beets keeps every earlier copy and the report names each
+#                      as a removal it wanted, whatever its config says
+#   keep-no-remove     beets keeps every earlier copy and refuses any file deletion
+#   replace-same-path  beets keeps files on disk and refuses file deletion, then
+#                      removes prior DB rows sharing the exact imported path
+#                      (and any prior albums left empty) only after a match succeeds
 #
 # CHOICE is one of
 #   auto            decide as `beet import -q` does, recording each task's candidates
@@ -86,7 +90,14 @@ from beets.plugins import BeetsPlugin
 from beets.ui.commands import import_ as import_cmd
 from mediafile import MP4TupleStorageStyle
 
-DUPLICATES = ("as-configured", "report-removals", "skip", "replace", "keep-no-remove")
+DUPLICATES = (
+    "as-configured",
+    "report-removals",
+    "skip",
+    "replace",
+    "keep-no-remove",
+    "replace-same-path",
+)
 PLACEMENTS = ("default", "copy", "move", "in-place")
 
 USAGE = (
@@ -214,6 +225,7 @@ KEEPS_LIBRARY = {
     "skip": "skips duplicates",
     "replace": "reports removals",
     "keep-no-remove": "keeps existing files without removing duplicates",
+    "replace-same-path": "replaces duplicate DB rows at the same path without deleting files",
 }
 
 
@@ -294,6 +306,36 @@ def _task_source_paths(task):
     return []
 
 
+def _dedupe_same_path_items(lib, imported_items):
+    """Removes prior DB-only item rows that share the exact same path as newly
+    imported items (leaving audio files on disk untouched), then removes any
+    prior album rows that become empty as a result."""
+    imported_ids = {
+        i.id for i in imported_items if getattr(i, "id", None) is not None
+    }
+    imported_paths = {
+        util.normpath(i.path) for i in imported_items if getattr(i, "path", None)
+    }
+    if not imported_ids or not imported_paths:
+        return
+    prior_album_ids = set()
+    for existing in list(lib.items()):
+        if existing.id in imported_ids:
+            continue
+        existing_path = getattr(existing, "path", None)
+        if not existing_path:
+            continue
+        if util.normpath(existing_path) not in imported_paths:
+            continue
+        if existing.album_id is not None:
+            prior_album_ids.add(existing.album_id)
+        existing.remove(delete=False, with_album=False)
+    for album_id in prior_album_ids:
+        album = lib.get_album(album_id)
+        if album is not None and len(list(album.items())) == 0:
+            album.remove(delete=False, with_items=False)
+
+
 class Recorder(BeetsPlugin):
     """Records each item beets imported once its file is in place:
     import_task_files is sent after the move and the store
@@ -318,6 +360,13 @@ class Recorder(BeetsPlugin):
 
     def imported(self, session, task):
         items = task.imported_items()
+        if (
+            isinstance(session, Reporting)
+            and session.duplicates == "replace-same-path"
+            and not session.dry_run
+            and items
+        ):
+            _dedupe_same_path_items(session.lib, items)
         report["items"].extend(item_record(i, task.match) for i in items)
         src_paths = _task_source_paths(task)
         if src_paths:
@@ -728,7 +777,7 @@ class Reporting(Session):
         if self.duplicates == "skip":
             # beets reads it for each task (importer/stages.py _resolve_duplicates).
             config["import"]["duplicate_action"] = "skip"
-        elif self.duplicates == "keep-no-remove":
+        elif self.duplicates in ("keep-no-remove", "replace-same-path"):
             config["import"]["duplicate_action"] = "keep"
         elif self.duplicates == "replace":
             config["import"]["duplicate_action"] = "keep"
@@ -764,7 +813,7 @@ class Reporting(Session):
             return super().log_choice(task, duplicate)
         if (
             isinstance(task, SingletonImportTask)
-            and self.duplicates not in ("replace", "keep-no-remove")
+            and self.duplicates not in ("replace", "keep-no-remove", "replace-same-path")
             and (task.should_remove_duplicates or self.kept_for_removal)
             and any(
                 getattr(i, "album_id", None) is not None
@@ -796,6 +845,28 @@ class Reporting(Session):
                 }
             )
             report["skipped_source_paths"].extend(_task_source_paths(self.deciding))
+        elif (
+            self.deciding is not None
+            and status == "duplicate-keep"
+            and self.duplicates == "replace-same-path"
+        ):
+            task_paths = {
+                util.normpath(i.path)
+                for i in getattr(self.deciding, "items", ())
+                if getattr(i, "path", None)
+            }
+            other_existing = [
+                path_text(i.path)
+                for i in getattr(self.deciding, "soulbeet_found", ())
+                if getattr(i, "path", None) and util.normpath(i.path) not in task_paths
+            ]
+            if other_existing:
+                report["duplicates"].append(
+                    {
+                        "action": DUPLICATE_ACTIONS[status],
+                        "existing": other_existing,
+                    }
+                )
         elif self.deciding is not None and status in DUPLICATE_ACTIONS:
             report["duplicates"].append(
                 {

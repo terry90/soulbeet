@@ -6,6 +6,7 @@ mod home;
 mod library;
 mod login;
 mod mix_detail;
+mod not_found;
 mod search;
 mod settings;
 mod studio_shell;
@@ -19,6 +20,8 @@ pub use library::LibraryPage;
 pub(crate) use login::leave_login;
 pub use login::{LoginErrorPage, LoginErrorReturnPage, LoginPage, LoginReturnPage, ReturnTo};
 pub use mix_detail::MixDetailPage;
+#[allow(unused_imports)] // Wired into `Route` in `web/src/main.rs`.
+pub use not_found::NotFoundPage;
 pub use search::SearchPage;
 pub use settings::SettingsPage;
 pub(crate) use settings::{SettingsTab, SettingsTabRequest, SsoLinkNotice, SsoLinkResultPage};

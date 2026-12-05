@@ -126,6 +126,7 @@ impl NavidromeClientBuilder {
             .connect_timeout(StdDuration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
             .timeout(StdDuration::from_secs(HTTP_REQUEST_TIMEOUT_SECS))
             .pool_idle_timeout(StdDuration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| NavidromeError::Config(format!("HTTP client cannot be built: {e}")))?;
 
@@ -286,11 +287,14 @@ impl NavidromeClient {
             }
         };
 
-        if !response.status().is_success() {
-            self.circuit_breaker.record_failure().await;
+        let status = response.status();
+        if !status.is_success() {
+            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                self.circuit_breaker.record_failure().await;
+            }
             return Err(NavidromeError::Http {
                 action: "Navidrome request",
-                status: response.status().as_u16(),
+                status: status.as_u16(),
                 body: None,
                 raw: None,
             });
@@ -1532,6 +1536,9 @@ impl NavidromeClient {
         user_id: &str,
         library_ids: &[i64],
     ) -> Result<Vec<NavidromeLibrary>> {
+        if !is_safe_path_segment(user_id) {
+            return Err(NavidromeError::Parse("No user id given".into()));
+        }
         #[derive(serde::Serialize)]
         #[serde(rename_all = "camelCase")]
         struct SetUserLibrariesBody<'a> {
@@ -3901,5 +3908,87 @@ mod tests {
         let (salt, token) = pw_client.subsonic_credentials();
         assert!(!salt.is_empty());
         assert!(!token.is_empty());
+    }
+
+    #[tokio::test]
+    async fn subsonic_client_errors_do_not_trip_circuit_breaker_and_redirects_are_not_followed() {
+        let (base, seen) = serve_with_headers(vec![
+            (
+                Reply {
+                    status: 401,
+                    body: String::new(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 403,
+                    body: String::new(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 404,
+                    body: String::new(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 404,
+                    body: String::new(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 404,
+                    body: String::new(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 404,
+                    body: String::new(),
+                },
+                vec![],
+            ),
+            (
+                Reply {
+                    status: 302,
+                    body: String::new(),
+                },
+                vec![("Location", "http://127.0.0.1:1/leak".into())],
+            ),
+        ]);
+        let c = client(&base);
+        for expected in [401u16, 403, 404, 404, 404, 404, 302] {
+            let err = c.ping().await.unwrap_err();
+            assert!(
+                matches!(err, NavidromeError::Http { status, .. } if status == expected),
+                "expected HTTP {expected}, got {err:?}"
+            );
+        }
+        assert!(!c.circuit_breaker.is_open().await);
+        assert_eq!(seen.lock().unwrap().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn set_user_libraries_rejects_unsafe_user_id() {
+        let (url, seen) = serve(vec![]);
+        let c = client(&url);
+        for bad in ["", ".", "..", "../admin", "a/b", r"a\b"] {
+            let err = c.set_user_libraries(bad, &[1]).await.unwrap_err();
+            assert!(
+                matches!(err, NavidromeError::Parse(ref m) if m == "No user id given"),
+                "expected Parse error for {bad:?}, got {err:?}"
+            );
+        }
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "unsafe user ids must be rejected before sending any HTTP request"
+        );
     }
 }

@@ -89,7 +89,7 @@ pub fn validate_rules(rules: &Value) -> Result<(), String> {
     }
 
     if let Some(limit) = obj.get("limit") {
-        if !limit.as_u64().is_some_and(|n| n <= i64::MAX as u64) {
+        if limit.as_u64().is_none_or(|n| n > i64::MAX as u64) {
             return Err(
                 "a smart playlist rules object whose 'limit' is a non-negative integer".into(),
             );
@@ -97,7 +97,7 @@ pub fn validate_rules(rules: &Value) -> Result<(), String> {
     }
 
     if let Some(offset) = obj.get("offset") {
-        if !offset.as_u64().is_some_and(|n| n <= i64::MAX as u64) {
+        if offset.as_u64().is_none_or(|n| n > i64::MAX as u64) {
             return Err(
                 "a smart playlist rules object whose 'offset' is a non-negative integer".into(),
             );
@@ -161,14 +161,14 @@ fn validate_operator(op_key: &str, op_lower: &str, op_val: &Value) -> Result<(),
 
     match op_lower {
         "intherange" => {
-            if !field_val.as_array().is_some_and(|a| a.len() == 2) {
+            if field_val.as_array().is_none_or(|a| a.len() != 2) {
                 return Err(format!(
                     "a smart playlist rules object where '{op_key}.{field}' is a 2-element [min, max] array"
                 ));
             }
         }
         "inplaylist" | "notinplaylist" => {
-            if field != "id" || !field_val.as_str().is_some_and(|s| !s.trim().is_empty()) {
+            if field != "id" || field_val.as_str().is_none_or(|s| s.trim().is_empty()) {
                 return Err(format!(
                     "a smart playlist rules object where '{op_key}' is {{\"id\": \"<playlist_id>\"}}"
                 ));

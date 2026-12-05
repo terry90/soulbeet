@@ -46,13 +46,14 @@ FILES=(
     "api/Cargo.toml"
     "lib/soulbeet/Cargo.toml"
     "lib/shared/Cargo.toml"
+    "lib/client-core/Cargo.toml"
     "web/Cargo.toml"
     "ui/Cargo.toml"
 )
 
 for FILE in "${FILES[@]}"; do
     if [ -f "$FILE" ]; then
-        sed -i "s/^version = \"$CURRENT_VERSION\"/version = \"$NEW_VERSION\"/" "$FILE"
+        sed -i "0,/^version = \"[^\"]*\"/s/^version = \"[^\"]*\"/version = \"$NEW_VERSION\"/" "$FILE"
         echo "Updated $FILE"
     else
         echo "Warning: $FILE not found"

@@ -11,20 +11,38 @@ node_modules/
 Dockerfile
 .dockerignore
 docker-compose.yml
+docker-compose.dev.yml
+compose.yaml
 
 # Environment & Config
 .env
 .DS_Store
 *.swp
 
-# Local Data
+# Local Data & Runtime Scratch
 soulbeet.db
 soulbeet.db-shm
 soulbeet.db-wal
 secret.key
+.runtime/
+.runtime-dev/
+.pytest_cache/
+.planning/
+.claude/
 
-# Documentation & Dev Scripts
+# Non-server clients (keep desktop/Cargo.toml + desktop/src/main.rs for workspace manifest loading)
+android/
+mobile/
+desktop/*
+!desktop/Cargo.toml
+!desktop/src
+desktop/src/*
+!desktop/src/main.rs
+
+# Documentation & Dev Scripts (keep CHANGELOG.md, embedded by the server)
 README.md
+PRIVACY.md
+gg.html
 css.sh
 clippy.toml
 docs/

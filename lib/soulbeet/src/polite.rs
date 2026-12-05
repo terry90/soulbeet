@@ -171,13 +171,22 @@ impl HostGate {
 
     /// Holds every request to the host for `wait` from now, unless a longer hold is on.
     pub fn hold(&self, wait: Duration) {
+        let bounded = wait.min(Duration::from_secs(MAX_HOLD_SECS));
+        let Some(until) = Instant::now().checked_add(bounded) else {
+            return;
+        };
         let mut next = self
             .next
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *next = (*next).max(Instant::now() + wait);
+        *next = (*next).max(until);
     }
 }
+
+/// Maximum hold duration honoured from rate-limit response headers (`X-RateLimit-Reset-In`
+/// or `Retry-After`), preventing an attacker or misbehaving server from stalling requests
+/// indefinitely or overflowing `Instant`.
+const MAX_HOLD_SECS: u64 = 300;
 
 /// A whole-seconds header value, if present and numeric.
 fn header_secs(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -185,6 +194,14 @@ fn header_secs(headers: &HeaderMap, name: &str) -> Option<u64> {
         .get(name)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+/// Bounded wait parsed from `X-RateLimit-Reset-In`, falling back to numeric `Retry-After`
+/// when `allow_retry_after` is true.
+fn rate_limit_wait(headers: &HeaderMap, allow_retry_after: bool) -> Option<Duration> {
+    let secs = header_secs(headers, "X-RateLimit-Reset-In")
+        .or_else(|| allow_retry_after.then(|| header_secs(headers, "Retry-After")).flatten())?;
+    Some(Duration::from_secs(secs.min(MAX_HOLD_SECS)))
 }
 
 /// Calls in a row that end unavailable, rate limited or challenged after their retries before
@@ -324,8 +341,8 @@ impl PoliteClient {
     /// An exhausted limit holds every request to the host until it resets.
     fn hold_gate(&self, headers: &HeaderMap) {
         if header_secs(headers, "X-RateLimit-Remaining") == Some(0) {
-            if let Some(secs) = header_secs(headers, "X-RateLimit-Reset-In") {
-                self.gate.hold(Duration::from_secs(secs));
+            if let Some(wait) = rate_limit_wait(headers, false) {
+                self.gate.hold(wait);
             }
         }
     }
@@ -447,8 +464,8 @@ impl PoliteClient {
             };
             let quota = status.is_success() && self.is_quota.is_some_and(|f| f(&bytes));
             if status == StatusCode::TOO_MANY_REQUESTS || quota {
-                if let Some(secs) = header_secs(&headers, "X-RateLimit-Reset-In") {
-                    wait = Duration::from_secs(secs);
+                if let Some(header_wait) = rate_limit_wait(&headers, true) {
+                    wait = header_wait;
                 }
                 // The host asked every client to slow down, not only this call.
                 self.gate.hold(wait);
@@ -457,6 +474,9 @@ impl PoliteClient {
                 continue;
             }
             if status == StatusCode::SERVICE_UNAVAILABLE {
+                if let Some(header_wait) = rate_limit_wait(&headers, true) {
+                    wait = header_wait;
+                }
                 self.gate.hold(wait);
             }
             if status.is_server_error() {
@@ -880,5 +900,72 @@ mod tests {
         // Immediately after the failed probe, requests are blocked again.
         assert!(c.get::<Vec<u8>>("/blocked").await.is_err());
         assert_eq!(seen.lock().unwrap().len(), 12);
+    }
+
+    #[test]
+    fn huge_rate_limit_headers_and_hold_are_bounded_without_panic() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "X-RateLimit-Reset-In",
+            reqwest::header::HeaderValue::from_str(&u64::MAX.to_string()).unwrap(),
+        );
+        assert_eq!(
+            rate_limit_wait(&headers, true),
+            Some(Duration::from_secs(MAX_HOLD_SECS))
+        );
+
+        let mut retry_after = HeaderMap::new();
+        retry_after.insert(
+            "Retry-After",
+            reqwest::header::HeaderValue::from_static("999999"),
+        );
+        assert_eq!(
+            rate_limit_wait(&retry_after, true),
+            Some(Duration::from_secs(MAX_HOLD_SECS))
+        );
+        assert_eq!(rate_limit_wait(&retry_after, false), None);
+
+        // Direct HostGate::hold with Duration::MAX must not panic and must cap to MAX_HOLD_SECS.
+        let gate = HostGate::of("http://huge-hold.invalid:1").unwrap();
+        let before = Instant::now();
+        gate.hold(Duration::MAX);
+        let stored = *gate.next.lock().unwrap();
+        assert!(stored >= before + Duration::from_secs(MAX_HOLD_SECS - 1));
+        assert!(stored <= Instant::now() + Duration::from_secs(MAX_HOLD_SECS + 1));
+    }
+
+    #[tokio::test]
+    async fn retry_after_header_is_honoured_on_429_and_503() {
+        let (base429, seen429) = serve_with_headers(vec![
+            (
+                Reply {
+                    status: 429,
+                    body: String::new(),
+                },
+                vec![("Retry-After", "1".into())],
+            ),
+            (ok("[4]"), vec![]),
+        ]);
+        let c429 = PoliteClient::new(&base429, "ListenBrainz", Pace::immediate()).unwrap();
+        let start429 = Instant::now();
+        assert_eq!(c429.get::<Vec<u8>>("/a").await.unwrap(), Some(vec![4]));
+        assert!(start429.elapsed() >= Duration::from_secs(1));
+        assert_eq!(seen429.lock().unwrap().len(), 2);
+
+        let (base503, seen503) = serve_with_headers(vec![
+            (
+                Reply {
+                    status: 503,
+                    body: "busy".into(),
+                },
+                vec![("Retry-After", "1".into())],
+            ),
+            (ok("[5]"), vec![]),
+        ]);
+        let c503 = PoliteClient::new(&base503, "ListenBrainz", Pace::immediate()).unwrap();
+        let start503 = Instant::now();
+        assert_eq!(c503.get::<Vec<u8>>("/b").await.unwrap(), Some(vec![5]));
+        assert!(start503.elapsed() >= Duration::from_secs(1));
+        assert_eq!(seen503.lock().unwrap().len(), 2);
     }
 }

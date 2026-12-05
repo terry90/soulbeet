@@ -40,7 +40,7 @@ services:
       - navidrome
       - slskd
     healthcheck:
-      test: ["CMD", "/usr/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9765/healthz', timeout=5)"]
+      test: ["CMD", "/usr/bin/python3", "-c", "import os, urllib.request; port = os.environ.get('PORT', '9765'); urllib.request.urlopen(f'http://127.0.0.1:{port}/healthz', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -59,15 +59,27 @@ services:
     volumes:
       - ./navidrome-data:/data
       - ${MUSIC_DIR:-./music}:/music
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider --proxy off http://127.0.0.1:4533/ping || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
 
   slskd:
     image: slskd/slskd:latest
     container_name: slskd
     restart: unless-stopped
     ports:
-      - "${SLSKD_PORT:-5030}:5030"
+      - "${BIND_HOST:-127.0.0.1}:${SLSKD_PORT:-5030}:5030"
     environment:
       - SLSKD_REMOTE_CONFIGURATION=true
     volumes:
       - ./slskd-data:/app
       - ${DOWNLOADS_DIR:-./downloads}:/app/downloads
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:5030/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s

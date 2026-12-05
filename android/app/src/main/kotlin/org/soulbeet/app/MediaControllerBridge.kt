@@ -57,6 +57,7 @@ class MediaControllerBridge(
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var positionTickerJob: Job? = null
+    private var pendingAction: ((MediaController) -> Unit)? = null
 
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -103,18 +104,40 @@ class MediaControllerBridge(
         }
     }
 
+    private val controllerListener = object : MediaController.Listener {
+        override fun onDisconnected(disconnectedController: MediaController) {
+            if (controller === disconnectedController) {
+                disconnectedController.removeListener(playerListener)
+                controller = null
+            }
+            controllerFuture = null
+            pendingAction = null
+            stopPositionTicker()
+            _isConnected.value = false
+        }
+    }
+
     fun connect() {
         if (released || controllerFuture != null) return
         val token = SessionToken(
             context,
             ComponentName(context, SoulbeetMediaLibraryService::class.java),
         )
-        val future = MediaController.Builder(context, token).buildAsync()
+        val future = MediaController.Builder(context, token)
+            .setListener(controllerListener)
+            .buildAsync()
         controllerFuture = future
         future.addListener(
             {
-                val bound = runCatching { future.get() }.getOrNull() ?: return@addListener
-                if (released) {
+                val bound = runCatching { future.get() }.getOrElse {
+                    if (controllerFuture === future) {
+                        controllerFuture = null
+                    }
+                    pendingAction = null
+                    _isConnected.value = false
+                    return@addListener
+                }
+                if (released || controllerFuture !== future) {
                     bound.release()
                     return@addListener
                 }
@@ -127,9 +150,25 @@ class MediaControllerBridge(
                 if (bound.isPlaying) {
                     startPositionTicker()
                 }
+                val queued = pendingAction
+                pendingAction = null
+                queued?.invoke(bound)
             },
             ContextCompat.getMainExecutor(context),
         )
+    }
+
+    private fun withControllerOrQueue(action: (MediaController) -> Unit) {
+        if (released) return
+        val active = controller
+        if (active != null) {
+            action(active)
+            return
+        }
+        pendingAction = action
+        if (controllerFuture == null) {
+            connect()
+        }
     }
 
     fun playTrack(
@@ -170,7 +209,6 @@ class MediaControllerBridge(
         sourceLabel: String? = null,
     ) {
         if (tracks.isEmpty()) return
-        val active = controller ?: return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
         val safePos = startPositionMs.coerceAtLeast(0L)
         val mediaItems = tracks.map { track ->
@@ -182,18 +220,19 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
-        active.setMediaItems(mediaItems, safeIdx, safePos)
-        active.prepare()
-        if (autoPlay) {
-            active.play()
-        } else {
-            active.pause()
+        withControllerOrQueue { active ->
+            active.setMediaItems(mediaItems, safeIdx, safePos)
+            active.prepare()
+            if (autoPlay) {
+                active.play()
+            } else {
+                active.pause()
+            }
+            _playbackPositionMs.value = safePos
         }
-        _playbackPositionMs.value = safePos
     }
 
     fun playContainer(mediaId: String, title: String? = null) {
-        val active = controller ?: return
         val item = MediaItem.Builder()
             .setMediaId(mediaId)
             .setMediaMetadata(
@@ -203,21 +242,24 @@ class MediaControllerBridge(
                     .build(),
             )
             .build()
-        active.setMediaItem(item)
-        active.prepare()
-        active.play()
-        _playbackPositionMs.value = 0L
+        withControllerOrQueue { active ->
+            active.setMediaItem(item)
+            active.prepare()
+            active.play()
+            _playbackPositionMs.value = 0L
+        }
     }
 
     fun togglePlayPause() {
-        val active = controller ?: return
-        if (active.isPlaying) {
-            active.pause()
-        } else {
-            if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
-                active.prepare()
+        withControllerOrQueue { active ->
+            if (active.isPlaying) {
+                active.pause()
+            } else {
+                if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
+                    active.prepare()
+                }
+                active.play()
             }
-            active.play()
         }
     }
 
@@ -276,11 +318,12 @@ class MediaControllerBridge(
     }
 
     fun playQueueIndex(index: Int) {
-        val active = controller ?: return
-        if (index in 0 until active.mediaItemCount) {
-            active.seekTo(index, 0L)
-            active.play()
-            _playbackPositionMs.value = 0L
+        withControllerOrQueue { active ->
+            if (index in 0 until active.mediaItemCount) {
+                active.seekTo(index, 0L)
+                active.play()
+                _playbackPositionMs.value = 0L
+            }
         }
     }
 
@@ -361,6 +404,7 @@ class MediaControllerBridge(
     }
 
     fun stopAndClear() {
+        pendingAction = null
         stopPositionTicker()
         controller?.let { active ->
             active.stop()
@@ -388,6 +432,7 @@ class MediaControllerBridge(
 
     fun release() {
         released = true
+        pendingAction = null
         stopPositionTicker()
         controller?.removeListener(playerListener)
         controller = null

@@ -340,8 +340,22 @@ pub fn validate_subsonic_endpoint(raw: &str) -> Result<&'static str, StatusCode>
         .ok_or(StatusCode::NOT_FOUND)
 }
 
+const NON_STREAMING_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn is_streaming_endpoint(canonical: &str) -> bool {
     matches!(canonical, "stream" | "download")
+}
+
+fn is_mutating_endpoint(canonical: &str) -> bool {
+    matches!(canonical, "setRating" | "star" | "unstar" | "scrobble")
+}
+
+fn is_cross_site_fetch(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site"))
 }
 
 /// Checks whether the parsed query pairs contain non-empty Subsonic auth parameters:
@@ -659,12 +673,27 @@ async fn proxy_subsonic(
         let Some(header_name_str) = configured_proxy_header else {
             return error_response(StatusCode::UNAUTHORIZED);
         };
-        let token =
-            crate::server_fns::guard::extract_session_token(cookies.0.as_ref(), &req_headers);
+        let cookie_token = cookies
+            .0
+            .as_ref()
+            .and_then(|c| c.get(crate::AUTH_COOKIE_NAME))
+            .map(|c| c.value().trim().to_string())
+            .filter(|t| !t.is_empty());
+        let bearer_token = crate::server_fns::guard::bearer_token(&req_headers);
+        let (token, auth_via_cookie) = match (cookie_token, bearer_token) {
+            (Some(c), _) => (Some(c), true),
+            (None, Some(b)) => (Some(b), false),
+            (None, None) => (None, false),
+        };
         let auth_user = match state.upstream.verify_session(token.as_deref()).await {
             Ok(user) => user,
             Err((status, _)) => return error_response(status),
         };
+
+        // Block cross-site CSRF on state-mutating GET endpoints authenticated via ambient cookies.
+        if auth_via_cookie && is_mutating_endpoint(canonical) && is_cross_site_fetch(&req_headers) {
+            return error_response(StatusCode::FORBIDDEN);
+        }
 
         // Never trust a caller-supplied `u` query parameter to impersonate another user.
         if query_pairs
@@ -767,6 +796,9 @@ async fn proxy_subsonic(
     let mut upstream_req = PROXY_CLIENT
         .request(upstream_method, upstream_url)
         .header(ACCEPT_ENCODING, "identity");
+    if !is_streaming_endpoint(canonical) {
+        upstream_req = upstream_req.timeout(NON_STREAMING_TIMEOUT);
+    }
 
     for header_name in FORWARDED_REQUEST_HEADERS {
         if configured_proxy_header.is_some_and(|h| header_name.as_str().eq_ignore_ascii_case(h)) {
@@ -905,7 +937,7 @@ mod tests {
 
                             let canonical = endpoint.strip_suffix(".view").unwrap_or(&endpoint);
                             match canonical {
-                                "ping" | "scrobble" => {
+                                "ping" | "scrobble" | "star" | "unstar" | "setRating" => {
                                     let is_http_err = q
                                         .iter()
                                         .any(|(k, v)| k == "u" && v == "upstream_500");
@@ -2073,5 +2105,109 @@ mod tests {
         assert_eq!(log[0].path, "/rest/ping");
         assert_eq!(log[0].remote_user.as_deref(), Some("alice"));
         assert!(log[0].query.as_deref().unwrap().contains("u=alice"));
+    }
+
+    #[tokio::test]
+    async fn cookie_auth_mutating_endpoints_reject_cross_site_requests() {
+        let (base, recorded) = start_mock_navidrome().await;
+        let db = crate::db::test_db::migrated().await;
+        let alice = crate::models::user::User::create_in(&db, "alice", "pw")
+            .await
+            .unwrap();
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let token = crate::auth::create_token(&key, &alice.id, alice.credentials_version).unwrap();
+
+        let app = router_with_proxy_auth(
+            Some(base),
+            Some("Remote-User".to_string()),
+            db,
+            key,
+        );
+
+        // Cross-site cookie-authenticated mutations are rejected with 403 before touching upstream.
+        for endpoint in ["setRating", "star", "unstar", "scrobble"] {
+            let uri = format!(
+                "/api/navidrome-proxy/rest/{endpoint}?id=s-1&rating=5&v=1.16.1&c=Soulbeet&f=json"
+            );
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(&uri)
+                        .header("cookie", format!("auth_token={token}"))
+                        .header("sec-fetch-site", "cross-site")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for cross-site cookie auth on {endpoint}"
+            );
+        }
+        assert!(recorded.lock().await.is_empty());
+
+        // Same-origin cookie-authenticated mutation succeeds.
+        let same_origin = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/star?id=s-1&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .header("cookie", format!("auth_token={token}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(same_origin.status(), StatusCode::OK);
+
+        // Cross-site cookie-authenticated read-only endpoint is still allowed.
+        let read_only = app
+            .clone()
+            .oneshot(
+                Request::get("/api/navidrome-proxy/rest/ping?v=1.16.1&c=Soulbeet&f=json")
+                    .header("cookie", format!("auth_token={token}"))
+                    .header("sec-fetch-site", "cross-site")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_only.status(), StatusCode::OK);
+
+        // Bearer-authenticated mutation is allowed even with Sec-Fetch-Site: cross-site.
+        let bearer_mut = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/setRating?id=s-1&rating=4&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .header("authorization", format!("Bearer {token}"))
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bearer_mut.status(), StatusCode::OK);
+
+        // Explicit Subsonic query-credential mutation is allowed even with Sec-Fetch-Site: cross-site.
+        let subsonic_mut = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/unstar?id=s-1&{AUTH_QS}"
+                ))
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(subsonic_mut.status(), StatusCode::OK);
+
+        assert_eq!(recorded.lock().await.len(), 4);
     }
 }

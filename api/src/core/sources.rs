@@ -594,7 +594,7 @@ impl Searches {
     pub fn runs(&self, id: &str) -> bool {
         self.line
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .runs
             .iter()
             .any(|run| run.id == id)
@@ -788,7 +788,7 @@ impl Searches {
     fn is_stopped(&self, id: &str) -> bool {
         self.line
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .runs
             .iter()
             .any(|run| run.id == id && run.stop)
@@ -1266,7 +1266,7 @@ fn filter_rejection(
         (&mut dropped.not_lossless, REASON_FORMAT_FILTERED)
     } else if filters
         .max_queue_length
-        .is_some_and(|max| !facts.source_queue_length.is_some_and(|queue| queue <= max))
+        .is_some_and(|max| facts.source_queue_length.is_none_or(|queue| queue > max))
     {
         (&mut dropped.queue_length, "queue_length")
     } else {
