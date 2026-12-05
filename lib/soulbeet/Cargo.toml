@@ -15,18 +15,18 @@ url = "2"
 percent-encoding = "2"
 chrono = { version = "0.4.42", features = ["serde"] }
 async-trait = "0.1"
-itertools = "0.14.0"
+itertools = "0.15.0"
 musicbrainz_rs = { git = "https://github.com/RustyNova016/musicbrainz_rs", rev = "44c25c88bc776309b59a7a9d71d91b59aaa44781" }
 shared = { workspace = true }
 futures = "0.3.31"
 governor = "0.10.1"
-md5 = "0.7"
-rand = "0.9"
-sha2 = "0.10"
+md5 = "0.8"
+rand = "0.10"
+sha2 = "0.11"
 libc = "0.2.175"
 # Pinned: writes the tags beets reads, which a minor release may change.
 lofty = "=0.25.5"
-symphonia = { version = "0.5", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "ogg", "vorbis", "wav", "pcm"] }
+symphonia = { version = "0.6", default-features = false, features = ["flac", "mp3", "aac", "alac", "isomp4", "ogg", "vorbis", "wav", "pcm"] }
 rustfft = "6"
 uuid = { version = "1.19.0", features = ["v4"] }
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite"] }
