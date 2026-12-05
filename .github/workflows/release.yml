@@ -55,7 +55,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -115,12 +115,12 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump-version.outputs.tag || github.ref }}
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -283,7 +283,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/soulbeet-release.jks"
 
       - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-android
           path: dist/*.apk
@@ -291,7 +291,7 @@ jobs:
 
       - name: Upload Android App Bundle (AAB) for Google Play
         if: steps.signing.outputs.signed == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: play-store-aab
           path: dist-play/*.aab
@@ -305,7 +305,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump-version.outputs.tag || github.ref }}
 
@@ -347,7 +347,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload Linux AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-desktop-linux
           path: dist/*.AppImage
@@ -361,7 +361,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump-version.outputs.tag || github.ref }}
 
@@ -498,7 +498,7 @@ jobs:
           Get-Item $zipPath | Format-List Name, Length
 
       - name: Upload Windows desktop zip artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-desktop-windows
           path: dist/*.zip
@@ -519,12 +519,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump-version.outputs.tag || github.ref }}
 
       - name: Download client release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: release-assets
@@ -595,13 +595,13 @@ jobs:
 
       - name: Checkout repository
         if: steps.check-sa.outputs.configured == 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.bump-version.outputs.tag || github.ref }}
 
       - name: Download Android App Bundle (AAB)
         if: steps.check-sa.outputs.configured == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: play-store-aab
           path: play-assets
