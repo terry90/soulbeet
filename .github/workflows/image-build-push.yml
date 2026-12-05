@@ -36,7 +36,7 @@ jobs:
   metadata:
     runs-on: ubuntu-latest
     outputs:
-      tags: ${{ steps.meta.outputs.tags }}
+      tag_names: ${{ steps.tag-names.outputs.names }}
       labels: ${{ steps.meta.outputs.labels }}
       rolling: ${{ steps.rolling.outputs.rolling }}
       baseline_size: ${{ steps.baseline.outputs.size }}
@@ -55,6 +55,23 @@ jobs:
             ${{ inputs.tags }}
             type=semver,pattern={{version}}
             type=ref,event=branch
+
+      # Export bare tag names (without IMAGE_NAME) so GitHub Actions does not
+      # scrub the cross-job output when IMAGE_NAME starts with secrets.DOCKER_USERNAME.
+      - name: Export bare tag names
+        id: tag-names
+        shell: bash
+        env:
+          META_JSON: ${{ steps.meta.outputs.json }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          NAMES=$(jq -r '(."tag-names" // []) | join(",")' <<<"$META_JSON")
+          if [ "$EVENT_NAME" != "pull_request" ] && [ -z "$NAMES" ]; then
+            echo "::error::No Docker tag names generated for this build"
+            exit 1
+          fi
+          echo "names=$NAMES" >> "$GITHUB_OUTPUT"
+          echo "Tag names: $NAMES"
 
       # Only master and release tags re-point the rolling :light/:medium/:full
       # tags and their per-arch tags. Feature branches and prerelease tags
@@ -152,26 +169,27 @@ jobs:
       - name: Generate platform-specific tags
         id: platform-tags
         shell: bash
+        env:
+          TAG_NAMES_CSV: ${{ needs.metadata.outputs.tag_names }}
+          ROLLING: ${{ needs.metadata.outputs.rolling }}
         run: |
-          TAGS="${{ needs.metadata.outputs.tags }}"
+          IFS=',' read -ra TAG_NAMES <<<"$TAG_NAMES_CSV"
           SUFFIX="${{ matrix.suffix }}"
           TIER="${{ matrix.tier }}"
           SUFFIXED_TAGS=""
-          IFS=$'\n'
-          for tag in $TAGS; do
-            SHORT_TAG="${tag#${{ env.IMAGE_NAME }}:}"
+          for SHORT_TAG in "${TAG_NAMES[@]}"; do
+            [ -n "$SHORT_TAG" ] || continue
             # Per-version, tier-specific, per-arch tag (e.g. v0.6.0-light-amd64).
             SUFFIXED_TAGS="${SUFFIXED_TAGS},${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-${SUFFIX}"
           done
-          unset IFS
           # Rolling per-tier per-arch tag (e.g. light-amd64). The merge job
           # uses these to compose the rolling :light/:medium/:full multi-arch
           # manifests.
-          if [[ "${{ needs.metadata.outputs.rolling }}" == true ]]; then
+          if [[ "$ROLLING" == true ]]; then
             SUFFIXED_TAGS="${SUFFIXED_TAGS},${{ env.IMAGE_NAME }}:${TIER}-${SUFFIX}"
           fi
           SUFFIXED_TAGS="${SUFFIXED_TAGS#,}"
-          echo "tags=$SUFFIXED_TAGS" >> $GITHUB_OUTPUT
+          echo "tags=$SUFFIXED_TAGS" >> "$GITHUB_OUTPUT"
           echo "Generated tags: $SUFFIXED_TAGS"
 
       # Pushed by digest only, with no tag: the per-arch tags are applied
@@ -274,11 +292,20 @@ jobs:
       - name: Tag the tested image
         if: github.event_name != 'pull_request'
         shell: bash
+        env:
+          PLATFORM_TAGS_CSV: ${{ steps.platform-tags.outputs.tags }}
         run: |
           set -e
-          IFS=',' read -ra tags <<<"${{ steps.platform-tags.outputs.tags }}"
+          IFS=',' read -ra tags <<<"$PLATFORM_TAGS_CSV"
           args=()
-          for t in "${tags[@]}"; do args+=(-t "$t"); done
+          for t in "${tags[@]}"; do
+            [ -n "$t" ] || continue
+            args+=(-t "$t")
+          done
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "::error::No platform tags generated to apply"
+            exit 1
+          fi
           docker buildx imagetools create --prefer-index=false "${args[@]}" \
             "${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}"
 
@@ -299,30 +326,28 @@ jobs:
 
       - name: Create and push multi-arch manifests
         shell: bash
+        env:
+          TAG_NAMES_CSV: ${{ needs.metadata.outputs.tag_names }}
+          ROLLING: ${{ needs.metadata.outputs.rolling }}
         run: |
           set -e
-          TAGS="${{ needs.metadata.outputs.tags }}"
-          # Array, not a space-separated string: the tag loop below sets
-          # IFS to newline-only, which would stop $TIERS from splitting on
-          # spaces and produce refs like ":master-light medium full".
+          IFS=',' read -ra TAG_NAMES <<<"$TAG_NAMES_CSV"
           TIERS=(light medium full)
 
           # For each base tag (e.g. :latest, :v0.6.0), produce one multi-arch
           # manifest list per tier, then alias the bare base tag to the light
           # variant (D-CI-02: :latest -> :light, :<version> -> :<version>-light).
-          IFS=$'\n'
-          for tag in $TAGS; do
-            SHORT_TAG="${tag#${{ env.IMAGE_NAME }}:}"
+          for SHORT_TAG in "${TAG_NAMES[@]}"; do
+            [ -n "$SHORT_TAG" ] || continue
             for TIER in "${TIERS[@]}"; do
-              docker buildx imagetools create -t ${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER} ${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-amd64 ${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-arm64
+              docker buildx imagetools create -t "${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-amd64" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-${TIER}-arm64"
             done
             # Base-tag alias points at the light variant (D-CI-02).
-            docker buildx imagetools create -t $tag ${{ env.IMAGE_NAME }}:${SHORT_TAG}-light-amd64 ${{ env.IMAGE_NAME }}:${SHORT_TAG}-light-arm64
+            docker buildx imagetools create -t "${{ env.IMAGE_NAME }}:${SHORT_TAG}" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-light-amd64" "${{ env.IMAGE_NAME }}:${SHORT_TAG}-light-arm64"
           done
-          unset IFS
 
           # Rolling per-tier multi-arch manifests (:light, :medium, :full).
-          if [[ "${{ needs.metadata.outputs.rolling }}" == true ]]; then
+          if [[ "$ROLLING" == true ]]; then
             for TIER in "${TIERS[@]}"; do
               docker buildx imagetools create -t ${{ env.IMAGE_NAME }}:${TIER} ${{ env.IMAGE_NAME }}:${TIER}-amd64 ${{ env.IMAGE_NAME }}:${TIER}-arm64
             done
