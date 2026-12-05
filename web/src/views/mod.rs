@@ -27,4 +27,5 @@ pub use settings::SettingsPage;
 pub(crate) use settings::{SettingsTab, SettingsTabRequest, SsoLinkNotice, SsoLinkResultPage};
 #[cfg(test)]
 pub(crate) use studio_shell::navidrome_banner;
+pub(crate) use studio_shell::{set_web_oled_mode, OledMode};
 pub use studio_shell::StudioShell;

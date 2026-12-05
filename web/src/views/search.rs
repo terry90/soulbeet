@@ -24,13 +24,14 @@ use shared::search_norm::{
     fold_search_text, track_dedup_key, TrackVariantKind,
 };
 use ui::{
-    common_album_title, format_mix_title, friendly_error, run_multi_backend_source_search,
-    submit_multi_backend_download, use_player, use_system_health, AcquireStageBadge,
-    ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon, DownloadResults,
-    DownloadRowState, FallbackToast, FallbackToastData, IconCheck, IconChevronLeft, IconDisc3,
-    IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconRefreshCw, IconSearch,
-    IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX, PlayerTrack, SearchPrefill,
-    SearchReset, SourceChoices, SystemStatus, TrackRow, TrackRowState,
+    common_album_title, format_mix_title, friendly_error, restore_focus_to_trigger,
+    run_multi_backend_source_search, submit_multi_backend_download, use_player, use_system_health,
+    AcquireStageBadge, ArtFallbackKind, AutoDownloadSignal, CoverImage, DownloadIcon,
+    DownloadResults, DownloadRowState, FallbackToast, FallbackToastData, IconCheck,
+    IconChevronLeft, IconDisc3, IconDownload, IconLoader, IconMoreHorizontal, IconMusic, IconPlay,
+    IconRefreshCw, IconSearch, IconSlidersHorizontal, IconSparkles, IconWifiOff, IconX,
+    MenuTriggerRef, PlayerTrack, SearchPrefill, SearchReset, SourceChoices, StudioMenu,
+    SystemStatus, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -1566,7 +1567,7 @@ pub fn SearchPage() -> Element {
                                 },
                                 autocomplete: "off",
                                 spellcheck: "false",
-                                class: "beet-pill-input w-full min-w-0 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:outline-none focus-visible:outline-none py-2.5",
+                                class: "beet-pill-input w-full min-w-0 bg-transparent text-[15px] text-beet-text-primary placeholder:text-beet-text-tertiary py-2.5",
                                 oninput: move |evt| {
                                     if direct_mode() && !offline_only {
                                         search.set(evt.value());
@@ -2569,27 +2570,16 @@ pub fn SearchPage() -> Element {
                                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3",
                                     for mix in mixes.iter().take(6) {
                                         {
-                                            let slug_open = mix.slug.clone();
-                                            let slug_key = mix.slug.clone();
                                             let slug_play = mix.slug.clone();
                                             let track_word = if mix.track_count == 1 { "TRACK" } else { "TRACKS" };
                                             rsx! {
-                                                div {
+                                                article {
                                                     key: "srch-mix-{mix.slug}",
-                                                    role: "button",
-                                                    tabindex: "0",
-                                                    class: "group flex items-center justify-between gap-3 p-3.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer",
-                                                    onclick: move |_| {
-                                                        nav.push(Route::MixDetailPage { slug: slug_open.clone() });
-                                                    },
-                                                    onkeydown: move |evt: KeyboardEvent| {
-                                                        if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                            evt.prevent_default();
-                                                            nav.push(Route::MixDetailPage { slug: slug_key.clone() });
-                                                        }
-                                                    },
+                                                    class: "group relative flex items-center justify-between gap-3 p-3.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
                                                     div { class: "min-w-0",
-                                                        p { class: "text-[14px] font-semibold text-beet-text-primary truncate",
+                                                        Link {
+                                                            to: Route::MixDetailPage { slug: mix.slug.clone() },
+                                                            class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
                                                             "{format_mix_title(mix)}"
                                                         }
                                                         p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
@@ -2599,15 +2589,9 @@ pub fn SearchPage() -> Element {
                                                     button {
                                                         r#type: "button",
                                                         aria_label: format!("Play {}", format_mix_title(mix)),
-                                                        class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
-                                                        onclick: move |evt: MouseEvent| {
-                                                            evt.stop_propagation();
+                                                        class: "relative z-10 min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
+                                                        onclick: move |_| {
                                                             studio.play_contextual_mix(auth, player, slug_play.clone());
-                                                        },
-                                                        onkeydown: move |evt: KeyboardEvent| {
-                                                            if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                evt.stop_propagation();
-                                                            }
                                                         },
                                                         IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                                     }
@@ -2758,24 +2742,11 @@ pub fn SearchPage() -> Element {
                                             div { class: "grid grid-cols-2 sm:grid-cols-4 gap-3",
                                                 for alb in local_snapshot.albums.iter().take(if active_filter == SearchFilter::Albums { 8 } else { 4 }) {
                                                     {
-                                                        let aid_open = alb.id.clone();
-                                                        let aid_key = alb.id.clone();
                                                         let aid_play = alb.id.clone();
                                                         rsx! {
-                                                            div {
+                                                            article {
                                                                 key: "srch-alb-{alb.id}",
-                                                                role: "button",
-                                                                tabindex: "0",
-                                                                class: "group p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer space-y-2",
-                                                                onclick: move |_| {
-                                                                    nav.push(Route::AlbumDetailPage { id: aid_open.clone() });
-                                                                },
-                                                                onkeydown: move |evt: KeyboardEvent| {
-                                                                    if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                        evt.prevent_default();
-                                                                        nav.push(Route::AlbumDetailPage { id: aid_key.clone() });
-                                                                    }
-                                                                },
+                                                                class: "group relative p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors space-y-2",
                                                                 div { class: "relative aspect-square rounded-[8px] overflow-hidden bg-beet-surface-low flex items-center justify-center",
                                                                     CoverImage {
                                                                         src: alb.cover_art_url.clone(),
@@ -2786,21 +2757,19 @@ pub fn SearchPage() -> Element {
                                                                     button {
                                                                         r#type: "button",
                                                                         aria_label: format!("Play {}", alb.name),
-                                                                        class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
-                                                                        onclick: move |evt: MouseEvent| {
-                                                                            evt.stop_propagation();
+                                                                        class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                                        onclick: move |_| {
                                                                             play_local_album(aid_play.clone());
-                                                                        },
-                                                                        onkeydown: move |evt: KeyboardEvent| {
-                                                                            if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                                evt.stop_propagation();
-                                                                            }
                                                                         },
                                                                         IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                                                     }
                                                                 }
                                                                 div {
-                                                                    p { class: "text-[13px] font-semibold text-beet-text-primary truncate", "{alb.name}" }
+                                                                    Link {
+                                                                        to: Route::AlbumDetailPage { id: alb.id.clone() },
+                                                                        class: "block text-[13px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
+                                                                        "{alb.name}"
+                                                                    }
                                                                     p { class: "text-[11px] text-beet-text-secondary truncate", "{alb.artist}" }
                                                                 }
                                                             }
@@ -3341,7 +3310,7 @@ pub fn SearchPage() -> Element {
                                 }
                                 button {
                                     r#type: "button",
-                                    class: "inline-flex items-center gap-1.5 text-[12px] text-beet-accent-text font-semibold cursor-pointer hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-accent rounded mt-0.5",
+                                    class: "inline-flex items-center gap-1.5 text-[12px] text-beet-accent-text font-semibold cursor-pointer hover:underline rounded mt-0.5",
                                     onclick: move |_| {
                                         let q = err_notice.query.clone();
                                         auto_download_error.set(None);
@@ -3379,7 +3348,7 @@ pub fn SearchPage() -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center gap-1 text-[12px] text-beet-leaf-text font-semibold cursor-pointer hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid rounded mt-0.5",
+                                        class: "inline-flex items-center gap-1 text-[12px] text-beet-leaf-text font-semibold cursor-pointer hover:underline rounded mt-0.5",
                                         onclick: move |_| {
                                             studio.downloads_drawer_open.set(true);
                                             queued_notice.set(None);
@@ -3533,6 +3502,7 @@ struct CatalogTrackRowProps {
 fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
     let mut failed_url = use_signal(|| None::<String>);
     let mut menu_open = use_signal(|| false);
+    let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let track = &props.track;
     let stage = props.acquire_entry.as_ref().map(|e| e.badge.clone());
     let manual_choice = props
@@ -3702,12 +3672,6 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
 
                 div {
                     class: "relative",
-                    onkeydown: move |evt: KeyboardEvent| {
-                        if matches!(evt.key(), Key::Escape) && menu_open() {
-                            evt.prevent_default();
-                            menu_open.set(false);
-                        }
-                    },
                     button {
                         r#type: "button",
                         aria_haspopup: "menu",
@@ -3715,6 +3679,19 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                         aria_label: format!("More options for {}", track.title),
                         title: "More options",
                         class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                        onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
+                        onkeydown: move |evt: KeyboardEvent| {
+                            if evt.key() == Key::ArrowDown && !menu_open() {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                menu_open.set(true);
+                            } else if evt.key() == Key::Escape && menu_open() {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                menu_open.set(false);
+                                restore_focus_to_trigger(menu_trigger_el.read().clone());
+                            }
+                        },
                         onclick: move |evt: MouseEvent| {
                             evt.stop_propagation();
                             menu_open.toggle();
@@ -3730,18 +3707,11 @@ fn CatalogTrackRow(props: CatalogTrackRowProps) -> Element {
                                 "top-full mt-1"
                             };
                             rsx! {
-                                div {
-                                    class: "fixed inset-0 z-40",
-                                    aria_hidden: "true",
-                                    onclick: move |evt: MouseEvent| {
-                                        evt.stop_propagation();
-                                        menu_open.set(false);
-                                    },
-                                }
-                                div {
-                                    role: "menu",
-                                    class: "absolute right-0 {menu_pos} z-50 w-56 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                                    onclick: move |evt: MouseEvent| evt.stop_propagation(),
+                                StudioMenu {
+                                    aria_label: format!("More options for {}", track.title),
+                                    popover_class: format!("absolute right-0 {menu_pos} z-50 w-56"),
+                                    trigger_el: menu_trigger_el.read().clone(),
+                                    on_close: move |_| menu_open.set(false),
 
                                     button {
                                         r#type: "button",

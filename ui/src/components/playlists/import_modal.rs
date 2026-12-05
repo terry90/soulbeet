@@ -212,8 +212,8 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
         ImportStep::Done(_) => "Playlist import started".to_string(),
     };
 
-    let primary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
-    let secondary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid";
+    let primary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 transition-[filter] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed";
+    let secondary_btn_cls = "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-[13px] font-semibold text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed";
 
     let footer = match &current {
         ImportStep::UrlInput => {
@@ -482,7 +482,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                     button {
                                         r#type: "button",
                                         disabled: busy() || total_tracks == 0,
-                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[8px] border border-beet-border-default bg-beet-surface-high/60 hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[8px] border border-beet-border-default bg-beet-surface-high/60 hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-primary transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
                                         onclick: move |_| {
                                             if all_selected {
                                                 selected_indices.write().clear();

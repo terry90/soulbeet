@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,12 +56,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MainViewModel
@@ -149,6 +154,44 @@ private fun MainStudioShell(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val hasActiveTrack = state.playback.currentTrackId != null
+    val hasOpenOverlay = state.shareHistory.isOpen ||
+        state.shareSheet != null ||
+        state.albumGuardSheetPreview != null ||
+        state.guardSheetPreview != null ||
+        state.remoteAlbumDetail != null ||
+        state.remoteArtistDetail != null ||
+        state.addToPlaylistTrack != null ||
+        state.selectedContainer != null ||
+        state.selectedMixDetail != null ||
+        state.showChangePasswordDialog ||
+        state.showSettingsSheet ||
+        state.showTransfersSheet ||
+        state.showConnectSheet ||
+        state.showQueueSheet ||
+        state.showNowPlayingSheet ||
+        state.showCultureEditor
+
+    BackHandler(enabled = hasOpenOverlay) {
+        when {
+            state.shareHistory.isOpen -> viewModel.closeShareHistory()
+            state.shareSheet != null -> if (!state.shareSheet.isSubmitting) viewModel.closeShareSheet()
+            state.albumGuardSheetPreview != null -> if (!state.albumDeleteInFlight) viewModel.dismissAlbumGuardSheet()
+            state.guardSheetPreview != null -> viewModel.dismissGuardSheet()
+            state.remoteAlbumDetail != null -> viewModel.closeRemoteAlbum()
+            state.remoteArtistDetail != null -> viewModel.closeRemoteArtist()
+            state.addToPlaylistTrack != null -> viewModel.dismissAddToPlaylist()
+            state.selectedContainer != null -> viewModel.closeContainerDetail()
+            state.selectedMixDetail != null -> viewModel.closeMixDetail()
+            state.showChangePasswordDialog -> if (!state.passwordChangeInFlight) viewModel.dismissChangePasswordDialog()
+            state.showSettingsSheet -> viewModel.setShowSettingsSheet(false)
+            state.showTransfersSheet -> viewModel.setShowTransfersSheet(false)
+            state.showConnectSheet -> viewModel.setShowConnectSheet(false)
+            state.showQueueSheet -> viewModel.setShowQueueSheet(false)
+            state.showLyricsPanel && state.showNowPlayingSheet -> viewModel.setShowLyricsPanel(false)
+            state.showNowPlayingSheet -> viewModel.setShowNowPlayingSheet(false)
+            state.showCultureEditor -> viewModel.setShowCultureEditor(false)
+        }
+    }
 
     Scaffold(
         containerColor = colors.canvas,
@@ -201,6 +244,7 @@ private fun MainStudioShell(
                 if (hasActiveTrack) {
                     FloatingMiniPlayer(
                         state = state,
+                        playbackPositionMs = viewModel.playbackPositionMs,
                         artAuthority = viewModel.artAuthority,
                         onExpand = { viewModel.setShowNowPlayingSheet(true) },
                         onTogglePlayPause = viewModel::togglePlayPause,
@@ -372,6 +416,7 @@ private fun MainStudioShell(
                     onRetryLibraryTracks = viewModel::retryLibraryTracks,
                     onPlayAllLibraryTracks = viewModel::playAllLibraryTracks,
                     onPlayShuffledLibraryTracks = viewModel::playShuffledLibraryTracks,
+                    onTriggerSync = { viewModel.triggerManualSync() },
                 )
             }
         }
@@ -381,6 +426,7 @@ private fun MainStudioShell(
     if (state.showNowPlayingSheet) {
         NowPlayingSheet(
             state = state,
+            playbackPositionMs = viewModel.playbackPositionMs,
             artAuthority = viewModel.artAuthority,
             onDismiss = { viewModel.setShowNowPlayingSheet(false) },
             onTogglePlayPause = viewModel::togglePlayPause,
@@ -478,6 +524,8 @@ private fun MainStudioShell(
             onToggleOled = viewModel::toggleOledMode,
             onSelectAutoSecondaryAction = viewModel::setLibrarySecondaryAction,
             onSelectQualityProfile = viewModel::setAudioQualityProfile,
+            onSelectCacheQuota = viewModel::setCacheMaxAudioBytes,
+            onClearUnpinnedCache = viewModel::clearUnpinnedCache,
             onToggleAcceptShares = viewModel::setAcceptShares,
             onRetryAcceptShares = viewModel::loadAcceptShares,
             onOpenShareHistory = viewModel::openShareHistory,
@@ -694,11 +742,13 @@ private fun SoulbeetTopAppBar(
                     val badgeFg = if (hasAttention) colors.gold else colors.accentText
                     val badgeBorder = badgeFg.copy(alpha = 0.5f)
                     Box(
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(SoulbeetShapes.full)
+                            .clickable(role = Role.Button, onClick = onOpenTransfers),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
-                            onClick = onOpenTransfers,
                             modifier = Modifier.height(34.dp),
                             color = badgeBg,
                             shape = SoulbeetShapes.full,
@@ -748,52 +798,59 @@ private fun SoulbeetTopAppBar(
                     }
                 }
 
-                // Global Online / Offline Only Pill (clipped pill ripple, Material3 48dp minimum touch target)
+                // Global Online / Offline Only Pill (48dp touch target wrapping compact pill visual)
                 val offlineGold = colors.gold
                 val offlineGoldSurface = colors.goldSurface
                 val offlineGoldBorder = colors.gold.copy(alpha = 0.45f)
-                Surface(
-                    onClick = onToggleOffline,
-                    modifier = Modifier.height(32.dp),
-                    color = if (offlineOnly) offlineGoldSurface else colors.surface,
-                    shape = SoulbeetShapes.full,
-                    border = BorderStroke(
-                        1.dp,
-                        if (offlineOnly) offlineGoldBorder else colors.borderDefault,
-                    ),
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(SoulbeetShapes.full)
+                        .clickable(role = Role.Button, onClick = onToggleOffline),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Surface(
+                        modifier = Modifier.height(32.dp),
+                        color = if (offlineOnly) offlineGoldSurface else colors.surface,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(
+                            1.dp,
+                            if (offlineOnly) offlineGoldBorder else colors.borderDefault,
+                        ),
                     ) {
-                        if (offlineOnly) {
-                            Icon(
-                                imageVector = Icons.Filled.CloudOff,
-                                contentDescription = "Offline Only",
-                                tint = offlineGold,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier.size(14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(colors.leafGlow),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (offlineOnly) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudOff,
+                                    contentDescription = "Offline Only",
+                                    tint = offlineGold,
+                                    modifier = Modifier.size(14.dp),
                                 )
+                            } else {
+                                Box(
+                                    modifier = Modifier.size(14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.leafGlow),
+                                    )
+                                }
                             }
+                            Text(
+                                text = if (offlineOnly) "Offline Only" else "Online",
+                                style = type.monoXs,
+                                color = if (offlineOnly) offlineGold else colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
-                        Text(
-                            text = if (offlineOnly) "Offline Only" else "Online",
-                            style = type.monoXs,
-                            color = if (offlineOnly) offlineGold else colors.textPrimary,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
                     }
                 }
 
@@ -816,6 +873,7 @@ private fun SoulbeetTopAppBar(
 @Composable
 private fun FloatingMiniPlayer(
     state: AppUiState,
+    playbackPositionMs: StateFlow<Long>,
     artAuthority: String,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -826,12 +884,8 @@ private fun FloatingMiniPlayer(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val haptics = LocalHapticFeedback.current
     val pb = state.playback
-    val progress = if (pb.durationMs > 0L) {
-        (state.livePositionMs.toFloat() / pb.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
 
     var dragAccumX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
@@ -870,19 +924,10 @@ private fun FloatingMiniPlayer(
             if (pb.isBuffering || state.activeAcquisitionsCount > 0) {
                 SeamLightBar(active = true)
             } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(colors.surfaceHigh),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(progress)
-                            .height(2.dp)
-                            .background(colors.leafSolid),
-                    )
-                }
+                MiniPlayerProgressBar(
+                    playbackPositionMs = playbackPositionMs,
+                    durationMs = pb.durationMs,
+                )
             }
 
             Row(
@@ -952,7 +997,12 @@ private fun FloatingMiniPlayer(
 
                 // 1-Tap Context Action (Keep if Discovery, Favorite if Library)
                 IconButton(
-                    onClick = onContextAction,
+                    onClick = {
+                        haptics.performHapticFeedback(
+                            if (pb.isPendingDiscovery) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                        )
+                        onContextAction()
+                    },
                     modifier = Modifier.size(48.dp),
                 ) {
                     if (pb.isPendingDiscovery) {
@@ -971,7 +1021,10 @@ private fun FloatingMiniPlayer(
                 }
 
                 IconButton(
-                    onClick = onTogglePlayPause,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlayPause()
+                    },
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
@@ -983,5 +1036,32 @@ private fun FloatingMiniPlayer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    playbackPositionMs: StateFlow<Long>,
+    durationMs: Long,
+) {
+    val colors = LocalSoulbeetColors.current
+    val positionMs by playbackPositionMs.collectAsStateWithLifecycle()
+    val progress = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp)
+            .background(colors.surfaceHigh),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(progress)
+                .height(2.dp)
+                .background(colors.leafSolid),
+        )
     }
 }

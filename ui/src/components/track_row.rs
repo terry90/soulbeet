@@ -1,14 +1,16 @@
-use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dioxus::prelude::*;
 use shared::download::AcquireAndPlayStage;
 
 use crate::{
-    IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3, IconHeart, IconInfo,
-    IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconMusic, IconPlay, IconPlus,
-    IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown,
-    IconTrash2, IconUser, IconWifiOff, StarStrip, StarStripSize,
+    restore_focus_to_trigger, IconCheck, IconChevronDown, IconChevronUp, IconClock, IconDisc3,
+    IconHeart, IconInfo, IconListMusic, IconListPlus, IconLoader, IconMoreHorizontal, IconMusic,
+    IconPlay, IconPlus, IconRefreshCw, IconShare2, IconSlidersHorizontal, IconStar, IconThumbsDown,
+    IconTrash2, IconUser, IconWifiOff, MenuTriggerRef, StarStrip, StarStripSize, StudioMenu,
 };
+
+static NEXT_TRACK_TRIGGER_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Visual acquisition stage badge for an unowned catalog track undergoing
 /// 1-tap `Acquire & Play`.
@@ -171,6 +173,34 @@ pub fn should_flip_menu_upward(trigger_bottom: f64, viewport_height: f64) -> boo
         && (viewport_height - trigger_bottom) < OVERFLOW_MENU_FLIP_CLEARANCE_PX
 }
 
+/// Synchronously reads `(trigger_bottom, viewport_height)` on Web before opening
+/// the menu so rows near the bottom flip upward on the very first painted frame.
+#[cfg(target_arch = "wasm32")]
+fn measure_trigger_bottom_sync(trigger_id: &str) -> Option<(f64, f64)> {
+    use wasm_bindgen::JsCast;
+
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    extern "C" {
+        type RectLike;
+        #[wasm_bindgen(method, getter)]
+        fn bottom(this: &RectLike) -> f64;
+
+        type ElementWithRect;
+        #[wasm_bindgen(method, js_name = getBoundingClientRect)]
+        fn get_bounding_client_rect_like(this: &ElementWithRect) -> RectLike;
+    }
+    let window = web_sys::window()?;
+    let vh = window.inner_height().ok()?.as_f64()?;
+    let doc = window.document()?;
+    let el: ElementWithRect = doc.get_element_by_id(trigger_id)?.unchecked_into();
+    Some((el.get_bounding_client_rect_like().bottom(), vh))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_trigger_bottom_sync(_trigger_id: &str) -> Option<(f64, f64)> {
+    None
+}
+
 /// Unified Refined Midnight Studio track row supporting Owned, Pending Discovery,
 /// Unowned Catalog (with `seam-light` acquisition sweep & manual source choice),
 /// and Offline Unavailable states.
@@ -207,7 +237,13 @@ pub fn TrackRow(
 ) -> Element {
     let mut failed_art_url = use_signal(|| None::<String>);
     let mut menu_open = use_signal(|| false);
-    let mut trigger_el = use_signal(|| None::<Rc<MountedData>>);
+    let mut trigger_el = use_signal(|| None::<MenuTriggerRef>);
+    let trigger_id = use_hook(|| {
+        format!(
+            "track-row-menu-btn-{}",
+            NEXT_TRACK_TRIGGER_ID.fetch_add(1, Ordering::Relaxed)
+        )
+    });
     let mut flip_upward = use_signal(|| false);
     let mut flip_gen = use_signal(|| 0u64);
     let mut close_menu = move || {
@@ -216,6 +252,41 @@ pub fn TrackRow(
         menu_open.set(false);
         flip_upward.set(false);
     };
+    let trigger_id_open = trigger_id.clone();
+    let open_menu = use_callback(move |force_upward: bool| {
+        let gen = flip_gen.peek().wrapping_add(1);
+        flip_gen.set(gen);
+        if force_upward {
+            flip_upward.set(true);
+            menu_open.set(true);
+            return;
+        }
+        if let Some((bottom, vh)) = measure_trigger_bottom_sync(&trigger_id_open) {
+            flip_upward.set(should_flip_menu_upward(bottom, vh));
+            menu_open.set(true);
+            return;
+        }
+        flip_upward.set(false);
+        menu_open.set(true);
+        if let Some(MenuTriggerRef(el)) = trigger_el.read().clone() {
+            spawn(async move {
+                let rect_bottom = el
+                    .get_client_rect()
+                    .await
+                    .ok()
+                    .map(|r| r.origin.y + r.size.height);
+                let viewport_h = document::eval("return window.innerHeight;")
+                    .await
+                    .ok()
+                    .and_then(|v| v.as_f64());
+                if *flip_gen.peek() == gen && *menu_open.peek() {
+                    if let (Some(bottom), Some(vh)) = (rect_bottom, viewport_h) {
+                        flip_upward.set(should_flip_menu_upward(bottom, vh));
+                    }
+                }
+            });
+        }
+    });
 
     let is_offline_unavailable = matches!(state, TrackRowState::OfflineUnavailable);
     let is_acquiring = matches!(
@@ -701,13 +772,8 @@ pub fn TrackRow(
                 if has_overflow_menu {
                     div {
                         class: "relative",
-                        onkeydown: move |evt: KeyboardEvent| {
-                            if evt.key() == Key::Escape && menu_open() {
-                                evt.prevent_default();
-                                close_menu();
-                            }
-                        },
                         button {
+                            id: "{trigger_id}",
                             r#type: "button",
                             aria_haspopup: "menu",
                             aria_expanded: if menu_open() { "true" } else { "false" },
@@ -715,86 +781,70 @@ pub fn TrackRow(
                             title: "More actions",
                             class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] sm:min-w-[32px] sm:min-h-[32px] sm:w-[32px] sm:h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer",
                             onmounted: move |evt| {
-                                trigger_el.set(Some(evt.data()));
+                                trigger_el.set(Some(MenuTriggerRef(evt.data())));
+                            },
+                            onkeydown: move |evt: KeyboardEvent| {
+                                if evt.key() == Key::ArrowDown && !menu_open() {
+                                    evt.prevent_default();
+                                    evt.stop_propagation();
+                                    open_menu.call(open_upward);
+                                } else if evt.key() == Key::Escape && menu_open() {
+                                    evt.prevent_default();
+                                    evt.stop_propagation();
+                                    close_menu();
+                                    restore_focus_to_trigger(trigger_el.read().clone());
+                                }
                             },
                             onclick: move |evt: MouseEvent| {
                                 evt.stop_propagation();
-                                let will_open = !*menu_open.peek();
-                                if will_open {
-                                    let gen = flip_gen.peek().wrapping_add(1);
-                                    flip_gen.set(gen);
-                                    flip_upward.set(false);
-                                    menu_open.set(true);
-                                    if !open_upward {
-                                        if let Some(el) = trigger_el.read().clone() {
-                                            spawn(async move {
-                                                let rect_bottom = el
-                                                    .get_client_rect()
-                                                    .await
-                                                    .ok()
-                                                    .map(|r| r.origin.y + r.size.height);
-                                                let viewport_h =
-                                                    document::eval("return window.innerHeight;")
-                                                        .await
-                                                        .ok()
-                                                        .and_then(|v| v.as_f64());
-                                                if *flip_gen.peek() == gen && *menu_open.peek() {
-                                                    if let (Some(bottom), Some(vh)) =
-                                                        (rect_bottom, viewport_h)
-                                                    {
-                                                        flip_upward.set(should_flip_menu_upward(
-                                                            bottom, vh,
-                                                        ));
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    }
-                                } else {
+                                if *menu_open.peek() {
                                     close_menu();
+                                } else {
+                                    open_menu.call(open_upward);
                                 }
                             },
                             IconMoreHorizontal { size: 16 }
                         }
 
                         if menu_open() {
-                            div {
-                                class: "fixed inset-0 z-40",
-                                aria_hidden: "true",
-                                onclick: move |evt: MouseEvent| {
-                                    evt.stop_propagation();
-                                    close_menu();
-                                },
-                            }
                             {
                                 let menu_pos = if open_upward || flip_upward() {
                                     "bottom-full mb-1"
                                 } else {
                                     "top-full mt-1"
                                 };
-                                rsx! {
-                                    div {
-                                        role: "menu",
-                                        aria_label: format!("Actions for {title}"),
-                                        class: "absolute right-0 {menu_pos} z-50 w-56 max-h-[70vh] overflow-y-auto studio-scrollbar rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                                        onclick: move |evt: MouseEvent| evt.stop_propagation(),
-
-                                        if let Some(rate_cb) = on_rate {
-                                            div { class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
-                                                span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                                    "Rate"
-                                                }
-                                                StarStrip {
-                                                    rating: current_rating,
-                                                    size: StarStripSize::Compact,
-                                                    on_rate: move |next| {
-                                                        rate_cb.call(next);
-                                                        close_menu();
-                                                    },
-                                                    aria_label: format!("Rate {title}"),
-                                                }
+                                let rating_header = on_rate.map(|rate_cb| {
+                                    let rate_label = format!("Rate {title}");
+                                    let strip_label = rate_label.clone();
+                                    rsx! {
+                                        div {
+                                            role: "group",
+                                            aria_label: "{rate_label}",
+                                            class: "flex items-center justify-between gap-2 px-2.5 py-2 border-b border-beet-border-subtle mb-1",
+                                            span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                                "Rate"
+                                            }
+                                            StarStrip {
+                                                rating: current_rating,
+                                                size: StarStripSize::Compact,
+                                                on_rate: move |next| {
+                                                    rate_cb.call(next);
+                                                    close_menu();
+                                                },
+                                                aria_label: strip_label,
                                             }
                                         }
+                                    }
+                                });
+                                rsx! {
+                                    StudioMenu {
+                                        aria_label: format!("Actions for {title}"),
+                                        popover_class: format!(
+                                            "absolute right-0 {menu_pos} z-50 w-56 max-h-[70vh] overflow-y-auto studio-scrollbar"
+                                        ),
+                                        header: rating_header,
+                                        trigger_el: trigger_el.read().clone(),
+                                        on_close: move |_| close_menu(),
 
                                         if let Some(play_next_cb) = on_play_next {
                                             button {
@@ -1317,5 +1367,29 @@ mod tests {
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("role=\"menu\""), "{html}");
         assert!(html.contains("Delete from Library"), "{html}");
+    }
+
+    #[test]
+    fn rating_radiogroup_renders_as_sibling_outside_role_menu() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TrackRow {
+                    title: "Rated Song".to_string(),
+                    artist: "Artist".to_string(),
+                    on_rate: |_| {},
+                    on_play_next: |_| {},
+                }
+            }
+        });
+        let clicks = crate::listeners(&mut dom, "click");
+        let trigger = *clicks.last().expect("overflow trigger click listener");
+        crate::click(&mut dom, trigger);
+        let html = dioxus_ssr::render(&dom);
+        let group_idx = html.find("role=\"group\"").expect("rating group present");
+        let rg_idx = html
+            .find("role=\"radiogroup\"")
+            .expect("StarStrip radiogroup present");
+        let menu_idx = html.find("role=\"menu\"").expect("menu present");
+        assert!(group_idx < rg_idx && rg_idx < menu_idx, "{html}");
     }
 }

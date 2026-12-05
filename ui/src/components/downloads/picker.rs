@@ -316,7 +316,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                     }
                                     button {
                                         r#type: "button",
-                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[10px] border border-beet-accent/30 bg-beet-accent-surface/60 text-beet-accent-text text-[12px] font-medium hover:bg-beet-accent-surface transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer",
+                                        class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3 rounded-[10px] border border-beet-accent/30 bg-beet-accent-surface/60 text-beet-accent-text text-[12px] font-medium hover:bg-beet-accent-surface transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             let next = !*tag_form_open.peek();
                                             tag_form_open.set(next);
@@ -469,7 +469,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     disabled: busy,
-                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-semibold bg-beet-crimson-surface border border-beet-crimson-text/45 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer disabled:opacity-50",
+                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-semibold bg-beet-crimson-surface border border-beet-crimson-text/45 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors cursor-pointer disabled:opacity-50",
                                                     onclick: move |_| {
                                                         if !busy {
                                                             confirm_discard.set(false);
@@ -481,7 +481,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                                 button {
                                                     r#type: "button",
                                                     disabled: busy,
-                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-surface-high/80 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer disabled:opacity-50",
+                                                    class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-surface-high/80 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer disabled:opacity-50",
                                                     onclick: move |_| confirm_discard.set(false),
                                                     "Cancel"
                                                 }
@@ -490,7 +490,7 @@ pub fn MatchPicker(props: MatchPickerProps) -> Element {
                                             button {
                                                 r#type: "button",
                                                 disabled: busy,
-                                                class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid cursor-pointer disabled:opacity-50",
+                                                class: "inline-flex items-center justify-center min-h-[36px] h-9 px-3.5 rounded-[10px] text-[12px] font-medium bg-beet-crimson-surface border border-beet-crimson-text/30 text-beet-crimson-text hover:bg-beet-crimson-solid hover:text-white hover:border-beet-crimson-solid transition-colors cursor-pointer disabled:opacity-50",
                                                 onclick: move |_| confirm_discard.set(true),
                                                 "Discard & delete files"
                                             }

@@ -451,7 +451,7 @@ fn TechnicalDetailsSection(
 
     rsx! {
         details { class: "group/tech pt-0.5 text-[12px]",
-            summary { class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid rounded-[6px]",
+            summary { class: "list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 min-h-[32px] py-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-secondary transition-colors cursor-pointer select-none rounded-[6px]",
                 Chevron { class: "transition-transform duration-150 -rotate-90 group-open/tech:rotate-0 text-beet-text-tertiary" }
                 span { "Technical details" }
             }
@@ -657,7 +657,7 @@ pub fn DownloadAlbumCard(
                                 rsx! {
                                     button {
                                         r#type: "button",
-                                        class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid transition-colors cursor-pointer shrink-0",
+                                        class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text transition-colors cursor-pointer shrink-0",
                                         title: "Cancel album downloads",
                                         aria_label: "Cancel album downloads",
                                         onclick: move |evt: Event<MouseData>| {
@@ -787,7 +787,7 @@ pub fn DownloadAlbumCard(
                     r#type: "button",
                     "data-testid": "album-tracks-toggle",
                     aria_expanded: "{is_expanded}",
-                    class: "w-full h-10 px-4 hover:bg-beet-surface-high/40 text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary flex items-center justify-between gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beet-leaf-solid cursor-pointer",
+                    class: "w-full h-10 px-4 hover:bg-beet-surface-high/40 text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary flex items-center justify-between gap-2 transition-colors cursor-pointer",
                     onclick: move |_| expanded.toggle(),
                     span {
                         if is_expanded {
@@ -964,7 +964,7 @@ pub fn DownloadItem(
               rsx! {
                 button {
                   r#type: "button",
-                  class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid transition-colors cursor-pointer shrink-0",
+                  class: "w-9 h-9 rounded-full inline-flex items-center justify-center bg-beet-surface-high/70 border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-crimson-surface hover:border-beet-crimson-text/30 hover:text-beet-crimson-text transition-colors cursor-pointer shrink-0",
                   title: "Cancel download",
                   aria_label: "Cancel download",
                   onclick: move |evt: Event<MouseData>| {

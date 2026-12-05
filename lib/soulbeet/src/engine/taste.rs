@@ -137,7 +137,8 @@ async fn profile_of(
             .await;
     }
 
-    let genre_distribution = genre_distribution(knowledge, &top, errors).await;
+    let genre_distribution =
+        genre_distribution(knowledge, &top, &favourite_artists, errors).await;
     let (tag_comfort_zone, tag_exploration_zone) =
         tag_zones(knowledge, &genre_distribution, errors).await;
 
@@ -228,17 +229,26 @@ fn momentum_artists(top: &[PlayedArtist], recent: &[PlayedArtist]) -> Vec<Moment
     momentum
 }
 
-/// Tags of the resolved top artists, each weighted by the artist's plays.
+/// Tags of the resolved top artists (or favourite artists when `top` is empty),
+/// each weighted by the artist's plays.
 async fn genre_distribution(
     knowledge: &dyn MusicKnowledge,
     top: &[PlayedArtist],
+    favourites: &[ArtistRef],
     errors: &mut SourceErrors,
 ) -> Vec<WeightedTag> {
-    let resolved: Vec<(&str, u64)> = top
-        .iter()
-        .take(RESOLVED_TOP_ARTISTS)
-        .filter_map(|a| Some((a.artist.mbid.as_deref()?, a.plays)))
-        .collect();
+    let resolved: Vec<(&str, u64)> = if !top.is_empty() {
+        top.iter()
+            .take(RESOLVED_TOP_ARTISTS)
+            .filter_map(|a| Some((a.artist.mbid.as_deref()?, a.plays)))
+            .collect()
+    } else {
+        favourites
+            .iter()
+            .take(RESOLVED_TOP_ARTISTS)
+            .filter_map(|a| Some((a.mbid.as_deref()?, 1)))
+            .collect()
+    };
     if resolved.is_empty() {
         return Vec::new();
     }
@@ -790,5 +800,26 @@ mod tests {
             empty_base.tag_exploration_zone,
             vec!["drone", "dark ambient"]
         );
+    }
+
+    #[tokio::test]
+    async fn genre_distribution_falls_back_to_favourite_artists_when_top_is_empty() {
+        let history = FakeHistory {
+            name: "Navidrome",
+            top_artists: vec![],
+            favourites: vec![track("Vela Norte", None, "Foglight", None)],
+            ..Default::default()
+        };
+        let k = FakeKnowledge {
+            mbids: [("vela norte", VN)].into(),
+            tags: [(VN, vec![tag("ambient", 0.8), tag("shoegaze", 0.2)])].into(),
+            ..Default::default()
+        };
+        let b = build_profile(&[Arc::new(history) as Arc<dyn ListeningHistory>], &k).await;
+        assert_eq!(b.sources, ["Navidrome"]);
+        assert_eq!(b.profile.favourite_artists, [artist("Vela Norte", Some(VN))]);
+        assert_eq!(b.profile.genre_distribution.len(), 2);
+        assert_eq!(b.profile.genre_distribution[0].name, "ambient");
+        assert_eq!(b.profile.tag_comfort_zone, vec!["ambient"]);
     }
 }

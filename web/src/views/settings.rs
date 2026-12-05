@@ -9,6 +9,8 @@ use ui::settings::{
 };
 use ui::{use_system_health, IconLibrary, IconSlidersHorizontal};
 
+use crate::views::{set_web_oled_mode, OledMode};
+
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub(crate) enum SettingsTab {
     #[default]
@@ -191,6 +193,7 @@ pub fn SettingsPage() -> Element {
                         }
                     },
                     SettingsTab::Config => rsx! {
+                        AppearancePanel {}
                         if auth.is_admin() {
                             AppConfigManager {}
                             SecurityStatusPanel {}
@@ -228,7 +231,7 @@ fn TabButton(
             tabindex: if active { "0" } else { "-1" },
             aria_selected: if active { "true" } else { "false" },
             aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
-            class: "flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid {state_class}",
+            class: "flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer shrink-0 {state_class}",
             onclick: move |e| onclick.call(e),
             onkeydown: move |e| onkeydown.call(e),
             onmounted: move |e| onmounted.call(e),
@@ -261,6 +264,44 @@ fn IconUsers(#[props(default = 15)] size: u32) -> Element {
             circle { cx: "9", cy: "7", r: "4" }
             path { d: "M22 21v-2a4 4 0 0 0-3-3.87" }
             path { d: "M16 3.13a4 4 0 0 1 0 7.75" }
+        }
+    }
+}
+
+/// Appearance & Display settings panel (True-Black OLED mode, persisted in localStorage).
+#[component]
+fn AppearancePanel() -> Element {
+    let OledMode(oled_mode) = use_context();
+    let enabled = oled_mode();
+
+    rsx! {
+        section {
+            aria_label: "Appearance & Display",
+            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
+            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] mb-4 text-beet-text-primary font-display",
+                "Appearance & Display"
+            }
+            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle flex flex-wrap items-center justify-between gap-3",
+                div { class: "min-w-0",
+                    p { class: "text-[14px] font-medium text-beet-text-primary",
+                        "True-Black OLED Mode"
+                    }
+                    p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
+                        "Switches the deep midnight-violet canvas to #000000."
+                    }
+                }
+                button {
+                    r#type: "button",
+                    aria_pressed: if enabled { "true" } else { "false" },
+                    class: if enabled {
+                        "min-h-[36px] h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
+                    } else {
+                        "min-h-[36px] h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors"
+                    },
+                    onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
+                    if enabled { "OLED On" } else { "Midnight Default" }
+                }
+            }
         }
     }
 }
@@ -346,7 +387,7 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                     div { class: "mt-3",
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beet-leaf-solid",
+                            class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
                             aria_expanded: if open() { "true" } else { "false" },
                             onclick: move |_| open.toggle(),
                             if open() { "Hide details" } else { "Show details" }

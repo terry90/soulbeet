@@ -608,6 +608,15 @@ impl AppConfig {
             tracing::error!("{problem}");
         }
 
+        let trust_proxy_headers = parse_trust_proxy_headers(
+            std::env::var("TRUST_PROXY_HEADERS").ok().as_deref(),
+        );
+        if let Some(warning) =
+            trust_proxy_headers_warning(trust_proxy_headers, public_url.as_ref())
+        {
+            tracing::warn!("{warning}");
+        }
+
         let (oidc, oidc_off) =
             match OidcConfig::from_lookup(|key| std::env::var(key).ok(), registration) {
                 Ok(oidc) => (oidc, None),
@@ -652,9 +661,7 @@ impl AppConfig {
             beet_bin,
             beets_python,
             public_url,
-            trust_proxy_headers: parse_trust_proxy_headers(
-                std::env::var("TRUST_PROXY_HEADERS").ok().as_deref(),
-            ),
+            trust_proxy_headers,
             navidrome_url,
             navidrome_public_url,
             navidrome_music_path: std::env::var_os("NAVIDROME_MUSIC_PATH")
@@ -855,6 +862,24 @@ pub(crate) fn parse_trust_proxy_headers(value: Option<&str>) -> bool {
     parse_bool_setting("TRUST_PROXY_HEADERS", value, true)
 }
 
+/// Startup warning emitted when forwarded proxy headers are trusted without a pinned `PUBLIC_URL`.
+#[cfg(feature = "server")]
+pub(crate) fn trust_proxy_headers_warning(
+    trust_proxy_headers: bool,
+    public_url: Option<&Result<BaseUrl, BaseUrlError>>,
+) -> Option<&'static str> {
+    if trust_proxy_headers && public_url.is_none() {
+        Some(
+            "TRUST_PROXY_HEADERS is enabled while PUBLIC_URL is unset; forwarded headers \
+             (Forwarded, X-Forwarded-Proto, X-Forwarded-Host) will be trusted from any caller. \
+             Set PUBLIC_URL if running behind a reverse proxy, or set TRUST_PROXY_HEADERS=false \
+             if exposing Soulbeet directly.",
+        )
+    } else {
+        None
+    }
+}
+
 /// Whether proxy forwarding headers (`Forwarded`, `X-Forwarded-Proto`, `X-Forwarded-Host`)
 /// are trusted by the running instance (`TRUST_PROXY_HEADERS`, default `true`).
 #[cfg(feature = "server")]
@@ -1016,6 +1041,17 @@ mod tests {
         assert!(!parse_trust_proxy_headers(Some("FALSE")));
         assert!(!parse_trust_proxy_headers(Some("0")));
         assert!(!parse_trust_proxy_headers(Some("no")));
+    }
+
+    #[test]
+    fn trust_proxy_headers_warns_only_when_enabled_without_public_url() {
+        let warning = trust_proxy_headers_warning(true, None).expect("warning expected");
+        assert!(warning.contains("PUBLIC_URL"), "{warning}");
+        assert!(warning.contains("TRUST_PROXY_HEADERS=false"), "{warning}");
+
+        assert_eq!(trust_proxy_headers_warning(false, None), None);
+        let pinned = BaseUrl::parse("https://music.example.com");
+        assert_eq!(trust_proxy_headers_warning(true, Some(&pinned)), None);
     }
 }
 

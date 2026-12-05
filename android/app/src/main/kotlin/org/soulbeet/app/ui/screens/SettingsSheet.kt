@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -71,6 +75,8 @@ fun SettingsSheet(
     onToggleOled: (Boolean) -> Unit,
     onSelectAutoSecondaryAction: (LibrarySecondaryAction) -> Unit,
     onSelectQualityProfile: (String) -> Unit,
+    onSelectCacheQuota: (Long) -> Unit,
+    onClearUnpinnedCache: () -> Unit,
     onToggleAcceptShares: (Boolean) -> Unit,
     onRetryAcceptShares: () -> Unit,
     onOpenShareHistory: () -> Unit,
@@ -87,6 +93,7 @@ fun SettingsSheet(
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val outbox = state.outboxSummary
+    var showDisconnectConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -95,7 +102,12 @@ fun SettingsSheet(
         contentColor = colors.textPrimary,
         scrimColor = colors.scrim,
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -216,6 +228,72 @@ fun SettingsSheet(
                         selected = isFlac,
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
                         modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
+            // 3b. Offline Cache Quota & Cleanup
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val cacheStats = state.cacheStats
+                val usedBytes = cacheStats?.totalAudioBytes?.toLong() ?: 0L
+                val unpinnedBytes = cacheStats?.unpinnedAudioBytes?.toLong() ?: 0L
+                val effectiveMaxBytes = state.config.cacheMaxAudioBytes
+                    ?: cacheStats?.maxAudioBytes?.toLong()
+                    ?: (4L * 1024L * 1024L * 1024L)
+                val cachedCount = cacheStats?.cachedTrackCount ?: 0uL
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Storage, contentDescription = null, tint = colors.leafText)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Offline Cache", style = type.body, color = colors.textPrimary)
+                        Text(
+                            text = "${FormattingUtils.formatCacheBudget(usedBytes, effectiveMaxBytes)} · $cachedCount tracks (${FormattingUtils.formatBytes(unpinnedBytes)} unpinned)",
+                            style = type.monoSm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+
+                val quotaOptions = remember {
+                    listOf(
+                        512L * 1024L * 1024L to "512 MB",
+                        1L * 1024L * 1024L * 1024L to "1 GB",
+                        2L * 1024L * 1024L * 1024L to "2 GB",
+                        5L * 1024L * 1024L * 1024L to "5 GB",
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    quotaOptions.forEach { (bytes, label) ->
+                        SegmentedOptionChip(
+                            label = label,
+                            selected = effectiveMaxBytes == bytes,
+                            onClick = { onSelectCacheQuota(bytes) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onClearUnpinnedCache,
+                    shape = SoulbeetShapes.full,
+                    border = BorderStroke(1.dp, colors.borderDefault),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text(
+                        text = "Clear Unpinned Cache",
+                        style = type.bodySm,
+                        color = colors.textPrimary,
                     )
                 }
             }
@@ -451,7 +529,7 @@ fun SettingsSheet(
 
             // 6. Disconnect / Sign Out
             OutlinedButton(
-                onClick = onSignOut,
+                onClick = { showDisconnectConfirm = true },
                 shape = SoulbeetShapes.full,
                 border = BorderStroke(1.dp, colors.crimsonText.copy(alpha = 0.45f)),
                 modifier = Modifier
@@ -475,6 +553,49 @@ fun SettingsSheet(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
+
+    if (showDisconnectConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectConfirm = false },
+            containerColor = colors.surfaceHigh,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = {
+                Text(
+                    text = "Disconnect from server?",
+                    style = type.titleMd,
+                    color = colors.textPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = "Disconnect from server? Local cache and saved credentials on this device will be cleared.",
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisconnectConfirm = false
+                        onSignOut()
+                    },
+                    shape = SoulbeetShapes.full,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.crimsonSolid,
+                        contentColor = colors.textPrimary,
+                    ),
+                ) {
+                    Text("Disconnect", style = type.bodySm)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDisconnectConfirm = false }) {
+                    Text("Cancel", style = type.bodySm, color = colors.textSecondary)
+                }
+            },
+        )
     }
 
     if (state.showChangePasswordDialog) {

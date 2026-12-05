@@ -32,7 +32,6 @@ secret.key
 
 # Non-server clients (keep desktop/Cargo.toml + desktop/src/main.rs for workspace manifest loading)
 android/
-mobile/
 desktop/*
 !desktop/Cargo.toml
 !desktop/src

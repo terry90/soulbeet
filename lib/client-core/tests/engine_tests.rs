@@ -5834,3 +5834,193 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
     .unwrap();
     assert!(get_track(core.pool(), "disc-triage").await.unwrap().unwrap().is_discovery);
 }
+
+#[tokio::test]
+async fn full_sync_skips_404_and_code_70_albums_without_aborting() {
+    let app = Router::new()
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "A",
+                                "artist": [{ "id": "ar-ok", "name": "Alive Artist", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": {
+                            "album": [
+                                { "id": "al-ok", "name": "Good Album", "artist": "Alive Artist", "artistId": "ar-ok", "songCount": 1, "duration": 200, "created": "2026-11-01T10:00:00Z" },
+                                { "id": "al-404", "name": "Gone Album", "artist": "Alive Artist", "artistId": "ar-ok", "songCount": 1, "duration": 200, "created": "2026-11-01T10:00:00Z" },
+                                { "id": "al-code70", "name": "Missing Subsonic Album", "artist": "Alive Artist", "artistId": "ar-ok", "songCount": 1, "duration": 200, "created": "2026-11-01T10:00:00Z" }
+                            ]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                match q.get("id").map(String::as_str).unwrap_or("") {
+                    "al-404" => (
+                        StatusCode::NOT_FOUND,
+                        Json(json!({ "error": "not found" })),
+                    ),
+                    "al-code70" => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "subsonic-response": {
+                                "status": "failed",
+                                "version": "1.16.1",
+                                "error": { "code": 70, "message": "Album not found" }
+                            }
+                        })),
+                    ),
+                    _ => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "subsonic-response": {
+                                "status": "ok",
+                                "version": "1.16.1",
+                                "album": {
+                                    "id": "al-ok",
+                                    "name": "Good Album",
+                                    "artist": "Alive Artist",
+                                    "artistId": "ar-ok",
+                                    "songCount": 1,
+                                    "duration": 200,
+                                    "created": "2026-11-01T10:00:00Z",
+                                    "song": [{
+                                        "id": "s-ok",
+                                        "title": "Good Track",
+                                        "artist": "Alive Artist",
+                                        "artistId": "ar-ok",
+                                        "album": "Good Album",
+                                        "albumId": "al-ok",
+                                        "track": 1,
+                                        "duration": 200
+                                    }]
+                                }
+                            }
+                        })),
+                    ),
+                }
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "playlists": { "playlist": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "starred2": { "artist": [], "album": [], "song": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "genres": { "genre": [] }
+                    }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, Some(base_url), 10 * 1024 * 1024);
+    cfg.soulbeet_base_url = None;
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    let report = core.sync_now(true).await.expect("full sync should skip 404/code-70 albums");
+    assert!(report.full_sync);
+    assert_eq!(report.albums_synced, 1);
+    assert_eq!(report.tracks_synced, 1);
+    assert!(get_track(core.pool(), "s-ok").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn cover_art_single_flight_deduplicates_concurrent_misses() {
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let counter_clone = fetch_count.clone();
+
+    let app = Router::new().route(
+        "/rest/getCoverArt",
+        get(move || {
+            let counter = counter_clone.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                (
+                    [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xFFu8, 0xD8, 0xFF, 0xD9],
+                )
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = test_config(&dir, Some(base_url), 10 * 1024 * 1024);
+    cfg.soulbeet_base_url = None;
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+
+    let futs = (0..6).map(|_| core.get_or_fetch_cover_art("ca-singleflight", Some(512)));
+    let results = futures::future::join_all(futs).await;
+
+    assert_eq!(
+        fetch_count.load(Ordering::SeqCst),
+        1,
+        "concurrent cover-art misses for the same id must coalesce into a single HTTP request"
+    );
+    let first_path = results[0].as_ref().expect("cover art fetch should succeed").clone();
+    assert!(first_path.exists());
+    for res in results {
+        assert_eq!(res.expect("follower should receive cached path"), first_path);
+    }
+}

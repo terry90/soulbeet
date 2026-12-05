@@ -1,18 +1,19 @@
 //! Studio Library view: Playlists browser, Tracks catalog, Albums grid, Artists index,
 //! Starred list, Pending Discovery tracks, and Library Stats overview.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
 use shared::navidrome::{
     LibrarySongItem, LibrarySongSort, LibrarySongsQuery, LibraryStats, TopPlayedTrack,
 };
 use ui::{
-    dashboard::StatsOverview, friendly_error, resolve_playlist_mix_sleeve_slug, use_player,
-    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, IconChevronDown, IconChevronUp,
-    IconListPlus, IconLoader, IconMoreHorizontal, IconPencil, IconPlay, IconPlus, IconRefreshCw,
-    IconSearch, IconShuffle, IconTrash2, IconX, PlayerTrack, PlaylistArtwork, PlaylistCategory,
-    PlaylistImportModal, SelectOption, StudioSelect, TrackRow, TrackRowState,
+    dashboard::StatsOverview, friendly_error, resolve_playlist_mix_sleeve_slug,
+    restore_focus_to_trigger, use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
+    CoverImage, IconChevronDown, IconChevronUp, IconListPlus, IconLoader, IconMoreHorizontal,
+    IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShuffle, IconTrash2, IconX,
+    MenuTriggerRef, PlayerTrack, PlaylistArtwork, PlaylistCategory, PlaylistImportModal,
+    SelectOption, StudioMenu, StudioSelect, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -282,6 +283,8 @@ pub fn LibraryPage() -> Element {
     let mut active_tab = use_signal(|| LibraryTab::Playlists);
     let mut import_modal_open = use_signal(|| false);
     let mut open_album_menu = use_signal(|| None::<String>);
+    let mut album_menu_triggers =
+        use_hook(|| CopyValue::new(HashMap::<String, MenuTriggerRef>::new()));
     let mut open_playlist_menu = use_signal(|| None::<String>);
     let mut delete_playlist_target = use_signal(|| None::<(String, String)>);
     let mut deleting_playlist = use_signal(|| false);
@@ -1300,37 +1303,22 @@ pub fn LibraryPage() -> Element {
                                 div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4",
                                     for alb in albums.iter() {
                                         {
-                                            let aid_open = alb.id.clone();
-                                            let aid_key = alb.id.clone();
                                             let aid_play = alb.id.clone();
                                             let name_play = alb.name.clone();
+                                            let aid_mount = alb.id.clone();
                                             let aid_menu_btn = alb.id.clone();
+                                            let aid_menu_key = alb.id.clone();
                                             let aid_menu_play = alb.id.clone();
                                             let name_menu_play = alb.name.clone();
                                             let aid_del = alb.id.clone();
                                             let name_del = alb.name.clone();
                                             let artist_del = alb.artist.clone();
                                             let is_menu_open = open_album_menu.read().as_deref() == Some(alb.id.as_str());
+                                            let trigger_ref = album_menu_triggers.read().get(&alb.id).cloned();
                                             rsx! {
-                                                div {
+                                                article {
                                                     key: "lib-alb-{alb.id}",
-                                                    role: "button",
-                                                    tabindex: "0",
-                                                    class: "group relative rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default p-3 text-left transition-colors cursor-pointer space-y-2.5",
-                                                    onclick: move |_| {
-                                                        navigator.push(Route::AlbumDetailPage { id: aid_open.clone() });
-                                                    },
-                                                    onkeydown: move |evt: KeyboardEvent| {
-                                                        if matches!(evt.key(), Key::Escape) && is_menu_open {
-                                                            evt.prevent_default();
-                                                            open_album_menu.set(None);
-                                                            return;
-                                                        }
-                                                        if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                            evt.prevent_default();
-                                                            navigator.push(Route::AlbumDetailPage { id: aid_key.clone() });
-                                                        }
-                                                    },
+                                                    class: "group relative rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default p-3 text-left transition-colors space-y-2.5",
                                                     div { class: "aspect-square rounded-[8px] overflow-hidden bg-beet-surface-low flex items-center justify-center relative",
                                                         CoverImage {
                                                             src: alb.cover_art_url.clone(),
@@ -1342,22 +1330,20 @@ pub fn LibraryPage() -> Element {
                                                             r#type: "button",
                                                             aria_label: format!("Play {}", alb.name),
                                                             title: format!("Play {}", alb.name),
-                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
-                                                            onclick: move |evt: MouseEvent| {
-                                                                evt.stop_propagation();
+                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
+                                                            onclick: move |_| {
                                                                 play_album_now.call((aid_play.clone(), name_play.clone()));
-                                                            },
-                                                            onkeydown: move |evt: KeyboardEvent| {
-                                                                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                    evt.stop_propagation();
-                                                                }
                                                             },
                                                             IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
                                                         }
                                                     }
                                                     div { class: "flex items-start justify-between gap-1.5",
                                                         div { class: "min-w-0 flex-1",
-                                                            p { class: "text-[14px] font-semibold text-beet-text-primary truncate", "{alb.name}" }
+                                                            Link {
+                                                                to: Route::AlbumDetailPage { id: alb.id.clone() },
+                                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
+                                                                "{alb.name}"
+                                                            }
                                                             p { class: "text-[12px] text-beet-text-secondary truncate", "{alb.artist}" }
                                                         }
                                                         div { class: "relative shrink-0",
@@ -1367,43 +1353,35 @@ pub fn LibraryPage() -> Element {
                                                                 aria_expanded: if is_menu_open { "true" } else { "false" },
                                                                 aria_label: format!("Actions for {}", alb.name),
                                                                 title: format!("Actions for {}", alb.name),
-                                                                class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                                                                onclick: move |evt: MouseEvent| {
-                                                                    evt.stop_propagation();
+                                                                class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                                                                onmounted: move |evt| {
+                                                                    album_menu_triggers.write().insert(aid_mount.clone(), MenuTriggerRef(evt.data()));
+                                                                },
+                                                                onkeydown: move |evt: KeyboardEvent| {
+                                                                    if evt.key() == Key::ArrowDown && !is_menu_open {
+                                                                        evt.prevent_default();
+                                                                        open_album_menu.set(Some(aid_menu_key.clone()));
+                                                                    } else if evt.key() == Key::Escape && is_menu_open {
+                                                                        evt.prevent_default();
+                                                                        open_album_menu.set(None);
+                                                                        restore_focus_to_trigger(album_menu_triggers.read().get(&aid_menu_key).cloned());
+                                                                    }
+                                                                },
+                                                                onclick: move |_| {
                                                                     if open_album_menu.peek().as_deref() == Some(aid_menu_btn.as_str()) {
                                                                         open_album_menu.set(None);
                                                                     } else {
                                                                         open_album_menu.set(Some(aid_menu_btn.clone()));
                                                                     }
                                                                 },
-                                                                onkeydown: move |evt: KeyboardEvent| {
-                                                                    if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                                                        evt.stop_propagation();
-                                                                    }
-                                                                },
                                                                 IconMoreHorizontal { size: 16 }
                                                             }
                                                             if is_menu_open {
-                                                                div {
-                                                                    class: "fixed inset-0 z-40",
-                                                                    aria_hidden: "true",
-                                                                    onclick: move |evt: MouseEvent| {
-                                                                        evt.stop_propagation();
-                                                                        open_album_menu.set(None);
-                                                                    },
-                                                                }
-                                                                div {
-                                                                    role: "menu",
+                                                                StudioMenu {
                                                                     aria_label: format!("Options for {}", alb.name),
-                                                                    class: "absolute right-0 top-full mt-1 z-50 w-44 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                                                                    onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                                                                    onkeydown: move |evt: KeyboardEvent| {
-                                                                        if matches!(evt.key(), Key::Enter)
-                                                                            || matches!(evt.key(), Key::Character(ref s) if s == " ")
-                                                                        {
-                                                                            evt.stop_propagation();
-                                                                        }
-                                                                    },
+                                                                    popover_class: "absolute right-0 top-full mt-1 z-50 w-44".to_string(),
+                                                                    trigger_el: trigger_ref,
+                                                                    on_close: move |_| open_album_menu.set(None),
                                                                     button {
                                                                         r#type: "button",
                                                                         role: "menuitem",
@@ -2121,7 +2099,6 @@ fn PlaylistGridCard(
     #[props(default)] on_delete: Option<EventHandler<()>>,
 ) -> Element {
     let pid_open = playlist.id.clone();
-    let pid_key = playlist.id.clone();
     let pid_play = playlist.id.clone();
     let name_play = playlist.name.clone();
     let pid_menu_play = playlist.id.clone();
@@ -2130,6 +2107,7 @@ fn PlaylistGridCard(
     let track_word = if playlist.song_count == 1 { "TRACK" } else { "TRACKS" };
     let cover_art_url = playlist.cover_art_url(300);
     let has_menu = on_toggle_menu.is_some() && (on_edit.is_some() || on_delete.is_some());
+    let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
 
     let tag_cls = match category {
         PlaylistCategory::Seasonal | PlaylistCategory::Discovery => {
@@ -2144,24 +2122,8 @@ fn PlaylistGridCard(
     };
 
     rsx! {
-        div {
-            role: "button",
-            tabindex: "0",
-            class: "group relative p-4 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer flex items-center justify-between gap-3",
-            onclick: move |_| on_open.call(pid_open.clone()),
-            onkeydown: move |evt: KeyboardEvent| {
-                if matches!(evt.key(), Key::Escape) && menu_open {
-                    evt.prevent_default();
-                    if let Some(cb) = on_close_menu {
-                        cb.call(());
-                    }
-                    return;
-                }
-                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                    evt.prevent_default();
-                    on_open.call(pid_key.clone());
-                }
-            },
+        article {
+            class: "group relative p-4 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors flex items-center justify-between gap-3",
             div { class: "flex items-center gap-3 min-w-0",
                 div { class: "w-11 h-11 rounded-[8px] overflow-hidden border border-beet-border-subtle flex items-center justify-center shrink-0",
                     PlaylistArtwork {
@@ -2173,7 +2135,12 @@ fn PlaylistGridCard(
                     }
                 }
                 div { class: "min-w-0 space-y-1",
-                    p { class: "text-[14px] font-semibold text-beet-text-primary truncate", "{playlist.name}" }
+                    button {
+                        r#type: "button",
+                        class: "block max-w-full text-left text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] cursor-pointer after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
+                        onclick: move |_| on_open.call(pid_open.clone()),
+                        "{playlist.name}"
+                    }
                     div { class: "flex items-center gap-1.5 flex-wrap",
                         span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
                             "{playlist.song_count} {track_word}"
@@ -2191,15 +2158,9 @@ fn PlaylistGridCard(
                     r#type: "button",
                     aria_label: format!("Play {}", playlist.name),
                     title: format!("Play {}", playlist.name),
-                    class: "hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                    onclick: move |evt: MouseEvent| {
-                        evt.stop_propagation();
+                    class: "relative z-10 hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                    onclick: move |_| {
                         on_play.call((pid_play.clone(), name_play.clone()));
-                    },
-                    onkeydown: move |evt: KeyboardEvent| {
-                        if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                            evt.stop_propagation();
-                        }
                     },
                     IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                 }
@@ -2211,41 +2172,37 @@ fn PlaylistGridCard(
                             aria_expanded: if menu_open { "true" } else { "false" },
                             aria_label: format!("Actions for {}", playlist.name),
                             title: format!("Actions for {}", playlist.name),
-                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
-                            onclick: move |evt: MouseEvent| {
-                                evt.stop_propagation();
-                                if let Some(cb) = on_toggle_menu {
-                                    cb.call(());
+                            class: "relative z-10 min-w-[32px] min-h-[32px] w-[32px] h-[32px] rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest transition-colors cursor-pointer",
+                            onmounted: move |evt| menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
+                            onkeydown: move |evt: KeyboardEvent| {
+                                if evt.key() == Key::ArrowDown && !menu_open {
+                                    evt.prevent_default();
+                                    if let Some(cb) = on_toggle_menu {
+                                        cb.call(());
+                                    }
+                                } else if evt.key() == Key::Escape && menu_open {
+                                    evt.prevent_default();
+                                    if let Some(cb) = on_close_menu {
+                                        cb.call(());
+                                    }
+                                    restore_focus_to_trigger(menu_trigger_el.read().clone());
                                 }
                             },
-                            onkeydown: move |evt: KeyboardEvent| {
-                                if matches!(evt.key(), Key::Enter) || matches!(evt.key(), Key::Character(ref s) if s == " ") {
-                                    evt.stop_propagation();
+                            onclick: move |_| {
+                                if let Some(cb) = on_toggle_menu {
+                                    cb.call(());
                                 }
                             },
                             IconMoreHorizontal { size: 16 }
                         }
                         if menu_open {
-                            div {
-                                class: "fixed inset-0 z-40",
-                                aria_hidden: "true",
-                                onclick: move |evt: MouseEvent| {
-                                    evt.stop_propagation();
+                            StudioMenu {
+                                aria_label: format!("Options for {}", playlist.name),
+                                popover_class: "absolute right-0 top-full mt-1 z-50 w-48".to_string(),
+                                trigger_el: menu_trigger_el.read().clone(),
+                                on_close: move |_| {
                                     if let Some(cb) = on_close_menu {
                                         cb.call(());
-                                    }
-                                },
-                            }
-                            div {
-                                role: "menu",
-                                aria_label: format!("Options for {}", playlist.name),
-                                class: "absolute right-0 top-full mt-1 z-50 w-48 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
-                                onclick: move |evt: MouseEvent| evt.stop_propagation(),
-                                onkeydown: move |evt: KeyboardEvent| {
-                                    if matches!(evt.key(), Key::Enter)
-                                        || matches!(evt.key(), Key::Character(ref s) if s == " ")
-                                    {
-                                        evt.stop_propagation();
                                     }
                                 },
                                 button {

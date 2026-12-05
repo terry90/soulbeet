@@ -7,11 +7,12 @@ use shared::recommendation::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag, format_mix_subtitle, format_mix_title, friendly_error,
-    mix_sleeve_theme, render_mix_sleeve_art, use_player, IconListPlus, IconLoader,
-    IconMoreHorizontal, IconPlay, IconRefreshCw, IconShuffle, PlayerTrack, TrackRow, TrackRowState,
+    mix_sleeve_theme, render_mix_sleeve_art, restore_focus_to_trigger, use_player, IconListPlus,
+    IconMoreHorizontal, IconPlay, IconRefreshCw, IconShuffle, MenuTriggerRef, PlayerTrack,
+    StudioMenu, TrackRow, TrackRowState,
 };
 
-use super::detail_views::DetailBackPill;
+use super::detail_views::{DetailBackPill, DetailPageSkeleton};
 use crate::auth::use_auth;
 use crate::web_player::{is_player_track_hidden_by_pending_drop, use_studio};
 use crate::Route;
@@ -33,6 +34,7 @@ pub fn MixDetailPage(slug: String) -> Element {
     let mut refreshing = use_signal(|| false);
     let mut steering_busy = use_signal(|| false);
     let mut mix_menu_open = use_signal(|| false);
+    let mut mix_menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let mut error = use_signal(|| None::<String>);
     let mut req_id = use_signal(|| 0u64);
     let mut reload_tick = use_signal(|| 0u64);
@@ -283,10 +285,7 @@ pub fn MixDetailPage(slug: String) -> Element {
             }
 
             if loading() {
-                div { class: "py-16 flex items-center justify-center gap-2.5 text-beet-text-tertiary text-[13px]",
-                    IconLoader { size: 16, class: "text-beet-leaf-text".to_string() }
-                    span { "Loading mix tracklist..." }
-                }
+                DetailPageSkeleton { label: "Loading mix tracklist".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",
                     p { class: "text-[14px] font-semibold text-beet-text-primary",
@@ -462,12 +461,6 @@ pub fn MixDetailPage(slug: String) -> Element {
                                             }
                                             div {
                                                 class: "relative sm:hidden",
-                                                onkeydown: move |evt: KeyboardEvent| {
-                                                    if matches!(evt.key(), Key::Escape) && mix_menu_open() {
-                                                        evt.prevent_default();
-                                                        mix_menu_open.set(false);
-                                                    }
-                                                },
                                                 button {
                                                     r#type: "button",
                                                     aria_label: "More mix actions",
@@ -475,6 +468,17 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     aria_expanded: if mix_menu_open() { "true" } else { "false" },
                                                     title: "More actions",
                                                     class: "min-w-[40px] min-h-[40px] w-[40px] h-[40px] rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest flex items-center justify-center transition-colors cursor-pointer",
+                                                    onmounted: move |evt| mix_menu_trigger_el.set(Some(MenuTriggerRef(evt.data()))),
+                                                    onkeydown: move |evt: KeyboardEvent| {
+                                                        if evt.key() == Key::ArrowDown && !mix_menu_open() {
+                                                            evt.prevent_default();
+                                                            mix_menu_open.set(true);
+                                                        } else if evt.key() == Key::Escape && mix_menu_open() {
+                                                            evt.prevent_default();
+                                                            mix_menu_open.set(false);
+                                                            restore_focus_to_trigger(mix_menu_trigger_el.read().clone());
+                                                        }
+                                                    },
                                                     onclick: move |_| {
                                                         let next = !*mix_menu_open.peek();
                                                         mix_menu_open.set(next);
@@ -482,15 +486,11 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                     IconMoreHorizontal { size: 18 }
                                                 }
                                                 if mix_menu_open() {
-                                                    div {
-                                                        class: "fixed inset-0 z-40",
-                                                        aria_hidden: "true",
-                                                        onclick: move |_| mix_menu_open.set(false),
-                                                    }
-                                                    div {
-                                                        role: "menu",
-                                                        aria_label: "Mix actions",
-                                                        class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-1.5 space-y-0.5",
+                                                    StudioMenu {
+                                                        aria_label: "Mix actions".to_string(),
+                                                        popover_class: "absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-50 w-52".to_string(),
+                                                        trigger_el: mix_menu_trigger_el.read().clone(),
+                                                        on_close: move |_| mix_menu_open.set(false),
                                                         button {
                                                             r#type: "button",
                                                             role: "menuitem",

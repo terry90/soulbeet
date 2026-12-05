@@ -142,7 +142,7 @@ export async function configureInstance(page: Page, slskdUrl: string, musicDir: 
   await openConfigTab(page);
 
   await page.getByPlaceholder('http://localhost:5030').fill(slskdUrl);
-  await page.getByPlaceholder('Enter slskd API key').fill(slskdApiKey);
+  await page.locator('#slskd-api-key').fill(slskdApiKey);
   await page.getByRole('button', { name: 'Save Configuration' }).click();
 
   await expect(page.getByText('Configuration saved')).toBeVisible();
@@ -186,7 +186,7 @@ export async function loginViaUi(page: Page, user: TestUser): Promise<void> {
  * would bounce off the auth guard while the client-side auth state rehydrates.
  */
 export async function openSettings(page: Page): Promise<void> {
-  await page.getByRole('link', { name: 'Settings' }).click();
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page).toHaveURL(/\/settings$/);
 }
 
@@ -228,7 +228,7 @@ function filterPillPattern(type: SearchFilterType): RegExp {
  */
 export async function openSoulseekSearch(page: Page): Promise<void> {
   if (new URL(page.url()).pathname !== '/search') {
-    await page.getByRole('link', { name: 'Search' }).click();
+    await page.getByRole('link', { name: 'Search', exact: true }).click();
   }
   await expect(page).toHaveURL(/\/search$/);
   await expect(page.locator('#search-query')).toBeVisible();

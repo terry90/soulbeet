@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -45,6 +46,7 @@ data class PersistedAppConfig(
     val liveWeatherLocationEnabled: Boolean = false,
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
     val qualityProfileKey: String = OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+    val cacheMaxAudioBytes: Long? = null,
     val recentSearches: List<String> = emptyList(),
 ) {
     val isConfigured: Boolean
@@ -65,6 +67,10 @@ data class PersistedAppConfig(
         val dbDir = File(context.filesDir, "soulbeet_core").apply { mkdirs() }
         val audioCacheDir = File(context.filesDir, "audio_cache").apply { mkdirs() }
         val coverArtDir = File(context.cacheDir, "cover_art").apply { mkdirs() }
+        val basePolicy = defaultCachePolicy()
+        val effectivePolicy = cacheMaxAudioBytes?.takeIf { it > 0L }?.let { quota ->
+            basePolicy.copy(maxBytes = quota.toULong())
+        } ?: basePolicy
         return FfiClientConfig(
             dbPath = File(dbDir, "client_core.db").absolutePath,
             cacheDir = audioCacheDir.absolutePath,
@@ -76,7 +82,7 @@ data class PersistedAppConfig(
             deviceName = deviceName.ifBlank { Build.MODEL.orEmpty().ifBlank { "Android" } },
             platform = FfiDevicePlatform.ANDROID,
             offlineOnly = offlineOnly,
-            cachePolicy = defaultCachePolicy(),
+            cachePolicy = effectivePolicy,
         )
     }
 }
@@ -139,6 +145,7 @@ class AppPreferencesStore(private val context: Context) {
             librarySecondaryAction = secondaryAction,
             qualityProfileKey = prefs[KEY_QUALITY_PROFILE]
                 ?: OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+            cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
             recentSearches = recentList,
         )
     }
@@ -236,6 +243,11 @@ class AppPreferencesStore(private val context: Context) {
         dataStore.edit { it[KEY_QUALITY_PROFILE] = profileKey }
     }
 
+    suspend fun setCacheMaxAudioBytes(maxBytes: Long) {
+        if (maxBytes <= 0L) return
+        dataStore.edit { it[KEY_CACHE_MAX_AUDIO_BYTES] = maxBytes }
+    }
+
     suspend fun addRecentSearch(query: String) {
         val clean = query.trim().replace("\n", " ")
         if (clean.length < 2) return
@@ -273,6 +285,7 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_LIVE_WEATHER_LOCATION_ENABLED = booleanPreferencesKey("live_weather_location_enabled")
         private val KEY_AUTO_SECONDARY_ACTION = stringPreferencesKey("auto_secondary_action")
         private val KEY_QUALITY_PROFILE = stringPreferencesKey("quality_profile")
+        private val KEY_CACHE_MAX_AUDIO_BYTES = longPreferencesKey("cache_max_audio_bytes")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
 
         private fun defaultDeviceName(): String {

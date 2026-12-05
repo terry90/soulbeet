@@ -1394,13 +1394,15 @@ private fun CacheDrawScope.buildRainyDay(): DrawScope.() -> Unit {
             style = rippleStroke,
         )
         for (line in cachedStreaks) {
-            drawLine(
-                brush = line.brush!!,
-                start = line.start,
-                end = line.end,
-                strokeWidth = line.strokeWidth,
-                cap = StrokeCap.Round,
-            )
+            line.brush?.let { brush ->
+                drawLine(
+                    brush = brush,
+                    start = line.start,
+                    end = line.end,
+                    strokeWidth = line.strokeWidth,
+                    cap = StrokeCap.Round,
+                )
+            }
         }
     }
 }
@@ -1553,7 +1555,7 @@ private fun CacheDrawScope.buildSunnyDay(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (ray in cachedRays) {
-            drawPath(path = ray.path, brush = ray.brush!!)
+            ray.brush?.let { brush -> drawPath(path = ray.path, brush = brush) }
         }
         drawCircle(color = Color(0x33FEF08A), radius = outerSunR, center = sunCenter)
         drawCircle(color = Color(0x57FDE68A), radius = innerSunR, center = sunCenter)
@@ -1647,12 +1649,14 @@ private fun CacheDrawScope.buildEveningUnwind(): DrawScope.() -> Unit {
         }
         drawPath(path = starPath, color = Color(0x61FDE68A))
         for (band in bands) {
-            drawRoundRect(
-                brush = band.brush!!,
-                topLeft = band.topLeft,
-                size = band.size,
-                cornerRadius = bandCorner,
-            )
+            band.brush?.let { brush ->
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = band.topLeft,
+                    size = band.size,
+                    cornerRadius = bandCorner,
+                )
+            }
         }
     }
 }
@@ -1814,12 +1818,14 @@ private fun CacheDrawScope.buildMorningSunrise(): DrawScope.() -> Unit {
             style = outerArcStroke,
         )
         for (bar in bars) {
-            drawRoundRect(
-                brush = bar.brush!!,
-                topLeft = bar.topLeft,
-                size = bar.size,
-                cornerRadius = bar.cornerRadius,
-            )
+            bar.brush?.let { brush ->
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = bar.topLeft,
+                    size = bar.size,
+                    cornerRadius = bar.cornerRadius,
+                )
+            }
         }
     }
 }
@@ -1913,12 +1919,14 @@ private fun CacheDrawScope.buildDinnerGroove(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (pillar in pillars) {
-            drawRoundRect(
-                brush = pillar.brush!!,
-                topLeft = pillar.topLeft,
-                size = pillar.size,
-                cornerRadius = pillar.cornerRadius,
-            )
+            pillar.brush?.let { brush ->
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = pillar.topLeft,
+                    size = pillar.size,
+                    cornerRadius = pillar.cornerRadius,
+                )
+            }
         }
         for (flame in flames) {
             drawCircle(color = flame.color, radius = flame.radius, center = flame.center)
@@ -1972,7 +1980,7 @@ private fun CacheDrawScope.buildSundaySteam(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (slat in slats) {
-            drawPath(path = slat.path, brush = slat.brush!!)
+            slat.brush?.let { brush -> drawPath(path = slat.path, brush = brush) }
         }
         for (mote in motes) {
             drawCircle(color = mote.color, radius = mote.radius, center = mote.center)
@@ -2005,7 +2013,9 @@ private fun CacheDrawScope.buildForgottenGemsVinyl(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (groove in grooves) {
-            drawCircle(color = groove.color, radius = groove.radius, center = groove.center, style = groove.stroke!!)
+            groove.stroke?.let { stroke ->
+                drawCircle(color = groove.color, radius = groove.radius, center = groove.center, style = stroke)
+            }
         }
         drawCircle(color = Color(0x38FFD166), radius = labelR, center = center)
         drawCircle(color = Color(0x59FFD166), radius = labelR, center = center, style = labelStroke)
@@ -2149,7 +2159,9 @@ private fun CacheDrawScope.buildRollingComfort(): DrawScope.() -> Unit {
         drawRect(brush = glow)
         drawCircle(color = Color(0x2E33FFB0), radius = ringR, center = c, style = ringStroke)
         for (wave in waves) {
-            drawPath(path = wave.path, color = wave.strokeColor, style = wave.stroke!!)
+            wave.stroke?.let { stroke ->
+                drawPath(path = wave.path, color = wave.strokeColor, style = stroke)
+            }
         }
         drawCircle(color = Color(0xAD33FFB0), radius = coreR, center = c)
     }
@@ -2196,7 +2208,9 @@ private fun CacheDrawScope.buildRollingRadar(): DrawScope.() -> Unit {
             size = wedgeSize,
         )
         for (ring in rings) {
-            drawCircle(color = ring.color, radius = ring.radius, center = ring.center, style = ring.stroke!!)
+            ring.stroke?.let { stroke ->
+                drawCircle(color = ring.color, radius = ring.radius, center = ring.center, style = stroke)
+            }
         }
         drawLine(Color(0x7533FFB0), c, sweepEnd, strokeWidth = sweepWidth, cap = StrokeCap.Round)
         drawCircle(color = Color(0xB333FFB0), radius = coreR, center = c)
@@ -2306,7 +2320,7 @@ private fun CacheDrawScope.buildSeasonalWinterHoliday(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (bk in bokehs) {
-            drawCircle(brush = bk.brush!!, radius = bk.radius, center = bk.center)
+            bk.brush?.let { brush -> drawCircle(brush = brush, radius = bk.radius, center = bk.center) }
         }
         drawRoundRect(brush = vBrush, topLeft = vTopLeft, size = vSize, cornerRadius = vCr)
         drawRoundRect(brush = hBrush, topLeft = hTopLeft, size = hSize, cornerRadius = vCr)
@@ -2364,7 +2378,7 @@ private fun CacheDrawScope.buildSeasonalNewYearsEve(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (bk in bokehs) {
-            drawCircle(brush = bk.brush!!, radius = bk.radius, center = bk.center)
+            bk.brush?.let { brush -> drawCircle(brush = brush, radius = bk.radius, center = bk.center) }
         }
         for (ray in rays) {
             drawLine(ray.color, ray.start, ray.end, strokeWidth = ray.strokeWidth, cap = StrokeCap.Round)
@@ -2413,12 +2427,14 @@ private fun CacheDrawScope.buildSeasonalCozyWinter(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (band in bands) {
-            drawRoundRect(
-                brush = band.brush!!,
-                topLeft = band.topLeft,
-                size = band.size,
-                cornerRadius = band.cornerRadius,
-            )
+            band.brush?.let { brush ->
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = band.topLeft,
+                    size = band.size,
+                    cornerRadius = band.cornerRadius,
+                )
+            }
         }
         for (speck in specks) {
             drawCircle(color = speck.color, radius = speck.radius, center = speck.center)
@@ -2595,7 +2611,9 @@ private fun CacheDrawScope.buildSeasonalCarnival(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (ribbon in ribbons) {
-            drawPath(path = ribbon.path, color = ribbon.strokeColor, style = ribbon.stroke!!)
+            ribbon.stroke?.let { stroke ->
+                drawPath(path = ribbon.path, color = ribbon.strokeColor, style = stroke)
+            }
         }
         for (d in diamonds) {
             drawPath(path = d.path, color = d.color)
@@ -2893,7 +2911,9 @@ private fun CacheDrawScope.buildSeasonalAutumn(): DrawScope.() -> Unit {
         drawPath(path = breeze, color = Color(0x33FBBF24), style = breezeStroke)
         for ((facet, spine) in facets) {
             drawPath(path = facet.path, color = facet.color)
-            drawPath(path = facet.path, color = facet.strokeColor, style = facet.stroke!!)
+            facet.stroke?.let { stroke ->
+                drawPath(path = facet.path, color = facet.strokeColor, style = stroke)
+            }
             drawLine(spine.color, spine.start, spine.end, strokeWidth = spine.strokeWidth)
         }
     }
@@ -2971,7 +2991,9 @@ private fun CacheDrawScope.buildFallbackWash(): DrawScope.() -> Unit {
     return {
         drawRect(brush = glow)
         for (ring in rings) {
-            drawCircle(color = ring.color, radius = ring.radius, center = ring.center, style = ring.stroke!!)
+            ring.stroke?.let { stroke ->
+                drawCircle(color = ring.color, radius = ring.radius, center = ring.center, style = stroke)
+            }
         }
         drawPath(path = sparkPath, color = Color(0x8FF5D0FE))
         drawCircle(color = Color(0x9E33FFB0), radius = accentR, center = accentCenter)

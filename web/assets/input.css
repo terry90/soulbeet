@@ -91,6 +91,22 @@
 
     /* Focus Ring (WCAG 2.2 AA/AAA visible 2px offset) */
     --beet-focus-ring: 0 0 0 2px var(--beet-canvas), 0 0 0 4px var(--beet-leaf-solid);
+
+    /* Bottom Chrome Clearance (Mobile Nav + Player Bar; adjusts at md/lg breakpoints) */
+    --beet-bottom-chrome-h: 164px;
+    --beet-snackbar-stack-h: 68px;
+}
+
+@media (min-width: 48rem) {
+    :root {
+        --beet-bottom-chrome-h: 152px;
+    }
+}
+
+@media (min-width: 64rem) {
+    :root {
+        --beet-bottom-chrome-h: 100px;
+    }
 }
 
 [data-oled="true"],
