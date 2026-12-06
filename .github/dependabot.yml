@@ -5,30 +5,53 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # Stay within Cargo.toml semver ranges so 0.x / major API breaks do not spam red PRs.
+    versioning-strategy: lockfile-only
     groups:
       rust-dependencies:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       npm-root:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "npm"
     directory: "/e2e"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      # typescript-eslint@8.x currently requires peer typescript <6.1.0.
+      - dependency-name: "typescript"
+        versions:
+          - ">= 6.1.0"
     groups:
       npm-e2e:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -45,7 +68,27 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    ignore:
+      # Distroless Debian 12 runtime ships CPython 3.11; builder must stay on 3.11.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      # Rust builder stays aligned with CI Rust toolchain pin (1.91).
+      - dependency-name: "rust"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "mwader/static-ffmpeg"
+        update-types:
+          - "version-update:semver-major"
     groups:
       docker:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
