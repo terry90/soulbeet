@@ -701,6 +701,13 @@ pub struct TrackCurationOverride {
 #[derive(Clone, Copy)]
 pub struct WebStudioContext {
     pub bootstrap: Signal<Option<ClientBootstrap>>,
+    pub bootstrap_loaded: Signal<bool>,
+    pub browse_loaded: Signal<bool>,
+    pub triage_loaded: Signal<bool>,
+    pub mixes_loaded: Signal<bool>,
+    pub culture_loaded: Signal<bool>,
+    pub upgrades_loaded: Signal<bool>,
+    pub downloads_loaded: Signal<bool>,
     pub connect_devices: Signal<Vec<ConnectDevice>>,
     pub connect_status: Signal<ConnectHubStatus>,
     pub local_device_id: Signal<String>,
@@ -857,9 +864,36 @@ impl WebStudioContext {
         }
         let mut sig = self.contextual_mixes;
         sig.set(mixes);
+        if !*self.mixes_loaded.peek() {
+            let mut loaded = self.mixes_loaded;
+            loaded.set(true);
+        }
         let mut this = *self;
         this.reclassify_playlists();
         true
+    }
+
+    /// Resets per-slice loading flags and clears user-scoped session data on sign-out
+    /// or user switch so stale data never leaks across accounts.
+    pub fn reset_session_slices(&mut self) {
+        self.bootstrap.set(None);
+        self.bootstrap_loaded.set(false);
+        self.browse_loaded.set(false);
+        self.triage_loaded.set(false);
+        self.mixes_loaded.set(false);
+        self.culture_loaded.set(false);
+        self.upgrades_loaded.set(false);
+        self.downloads_loaded.set(false);
+        self.playlists.set(Vec::new());
+        self.recent_albums.set(Vec::new());
+        self.starred_tracks.set(Vec::new());
+        self.triage_tracks.set(Vec::new());
+        self.pending_discovery_songs.set(HashMap::new());
+        self.discovery_lifetimes.set(HashMap::new());
+        self.contextual_mixes.set(Vec::new());
+        self.culture_profile.set(UserCultureProfile::default());
+        self.archival_upgrades.set(Vec::new());
+        self.downloads.write().clear();
     }
 
     pub fn has_active_acquisitions(&self) -> bool {
@@ -1417,16 +1451,27 @@ impl WebStudioContext {
     }
 
     pub fn reclassify_playlists(&mut self) {
-        let mixes = self.contextual_mixes.peek().clone();
-        let mut list = self.playlists.write();
-        for pl in list.iter_mut() {
-            pl.category = ui::classify_playlist_category(
-                &pl.id,
-                Some(&pl.comment),
-                pl.is_smart,
-                &mixes,
-            );
+        if self.playlists.peek().is_empty() {
+            return;
         }
+        let mixes = self.contextual_mixes.peek().clone();
+        let changed = self.playlists.peek().iter().any(|pl| {
+            pl.category
+                != ui::classify_playlist_category(&pl.id, Some(&pl.comment), pl.is_smart, &mixes)
+        });
+        if !changed {
+            return;
+        }
+        let mut list = self.playlists.write();
+        classify_playlists_in_place(&mut list, &mixes);
+    }
+
+    /// Classify a freshly fetched playlist list against the latest contextual mixes before writing
+    /// `self.playlists` once, preventing a 1-frame unclassified flash in the sidebar/library.
+    pub fn set_classified_playlists(&mut self, mut list: Vec<SubsonicPlaylistSummary>) {
+        let mixes = self.contextual_mixes.peek().clone();
+        classify_playlists_in_place(&mut list, &mixes);
+        self.playlists.set(list);
     }
 
     pub fn fetch_lyrics_for(&mut self, auth: Auth, track: PlayerTrack) {
@@ -3116,6 +3161,13 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let initial_pending_restore = init_taken.and_then(|b| b.3);
 
     let bootstrap = use_signal(|| None::<ClientBootstrap>);
+    let bootstrap_loaded = use_signal(|| false);
+    let browse_loaded = use_signal(|| false);
+    let triage_loaded = use_signal(|| false);
+    let mixes_loaded = use_signal(|| false);
+    let culture_loaded = use_signal(|| false);
+    let upgrades_loaded = use_signal(|| false);
+    let downloads_loaded = use_signal(|| false);
     let connect_devices = use_signal(Vec::<ConnectDevice>::new);
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
@@ -3182,6 +3234,13 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
+        bootstrap_loaded,
+        browse_loaded,
+        triage_loaded,
+        mixes_loaded,
+        culture_loaded,
+        upgrades_loaded,
+        downloads_loaded,
         connect_devices,
         connect_status,
         local_device_id,
@@ -4185,35 +4244,143 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     let player_ctx = PlayerContext::new(player_state, position_secs, duration_secs, dispatcher);
 
-    // Fetch bootstrap + initial Discovery 2.0 & Navidrome library data on mount
+    // Reset per-slice loading flags and user-scoped data cleanly if the signed-in user
+    // logs out or switches accounts while `WebStudioProvider` is mounted (without firing
+    // on same-user metadata updates such as `auth.set_navidrome_status`).
+    let mut last_user_id = use_signal(|| auth.peek_user_id());
+    let mut boot_gen = use_signal(|| 0u64);
+
+    // Fetch bootstrap + initial Discovery 2.0 & Navidrome library data in parallel on mount
+    // (and on in-place user switch via `boot_future.restart()`).
     #[cfg(feature = "web")]
     let audio_for_bootstrap = Rc::clone(&audio_handle);
-    use_future(move || {
+    let mut boot_future = use_future(move || {
+        let my_boot_gen = *boot_gen.peek();
         let mut studio = studio;
         #[cfg(feature = "web")]
         let audio_for_bootstrap = Rc::clone(&audio_for_bootstrap);
         async move {
-            // Start pending discovery triage fetch immediately in parallel with bootstrap so
-            // `pending_discovery_songs` populates as fast as possible (suppressing scrobbles
-            // and enabling discovery controls even on Navidrome setups with ReportRealPath=false)
-            // without waiting on slow Navidrome browse calls.
+            if auth.peek_user_id().is_none() {
+                return;
+            }
+
+            // Launch all independent API slices immediately in parallel with bootstrap so
+            // slow Navidrome browse calls never block triage, mixes, culture, upgrades, or config.
             let mut studio_triage = studio;
             let auth_triage = auth;
             spawn(async move {
                 if let Ok(triage) = auth_triage.call(api::list_triage_queue()).await {
-                    studio_triage.triage_tracks.set(triage);
+                    if *boot_gen.peek() == my_boot_gen {
+                        studio_triage.triage_tracks.set(triage);
+                    }
+                }
+                if *boot_gen.peek() == my_boot_gen {
+                    studio_triage.triage_loaded.set(true);
                 }
             });
 
-            // 1. Bootstrap (OpenSubsonic coordinates + capabilities)
+            #[cfg_attr(not(feature = "web"), allow(unused_mut))]
+            let mut studio_mix = studio;
+            let auth_mix = auth;
+            spawn(async move {
+                let gen = studio_mix.next_contextual_mixes_gen();
+                let live_location = *studio_mix.live_weather_location.peek();
+                let (mix_res, perm_denied) =
+                    fetch_contextual_mixes_with_context(&auth_mix, live_location).await;
+                if *boot_gen.peek() != my_boot_gen {
+                    return;
+                }
+                if perm_denied {
+                    studio_mix.set_live_weather_location(false);
+                }
+                let applied = match mix_res {
+                    Ok(mixes) => studio_mix.apply_contextual_mixes_if_current(gen, mixes),
+                    Err(_) => false,
+                };
+                #[cfg(not(feature = "web"))]
+                let _ = applied;
+                if !*studio_mix.mixes_loaded.peek() {
+                    studio_mix.mixes_loaded.set(true);
+                }
+                // If playlists already finished loading and user has > 25 playlists, resolve
+                // live counts for any matched contextual mix playlists.
+                #[cfg(feature = "web")]
+                if applied && studio_mix.playlists.peek().len() > 25 {
+                    if let Some(nav) = studio_mix.navidrome_info() {
+                        spawn_mix_playlist_live_count_sync(studio_mix, nav, boot_gen, my_boot_gen);
+                    }
+                }
+            });
+
+            let mut studio_culture = studio;
+            let auth_culture = auth;
+            spawn(async move {
+                if let Ok(profile) = auth_culture.call(api::get_culture_profile()).await {
+                    if *boot_gen.peek() == my_boot_gen {
+                        studio_culture.culture_profile.set(profile);
+                    }
+                }
+                if *boot_gen.peek() == my_boot_gen {
+                    studio_culture.culture_loaded.set(true);
+                }
+            });
+
+            let mut studio_upgrades = studio;
+            let auth_upgrades = auth;
+            spawn(async move {
+                if let Ok(upgrades) = auth_upgrades.call(api::list_archival_upgrades()).await {
+                    if *boot_gen.peek() == my_boot_gen {
+                        studio_upgrades.archival_upgrades.set(upgrades);
+                    }
+                }
+                if *boot_gen.peek() == my_boot_gen {
+                    studio_upgrades.upgrades_loaded.set(true);
+                }
+            });
+
+            let mut studio_cfg = studio;
+            let auth_cfg = auth;
+            spawn(async move {
+                if let Ok(cfg) = auth_cfg.call(api::get_discovery_config()).await {
+                    if *boot_gen.peek() == my_boot_gen {
+                        studio_cfg.discovery_lifetimes.set(cfg.lifetime_days);
+                    }
+                }
+            });
+
+            // Fallback guard so a blocked/stalled downloads WebSocket never leaves
+            // `downloads_loaded` stuck `false` indefinitely.
+            #[cfg(feature = "web")]
+            {
+                let mut studio_dl_timeout = studio;
+                spawn(async move {
+                    gloo_timers::future::TimeoutFuture::new(5_000).await;
+                    if *boot_gen.peek() == my_boot_gen
+                        && !*studio_dl_timeout.downloads_loaded.peek()
+                    {
+                        studio_dl_timeout.downloads_loaded.set(true);
+                    }
+                });
+            }
+
+            // Bootstrap (OpenSubsonic coordinates + capabilities), then Navidrome browse data.
             let nav_for_restore = match auth.call(api::get_client_bootstrap()).await {
                 Ok(boot) => {
+                    if *boot_gen.peek() != my_boot_gen {
+                        return;
+                    }
                     let nav_opt = boot.navidrome.clone();
                     studio.bootstrap.set(Some(boot));
                     nav_opt
                 }
-                Err(_) => None,
+                Err(_) => {
+                    if *boot_gen.peek() != my_boot_gen {
+                        return;
+                    }
+                    None
+                }
             };
+            studio.bootstrap_loaded.set(true);
 
             // Initiate deferred reload audio restore as soon as Subsonic credentials arrive
             // (do not wait for slow browse fetches like `getPlaylists`).
@@ -4245,9 +4412,28 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     fetch_starred_tracks(&nav),
                 )
                 .await;
+                if *boot_gen.peek() != my_boot_gen {
+                    return;
+                }
                 let mut nav_err: Option<String> = None;
                 match pl_res {
-                    Ok(pls) => studio.playlists.set(pls),
+                    Ok(mut pls) => {
+                        let mixes = studio.contextual_mixes.peek().clone();
+                        classify_playlists_in_place(&mut pls, &mixes);
+                        #[cfg(feature = "web")]
+                        let should_sync_counts =
+                            pls.len() > 25 && *studio.mixes_loaded.peek();
+                        studio.playlists.set(pls);
+                        #[cfg(feature = "web")]
+                        if should_sync_counts {
+                            spawn_mix_playlist_live_count_sync(
+                                studio,
+                                nav.clone(),
+                                boot_gen,
+                                my_boot_gen,
+                            );
+                        }
+                    }
                     Err(e) => {
                         warn!("Navidrome getPlaylists failed: {e}");
                         nav_err.get_or_insert(e);
@@ -4271,77 +4457,23 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     studio.show_toast(format!("Navidrome browse warning: {err}"));
                 }
             }
+            studio.browse_loaded.set(true);
+        }
+    });
 
-            // 2. Discovery 2.0 parallel bootstrap (spawn contextual mixes independently so slow
-            // browser geolocation never blocks triage, culture, archival upgrades, or config).
-            #[cfg_attr(not(feature = "web"), allow(unused_mut))]
-            let mut studio_mix = studio;
-            let auth_mix = auth;
-            spawn(async move {
-                let gen = studio_mix.next_contextual_mixes_gen();
-                let live_location = *studio_mix.live_weather_location.peek();
-                let (mix_res, perm_denied) =
-                    fetch_contextual_mixes_with_context(&auth_mix, live_location).await;
-                if perm_denied {
-                    studio_mix.set_live_weather_location(false);
-                }
-                if let Ok(mixes) = mix_res {
-                    if studio_mix.apply_contextual_mixes_if_current(gen, mixes) {
-                        // If user has > 25 playlists, also resolve live counts for any matched
-                        // contextual mix playlists that weren't resolved during initial `fetch_playlists`.
-                        #[cfg(feature = "web")]
-                        if studio_mix.playlists.peek().len() > 25 {
-                            if let Some(nav) = studio_mix.navidrome_info() {
-                                let mix_ids: Vec<String> = studio_mix
-                                    .playlists
-                                    .peek()
-                                    .iter()
-                                    .filter(|p| p.category.is_soulbeet_mix() && !p.is_smart)
-                                    .map(|p| p.id.clone())
-                                    .collect();
-                                if !mix_ids.is_empty() {
-                                    use futures::stream::{self, StreamExt};
-                                    let resolved: Vec<(String, Option<u32>)> =
-                                        stream::iter(mix_ids.into_iter().map(|pid| {
-                                            let nav = nav.clone();
-                                            async move {
-                                                let cnt =
-                                                    crate::navidrome_web::fetch_playlist_live_count(
-                                                        &nav, &pid,
-                                                    )
-                                                    .await;
-                                                (pid, cnt)
-                                            }
-                                        }))
-                                        .buffer_unordered(6)
-                                        .collect()
-                                        .await;
-                                    for (pid, cnt) in resolved {
-                                        if let Some(count) = cnt {
-                                            studio_mix.sync_playlist_count(&pid, count);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-
-            let (culture_res, archival_res, cfg_res) = futures::future::join3(
-                auth.call(api::get_culture_profile()),
-                auth.call(api::list_archival_upgrades()),
-                auth.call(api::get_discovery_config()),
-            )
-            .await;
-            if let Ok(profile) = culture_res {
-                studio.culture_profile.set(profile);
-            }
-            if let Ok(upgrades) = archival_res {
-                studio.archival_upgrades.set(upgrades);
-            }
-            if let Ok(cfg) = cfg_res {
-                studio.discovery_lifetimes.set(cfg.lifetime_days);
+    // Reset per-slice loading flags and restart bootstrap if the signed-in user logs out
+    // or switches accounts while `WebStudioProvider` stays mounted (ignoring same-user
+    // metadata updates such as `auth.set_navidrome_status`).
+    use_effect(move || {
+        let current_uid = auth.user_id();
+        if current_uid != *last_user_id.peek() {
+            last_user_id.set(current_uid.clone());
+            let mut s = studio;
+            s.reset_session_slices();
+            let next = boot_gen.peek().wrapping_add(1);
+            boot_gen.set(next);
+            if current_uid.is_some() {
+                boot_future.restart();
             }
         }
     });
@@ -4400,16 +4532,25 @@ pub fn WebStudioProvider(children: Element) -> Element {
     #[cfg(feature = "web")]
     {
         let mut dl_sig = downloads;
+        let mut dl_loaded_sig = downloads_loaded;
         let mut outdated_sig = outdated;
         let mut lib_import_sig = library_import_event;
         let mut completed_import_toasts = use_signal(HashSet::<String>::new);
         crate::websocket::use_resilient_websocket(
-            || {
-                api::download_updates_ws(
-                    Some(true),
-                    Some(true),
-                    dioxus::fullstack::WebSocketOptions::new(),
-                )
+            move || {
+                let mut dl_loaded_err = dl_loaded_sig;
+                async move {
+                    let res = api::download_updates_ws(
+                        Some(true),
+                        Some(true),
+                        dioxus::fullstack::WebSocketOptions::new(),
+                    )
+                    .await;
+                    if res.is_err() && !*dl_loaded_err.peek() {
+                        dl_loaded_err.set(true);
+                    }
+                    res
+                }
             },
             move |event: DownloadEvent| {
                 if *outdated_sig.peek() {
@@ -4421,9 +4562,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         for file in data {
                             map.insert(file.item.clone(), file);
                         }
+                        if !*dl_loaded_sig.peek() {
+                            dl_loaded_sig.set(true);
+                        }
                     }
                     DownloadEvent::Snapshot(rows) => {
                         shared::download::apply_snapshot(&mut dl_sig.write(), rows);
+                        if !*dl_loaded_sig.peek() {
+                            dl_loaded_sig.set(true);
+                        }
                     }
                     DownloadEvent::Replaced {
                         previous_item,
@@ -4432,6 +4579,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         let mut map = dl_sig.write();
                         map.remove(&previous_item);
                         map.insert(entry.item.clone(), *entry);
+                        if !*dl_loaded_sig.peek() {
+                            dl_loaded_sig.set(true);
+                        }
                     }
                     DownloadEvent::AutoDownload(auto_event) => {
                         auto_download_signal.set(Some(auto_event));
@@ -4668,6 +4818,55 @@ pub fn WebStudioProvider(children: Element) -> Element {
             {children}
         }
     }
+}
+
+fn classify_playlists_in_place(
+    playlists: &mut [SubsonicPlaylistSummary],
+    mixes: &[ContextualMixSummary],
+) {
+    for pl in playlists.iter_mut() {
+        pl.category = ui::classify_playlist_category(&pl.id, Some(&pl.comment), pl.is_smart, mixes);
+    }
+}
+
+#[cfg(feature = "web")]
+fn spawn_mix_playlist_live_count_sync(
+    mut studio: WebStudioContext,
+    nav: NavidromeSessionInfo,
+    boot_gen: Signal<u64>,
+    expected_boot_gen: u64,
+) {
+    let mix_ids: Vec<String> = studio
+        .playlists
+        .peek()
+        .iter()
+        .filter(|p| p.category.is_soulbeet_mix() && !p.is_smart)
+        .map(|p| p.id.clone())
+        .collect();
+    if mix_ids.is_empty() {
+        return;
+    }
+    spawn(async move {
+        use futures::stream::{self, StreamExt};
+        let resolved: Vec<(String, Option<u32>)> = stream::iter(mix_ids.into_iter().map(|pid| {
+            let nav = nav.clone();
+            async move {
+                let cnt = crate::navidrome_web::fetch_playlist_live_count(&nav, &pid).await;
+                (pid, cnt)
+            }
+        }))
+        .buffer_unordered(6)
+        .collect()
+        .await;
+        if *boot_gen.peek() != expected_boot_gen {
+            return;
+        }
+        for (pid, cnt) in resolved {
+            if let Some(count) = cnt {
+                studio.sync_playlist_count(&pid, count);
+            }
+        }
+    });
 }
 
 #[cfg(feature = "web")]

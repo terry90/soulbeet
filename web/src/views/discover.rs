@@ -106,6 +106,108 @@ fn is_fresh_terminal_progress(
     observed_running || (awaiting_new_run && progress.started_at.as_deref() != pre_click_started_at)
 }
 
+/// Returns true while the Refresh Discovery button must stay non-interactive
+/// (including before `get_discovery_config` resolves so it never flashes enabled then disabled).
+fn is_refresh_discovery_disabled(
+    is_generating: bool,
+    cfg_loaded: bool,
+    discovery_disabled: bool,
+    nav_unlinked: bool,
+) -> bool {
+    is_generating || !cfg_loaded || discovery_disabled || nav_unlinked
+}
+
+fn render_triage_skeleton(layout: TriageLayout) -> Element {
+    match layout {
+        TriageLayout::Deck => rsx! {
+            div {
+                role: "status",
+                aria_label: "Loading discovery triage queue",
+                class: "rounded-[16px] bg-beet-surface border border-beet-border-subtle p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-pulse motion-reduce:animate-none",
+                div { class: "flex items-center gap-4 min-w-0 flex-1",
+                    div { class: "w-20 h-20 sm:w-24 sm:h-24 rounded-[12px] bg-beet-surface-high shrink-0" }
+                    div { class: "flex-1 min-w-0 space-y-2",
+                        div { class: "h-5 w-48 max-w-[60%] rounded bg-beet-surface-high" }
+                        div { class: "h-3.5 w-36 max-w-[40%] rounded bg-beet-surface-high/70" }
+                        div { class: "h-3 w-28 rounded bg-beet-surface-high/70" }
+                    }
+                }
+                div { class: "grid grid-cols-3 sm:flex items-center gap-3 shrink-0",
+                    div { class: "h-11 w-full sm:w-24 rounded-full bg-beet-surface-high" }
+                    div { class: "h-11 w-full sm:w-24 rounded-full bg-beet-surface-high" }
+                    div { class: "h-11 w-full sm:w-24 rounded-full bg-beet-surface-high" }
+                }
+            }
+        },
+        TriageLayout::List => rsx! {
+            div {
+                role: "status",
+                aria_label: "Loading discovery triage queue",
+                class: "space-y-1.5",
+                for i in 0..3 {
+                    div {
+                        key: "disc-triage-skel-{i}",
+                        class: "h-14 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
+                        div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
+                        div { class: "flex-1 min-w-0 space-y-2",
+                            div { class: "h-3 w-48 max-w-[60%] rounded bg-beet-surface-high" }
+                            div { class: "h-2.5 w-32 max-w-[40%] rounded bg-beet-surface-high/70" }
+                        }
+                        div { class: "h-7 w-20 rounded-full bg-beet-surface-high shrink-0" }
+                    }
+                }
+            }
+        },
+    }
+}
+
+fn render_taste_dna_skeleton() -> Element {
+    rsx! {
+        section {
+            role: "status",
+            aria_label: "Loading Taste DNA",
+            class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 space-y-3.5 animate-pulse motion-reduce:animate-none",
+            div { class: "flex items-center justify-between gap-3",
+                div { class: "min-w-0 space-y-1.5",
+                    div { class: "h-5 w-32 rounded bg-beet-surface-high" }
+                    div { class: "h-3 w-36 rounded bg-beet-surface-high/70" }
+                    div { class: "h-3 w-28 rounded bg-beet-surface-high/70" }
+                }
+                div { class: "h-9 w-24 rounded-full bg-beet-surface-high shrink-0" }
+            }
+            div { class: "h-2.5 w-full rounded-full bg-beet-surface-high" }
+            div { class: "flex flex-wrap items-center gap-3",
+                div { class: "h-3 w-12 rounded bg-beet-surface-high/70" }
+                div { class: "h-3 w-12 rounded bg-beet-surface-high/70" }
+                div { class: "h-3 w-12 rounded bg-beet-surface-high/70" }
+            }
+            div { class: "flex flex-wrap items-center gap-1.5 pt-0.5",
+                div { class: "h-5 w-10 rounded-full bg-beet-surface-high" }
+                div { class: "h-5 w-16 rounded-full bg-beet-surface-high/70" }
+                div { class: "h-5 w-14 rounded-full bg-beet-surface-high/70" }
+            }
+        }
+    }
+}
+
+fn render_seed_radio_skeleton() -> Element {
+    rsx! {
+        section {
+            aria_hidden: "true",
+            class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-4 animate-pulse motion-reduce:animate-none",
+            div { class: "space-y-2",
+                div { class: "h-5 w-36 rounded bg-beet-surface-high" }
+                div { class: "h-3.5 w-full rounded bg-beet-surface-high/70" }
+                div { class: "h-3.5 w-3/5 rounded bg-beet-surface-high/70" }
+            }
+            div { class: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5",
+                div { class: "flex-1 h-10 rounded-full bg-beet-surface-high/70" }
+                div { class: "h-10 w-full sm:w-28 rounded-full bg-beet-surface-high shrink-0" }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn DiscoverPage() -> Element {
     let auth = use_auth();
@@ -235,6 +337,7 @@ pub fn DiscoverPage() -> Element {
     let mut radio_artist = use_signal(String::new);
     let mut radio_loading = use_signal(|| false);
 
+    let cfg_loaded = discovery_cfg.read().is_some();
     let cfg_info = match &*discovery_cfg.read() {
         Some(Ok(c)) => Some(c.clone()),
         _ => None,
@@ -251,13 +354,19 @@ pub fn DiscoverPage() -> Element {
         NavidromeStatus::NotLinked | NavidromeStatus::InvalidCredentials | NavidromeStatus::Unknown
     );
     let discovery_disabled = cfg_info.as_ref().is_some_and(|c| !c.enabled);
+    let refresh_disabled = is_refresh_discovery_disabled(
+        is_generating,
+        cfg_loaded,
+        discovery_disabled,
+        nav_unlinked,
+    );
     let last_updated_label = cfg_info
         .as_ref()
         .and_then(|c| c.last_generated_at.as_deref())
         .map(|ts| format!("Updated {}", format_relative_time(ts)));
 
     let handle_refresh_discovery = move |_| {
-        if is_generating || discovery_disabled || nav_unlinked {
+        if refresh_disabled {
             return;
         }
         let prev_started = progress_res
@@ -284,7 +393,12 @@ pub fn DiscoverPage() -> Element {
         });
     };
 
+    let triage_loaded = (studio.triage_loaded)();
+    let mixes_loaded = (studio.mixes_loaded)();
+    let culture_loaded = (studio.culture_loaded)();
+
     let mixes = studio.contextual_mixes.read().clone();
+    let awaiting_initial_mixes = !mixes_loaded && mixes.is_empty();
     let seasonal = mixes
         .iter()
         .find(|m| m.kind == ContextualMixKind::Seasonal && m.track_count > 0)
@@ -303,6 +417,7 @@ pub fn DiscoverPage() -> Element {
         .to_ascii_uppercase();
 
     let visible_triage = studio.visible_triage_tracks();
+    let triage_loading = !triage_loaded && visible_triage.is_empty();
 
     let open_culture_editor = {
         let culture = culture.clone();
@@ -501,7 +616,7 @@ pub fn DiscoverPage() -> Element {
                     div { class: "flex items-center gap-2",
                         button {
                             r#type: "button",
-                            disabled: is_generating || discovery_disabled || nav_unlinked,
+                            disabled: refresh_disabled,
                             class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter]",
                             onclick: handle_refresh_discovery,
                             IconRefreshCw {
@@ -573,83 +688,126 @@ pub fn DiscoverPage() -> Element {
                 }
             }
 
-            // 1. Seasonal Hero Card
-            if let Some(pack) = seasonal {
-                {
-                    let slug_play = pack.slug.clone();
-                    let slug_open = pack.slug.clone();
-                    let slug_steer = pack.slug.clone();
-                    let local_ratio = pack
-                        .local_pct
-                        .map(|p| f32::from(p) / 100.0)
-                        .unwrap_or(culture.local_culture_ratio);
-                    let pack_country = pack
-                        .country_code
-                        .clone()
-                        .unwrap_or_else(|| local_code.clone());
-                    rsx! {
-                        SeasonalHeroCard {
-                            title: format_mix_title(&pack),
-                            subtitle: format_mix_subtitle(&pack),
-                            window_badge: format_mix_window_badge(&pack),
-                            mix_slug: Some(pack.slug.clone()),
-                            track_count: pack.track_count,
-                            local_ratio,
-                            local_label: pack_country,
-                            steering: pack.steering.unwrap_or(CultureSteering::Balanced),
-                            exclude_from_core_taste: pack.exclude_from_core_taste,
-                            on_play: move |_| studio.play_contextual_mix(auth, player, slug_play.clone()),
-                            on_open: move |_| {
-                                nav.push(Route::MixDetailPage { slug: slug_open.clone() });
-                            },
-                            on_steer: move |next| studio.steer_seasonal_mix(auth, slug_steer.clone(), next),
+            // Body below header: wait for initial contextual mixes so SeasonalHeroCard
+            // never pushes already-rendered interactive controls down on reload.
+            if awaiting_initial_mixes {
+                div {
+                    role: "status",
+                    aria_label: "Loading discovery feed",
+                    class: "space-y-8",
+                    section { class: "space-y-4",
+                        div { class: "flex flex-wrap items-center justify-between gap-3",
+                            div { class: "flex items-center gap-2.5",
+                                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                    "Fast Triage Deck"
+                                }
+                                span {
+                                    aria_hidden: "true",
+                                    class: "h-5 w-20 rounded-full bg-beet-surface-high border border-beet-border-subtle animate-pulse motion-reduce:animate-none",
+                                }
+                            }
+                            div {
+                                aria_hidden: "true",
+                                class: "h-11 w-36 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle animate-pulse motion-reduce:animate-none",
+                            }
                         }
+                        {render_triage_skeleton(triage_layout())}
+                    }
+
+                    div { class: "grid grid-cols-1 lg:grid-cols-2 gap-4",
+                        {render_taste_dna_skeleton()}
+                        {render_seed_radio_skeleton()}
                     }
                 }
-            }
-
-            // 2. Fast Discovery Triage Deck (Card Stack & List views)
-            section { class: "space-y-4",
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    div { class: "flex items-center gap-2.5",
-                        h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                            "Fast Triage Deck"
-                        }
-                        span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                            "{visible_triage.len()} PENDING"
-                        }
-                    }
-
-                    div {
-                        role: "group",
-                        aria_label: "Triage layout",
-                        class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle",
-                        button {
-                            r#type: "button",
-                            aria_pressed: if triage_layout() == TriageLayout::Deck { "true" } else { "false" },
-                            class: if triage_layout() == TriageLayout::Deck {
-                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] bg-beet-surface-high text-beet-text-primary border border-beet-border-default text-[12px] font-medium transition-colors cursor-pointer"
-                            } else {
-                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary border border-transparent text-[12px] font-medium transition-colors cursor-pointer"
-                            },
-                            onclick: move |_| triage_layout.set(TriageLayout::Deck),
-                            "Card Deck"
-                        }
-                        button {
-                            r#type: "button",
-                            aria_pressed: if triage_layout() == TriageLayout::List { "true" } else { "false" },
-                            class: if triage_layout() == TriageLayout::List {
-                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] bg-beet-surface-high text-beet-text-primary border border-beet-border-default text-[12px] font-medium transition-colors cursor-pointer"
-                            } else {
-                                "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary border border-transparent text-[12px] font-medium transition-colors cursor-pointer"
-                            },
-                            onclick: move |_| triage_layout.set(TriageLayout::List),
-                            "List"
+            } else {
+                div {
+                    class: "space-y-8",
+                    // 1. Seasonal Hero Card
+                    if let Some(pack) = seasonal {
+                        {
+                            let slug_play = pack.slug.clone();
+                            let slug_open = pack.slug.clone();
+                            let slug_steer = pack.slug.clone();
+                            let local_ratio = pack
+                                .local_pct
+                                .map(|p| f32::from(p) / 100.0)
+                                .unwrap_or(culture.local_culture_ratio);
+                            let pack_country = pack
+                                .country_code
+                                .clone()
+                                .unwrap_or_else(|| local_code.clone());
+                            rsx! {
+                                SeasonalHeroCard {
+                                    title: format_mix_title(&pack),
+                                    subtitle: format_mix_subtitle(&pack),
+                                    window_badge: format_mix_window_badge(&pack),
+                                    mix_slug: Some(pack.slug.clone()),
+                                    track_count: pack.track_count,
+                                    local_ratio,
+                                    local_label: pack_country,
+                                    steering: pack.steering.unwrap_or(CultureSteering::Balanced),
+                                    exclude_from_core_taste: pack.exclude_from_core_taste,
+                                    on_play: move |_| studio.play_contextual_mix(auth, player, slug_play.clone()),
+                                    on_open: move |_| {
+                                        nav.push(Route::MixDetailPage { slug: slug_open.clone() });
+                                    },
+                                    on_steer: move |next| studio.steer_seasonal_mix(auth, slug_steer.clone(), next),
+                                }
+                            }
                         }
                     }
-                }
 
-                if visible_triage.is_empty() {
+                    // 2. Fast Discovery Triage Deck (Card Stack & List views)
+                    section { class: "space-y-4",
+                        div { class: "flex flex-wrap items-center justify-between gap-3",
+                            div { class: "flex items-center gap-2.5",
+                                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                    "Fast Triage Deck"
+                                }
+                                if triage_loading {
+                                    span {
+                                        aria_hidden: "true",
+                                        class: "h-5 w-20 rounded-full bg-beet-surface-high border border-beet-border-subtle animate-pulse motion-reduce:animate-none",
+                                    }
+                                } else {
+                                    span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
+                                        "{visible_triage.len()} PENDING"
+                                    }
+                                }
+                            }
+
+                            div {
+                                role: "group",
+                                aria_label: "Triage layout",
+                                class: "inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle",
+                                button {
+                                    r#type: "button",
+                                    aria_pressed: if triage_layout() == TriageLayout::Deck { "true" } else { "false" },
+                                    class: if triage_layout() == TriageLayout::Deck {
+                                        "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] bg-beet-surface-high text-beet-text-primary border border-beet-border-default text-[12px] font-medium transition-colors cursor-pointer"
+                                    } else {
+                                        "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary border border-transparent text-[12px] font-medium transition-colors cursor-pointer"
+                                    },
+                                    onclick: move |_| triage_layout.set(TriageLayout::Deck),
+                                    "Card Deck"
+                                }
+                                button {
+                                    r#type: "button",
+                                    aria_pressed: if triage_layout() == TriageLayout::List { "true" } else { "false" },
+                                    class: if triage_layout() == TriageLayout::List {
+                                        "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] bg-beet-surface-high text-beet-text-primary border border-beet-border-default text-[12px] font-medium transition-colors cursor-pointer"
+                                    } else {
+                                        "inline-flex items-center justify-center min-h-[36px] px-3 rounded-[8px] text-beet-text-secondary hover:text-beet-text-primary border border-transparent text-[12px] font-medium transition-colors cursor-pointer"
+                                    },
+                                    onclick: move |_| triage_layout.set(TriageLayout::List),
+                                    "List"
+                                }
+                            }
+                        }
+
+                        if triage_loading {
+                            {render_triage_skeleton(triage_layout())}
+                        } else if visible_triage.is_empty() {
                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-2",
                         IconSparkles { size: 22, class: "text-beet-text-disabled mx-auto".to_string() }
                         p { class: "text-[14px] font-medium text-beet-text-primary",
@@ -847,13 +1005,16 @@ pub fn DiscoverPage() -> Element {
             div { class: "grid grid-cols-1 lg:grid-cols-2 gap-4",
                 // Taste DNA Card + Interactive Culture Profile Editor
                 div { class: "space-y-3",
-                    TasteDnaBar {
-                        profile: culture.clone(),
-                        live_weather_location: live_loc,
-                        on_edit: open_culture_editor,
-                    }
+                    if !culture_loaded {
+                        {render_taste_dna_skeleton()}
+                    } else {
+                        TasteDnaBar {
+                            profile: culture.clone(),
+                            live_weather_location: live_loc,
+                            on_edit: open_culture_editor,
+                        }
 
-                    if editing_culture() {
+                        if editing_culture() {
                         div { class: "rounded-[12px] bg-beet-surface-high border border-beet-border-default p-4 space-y-4",
                             div { class: "flex items-center justify-between",
                                 h3 { class: "text-[14px] font-semibold text-beet-text-primary",
@@ -968,6 +1129,7 @@ pub fn DiscoverPage() -> Element {
                             }
                         }
                     }
+                    }
                 }
 
                 // On-Demand Seed Radio Starter
@@ -1021,6 +1183,8 @@ pub fn DiscoverPage() -> Element {
                     },
                 }
             }
+                }
+            }
         }
     }
 }
@@ -1028,6 +1192,15 @@ pub fn DiscoverPage() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_discovery_stays_disabled_until_config_loads() {
+        assert!(is_refresh_discovery_disabled(false, false, false, false));
+        assert!(!is_refresh_discovery_disabled(false, true, false, false));
+        assert!(is_refresh_discovery_disabled(false, true, true, false));
+        assert!(is_refresh_discovery_disabled(false, true, false, true));
+        assert!(is_refresh_discovery_disabled(true, true, false, false));
+    }
 
     #[test]
     fn stale_terminal_progress_is_ignored_until_new_run_is_observed() {

@@ -7,12 +7,22 @@ use shared::system::{DownloaderHealth, ImporterHealth, SystemHealth};
 #[derive(Clone, Copy, Debug)]
 pub struct Health {
     state: Signal<SystemHealth>,
+    loaded: Signal<bool>,
 }
 
 impl Health {
+    pub fn new(state: Signal<SystemHealth>, loaded: Signal<bool>) -> Self {
+        Self { state, loaded }
+    }
+
     /// Get the latest polled health snapshot.
     pub fn get(&self) -> SystemHealth {
         self.state.read().clone()
+    }
+
+    /// Whether the first health snapshot has completed loading for the current session.
+    pub fn is_loaded(&self) -> bool {
+        (self.loaded)()
     }
 
     pub fn navidrome_online(&self) -> bool {
@@ -55,29 +65,70 @@ fn is_document_hidden() -> bool {
 pub fn HealthProvider(children: Element) -> Element {
     let auth = use_auth();
     let mut state = use_signal(SystemHealth::default);
+    let mut loaded = use_signal(|| false);
+
+    let mut last_user_id = use_signal(|| auth.peek_user_id());
+    let mut last_navidrome_status = use_signal(|| auth.navidrome_status());
 
     let mut poll = use_future(move || async move {
         loop {
-            if auth.is_logged_in() && !is_document_hidden() {
-                if let Ok(health) = auth.call(api::get_system_health()).await {
-                    state.set(health);
+            if let Some(req_uid) = auth.peek_user_id() {
+                if !*loaded.peek() || !is_document_hidden() {
+                    if let Ok(health) = auth.call(api::get_system_health()).await {
+                        if auth.peek_user_id().as_deref() == Some(req_uid.as_str()) {
+                            state.set(health);
+                            loaded.set(true);
+                        }
+                    }
                 }
             }
             crate::sleep_ms(10_000).await;
         }
     });
 
-    // The loop only checks login state when it wakes; restart it on login so
-    // fresh health arrives immediately instead of after a stale sleep window.
+    // React to login, logout, user switch, and Navidrome status transitions without
+    // issuing a duplicate initial fetch on a logged-in mount.
     use_effect(move || {
-        if auth.is_logged_in() {
-            poll.restart();
-        } else {
+        let current_uid = auth.user_id();
+        let current_nav = auth.navidrome_status();
+        let prev_uid = last_user_id.peek().clone();
+        let prev_nav = *last_navidrome_status.peek();
+        if current_uid == prev_uid && current_nav == prev_nav {
+            return;
+        }
+        last_user_id.set(current_uid.clone());
+        last_navidrome_status.set(current_nav);
+        if current_uid != prev_uid {
             state.set(SystemHealth::default());
+            loaded.set(false);
+        }
+        if current_uid.is_some() {
+            poll.restart();
         }
     });
 
-    use_context_provider(|| Health { state });
+    use_context_provider(|| Health { state, loaded });
 
     rsx! { {children} }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_is_loaded_tracks_loaded_signal() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let state = Signal::new(SystemHealth::default());
+            let mut loaded = Signal::new(false);
+            let health = Health::new(state, loaded);
+
+            assert!(!health.is_loaded());
+            loaded.set(true);
+            assert!(health.is_loaded());
+            loaded.set(false);
+            assert!(!health.is_loaded());
+        });
+    }
 }

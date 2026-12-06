@@ -25,12 +25,14 @@ pub fn MixDetailPage(slug: String) -> Element {
     let nav = use_navigator();
 
     let mut target_slug = use_signal(|| slug.clone());
-    if *target_slug.peek() != slug {
+    let route_just_changed = *target_slug.peek() != slug;
+    if route_just_changed {
         target_slug.set(slug.clone());
     }
 
     let mut playlist = use_signal(|| None::<ContextualMixPlaylist>);
     let mut loading = use_signal(|| true);
+    let mut last_loaded_slug = use_signal(|| None::<String>);
     let mut refreshing = use_signal(|| false);
     let mut steering_busy = use_signal(|| false);
     let mut mix_menu_open = use_signal(|| false);
@@ -52,6 +54,9 @@ pub fn MixDetailPage(slug: String) -> Element {
     use_effect(move || {
         let target = target_slug();
         let _tick = reload_tick();
+        if last_loaded_slug.peek().as_deref() != Some(target.as_str()) {
+            last_loaded_slug.set(Some(target.clone()));
+        }
         let next_req = req_id.peek().wrapping_add(1);
         req_id.set(next_req);
         mix_menu_open.set(false);
@@ -274,6 +279,8 @@ pub fn MixDetailPage(slug: String) -> Element {
         .unwrap_or("LOCAL")
         .to_ascii_uppercase();
 
+    let is_stale = route_just_changed || last_loaded_slug.read().as_deref() != Some(slug.as_str());
+
     rsx! {
         div { class: "space-y-6",
             // Back bar
@@ -284,7 +291,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                 }
             }
 
-            if loading() {
+            if is_stale || loading() {
                 DetailPageSkeleton { label: "Loading mix tracklist".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-3",

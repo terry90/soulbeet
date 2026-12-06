@@ -224,6 +224,52 @@ fn empty_albums_message(has_navidrome: bool, offline_only: bool, sort: AlbumList
     }
 }
 
+fn render_track_row_skeletons(prefix: &str, label: &str, count: usize) -> Element {
+    rsx! {
+        div {
+            role: "status",
+            aria_label: "{label}",
+            class: "space-y-1.5 py-2",
+            for i in 0..count {
+                div {
+                    key: "{prefix}-{i}",
+                    class: "h-14 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
+                    div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
+                    div { class: "flex-1 min-w-0 space-y-2",
+                        div { class: "h-3 w-48 max-w-[60%] rounded bg-beet-surface-high" }
+                        div { class: "h-2.5 w-32 max-w-[40%] rounded bg-beet-surface-high/70" }
+                    }
+                    div { class: "h-3 w-10 rounded bg-beet-surface-high shrink-0" }
+                }
+            }
+        }
+    }
+}
+
+fn render_playlist_grid_skeletons() -> Element {
+    rsx! {
+        div {
+            role: "status",
+            aria_label: "Loading playlists",
+            class: "space-y-3",
+            div { class: "h-5 w-32 rounded bg-beet-surface-high animate-pulse motion-reduce:animate-none" }
+            div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
+                for i in 0..6 {
+                    div {
+                        key: "pl-skel-{i}",
+                        class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle flex items-center gap-3 animate-pulse motion-reduce:animate-none",
+                        div { class: "w-11 h-11 rounded-[8px] bg-beet-surface-high shrink-0" }
+                        div { class: "flex-1 min-w-0 space-y-2",
+                            div { class: "h-3.5 w-36 max-w-[60%] rounded bg-beet-surface-high" }
+                            div { class: "h-2.5 w-20 rounded bg-beet-surface-high/70" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LibraryTab {
     Playlists,
@@ -844,7 +890,11 @@ pub fn LibraryPage() -> Element {
     });
 
     let offline_only = player.offline_only();
-    let bootstrap_pending = studio.bootstrap.read().is_none();
+    let bootstrap_pending = !(studio.bootstrap_loaded)();
+    let browse_loaded = (studio.browse_loaded)();
+    let mixes_loaded = (studio.mixes_loaded)();
+    let triage_loaded = (studio.triage_loaded)();
+    let playlists_loading = !browse_loaded || !mixes_loaded;
     let nav_info = studio.navidrome_info();
     let has_navidrome = nav_info.is_some();
     let current_album_key = nav_info
@@ -856,6 +906,15 @@ pub fn LibraryPage() -> Element {
             || current_album_key
                 .as_ref()
                 .is_some_and(|key| loaded_albums_key.read().as_ref() != Some(key)));
+    let current_artists_key = nav_info
+        .as_ref()
+        .map(|info| (info.base_url.clone(), info.username.clone()));
+    let artists_load_pending = !offline_only
+        && artists_error.read().is_none()
+        && (bootstrap_pending
+            || current_artists_key
+                .as_ref()
+                .is_some_and(|key| loaded_artists_key.read().as_ref() != Some(key)));
     let deleted_songs = studio.deleted_song_ids.read().clone();
     let deleted_albums = studio.deleted_album_ids.read().clone();
     let playlists: Vec<_> = studio
@@ -937,7 +996,8 @@ pub fn LibraryPage() -> Element {
                             (
                                 LibraryTab::Playlists,
                                 "Playlists",
-                                (!playlists.is_empty()).then(|| playlists.len().to_string()),
+                                (!playlists_loading && !playlists.is_empty())
+                                    .then(|| playlists.len().to_string()),
                             ),
                             (
                                 LibraryTab::Tracks,
@@ -1052,7 +1112,9 @@ pub fn LibraryPage() -> Element {
                 {
                     match active_tab() {
                     LibraryTab::Playlists => rsx! {
-                        if playlists.is_empty() {
+                        if playlists_loading {
+                            {render_playlist_grid_skeletons()}
+                        } else if playlists.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "No Navidrome playlists loaded yet. Connect Navidrome in Settings or create a new playlist above."
                             }
@@ -1440,7 +1502,7 @@ pub fn LibraryPage() -> Element {
                         }
                     },
                     LibraryTab::Artists => rsx! {
-                        if artists_loading() && artists.is_empty() {
+                        if (artists_loading() || artists_load_pending) && artists.is_empty() {
                             div { class: "py-10 flex items-center justify-center gap-2 text-beet-text-tertiary text-[13px]",
                                 IconLoader { size: 16 }
                                 span { "Loading artists..." }
@@ -1701,20 +1763,7 @@ pub fn LibraryPage() -> Element {
 
                                 // Track list states
                                 if (tracks_loading() || tracks_load_pending) && library_tracks.is_empty() {
-                                    div { class: "space-y-1.5 py-2", aria_label: "Loading tracks",
-                                        for i in 0..8 {
-                                            div {
-                                                key: "trk-skel-{i}",
-                                                class: "h-14 rounded-[8px] bg-beet-surface border border-beet-border-subtle px-3 flex items-center gap-3 animate-pulse motion-reduce:animate-none",
-                                                div { class: "w-10 h-10 rounded-[6px] bg-beet-surface-high shrink-0" }
-                                                div { class: "flex-1 min-w-0 space-y-2",
-                                                    div { class: "h-3 w-48 max-w-[60%] rounded bg-beet-surface-high" }
-                                                    div { class: "h-2.5 w-32 max-w-[40%] rounded bg-beet-surface-high/70" }
-                                                }
-                                                div { class: "h-3 w-10 rounded bg-beet-surface-high shrink-0" }
-                                            }
-                                        }
-                                    }
+                                    {render_track_row_skeletons("trk-skel", "Loading tracks", 8)}
                                 } else if let Some(err) = tracks_error() {
                                     div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-6 text-center space-y-3",
                                         p { class: "text-[13px] text-beet-text-secondary", "Could not load tracks: {err}" }
@@ -1887,7 +1936,9 @@ pub fn LibraryPage() -> Element {
                         }
                     },
                     LibraryTab::Starred => rsx! {
-                        if starred.is_empty() {
+                        if !browse_loaded && starred.is_empty() {
+                            {render_track_row_skeletons("star-skel", "Loading starred tracks", 6)}
+                        } else if starred.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "No starred tracks yet. Press S on any playing track to star it."
                             }
@@ -1956,7 +2007,9 @@ pub fn LibraryPage() -> Element {
                         }
                     },
                     LibraryTab::Discovery => rsx! {
-                        if triage.is_empty() {
+                        if !triage_loaded && triage.is_empty() {
+                            {render_track_row_skeletons("lib-disc-skel", "Loading pending discovery tracks", 5)}
+                        } else if triage.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "No pending discovery tracks staged right now."
                             }

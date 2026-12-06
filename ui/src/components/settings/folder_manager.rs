@@ -108,6 +108,70 @@ fn number_text(value: &Value) -> Option<String> {
     value.as_i64().map(|n| n.to_string())
 }
 
+fn profile_value(
+    json: &str,
+    profile: &str,
+    read: fn(&Value) -> Option<String>,
+    fallback: &str,
+) -> String {
+    serde_json::from_str::<Value>(json)
+        .ok()
+        .and_then(|m| m.get(profile).and_then(read))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+#[derive(Clone, PartialEq)]
+struct FolderSettingsSnapshot {
+    accept_shares: bool,
+    auto_delete_enabled: bool,
+    external_rating_sync_enabled: bool,
+    discovery_promote_threshold: String,
+    listenbrainz_username: String,
+    listenbrainz_token: String,
+    deezer_recommendations: bool,
+    lossy_fallback: LossyFallback,
+    discovery_enabled: bool,
+    discovery_seasonal_enabled: bool,
+    discovery_profiles: String,
+    pl_name_safe: String,
+    pl_name_mix: String,
+    pl_name_wild: String,
+    tc_safe: String,
+    tc_mix: String,
+    tc_wild: String,
+    lt_safe: String,
+    lt_mix: String,
+    lt_wild: String,
+}
+
+impl FolderSettingsSnapshot {
+    fn from_settings(s: &UserSettings) -> Self {
+        let [safe, mix, wild] = DiscoveryProfile::NAMES;
+        Self {
+            accept_shares: s.accept_shares,
+            auto_delete_enabled: s.auto_delete_enabled,
+            external_rating_sync_enabled: s.external_rating_sync_enabled,
+            discovery_promote_threshold: s.discovery_promote_threshold.to_string(),
+            listenbrainz_username: s.listenbrainz_username.clone().unwrap_or_default(),
+            listenbrainz_token: s.listenbrainz_token.clone().unwrap_or_default(),
+            deezer_recommendations: s.deezer_recommendations,
+            lossy_fallback: s.lossy_fallback,
+            discovery_enabled: s.discovery_enabled,
+            discovery_seasonal_enabled: s.discovery_seasonal_enabled,
+            discovery_profiles: s.discovery_profiles.clone(),
+            pl_name_safe: profile_value(&s.discovery_playlist_name, safe, name_text, "Comfort Zone"),
+            pl_name_mix: profile_value(&s.discovery_playlist_name, mix, name_text, "Fresh Picks"),
+            pl_name_wild: profile_value(&s.discovery_playlist_name, wild, name_text, "Deep Cuts"),
+            tc_safe: profile_value(&s.discovery_track_count, safe, number_text, "10"),
+            tc_mix: profile_value(&s.discovery_track_count, mix, number_text, "10"),
+            tc_wild: profile_value(&s.discovery_track_count, wild, number_text, "10"),
+            lt_safe: profile_value(&s.discovery_lifetime_days, safe, number_text, "7"),
+            lt_mix: profile_value(&s.discovery_lifetime_days, mix, number_text, "7"),
+            lt_wild: profile_value(&s.discovery_lifetime_days, wild, number_text, "7"),
+        }
+    }
+}
+
 /// The names of the backends among `enabled` whose files are lossy only, as one text; None when
 /// there is none.
 fn lossy_names<'a>(enabled: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -133,7 +197,6 @@ pub fn FolderManager(
     #[props(default)] on_discovery_settings_changed: Option<EventHandler<()>>,
 ) -> Element {
     let auth = use_auth();
-    let settings_ctx = try_use_context::<crate::Settings>();
 
     // Single personal library folder state
     let mut folder = use_signal(|| None::<Folder>);
@@ -147,23 +210,6 @@ pub fn FolderManager(
     let mut import_modal_open = use_signal(|| false);
     let mut import_modal_mode = use_signal(|| None::<LibraryImportMode>);
 
-    // Library settings state
-    let mut accept_shares = use_signal(|| true);
-    let mut accept_shares_busy = use_signal(|| false);
-    let mut auto_delete_enabled = use_signal(|| false);
-    let auto_delete_busy = use_signal(|| false);
-    let mut external_rating_sync_enabled = use_signal(|| true);
-    let external_rating_sync_busy = use_signal(|| false);
-    let mut discovery_promote_threshold = use_signal(|| "3".to_string());
-    let mut lb_username = use_signal(String::new);
-    let mut lb_token = use_signal(String::new);
-    let mut deezer_recommendations = use_signal(|| false);
-    let deezer_recommendations_busy = use_signal(|| false);
-    let mut lossy_fallback = use_signal(LossyFallback::default);
-    let discovery_error = use_signal(String::new);
-    let discovery_saved = use_signal(String::new);
-    let behavior_error = use_signal(String::new);
-    let behavior_saved = use_signal(String::new);
     // The backends an admin turned on whose files are lossy only; the choice shows while one is.
     let lossy_backends = use_resource(move || async move {
         let backends = auth
@@ -174,84 +220,8 @@ pub fn FolderManager(
         lossy_names(backends.iter().map(|b| b.id.as_str()))
     });
 
-    // Discovery settings state
-    let mut discovery_enabled = use_signal(|| false);
-    let discovery_enabled_busy = use_signal(|| false);
-    let mut discovery_seasonal_enabled = use_signal(|| true);
-    let discovery_seasonal_enabled_busy = use_signal(|| false);
-    let mut discovery_profiles = use_signal(|| "Conservative,Balanced,Adventurous".to_string());
-    let pl_name_safe = use_signal(|| "Comfort Zone".to_string());
-    let pl_name_mix = use_signal(|| "Fresh Picks".to_string());
-    let pl_name_wild = use_signal(|| "Deep Cuts".to_string());
-    // Per-profile track counts and lifetimes
-    let tc_safe = use_signal(|| "10".to_string());
-    let tc_mix = use_signal(|| "10".to_string());
-    let tc_wild = use_signal(|| "10".to_string());
-    let lt_safe = use_signal(|| "7".to_string());
-    let lt_mix = use_signal(|| "7".to_string());
-    let lt_wild = use_signal(|| "7".to_string());
-
     let mut settings_resource =
         use_resource(move || async move { auth.call(api::get_user_settings()).await });
-    let discovery_saver = SettingSaver {
-        stored: settings_resource,
-        error: discovery_error,
-        saved: None,
-        auth: None,
-    }
-    .with_saved(discovery_saved)
-    .with_auth(auth);
-    let behavior_saver = SettingSaver {
-        stored: settings_resource,
-        error: behavior_error,
-        saved: None,
-        auth: None,
-    }
-    .with_saved(behavior_saved)
-    .with_auth(auth);
-
-    // Each puts one input's stored value in place: after a save only the saved input is
-    // refilled, so the reply never overwrites another field being typed in.
-    let mut show_accept_shares = move |s: &UserSettings| accept_shares.set(s.accept_shares);
-    let mut show_threshold = move |s: &UserSettings| {
-        discovery_promote_threshold.set(s.discovery_promote_threshold.to_string())
-    };
-    let mut show_lb_username = move |s: &UserSettings| {
-        lb_username.set(s.listenbrainz_username.clone().unwrap_or_default())
-    };
-    let mut show_lb_token =
-        move |s: &UserSettings| lb_token.set(s.listenbrainz_token.clone().unwrap_or_default());
-    let mut show_profiles =
-        move |s: &UserSettings| discovery_profiles.set(s.discovery_profiles.clone());
-    let mut show_lossy = move |s: &UserSettings| lossy_fallback.set(s.lossy_fallback);
-
-    use_effect(move || {
-        if let Some(Ok(s)) = &*settings_resource.read() {
-            show_accept_shares(s);
-            auto_delete_enabled.set(s.auto_delete_enabled);
-            external_rating_sync_enabled.set(s.external_rating_sync_enabled);
-            deezer_recommendations.set(s.deezer_recommendations);
-            show_lossy(s);
-            discovery_enabled.set(s.discovery_enabled);
-            discovery_seasonal_enabled.set(s.discovery_seasonal_enabled);
-            show_threshold(s);
-            show_lb_username(s);
-            show_lb_token(s);
-            show_profiles(s);
-            let fields = [
-                (pl_name_safe, tc_safe, lt_safe),
-                (pl_name_mix, tc_mix, lt_mix),
-                (pl_name_wild, tc_wild, lt_wild),
-            ];
-            for (profile, (name, count, lifetime)) in
-                DiscoveryProfile::NAMES.into_iter().zip(fields)
-            {
-                show_profile(&s.discovery_playlist_name, profile, name, name_text);
-                show_profile(&s.discovery_track_count, profile, count, number_text);
-                show_profile(&s.discovery_lifetime_days, profile, lifetime, number_text);
-            }
-        }
-    });
 
     let fetch_folder = move || async move {
         match auth.call(get_user_folder()).await {
@@ -475,7 +445,129 @@ pub fn FolderManager(
                         LoadError { message: friendly_error(e), on_retry: move |_| settings_resource.restart() }
                     }
                 },
-                Some(Ok(_)) => rsx! {
+                Some(Ok(settings)) => rsx! {
+                    FolderSettingsForm {
+                        initial: FolderSettingsSnapshot::from_settings(settings),
+                        settings_resource,
+                        lossy_backend_names: lossy_backends.read().as_ref().and_then(|v| v.clone()),
+                        show_missing_folder_warning: current_folder.is_none() && !folder_loading(),
+                        on_discovery_settings_changed,
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn FolderSettingsForm(
+    initial: FolderSettingsSnapshot,
+    settings_resource: Resource<Result<UserSettings, ServerFnError>>,
+    lossy_backend_names: Option<String>,
+    show_missing_folder_warning: bool,
+    on_discovery_settings_changed: Option<EventHandler<()>>,
+) -> Element {
+    let auth = use_auth();
+    let settings_ctx = try_use_context::<crate::Settings>();
+
+    // Library settings state, initialized directly from server settings on mount
+    let mut accept_shares = use_signal(|| initial.accept_shares);
+    let mut accept_shares_busy = use_signal(|| false);
+    let mut auto_delete_enabled = use_signal(|| initial.auto_delete_enabled);
+    let auto_delete_busy = use_signal(|| false);
+    let mut external_rating_sync_enabled = use_signal(|| initial.external_rating_sync_enabled);
+    let external_rating_sync_busy = use_signal(|| false);
+    let mut discovery_promote_threshold =
+        use_signal(|| initial.discovery_promote_threshold.clone());
+    let mut lb_username = use_signal(|| initial.listenbrainz_username.clone());
+    let mut lb_token = use_signal(|| initial.listenbrainz_token.clone());
+    let mut deezer_recommendations = use_signal(|| initial.deezer_recommendations);
+    let deezer_recommendations_busy = use_signal(|| false);
+    let mut lossy_fallback = use_signal(|| initial.lossy_fallback);
+    let discovery_error = use_signal(String::new);
+    let discovery_saved = use_signal(String::new);
+    let behavior_error = use_signal(String::new);
+    let behavior_saved = use_signal(String::new);
+
+    // Discovery settings state, initialized directly from server settings on mount
+    let mut discovery_enabled = use_signal(|| initial.discovery_enabled);
+    let discovery_enabled_busy = use_signal(|| false);
+    let mut discovery_seasonal_enabled = use_signal(|| initial.discovery_seasonal_enabled);
+    let discovery_seasonal_enabled_busy = use_signal(|| false);
+    let mut discovery_profiles = use_signal(|| initial.discovery_profiles.clone());
+    let mut pl_name_safe = use_signal(|| initial.pl_name_safe.clone());
+    let mut pl_name_mix = use_signal(|| initial.pl_name_mix.clone());
+    let mut pl_name_wild = use_signal(|| initial.pl_name_wild.clone());
+    // Per-profile track counts and lifetimes
+    let mut tc_safe = use_signal(|| initial.tc_safe.clone());
+    let mut tc_mix = use_signal(|| initial.tc_mix.clone());
+    let mut tc_wild = use_signal(|| initial.tc_wild.clone());
+    let mut lt_safe = use_signal(|| initial.lt_safe.clone());
+    let mut lt_mix = use_signal(|| initial.lt_mix.clone());
+    let mut lt_wild = use_signal(|| initial.lt_wild.clone());
+
+    // Keep form in sync if settings_resource reloads a different server snapshot
+    // without overwriting in-progress edits on unrelated re-renders.
+    let mut last_synced = use_signal(|| initial.clone());
+    use_effect(use_reactive(&initial, move |next| {
+        if *last_synced.peek() != next {
+            last_synced.set(next.clone());
+            accept_shares.set(next.accept_shares);
+            auto_delete_enabled.set(next.auto_delete_enabled);
+            external_rating_sync_enabled.set(next.external_rating_sync_enabled);
+            discovery_promote_threshold.set(next.discovery_promote_threshold);
+            lb_username.set(next.listenbrainz_username);
+            lb_token.set(next.listenbrainz_token);
+            deezer_recommendations.set(next.deezer_recommendations);
+            lossy_fallback.set(next.lossy_fallback);
+            discovery_enabled.set(next.discovery_enabled);
+            discovery_seasonal_enabled.set(next.discovery_seasonal_enabled);
+            discovery_profiles.set(next.discovery_profiles);
+            pl_name_safe.set(next.pl_name_safe);
+            pl_name_mix.set(next.pl_name_mix);
+            pl_name_wild.set(next.pl_name_wild);
+            tc_safe.set(next.tc_safe);
+            tc_mix.set(next.tc_mix);
+            tc_wild.set(next.tc_wild);
+            lt_safe.set(next.lt_safe);
+            lt_mix.set(next.lt_mix);
+            lt_wild.set(next.lt_wild);
+        }
+    }));
+
+    let discovery_saver = SettingSaver {
+        stored: settings_resource,
+        error: discovery_error,
+        saved: None,
+        auth: None,
+    }
+    .with_saved(discovery_saved)
+    .with_auth(auth);
+    let behavior_saver = SettingSaver {
+        stored: settings_resource,
+        error: behavior_error,
+        saved: None,
+        auth: None,
+    }
+    .with_saved(behavior_saved)
+    .with_auth(auth);
+
+    // Each puts one input's stored value in place: after a save only the saved input is
+    // refilled, so the reply never overwrites another field being typed in.
+    let show_accept_shares = move |s: &UserSettings| accept_shares.set(s.accept_shares);
+    let show_threshold = move |s: &UserSettings| {
+        discovery_promote_threshold.set(s.discovery_promote_threshold.to_string())
+    };
+    let show_lb_username = move |s: &UserSettings| {
+        lb_username.set(s.listenbrainz_username.clone().unwrap_or_default())
+    };
+    let show_lb_token =
+        move |s: &UserSettings| lb_token.set(s.listenbrainz_token.clone().unwrap_or_default());
+    let show_profiles =
+        move |s: &UserSettings| discovery_profiles.set(s.discovery_profiles.clone());
+    let show_lossy = move |s: &UserSettings| lossy_fallback.set(s.lossy_fallback);
+
+    rsx! {
                     // Panel 1: Discovery & Recommendations
                     Panel { title: "Discovery & Recommendations",
                         Messages { error: discovery_error(), success: discovery_saved() }
@@ -548,7 +640,7 @@ pub fn FolderManager(
                             }
 
                             if discovery_enabled() {
-                                if current_folder.is_none() && !folder_loading() {
+                                if show_missing_folder_warning {
                                     div { class: "px-4 py-3 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 text-[13px] leading-[1.4] text-beet-gold",
                                         "Set your music library folder above before running Discovery."
                                     }
@@ -848,7 +940,7 @@ pub fn FolderManager(
                                 }
                             }
 
-                            if let Some(Some(names)) = lossy_backends.read().as_ref() {
+                            if let Some(names) = lossy_backend_names.as_deref() {
                                 div { class: "p-4 bg-beet-surface rounded-[12px] border border-beet-border-subtle space-y-3",
                                     div { class: "space-y-1",
                                         label {
@@ -994,15 +1086,62 @@ pub fn FolderManager(
                             }
                         }
                     }
-                },
-            }
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_settings_form_initializes_from_loaded_settings_on_first_render() {
+        let loaded = UserSettings {
+            accept_shares: false,
+            auto_delete_enabled: true,
+            external_rating_sync_enabled: false,
+            discovery_promote_threshold: 4,
+            listenbrainz_username: Some("alice_lb".to_string()),
+            listenbrainz_token: Some("secret-tok".to_string()),
+            deezer_recommendations: true,
+            lossy_fallback: LossyFallback::Auto,
+            discovery_enabled: true,
+            discovery_seasonal_enabled: false,
+            discovery_profiles: "Conservative,Adventurous".to_string(),
+            discovery_playlist_name: r#"{"Conservative":"My Safe","Balanced":"My Mix","Adventurous":"My Wild"}"#.to_string(),
+            discovery_track_count: r#"{"Conservative":15,"Balanced":20,"Adventurous":25}"#.to_string(),
+            discovery_lifetime_days: r#"{"Conservative":14,"Balanced":10,"Adventurous":30}"#.to_string(),
+            ..Default::default()
+        };
+        let snapshot = FolderSettingsSnapshot::from_settings(&loaded);
+
+        let mut dom = VirtualDom::new_with_props(
+            |initial: FolderSettingsSnapshot| {
+                let signed_out = use_signal(|| None);
+                use_context_provider(|| crate::auth::Auth::new(signed_out));
+                let stored = use_resource(|| async { Ok::<_, ServerFnError>(UserSettings::default()) });
+                rsx! {
+                    FolderSettingsForm {
+                        initial,
+                        settings_resource: stored,
+                        lossy_backend_names: None,
+                        show_missing_folder_warning: false,
+                        on_discovery_settings_changed: None,
+                    }
+                }
+            },
+            snapshot,
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+
+        // Discovery is enabled on first paint (no flash of collapsed discovery section)
+        assert!(html.contains("Discovery Playlists"), "{html}");
+        assert!(html.contains("value=\"My Safe\""), "{html}");
+        assert!(html.contains("value=\"My Wild\""), "{html}");
+        assert!(html.contains("value=\"alice_lb\""), "{html}");
+        // External rating sync is false, so promote threshold input is hidden immediately
+        assert!(!html.contains("discovery-promote-threshold"), "{html}");
+    }
 
     #[test]
     fn the_lossy_choice_names_only_backends_whose_files_are_lossy() {

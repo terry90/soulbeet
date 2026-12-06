@@ -96,8 +96,11 @@ pub(crate) fn set_web_oled_mode(mut oled: Signal<bool>, enabled: bool) {
 
 #[component]
 pub fn StudioShell() -> Element {
+    let auth = use_auth();
+    let uid_key = auth.user_id().unwrap_or_default();
     rsx! {
         WebStudioProvider {
+            key: "{uid_key}",
             StudioShellContent {}
         }
     }
@@ -167,8 +170,7 @@ fn StudioShellContent() -> Element {
         spawn(async move {
             if let Ok(list) = crate::navidrome_web::fetch_playlists(&info).await {
                 if *playlists_refresh_req_id.peek() == next_req {
-                    studio.playlists.set(list);
-                    studio.reclassify_playlists();
+                    studio.set_classified_playlists(list);
                 }
             }
         });
@@ -200,21 +202,12 @@ fn StudioShellContent() -> Element {
     let search_prefill = use_signal(|| None::<(String, String)>);
     let settings_tab_request = use_signal(|| None::<SettingsTab>);
     let sso_link_notice = use_signal(|| None::<api::auth::SsoLinkResult>);
-    let mut oled_mode = use_signal(|| false);
+    let oled_mode = use_signal(load_oled_mode);
     use_context_provider(|| SearchReset(search_reset));
     use_context_provider(|| SearchPrefill(search_prefill));
     use_context_provider(|| SettingsTabRequest(settings_tab_request));
     use_context_provider(|| SsoLinkNotice(sso_link_notice));
     use_context_provider(|| OledMode(oled_mode));
-
-    // Hydrate persisted OLED preference after mount so SSR and initial WASM DOM agree.
-    use_effect(move || {
-        let saved = load_oled_mode();
-        if saved {
-            oled_mode.set(true);
-        }
-        apply_oled_attr(saved);
-    });
 
     use_effect(move || {
         apply_oled_attr(oled_mode());
@@ -326,6 +319,7 @@ fn StudioShellContent() -> Element {
                         nav.push(Route::MixDetailPage { slug });
                     },
                     playlists: sidebar_playlists,
+                    playlists_loading: !(studio.browse_loaded)() || !(studio.mixes_loaded)(),
                     on_select_playlist: move |pid: String| {
                         let matching_mix_slug = studio
                             .contextual_mixes
@@ -761,6 +755,7 @@ fn StudioShellContent() -> Element {
                 downloads: studio.downloads,
                 return_focus_to: studio.downloads_toggle_ref,
                 extra_needs_attention,
+                loaded: (studio.downloads_loaded)(),
             }
 
             // Release Notes Modal (manual "What's new" or when a new version ships)
@@ -1283,6 +1278,10 @@ fn NavidromeBanner() -> Element {
     let mut settings = ui::use_settings();
     let health = ui::use_system_health();
     let status = auth.navidrome_status();
+
+    if !settings.is_loaded() || !health.is_loaded() {
+        return rsx! {};
+    }
 
     let dismissed = settings
         .get()

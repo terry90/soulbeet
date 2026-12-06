@@ -179,6 +179,7 @@ pub fn UserManager() -> Element {
     let mut new_username = use_signal(|| "".to_string());
     let mut new_password = use_signal(|| "".to_string());
     let mut users = use_signal(Vec::new);
+    let mut users_loading = use_signal(|| true);
 
     let mut editing_user_id = use_signal(|| None::<String>);
     let mut edit_user_password = use_signal(|| "".to_string());
@@ -195,6 +196,7 @@ pub fn UserManager() -> Element {
             Ok(fetched_users) => users.set(fetched_users),
             Err(e) => error.set(friendly_error(&e)),
         }
+        users_loading.set(false);
     };
 
     use_future(move || async move {
@@ -372,7 +374,9 @@ pub fn UserManager() -> Element {
 
         // User List
         SectionTitle { title: "Existing Users" }
-        if users.read().is_empty() {
+        if users_loading() {
+          Loading {}
+        } else if users.read().is_empty() {
           p { class: "text-[13px] text-beet-text-tertiary", "No users found." }
         } else {
           ul { class: "space-y-2",
@@ -589,5 +593,18 @@ mod tests {
             sign_in_tags(&summary(false, Some("ann@id"))),
             ["single sign-on: ann@id", "no password"]
         );
+    }
+
+    #[test]
+    fn user_manager_shows_loading_instead_of_empty_state_before_first_fetch() {
+        let mut dom = VirtualDom::new(|| {
+            let signed_out = use_signal(|| None);
+            use_context_provider(|| crate::auth::Auth::new(signed_out));
+            rsx! { UserManager {} }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Loading..."), "{html}");
+        assert!(!html.contains("No users found."), "{html}");
     }
 }

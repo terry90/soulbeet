@@ -96,6 +96,43 @@ impl SetupChecklist {
     }
 }
 
+pub(crate) fn should_show_admin_checklist(
+    is_admin: bool,
+    health_loaded: bool,
+    dismissed: bool,
+    checklist: &SetupChecklist,
+) -> bool {
+    is_admin && health_loaded && !dismissed && checklist.should_show()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HomeReadiness {
+    pub bootstrap_loaded: bool,
+    pub browse_loaded: bool,
+    pub triage_loaded: bool,
+    pub mixes_loaded: bool,
+}
+
+impl HomeReadiness {
+    pub(crate) fn is_ready(self) -> bool {
+        self.bootstrap_loaded && self.browse_loaded && self.triage_loaded && self.mixes_loaded
+    }
+}
+
+pub(crate) fn should_show_home_onboarding(
+    readiness: HomeReadiness,
+    recent_albums_empty: bool,
+    playlists_empty: bool,
+    visible_triage_empty: bool,
+    mixes_empty: bool,
+) -> bool {
+    readiness.is_ready()
+        && recent_albums_empty
+        && playlists_empty
+        && visible_triage_empty
+        && mixes_empty
+}
+
 fn is_navidrome_unconfigured(health: &SystemHealth) -> bool {
     let Some(failure) = health.navidrome_failure.as_ref() else {
         return false;
@@ -130,6 +167,19 @@ pub(crate) fn compute_setup_checklist(
             detail: None,
             cta_label: "Open Connections",
             target_tab: SettingsTab::Config,
+        }
+    } else if health.navidrome_failure.is_none()
+        && health.importer.level == HealthLevel::Checking
+        && health.storage.level == HealthLevel::Checking
+    {
+        SetupChecklistItem {
+            id: "navidrome",
+            label: "Navidrome linked",
+            state: ChecklistState::Checking,
+            summary: "Checking Navidrome connection...".to_string(),
+            detail: None,
+            cta_label: "Open Users",
+            target_tab: SettingsTab::Users,
         }
     } else {
         let summary = match navidrome_status {
@@ -478,6 +528,96 @@ pub(crate) fn AdminSetupChecklistCard(
 }
 
 #[component]
+fn HomeLoadingSkeleton() -> Element {
+    rsx! {
+        div {
+            aria_busy: "true",
+            aria_label: "Loading Studio Home",
+            class: "space-y-8",
+
+            // 1. Quick-Resume Bento Grid Skeleton
+            section { class: "space-y-3",
+                div { class: "flex items-center justify-between",
+                    div { class: "h-5 w-32 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                    div { class: "h-4 w-20 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                }
+                div { class: "grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3",
+                    for (idx, (title_w, sub_w)) in [
+                        ("w-3/4", "w-1/2"),
+                        ("w-2/3", "w-2/5"),
+                        ("w-4/5", "w-1/2"),
+                        ("w-3/5", "w-1/3"),
+                        ("w-3/4", "w-2/5"),
+                        ("w-2/3", "w-1/2"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        div {
+                            key: "home-skel-jump-{idx}",
+                            class: "flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+                            div { class: "w-12 h-12 rounded-[8px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                            div { class: "min-w-0 flex-1 space-y-2",
+                                div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Contextual & Rolling Mixes Shelf Skeleton
+            section { class: "space-y-3",
+                div { class: "flex items-center justify-between",
+                    div { class: "h-5 w-40 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                    div { class: "h-4 w-24 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                }
+                div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3",
+                    for (idx, title_w) in ["w-3/4", "w-2/3", "w-4/5", "w-3/5"].into_iter().enumerate() {
+                        div {
+                            key: "home-skel-mix-{idx}",
+                            class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-3 space-y-3",
+                            div { class: "aspect-square w-full rounded-[8px] bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                            div { class: "space-y-1.5",
+                                div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                div { class: "h-3 w-1/2 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Track Strip Skeleton
+            section { class: "space-y-3",
+                div { class: "h-5 w-36 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                div { class: "space-y-1.5",
+                    for (idx, (title_w, sub_w)) in [
+                        ("w-2/5", "w-1/4"),
+                        ("w-1/2", "w-1/3"),
+                        ("w-1/3", "w-1/4"),
+                        ("w-2/5", "w-1/3"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        div {
+                            key: "home-skel-track-{idx}",
+                            class: "flex items-center gap-3 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
+                            div { class: "w-10 h-10 rounded-[6px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                            div { class: "min-w-0 flex-1 space-y-1.5",
+                                div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                            }
+                            div { class: "h-3 w-10 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 pub fn HomePage() -> Element {
     let auth = use_auth();
     let health = use_system_health();
@@ -489,8 +629,20 @@ pub fn HomePage() -> Element {
     let mut checklist_dismissed = use_signal(load_checklist_dismissed);
 
     let setup_checklist = compute_setup_checklist(auth.navidrome_status(), &health.get());
-    let show_admin_checklist =
-        auth.is_admin() && !checklist_dismissed() && setup_checklist.should_show();
+    let show_admin_checklist = should_show_admin_checklist(
+        auth.is_admin(),
+        health.is_loaded(),
+        checklist_dismissed(),
+        &setup_checklist,
+    );
+
+    let readiness = HomeReadiness {
+        bootstrap_loaded: (studio.bootstrap_loaded)(),
+        browse_loaded: (studio.browse_loaded)(),
+        triage_loaded: (studio.triage_loaded)(),
+        mixes_loaded: (studio.mixes_loaded)(),
+    };
+    let home_ready = readiness.is_ready();
 
     let offline_only = player.offline_only();
     let mixes = studio.contextual_mixes.read().clone();
@@ -606,6 +758,14 @@ pub fn HomePage() -> Element {
         );
     }
 
+    let show_onboarding = should_show_home_onboarding(
+        readiness,
+        recent_albums.is_empty(),
+        playlists.is_empty(),
+        visible_triage.is_empty(),
+        mixes.is_empty(),
+    );
+
     rsx! {
         div { class: "space-y-8",
             if show_admin_checklist {
@@ -625,8 +785,11 @@ pub fn HomePage() -> Element {
                 }
             }
 
-            // 1. Quick-Resume Bento Grid (Recent Albums + Playlists)
-            if !recent_albums.is_empty() || !jump_playlists.is_empty() {
+            if !home_ready {
+                HomeLoadingSkeleton {}
+            } else {
+                // 1. Quick-Resume Bento Grid (Recent Albums + Playlists)
+                if !recent_albums.is_empty() || !jump_playlists.is_empty() {
                 section { class: "space-y-3",
                     div { class: "flex items-center justify-between",
                         h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
@@ -945,39 +1108,40 @@ pub fn HomePage() -> Element {
                 }
             }
 
-            // Clean Empty / First-Run Onboarding Card when Navidrome & Mixes are not yet populated
-            if recent_albums.is_empty() && playlists.is_empty() && visible_triage.is_empty() && mixes.is_empty() {
-                section { class: "rounded-[16px] bg-beet-surface border border-beet-border-default p-6 sm:p-8 text-center space-y-4",
-                    div { class: "w-12 h-12 rounded-full bg-beet-accent-surface text-beet-accent-text mx-auto flex items-center justify-center",
-                        IconCompass { size: 24 }
-                    }
-                    div { class: "space-y-1.5 max-w-md mx-auto",
-                        h2 { class: "text-[20px] font-bold text-beet-text-primary",
-                            "Welcome to Soulbeet Studio"
+                // Clean Empty / First-Run Onboarding Card when all slices finished loading and Home is empty
+                if show_onboarding {
+                    section { class: "rounded-[16px] bg-beet-surface border border-beet-border-default p-6 sm:p-8 text-center space-y-4",
+                        div { class: "w-12 h-12 rounded-full bg-beet-accent-surface text-beet-accent-text mx-auto flex items-center justify-center",
+                            IconCompass { size: 24 }
                         }
-                        p { class: "text-[14px] text-beet-text-secondary",
-                            "Connect Navidrome in Settings to stream your library, or jump straight into Search to Acquire & Play any track from the catalog."
-                        }
-                    }
-                    div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
-                        Link {
-                            to: Route::SearchPage {},
-                            class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105",
-                            "Search & Acquire"
-                        }
-                        if !show_admin_checklist {
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[14px] font-semibold transition-colors cursor-pointer",
-                                onclick: move |_| import_modal_open.set(true),
-                                IconLibrary { size: 16 }
-                                span { "Import Existing Library" }
+                        div { class: "space-y-1.5 max-w-md mx-auto",
+                            h2 { class: "text-[20px] font-bold text-beet-text-primary",
+                                "Welcome to Soulbeet Studio"
+                            }
+                            p { class: "text-[14px] text-beet-text-secondary",
+                                "Connect Navidrome in Settings to stream your library, or jump straight into Search to Acquire & Play any track from the catalog."
                             }
                         }
-                        Link {
-                            to: Route::DiscoverPage {},
-                            class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium",
-                            "Configure Taste DNA"
+                        div { class: "flex flex-wrap items-center justify-center gap-3 pt-1",
+                            Link {
+                                to: Route::SearchPage {},
+                                class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105",
+                                "Search & Acquire"
+                            }
+                            if !show_admin_checklist {
+                                button {
+                                    r#type: "button",
+                                    class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-accent-surface border border-beet-accent-solid/45 text-beet-accent-text hover:bg-beet-accent-solid hover:text-beet-text-primary text-[14px] font-semibold transition-colors cursor-pointer",
+                                    onclick: move |_| import_modal_open.set(true),
+                                    IconLibrary { size: 16 }
+                                    span { "Import Existing Library" }
+                                }
+                            }
+                            Link {
+                                to: Route::DiscoverPage {},
+                                class: "inline-flex items-center justify-center h-10 px-5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[14px] font-medium",
+                                "Configure Taste DNA"
+                            }
                         }
                     }
                 }
@@ -1146,5 +1310,130 @@ mod tests {
         assert!(checklist.should_show());
         assert_eq!(checklist.items[0].state, ChecklistState::Optional);
         assert_eq!(checklist.items[1].state, ChecklistState::Attention);
+    }
+
+    #[test]
+    fn setup_checklist_never_shows_while_health_is_unloaded() {
+        let default_health = SystemHealth::default();
+        let initial_checklist = compute_setup_checklist(NavidromeStatus::Unknown, &default_health);
+        assert_eq!(initial_checklist.ready_count(), 0);
+        assert!(initial_checklist
+            .items
+            .iter()
+            .all(|i| i.state == ChecklistState::Checking));
+        assert!(!initial_checklist.should_show());
+        assert!(!should_show_admin_checklist(
+            true,
+            false,
+            false,
+            &initial_checklist
+        ));
+
+        // Even if a degraded checklist is computed, unloaded health must still suppress the card.
+        let degraded_health = SystemHealth {
+            downloader_online: false,
+            importer: ImporterHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            navidrome_online: false,
+            storage: StorageHealth {
+                level: HealthLevel::Ready,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let degraded_checklist =
+            compute_setup_checklist(NavidromeStatus::NotLinked, &degraded_health);
+        assert!(degraded_checklist.should_show());
+        assert!(!should_show_admin_checklist(
+            true,
+            false,
+            false,
+            &degraded_checklist
+        ));
+        assert!(should_show_admin_checklist(
+            true,
+            true,
+            false,
+            &degraded_checklist
+        ));
+        assert!(!should_show_admin_checklist(
+            true,
+            true,
+            true,
+            &degraded_checklist
+        ));
+        assert!(!should_show_admin_checklist(
+            false,
+            true,
+            false,
+            &degraded_checklist
+        ));
+    }
+
+    #[test]
+    fn home_onboarding_requires_all_home_slices_loaded_and_empty() {
+        let all_loaded = HomeReadiness {
+            bootstrap_loaded: true,
+            browse_loaded: true,
+            triage_loaded: true,
+            mixes_loaded: true,
+        };
+        assert!(!should_show_home_onboarding(
+            HomeReadiness {
+                bootstrap_loaded: false,
+                ..all_loaded
+            },
+            true,
+            true,
+            true,
+            true
+        ));
+        assert!(!should_show_home_onboarding(
+            HomeReadiness {
+                browse_loaded: false,
+                ..all_loaded
+            },
+            true,
+            true,
+            true,
+            true
+        ));
+        assert!(!should_show_home_onboarding(
+            HomeReadiness {
+                triage_loaded: false,
+                ..all_loaded
+            },
+            true,
+            true,
+            true,
+            true
+        ));
+        assert!(!should_show_home_onboarding(
+            HomeReadiness {
+                mixes_loaded: false,
+                ..all_loaded
+            },
+            true,
+            true,
+            true,
+            true
+        ));
+        assert!(!should_show_home_onboarding(
+            all_loaded, false, true, true, true
+        ));
+        assert!(!should_show_home_onboarding(
+            all_loaded, true, false, true, true
+        ));
+        assert!(!should_show_home_onboarding(
+            all_loaded, true, true, false, true
+        ));
+        assert!(!should_show_home_onboarding(
+            all_loaded, true, true, true, false
+        ));
+        assert!(should_show_home_onboarding(
+            all_loaded, true, true, true, true
+        ));
     }
 }

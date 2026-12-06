@@ -68,6 +68,7 @@ pub enum Route {
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
+const OLED_PREPAINT_SCRIPT: &str = "try { if (localStorage.getItem('soulbeet_oled_mode') === 'true') document.documentElement.setAttribute('data-oled', 'true'); } catch (_) {}";
 
 #[cfg(feature = "server")]
 fn server_bind_addr() -> std::net::SocketAddr {
@@ -267,6 +268,7 @@ fn App() -> Element {
         document::Link { rel: "icon", href: FAVICON, sizes: "16x16 32x32 48x48 256x256" }
         document::Link { rel: "icon", href: ui::LOGO, r#type: "image/svg+xml" }
         fonts::Fonts {}
+        document::Script { "{OLED_PREPAINT_SCRIPT}" }
         document::Link { rel: "stylesheet", href: MAIN_CSS }
         document::Title { "Soulbeet" }
 
@@ -280,31 +282,49 @@ fn App() -> Element {
     }
 }
 
+fn is_login_route(route: &Route) -> bool {
+    matches!(
+        route,
+        Route::LoginPage {}
+            | Route::LoginReturnPage { .. }
+            | Route::LoginErrorPage { .. }
+            | Route::LoginErrorReturnPage { .. }
+    )
+}
+
+fn auth_guard_redirect_pending(is_logged_in: bool, route: &Route) -> bool {
+    is_logged_in == is_login_route(route)
+}
+
 #[component]
 fn AuthGuard() -> Element {
     let auth = use_auth();
     let nav = use_navigator();
     let current = use_route::<Route>();
+    let redirect_pending = auth_guard_redirect_pending(auth.is_logged_in(), &current);
 
-    use_effect(move || match (auth.is_logged_in(), &current) {
-        (
-            false,
-            Route::LoginPage {}
-            | Route::LoginReturnPage { .. }
-            | Route::LoginErrorPage { .. }
-            | Route::LoginErrorReturnPage { .. },
-        ) => {}
-        (false, _) => {
-            nav.replace(Route::LoginPage {});
+    use_effect(use_reactive(&current, move |route| {
+        match (auth.is_logged_in(), &route) {
+            (false, r) if is_login_route(r) => {}
+            (false, _) => {
+                nav.replace(Route::LoginPage {});
+            }
+            (true, Route::LoginPage {} | Route::LoginErrorPage { .. }) => leave_login(nav, None),
+            // Back to the request that asked for sign-in
+            (
+                true,
+                Route::LoginReturnPage { return_to }
+                | Route::LoginErrorReturnPage { return_to, .. },
+            ) => leave_login(nav, return_to.accepted()),
+            (true, _) => {}
         }
-        (true, Route::LoginPage {} | Route::LoginErrorPage { .. }) => leave_login(nav, None),
-        // Back to the request that asked for sign-in
-        (
-            true,
-            Route::LoginReturnPage { return_to } | Route::LoginErrorReturnPage { return_to, .. },
-        ) => leave_login(nav, return_to.accepted()),
-        (true, _) => {}
-    });
+    }));
+
+    if redirect_pending {
+        return rsx! {
+            div { class: "min-h-dvh bg-beet-canvas" }
+        };
+    }
 
     rsx! {
         Outlet::<Route> {}
@@ -428,6 +448,44 @@ mod tests {
             let parsed: Route = path.parse().unwrap();
             assert_eq!(parsed, expected);
             assert_eq!(parsed.to_string(), path);
+        }
+    }
+
+    #[test]
+    fn auth_guard_marks_redirect_pending_only_when_auth_and_route_mismatch() {
+        let login_routes = [
+            Route::LoginPage {},
+            Route::LoginReturnPage {
+                return_to: ReturnTo::default(),
+            },
+            Route::LoginErrorPage {
+                code: "denied".into(),
+            },
+            Route::LoginErrorReturnPage {
+                code: "denied".into(),
+                return_to: ReturnTo::default(),
+            },
+        ];
+        for route in &login_routes {
+            assert!(is_login_route(route), "{route:?}");
+            assert!(!auth_guard_redirect_pending(false, route), "{route:?}");
+            assert!(auth_guard_redirect_pending(true, route), "{route:?}");
+        }
+
+        let protected_routes = [
+            Route::HomePage {},
+            Route::SettingsPage {},
+            Route::SsoLinkResultPage {
+                code: "linked".into(),
+            },
+            Route::NotFoundPage {
+                segments: vec!["missing".into()],
+            },
+        ];
+        for route in &protected_routes {
+            assert!(!is_login_route(route), "{route:?}");
+            assert!(auth_guard_redirect_pending(false, route), "{route:?}");
+            assert!(!auth_guard_redirect_pending(true, route), "{route:?}");
         }
     }
 

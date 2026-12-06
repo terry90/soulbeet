@@ -123,7 +123,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     let nav = use_navigator();
 
     let mut target_id = use_signal(|| id.clone());
-    if *target_id.peek() != id {
+    let route_just_changed = *target_id.peek() != id;
+    if route_just_changed {
         target_id.set(id.clone());
     }
 
@@ -137,14 +138,14 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     let mut busy_mutation = use_signal(|| false);
     let mut req_id = use_signal(|| 0u64);
     let mut reload_tick = use_signal(|| 0u64);
-    let mut last_loaded_id = use_signal(String::new);
+    let mut last_loaded_id = use_signal(|| None::<String>);
 
     use_effect(move || {
         let pid = target_id();
         let _tick = reload_tick();
-        let route_changed = *last_loaded_id.peek() != pid;
+        let route_changed = last_loaded_id.peek().as_deref() != Some(pid.as_str());
         if route_changed {
-            last_loaded_id.set(pid.clone());
+            last_loaded_id.set(Some(pid.clone()));
             summary.set(None);
             tracks.set(Vec::new());
             error.set(None);
@@ -153,8 +154,16 @@ pub fn PlaylistDetailPage(id: String) -> Element {
             busy_mutation.set(false);
         }
         let boot = studio.bootstrap.read().clone();
+        let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
-            loading.set(true);
+            if boot_loaded {
+                error.set(Some(
+                    "Failed to load server configuration. Try refreshing.".to_string(),
+                ));
+                loading.set(false);
+            } else {
+                loading.set(true);
+            }
             return;
         };
         let Some(info) = boot.navidrome else {
@@ -271,13 +280,15 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         })
         .collect();
 
+    let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
+
     rsx! {
         div { class: "space-y-6",
             div { class: "flex items-center justify-between gap-2",
                 DetailBackPill {}
             }
 
-            if loading() && summary.read().is_none() {
+            if is_stale || (loading() && summary.read().is_none()) {
                 DetailPageSkeleton { label: "Loading playlist".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -710,7 +721,8 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let nav = use_navigator();
 
     let mut target_id = use_signal(|| id.clone());
-    if *target_id.peek() != id {
+    let route_just_changed = *target_id.peek() != id;
+    if route_just_changed {
         target_id.set(id.clone());
     }
 
@@ -722,6 +734,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
     let mut album_menu_open = use_signal(|| false);
     let mut album_menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
     let mut req_id = use_signal(|| 0u64);
+    let mut last_loaded_id = use_signal(|| None::<String>);
 
     // Release-group Editions Picker & switched-edition tracklist preview
     let mut editions_open = use_signal(|| false);
@@ -740,6 +753,9 @@ pub fn AlbumDetailPage(id: String) -> Element {
 
     use_effect(move || {
         let aid = target_id();
+        if last_loaded_id.peek().as_deref() != Some(aid.as_str()) {
+            last_loaded_id.set(Some(aid.clone()));
+        }
         album.set(None);
         tracks.set(Vec::new());
         error.set(None);
@@ -760,8 +776,16 @@ pub fn AlbumDetailPage(id: String) -> Element {
         let next_ed_det = edition_detail_req_id.peek().wrapping_add(1);
         edition_detail_req_id.set(next_ed_det);
         let boot = studio.bootstrap.read().clone();
+        let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
-            loading.set(true);
+            if boot_loaded {
+                error.set(Some(
+                    "Failed to load server configuration. Try refreshing.".to_string(),
+                ));
+                loading.set(false);
+            } else {
+                loading.set(true);
+            }
             return;
         };
         let Some(info) = boot.navidrome else {
@@ -858,11 +882,13 @@ pub fn AlbumDetailPage(id: String) -> Element {
         })
         .collect();
 
+    let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
+
     rsx! {
         div { class: "space-y-6",
             DetailBackPill {}
 
-            if loading() && album.read().is_none() {
+            if is_stale || (loading() && album.read().is_none()) {
                 DetailPageSkeleton { label: "Loading album".to_string() }
             } else if let Some(err) = error() {
                 div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-2",
@@ -1370,7 +1396,8 @@ pub fn ArtistDetailPage(id: String) -> Element {
     let nav = use_navigator();
 
     let mut target_id = use_signal(|| id.clone());
-    if *target_id.peek() != id {
+    let route_just_changed = *target_id.peek() != id;
+    if route_just_changed {
         target_id.set(id.clone());
     }
 
@@ -1381,19 +1408,32 @@ pub fn ArtistDetailPage(id: String) -> Element {
     let mut art_failed = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut req_id = use_signal(|| 0u64);
+    let mut last_loaded_id = use_signal(|| None::<String>);
     let mut open_album_menu = use_signal(|| None::<String>);
     let mut album_menu_triggers = use_hook(|| CopyValue::new(HashMap::<String, MenuTriggerRef>::new()));
 
     use_effect(move || {
         let artist_id = target_id();
+        if last_loaded_id.peek().as_deref() != Some(artist_id.as_str()) {
+            last_loaded_id.set(Some(artist_id.clone()));
+        }
         artist.set(None);
         albums.set(Vec::new());
         error.set(None);
         art_failed.set(false);
         radio_busy.set(false);
+        open_album_menu.set(None);
         let boot = studio.bootstrap.read().clone();
+        let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
-            loading.set(true);
+            if boot_loaded {
+                error.set(Some(
+                    "Failed to load server configuration. Try refreshing.".to_string(),
+                ));
+                loading.set(false);
+            } else {
+                loading.set(true);
+            }
             return;
         };
         let Some(info) = boot.navidrome else {
@@ -1452,11 +1492,13 @@ pub fn ArtistDetailPage(id: String) -> Element {
         });
     });
 
+    let is_stale = route_just_changed || last_loaded_id.read().as_deref() != Some(id.as_str());
+
     rsx! {
         div { class: "space-y-6",
             DetailBackPill {}
 
-            if loading() && artist.read().is_none() {
+            if is_stale || (loading() && artist.read().is_none()) {
                 DetailPageSkeleton {
                     round_art: true,
                     label: "Loading artist".to_string(),
