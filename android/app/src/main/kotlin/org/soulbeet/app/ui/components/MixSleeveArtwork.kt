@@ -971,6 +971,7 @@ fun LazyListScope.mixSleeveShelves(
                 layout = MixSleeveLayout.WIDE,
                 onOpenMix = onOpenMix,
                 onPlayMix = onPlayMix,
+                modifier = Modifier.animateItem(),
             )
         }
     }
@@ -983,6 +984,7 @@ fun LazyListScope.mixSleeveShelves(
                 layout = MixSleeveLayout.SQUARE,
                 onOpenMix = onOpenMix,
                 onPlayMix = onPlayMix,
+                modifier = Modifier.animateItem(),
             )
         }
     }

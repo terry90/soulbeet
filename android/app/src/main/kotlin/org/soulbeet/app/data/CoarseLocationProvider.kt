@@ -11,10 +11,17 @@ import android.os.CancellationSignal
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.round
+
+data class CachedCoarseLocation(
+    val lat: Double,
+    val lon: Double,
+    val isFresh: Boolean,
+)
 
 /**
  * Pure Android SDK coarse location reader for foreground-only Weather Mixes.
@@ -26,6 +33,7 @@ object CoarseLocationProvider {
 
     private const val FRESH_LAST_KNOWN_MAX_AGE_MS: Long = 15L * 60L * 1_000L
     private const val FALLBACK_LAST_KNOWN_MAX_AGE_MS: Long = 60L * 60L * 1_000L
+    private const val CLOCK_SKEW_TOLERANCE_MS: Long = 5_000L
 
     /**
      * Rounds a coordinate to 1 decimal place (0.1 degree, ~11 km) and normalizes -0.0 to 0.0.
@@ -54,14 +62,14 @@ object CoarseLocationProvider {
         ) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Returns foreground coarse (lat, lon) rounded to 0.1 degree, or null if permission is not
-     * granted, location providers are unavailable, or no fix can be obtained within [timeoutMs].
+     * Synchronously reads the best cached last-known coarse (lat, lon) rounded to 0.1 degree
+     * without blocking or triggering any active location fix.
+     *
+     * Returns null when permission is missing, providers are unavailable, or no valid recent
+     * last-known location exists within [FALLBACK_LAST_KNOWN_MAX_AGE_MS].
      */
     @SuppressLint("MissingPermission")
-    suspend fun getCoarseCoordinates(
-        context: Context,
-        timeoutMs: Long = 3_000L,
-    ): Pair<Double, Double>? {
+    fun getCachedCoarseCoordinates(context: Context): CachedCoarseLocation? {
         if (!hasCoarseLocationPermission(context)) return null
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
 
@@ -78,47 +86,85 @@ object CoarseLocationProvider {
         }
 
         val nowNanos = SystemClock.elapsedRealtimeNanos()
-        var freshestFallbackAgeMs: Long = Long.MAX_VALUE
-        var freshestFallbackCoords: Pair<Double, Double>? = null
+        val nowWallMs = System.currentTimeMillis()
+        var freshestAgeMs: Long = Long.MAX_VALUE
+        var freshestCoords: Pair<Double, Double>? = null
 
         for (provider in candidateProviders) {
             val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
             val sanitized = sanitizeCoarseCoordinates(loc.latitude, loc.longitude) ?: continue
-            val elapsedNanos = loc.elapsedRealtimeNanos
-            if (elapsedNanos <= 0L) continue
-            val ageMs = (nowNanos - elapsedNanos) / 1_000_000L
-            if (ageMs !in 0L..FALLBACK_LAST_KNOWN_MAX_AGE_MS) continue
+            val rawAgeMs = when {
+                loc.elapsedRealtimeNanos > 0L -> (nowNanos - loc.elapsedRealtimeNanos) / 1_000_000L
+                loc.time > 0L -> nowWallMs - loc.time
+                else -> continue
+            }
+            if (rawAgeMs !in -CLOCK_SKEW_TOLERANCE_MS..FALLBACK_LAST_KNOWN_MAX_AGE_MS) continue
+            val ageMs = rawAgeMs.coerceAtLeast(0L)
 
-            if (ageMs < freshestFallbackAgeMs) {
-                freshestFallbackAgeMs = ageMs
-                freshestFallbackCoords = sanitized
+            if (ageMs < freshestAgeMs) {
+                freshestAgeMs = ageMs
+                freshestCoords = sanitized
             }
         }
 
-        if (freshestFallbackCoords != null && freshestFallbackAgeMs <= FRESH_LAST_KNOWN_MAX_AGE_MS) {
-            return freshestFallbackCoords
-        }
+        val coords = freshestCoords ?: return null
+        return CachedCoarseLocation(
+            lat = coords.first,
+            lon = coords.second,
+            isFresh = freshestAgeMs <= FRESH_LAST_KNOWN_MAX_AGE_MS,
+        )
+    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val activeProviders = buildList {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    isProviderEnabledSafe(lm, LocationManager.FUSED_PROVIDER)
-                ) {
-                    add(LocationManager.FUSED_PROVIDER)
-                }
-                if (isProviderEnabledSafe(lm, LocationManager.NETWORK_PROVIDER)) {
-                    add(LocationManager.NETWORK_PROVIDER)
-                }
+    /**
+     * Requests a fresh foreground coarse (lat, lon) fix asynchronously on API 30+ without
+     * blocking callers that already have cached coordinates.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun requestFreshCoarseCoordinates(
+        context: Context,
+        timeoutMs: Long = 3_000L,
+    ): Pair<Double, Double>? {
+        if (!hasCoarseLocationPermission(context)) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+
+        val activeProviders = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                isProviderEnabledSafe(lm, LocationManager.FUSED_PROVIDER)
+            ) {
+                add(LocationManager.FUSED_PROVIDER)
             }
-            for (provider in activeProviders) {
-                val live = requestCurrentLocationApi30(context, lm, provider, timeoutMs)
-                if (live != null) {
-                    sanitizeCoarseCoordinates(live.latitude, live.longitude)?.let { return it }
-                }
+            if (isProviderEnabledSafe(lm, LocationManager.NETWORK_PROVIDER)) {
+                add(LocationManager.NETWORK_PROVIDER)
             }
         }
+        val deadlineMs = SystemClock.elapsedRealtime() + timeoutMs
+        for (provider in activeProviders) {
+            val remainingMs = deadlineMs - SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) break
+            val live = requestCurrentLocationApi30(context, lm, provider, remainingMs)
+            if (live != null) {
+                sanitizeCoarseCoordinates(live.latitude, live.longitude)?.let { return it }
+            }
+        }
+        return null
+    }
 
-        return freshestFallbackCoords
+    /**
+     * Returns foreground coarse (lat, lon) rounded to 0.1 degree, or null if permission is not
+     * granted, location providers are unavailable, or no fix can be obtained within [timeoutMs].
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun getCoarseCoordinates(
+        context: Context,
+        timeoutMs: Long = 3_000L,
+    ): Pair<Double, Double>? {
+        val cached = getCachedCoarseCoordinates(context)
+        if (cached != null && cached.isFresh) {
+            return cached.lat to cached.lon
+        }
+        return requestFreshCoarseCoordinates(context, timeoutMs)
+            ?: cached?.let { it.lat to it.lon }
     }
 
     private fun isProviderEnabledSafe(lm: LocationManager, provider: String): Boolean =
@@ -147,9 +193,9 @@ object CoarseLocationProvider {
                                 cont.resume(location)
                             }
                         }
-                    } catch (_: SecurityException) {
-                        if (cont.isActive) cont.resume(null)
-                    } catch (_: IllegalArgumentException) {
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: RuntimeException) {
                         if (cont.isActive) cont.resume(null)
                     }
                 }

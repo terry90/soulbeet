@@ -153,18 +153,22 @@ fun NowPlayingSheet(
     var showCodecInfo by remember { mutableStateOf(false) }
     var showPreviewInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
 
-    val codecBadge = remember(state.currentTrackDetails, pb.audioQualityProfile) {
+    val activeTrackId = pb.currentTrackId
+    val trackDetails = state.currentTrackDetails?.takeIf { activeTrackId != null && it.id == activeTrackId }
+    val discoveryInfo = state.currentDiscoveryInfo?.takeIf { activeTrackId != null && it.songId == activeTrackId }
+
+    val codecBadge = remember(trackDetails, pb.audioQualityProfile) {
         FormattingUtils.formatCodecBadge(
-            suffix = state.currentTrackDetails?.suffix,
-            bitRateKbps = state.currentTrackDetails?.bitRate,
+            suffix = trackDetails?.suffix,
+            bitRateKbps = trackDetails?.bitRate,
             profile = pb.audioQualityProfile,
         )
     }
-    val reasonPill = remember(state.currentDiscoveryInfo) {
-        FormattingUtils.parseDiscoveryReason(state.currentDiscoveryInfo?.reasonJson)
+    val reasonPill = remember(discoveryInfo) {
+        FormattingUtils.parseDiscoveryReason(discoveryInfo?.reasonJson)
     }
-    val expiryPill = remember(state.currentDiscoveryInfo) {
-        FormattingUtils.formatExpiryCountdown(state.currentDiscoveryInfo?.expiresAt)
+    val expiryPill = remember(discoveryInfo) {
+        FormattingUtils.formatExpiryCountdown(discoveryInfo?.expiresAt)
     }
 
     ModalBottomSheet(
@@ -463,8 +467,8 @@ fun NowPlayingSheet(
                         codecBadge = codecBadge,
                         showCodecInfo = showCodecInfo,
                         isOfflineCached = pb.isOfflineCached,
-                        originalSuffix = state.currentTrackDetails?.suffix,
-                        originalBitRate = state.currentTrackDetails?.bitRate,
+                        originalSuffix = trackDetails?.suffix,
+                        originalBitRate = trackDetails?.bitRate,
                         onToggleCodecInfo = { showCodecInfo = !showCodecInfo },
                         onSeekTo = onSeekTo,
                     )
@@ -680,8 +684,17 @@ fun NowPlayingSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
+                            val queueCount = if (state.queueTracks.isNotEmpty()) {
+                                state.queueTracks.size
+                            } else {
+                                pb.queueTrackIds.size
+                            }
                             Text(
-                                text = "Queue (${state.queueTracks.size})",
+                                text = if (state.isLoadingQueue && queueCount == 0) {
+                                    "Queue"
+                                } else {
+                                    "Queue ($queueCount)"
+                                },
                                 style = type.bodySm,
                                 color = colors.textSecondary,
                             )
@@ -972,6 +985,7 @@ private fun UpNextQueueSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val isQueueLoading = state.isLoadingQueue && state.queueTracks.isEmpty()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -979,7 +993,15 @@ private fun UpNextQueueSheet(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Up Next", style = type.titleMd, color = colors.textPrimary)
-                    Text("${state.queueTracks.size} TRACKS", style = type.monoXs, color = colors.textMuted)
+                    Text(
+                        text = if (isQueueLoading) {
+                            "LOADING QUEUE..."
+                        } else {
+                            "${state.queueTracks.size} TRACKS"
+                        },
+                        style = type.monoXs,
+                        color = colors.textMuted,
+                    )
                 }
                 if (state.queueTracks.isNotEmpty()) {
                     TextButton(
@@ -995,14 +1017,39 @@ private fun UpNextQueueSheet(
                 }
             }
 
-            if (state.queueTracks.isEmpty()) {
-                Text(
-                    text = "Queue is empty",
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(vertical = 24.dp),
-                )
-            } else {
+            when {
+                isQueueLoading -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Loading queue...",
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+
+                state.queueTracks.isEmpty() -> {
+                    Text(
+                        text = "Queue is empty",
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                }
+
+                else -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1086,6 +1133,7 @@ private fun UpNextQueueSheet(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -1103,6 +1151,10 @@ private fun ConnectDevicesSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val connect = state.connectState
+    val isConnecting = !state.config.offlineOnly &&
+        state.isConnectingConnectWs &&
+        connect?.connected != true
+    val isConnected = !state.config.offlineOnly && connect?.connected == true
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1126,46 +1178,86 @@ private fun ConnectDevicesSheet(
             ) {
                 Text("Connect Devices", style = type.titleMd, color = colors.textPrimary)
                 Surface(
-                    color = if (connect?.connected == true) colors.leafSurface else colors.surface,
+                    color = if (isConnected) colors.leafSurface else colors.surface,
                     shape = SoulbeetShapes.full,
                 ) {
                     Text(
-                        text = if (connect?.connected == true) "CONNECTED" else "DISCONNECTED",
+                        text = when {
+                            isConnected -> "CONNECTED"
+                            isConnecting -> "CONNECTING"
+                            else -> "DISCONNECTED"
+                        },
                         style = type.monoXs,
-                        color = if (connect?.connected == true) colors.leafText else colors.textMuted,
+                        color = when {
+                            isConnected -> colors.leafText
+                            isConnecting -> colors.textSecondary
+                            else -> colors.textMuted
+                        },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
 
             val devices = connect?.devices.orEmpty()
-            if (connect?.connected != true) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Disconnected from Soulbeet Connect",
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                    )
-                    OutlinedButton(
-                        onClick = onReconnect,
-                        shape = SoulbeetShapes.full,
-                        border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
-                        modifier = Modifier.heightIn(min = 48.dp),
+            when {
+                isConnecting -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Text(
-                            text = "Reconnect",
+                            text = "Connecting to Soulbeet Connect...",
                             style = type.bodySm,
-                            color = colors.leafText,
+                            color = colors.textSecondary,
                         )
                     }
                 }
-            } else if (devices.isEmpty()) {
-                Text(
-                    text = "This Android phone is the only active Soulbeet Connect device right now.",
-                    style = type.bodySm,
-                    color = colors.textSecondary,
-                )
-            } else {
+
+                !isConnected -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (state.config.offlineOnly) {
+                                "Offline Only Mode is enabled. Connect online to use Soulbeet Connect."
+                            } else {
+                                "Disconnected from Soulbeet Connect"
+                            },
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                        if (!state.config.offlineOnly) {
+                            OutlinedButton(
+                                onClick = onReconnect,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(
+                                    text = "Reconnect",
+                                    style = type.bodySm,
+                                    color = colors.leafText,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                devices.isEmpty() -> {
+                    Text(
+                        text = "This Android phone is the only active Soulbeet Connect device right now.",
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                    )
+                }
+
+                else -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1250,6 +1342,7 @@ private fun ConnectDevicesSheet(
                             }
                         }
                     }
+                }
                 }
             }
 

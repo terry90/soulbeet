@@ -148,8 +148,11 @@ fun LibraryScreen(
     val focusManager = LocalFocusManager.current
     val cacheStats = state.cacheStats
     val usedBytes = cacheStats?.totalAudioBytes?.toLong() ?: 0L
-    val maxBytes = cacheStats?.maxAudioBytes?.toLong() ?: (4L * 1024L * 1024L * 1024L)
+    val maxBytes = state.config.cacheMaxAudioBytes
+        ?: cacheStats?.maxAudioBytes?.toLong()
+        ?: (4L * 1024L * 1024L * 1024L)
     val budgetFrac = FormattingUtils.cacheBudgetFraction(usedBytes, maxBytes)
+    val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val currentState by rememberUpdatedState(state)
@@ -333,13 +336,19 @@ fun LibraryScreen(
                         icon = Icons.AutoMirrored.Filled.QueueMusic,
                         iconTint = colors.leafText,
                         title = "Your Playlists",
-                        count = userPlaylists.size,
+                        count = if (isLibraryReady || userPlaylists.isNotEmpty()) userPlaylists.size else null,
                         actionLabel = "New Playlist",
                         actionEnabled = !state.config.offlineOnly && !state.playlistMutationInFlight,
                         onActionClick = { showCreatePlaylistDialog = true },
                     )
                 }
-                if (userPlaylists.isEmpty()) {
+                if (!isLibraryReady && userPlaylists.isEmpty()) {
+                    item(key = "loading_user_playlists") {
+                        LoadingLibraryNotice(
+                            if (state.isCompletingInitialSync) "Syncing playlists..." else "Loading playlists...",
+                        )
+                    }
+                } else if (userPlaylists.isEmpty()) {
                     item(key = "empty_user_playlists") {
                         EmptyLibraryNotice("No custom playlists yet. Tap + New Playlist to create one.")
                     }
@@ -553,7 +562,8 @@ fun LibraryScreen(
                     }
                     val trimmedQuery = state.libraryTrackQuery.trim()
                     val countText = when {
-                        state.libraryTracksLoading && state.libraryTracks.isEmpty() -> "Loading tracks..."
+                        (!isLibraryReady || state.libraryTracksLoading) && state.libraryTracks.isEmpty() ->
+                            if (state.isCompletingInitialSync) "Syncing tracks..." else "Loading tracks..."
                         trimmedQuery.isNotEmpty() && state.libraryTracksTotal == 1L -> "$formattedTotal matching track"
                         trimmedQuery.isNotEmpty() -> "$formattedTotal matching tracks"
                         state.libraryTracksTotal == 1L -> "$formattedTotal track"
@@ -641,7 +651,7 @@ fun LibraryScreen(
                     }
                 }
 
-                if (state.libraryTracksLoading && state.libraryTracks.isEmpty()) {
+                if ((!isLibraryReady || state.libraryTracksLoading) && state.libraryTracks.isEmpty()) {
                     item(key = "tracks_loading") {
                         Box(
                             modifier = Modifier
@@ -721,7 +731,13 @@ fun LibraryScreen(
             }
 
             LibraryCategory.ARTISTS -> {
-                if (state.artists.isEmpty()) {
+                if (!isLibraryReady && state.artists.isEmpty()) {
+                    item(key = "loading_artists") {
+                        LoadingLibraryNotice(
+                            if (state.isCompletingInitialSync) "Syncing artists..." else "Loading artists...",
+                        )
+                    }
+                } else if (state.artists.isEmpty()) {
                     item(key = "empty_artists") { EmptyLibraryNotice("No artists synced yet.") }
                 } else {
                     items(state.artists, key = { it.id }) { artist ->
@@ -744,7 +760,13 @@ fun LibraryScreen(
             }
 
             LibraryCategory.ALBUMS -> {
-                if (state.albums.isEmpty()) {
+                if (!isLibraryReady && state.albums.isEmpty()) {
+                    item(key = "loading_albums") {
+                        LoadingLibraryNotice(
+                            if (state.isCompletingInitialSync) "Syncing albums..." else "Loading albums...",
+                        )
+                    }
+                } else if (state.albums.isEmpty()) {
                     item(key = "empty_albums") { EmptyLibraryNotice("No albums synced yet.") }
                 } else {
                     items(state.albums, key = { it.id }) { album ->
@@ -769,7 +791,13 @@ fun LibraryScreen(
             }
 
             LibraryCategory.STARRED -> {
-                if (state.starredTracks.isEmpty()) {
+                if (!isLibraryReady && state.starredTracks.isEmpty()) {
+                    item(key = "loading_starred") {
+                        LoadingLibraryNotice(
+                            if (state.isCompletingInitialSync) "Syncing starred tracks..." else "Loading starred tracks...",
+                        )
+                    }
+                } else if (state.starredTracks.isEmpty()) {
                     item(key = "empty_starred") { EmptyLibraryNotice("No starred tracks yet.") }
                 } else {
                     itemsIndexed(state.starredTracks, key = { _, t -> "star_${t.id}" }) { index, track ->
@@ -796,7 +824,13 @@ fun LibraryScreen(
             }
 
             LibraryCategory.DISCOVERY -> {
-                if (state.triageDeck.isEmpty()) {
+                if (!isLibraryReady && state.triageDeck.isEmpty()) {
+                    item(key = "loading_discovery") {
+                        LoadingLibraryNotice(
+                            if (state.isCompletingInitialSync) "Syncing discovery tracks..." else "Loading discovery tracks...",
+                        )
+                    }
+                } else if (state.triageDeck.isEmpty()) {
                     item(key = "empty_discovery") { EmptyLibraryNotice("No pending discovery tracks.") }
                 } else {
                     items(state.triageDeck, key = { "disc_${it.discovery.id}" }) { card ->
@@ -826,7 +860,13 @@ fun LibraryScreen(
             }
 
             LibraryCategory.OFFLINE -> {
-                if (state.offlineTracks.isEmpty()) {
+                if (!isLibraryReady && state.offlineTracks.isEmpty()) {
+                    item(key = "loading_offline") {
+                        LoadingLibraryNotice(
+                            if (state.isCompletingInitialSync) "Syncing cached tracks..." else "Loading cached tracks...",
+                        )
+                    }
+                } else if (state.offlineTracks.isEmpty()) {
                     item(key = "empty_offline") {
                         EmptyLibraryNotice("Pin any playlist or album to download tracks for offline listening.")
                     }
@@ -878,7 +918,7 @@ private fun PlaylistSectionHeader(
     icon: ImageVector,
     iconTint: Color,
     title: String,
-    count: Int,
+    count: Int?,
     actionLabel: String? = null,
     actionEnabled: Boolean = true,
     onActionClick: (() -> Unit)? = null,
@@ -910,11 +950,13 @@ private fun PlaylistSectionHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = "$count",
-                style = type.monoXs,
-                color = colors.textMuted,
-            )
+            if (count != null) {
+                Text(
+                    text = "$count",
+                    style = type.monoXs,
+                    color = colors.textMuted,
+                )
+            }
         }
         if (actionLabel != null && onActionClick != null) {
             Surface(
@@ -1058,6 +1100,36 @@ private fun PinnableContainerRow(
             onClick = onTogglePin,
             contentDescriptionTarget = title,
         )
+    }
+}
+
+@Composable
+private fun LoadingLibraryNotice(message: String) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(
+                color = colors.leafSolid,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = message,
+                style = type.bodySm,
+                color = colors.textSecondary,
+            )
+        }
     }
 }
 
@@ -1326,6 +1398,7 @@ internal fun ContainerDetailSheet(
             ) {
                 Button(
                     onClick = onPlayAll,
+                    enabled = detail.tracks.isNotEmpty() && !detail.isLoading,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.leafSolid,
                         contentColor = colors.leafInk,
@@ -1373,51 +1446,79 @@ internal fun ContainerDetailSheet(
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                itemsIndexed(detail.tracks, key = { idx, t -> "cd_${idx}_${t.id}" }) { idx, track ->
-                    val isCached = state.offlineTrackIds.contains(track.id)
-                    val removeAction: (() -> Unit)? = when {
-                        detail.isStaticUserPlaylist -> {
-                            if (playlistMutationInFlight) null else ({ onRemoveFromPlaylist(track) })
-                        }
-                        detail.isSmartOrSystemPlaylist -> null
-                        else -> ({ onRemoveFromLibrary(track) })
-                    }
-                    val removeLabel = if (detail.isStaticUserPlaylist) {
-                        "Remove from playlist"
-                    } else {
-                        "Remove from library"
-                    }
-                    val removeIcon = if (detail.isStaticUserPlaylist) {
-                        Icons.Filled.RemoveCircleOutline
-                    } else {
-                        Icons.Filled.DeleteOutline
-                    }
-                    TrackRow(
-                        title = track.title,
-                        artist = track.artistName,
-                        durationSecs = track.durationSecs,
-                        coverArtId = track.coverArtId,
-                        artAuthority = artAuthority,
-                        isPlaying = state.playback.currentTrackId == track.id,
-                        isOfflineCached = isCached,
-                        isUnavailableOffline = state.config.offlineOnly && !isCached,
-                        isPendingDiscovery = track.isDiscovery,
-                        isStarred = track.starred,
-                        userRating = track.userRating.toInt(),
-                        onClick = { onPlayIndex(idx) },
-                        onStarClick = { onStarTrack(track) },
-                        onRemoveClick = removeAction,
-                        removeLabel = removeLabel,
-                        removeIcon = removeIcon,
-                        onAddToPlaylistClick = { onAddToPlaylist(track) },
-                        onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+            if (detail.isLoading && detail.tracks.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = colors.leafSolid,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(28.dp),
                     )
+                    Text(
+                        text = "Loading tracks...",
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                    )
+                }
+            } else if (detail.tracks.isEmpty()) {
+                val emptyText = when (detail.kind) {
+                    ContainerKind.USER_PLAYLIST, ContainerKind.SMART_PLAYLIST -> "No tracks in this playlist."
+                    ContainerKind.ALBUM -> "No tracks in this album."
+                    ContainerKind.ARTIST -> "No tracks for this artist."
+                }
+                EmptyLibraryNotice(emptyText)
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(detail.tracks, key = { idx, t -> "cd_${idx}_${t.id}" }) { idx, track ->
+                        val isCached = state.offlineTrackIds.contains(track.id)
+                        val removeAction: (() -> Unit)? = when {
+                            detail.isStaticUserPlaylist -> {
+                                if (playlistMutationInFlight) null else ({ onRemoveFromPlaylist(track) })
+                            }
+                            detail.isSmartOrSystemPlaylist -> null
+                            else -> ({ onRemoveFromLibrary(track) })
+                        }
+                        val removeLabel = if (detail.isStaticUserPlaylist) {
+                            "Remove from playlist"
+                        } else {
+                            "Remove from library"
+                        }
+                        val removeIcon = if (detail.isStaticUserPlaylist) {
+                            Icons.Filled.RemoveCircleOutline
+                        } else {
+                            Icons.Filled.DeleteOutline
+                        }
+                        TrackRow(
+                            title = track.title,
+                            artist = track.artistName,
+                            durationSecs = track.durationSecs,
+                            coverArtId = track.coverArtId,
+                            artAuthority = artAuthority,
+                            isPlaying = state.playback.currentTrackId == track.id,
+                            isOfflineCached = isCached,
+                            isUnavailableOffline = state.config.offlineOnly && !isCached,
+                            isPendingDiscovery = track.isDiscovery,
+                            isStarred = track.starred,
+                            userRating = track.userRating.toInt(),
+                            onClick = { onPlayIndex(idx) },
+                            onStarClick = { onStarTrack(track) },
+                            onRemoveClick = removeAction,
+                            removeLabel = removeLabel,
+                            removeIcon = removeIcon,
+                            onAddToPlaylistClick = { onAddToPlaylist(track) },
+                            onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                        )
+                    }
                 }
             }
             }

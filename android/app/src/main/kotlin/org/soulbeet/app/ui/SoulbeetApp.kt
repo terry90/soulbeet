@@ -1,8 +1,10 @@
 package org.soulbeet.app.ui
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -49,6 +52,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -58,12 +62,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
@@ -100,9 +107,17 @@ import kotlin.math.abs
 @Composable
 fun SoulbeetApp(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val oledMode = state.config.oledMode
+    LaunchedEffect(oledMode) {
+        (context as? Activity)?.window?.decorView?.setBackgroundColor(
+            if (oledMode) android.graphics.Color.BLACK else 0xFF0F0518.toInt(),
+        )
+    }
 
-    SoulbeetTheme(oledMode = state.config.oledMode) {
+    SoulbeetTheme(oledMode = oledMode) {
         val colors = LocalSoulbeetColors.current
+        val type = LocalSoulbeetTypography.current
 
         when {
             state.isBooting -> {
@@ -134,6 +149,32 @@ fun SoulbeetApp(viewModel: MainViewModel) {
                     onConnectPassword = viewModel::connectWithPassword,
                     onConnectToken = viewModel::connectWithToken,
                 )
+            }
+
+            state.isCompletingInitialSync -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.canvas),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        SoulbeetPixelLogo(size = 64.dp)
+                        CircularProgressIndicator(
+                            color = colors.leafSolid,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        Text(
+                            text = "Syncing your library...",
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
             }
 
             else -> {
@@ -356,6 +397,7 @@ private fun MainStudioShell(
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
                     onDismissCultureEditor = { viewModel.setShowCultureEditor(false) },
                     onSaveCultureProfile = viewModel::updateCultureProfile,
+                    onRetryCultureProfile = viewModel::retryCultureProfile,
                     liveWeatherLocationEnabled = state.liveWeatherLocationEnabled,
                     onToggleLiveWeatherLocation = viewModel::setLiveWeatherLocationEnabled,
                     onShowMessage = viewModel::showMessage,
@@ -512,6 +554,7 @@ private fun MainStudioShell(
             onOpenMatchPicker = viewModel::loadMatchChoices,
             onCloseMatchPicker = viewModel::closeMatchPicker,
             onResolveImportChoice = viewModel::resolveImportChoice,
+            onReconnect = viewModel::reconnectTransfers,
             notice = state.notice,
             onDismissNotice = viewModel::dismissNotice,
         )
@@ -736,65 +779,63 @@ private fun SoulbeetTopAppBar(
             ) {
                 val hasAttention = needsAttentionTransfers > 0
                 val hasActive = activeTransfers > 0
-                if (hasAttention || hasActive) {
-                    val badgeCount = if (hasAttention) needsAttentionTransfers else activeTransfers
-                    val badgeBg = if (hasAttention) colors.goldSurface else colors.accentSurface
-                    val badgeFg = if (hasAttention) colors.gold else colors.accentText
-                    val badgeBorder = badgeFg.copy(alpha = 0.5f)
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(SoulbeetShapes.full)
-                            .clickable(role = Role.Button, onClick = onOpenTransfers),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            modifier = Modifier.height(34.dp),
-                            color = badgeBg,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, badgeBorder),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                val showBadge = hasAttention || hasActive
+                val badgeCount = if (hasAttention) needsAttentionTransfers else activeTransfers
+                val badgeText = when {
+                    badgeCount > 99 -> "99+"
+                    hasAttention -> "$badgeCount!"
+                    else -> "$badgeCount"
+                }
+                val iconTint = when {
+                    hasAttention -> colors.gold
+                    hasActive -> colors.accentText
+                    else -> colors.textSecondary
+                }
+                val transferDescription = when {
+                    hasAttention && hasActive ->
+                        "Server transfers: $activeTransfers active, $needsAttentionTransfers needing attention"
+                    hasAttention ->
+                        "Server transfers: $needsAttentionTransfers needing attention"
+                    hasActive ->
+                        "Server transfers: $activeTransfers active"
+                    else ->
+                        "Server transfers"
+                }
+                IconButton(
+                    onClick = onOpenTransfers,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudDownload,
+                            contentDescription = transferDescription,
+                            tint = iconTint,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        if (showBadge) {
+                            val badgeBg = if (hasAttention) colors.gold else colors.accentText
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 6.dp, end = 4.dp)
+                                    .heightIn(min = 16.dp)
+                                    .widthIn(min = 16.dp)
+                                    .clip(SoulbeetShapes.full)
+                                    .background(badgeBg)
+                                    .border(1.dp, colors.canvas, SoulbeetShapes.full)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .clearAndSetSemantics {},
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudDownload,
-                                    contentDescription = if (hasAttention) {
-                                        "Transfers needing attention"
-                                    } else {
-                                        "Active transfers"
-                                    },
-                                    tint = badgeFg,
-                                    modifier = Modifier.size(15.dp),
-                                )
                                 Text(
-                                    text = if (hasAttention && hasActive) {
-                                        "$activeTransfers · $needsAttentionTransfers!"
-                                    } else if (hasAttention) {
-                                        "$badgeCount!"
-                                    } else {
-                                        "$badgeCount"
-                                    },
-                                    style = type.monoXs,
-                                    color = badgeFg,
+                                    text = badgeText,
+                                    style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                    color = colors.leafInk,
                                     maxLines = 1,
                                     softWrap = false,
                                 )
                             }
                         }
-                    }
-                } else {
-                    IconButton(
-                        onClick = onOpenTransfers,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CloudDownload,
-                            contentDescription = "Server transfers",
-                            tint = colors.textSecondary,
-                        )
                     }
                 }
 
