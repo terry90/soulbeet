@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
+import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.ui.SoulbeetApp
 
 /**
@@ -31,6 +32,9 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
+        if (AppPreferencesStore.readOledModeSync(this)) {
+            window.decorView.setBackgroundColor(Color.BLACK)
+        }
         if (savedInstanceState == null) {
             requestNotificationPermissionIfNeeded()
         }

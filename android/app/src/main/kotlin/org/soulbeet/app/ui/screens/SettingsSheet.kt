@@ -253,9 +253,13 @@ fun SettingsSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Offline Cache", style = type.body, color = colors.textPrimary)
                         Text(
-                            text = "${FormattingUtils.formatCacheBudget(usedBytes, effectiveMaxBytes)} · $cachedCount tracks (${FormattingUtils.formatBytes(unpinnedBytes)} unpinned)",
+                            text = if (cacheStats == null) {
+                                "Loading cache usage..."
+                            } else {
+                                "${FormattingUtils.formatCacheBudget(usedBytes, effectiveMaxBytes)} · $cachedCount tracks (${FormattingUtils.formatBytes(unpinnedBytes)} unpinned)"
+                            },
                             style = type.monoSm,
-                            color = colors.textSecondary,
+                            color = if (cacheStats == null) colors.textMuted else colors.textSecondary,
                         )
                     }
                 }
@@ -343,6 +347,8 @@ fun SettingsSheet(
                 val showAcceptSharesError = state.acceptShares == null &&
                     acceptSharesError != null &&
                     !state.config.offlineOnly
+                val showAcceptSharesSpinner = (state.acceptSharesLoading && state.acceptShares == null) ||
+                    state.acceptSharesSaving
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -361,8 +367,8 @@ fun SettingsSheet(
                             Text(
                                 text = when {
                                     state.config.offlineOnly -> "Connect online to manage sharing settings"
-                                    state.acceptSharesLoading && state.acceptShares == null -> "Loading preference..."
                                     showAcceptSharesError -> acceptSharesError
+                                    showAcceptSharesSpinner && state.acceptShares == null -> "Loading preference..."
                                     else -> "Allow other household users to share tracks into your library"
                                 },
                                 style = type.bodySm,
@@ -371,7 +377,7 @@ fun SettingsSheet(
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    if ((state.acceptSharesLoading && state.acceptShares == null) || state.acceptSharesSaving) {
+                    if (showAcceptSharesSpinner) {
                         Box(
                             modifier = Modifier.size(48.dp),
                             contentAlignment = Alignment.Center,
@@ -396,8 +402,22 @@ fun SettingsSheet(
                                 color = colors.textPrimary,
                             )
                         }
+                    } else if (state.config.offlineOnly && state.acceptShares == null) {
+                        Surface(
+                            color = colors.surface,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                        ) {
+                            Text(
+                                text = "OFFLINE",
+                                style = type.monoXs,
+                                color = colors.textMuted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     } else {
                         val switchEnabled = !state.config.offlineOnly &&
+                            !state.acceptSharesLoading &&
                             !state.acceptSharesSaving &&
                             state.acceptShares != null
                         Switch(
@@ -484,13 +504,21 @@ fun SettingsSheet(
                         Icon(Icons.Filled.CloudSync, contentDescription = null, tint = colors.leafText)
                         Column {
                             Text("Library Sync & Offline Changes", style = type.body, color = colors.textPrimary)
-                            val pending = outbox?.pendingCount ?: 0uL
-                            val dead = outbox?.deadLetterCount ?: 0uL
-                            Text(
-                                text = "$pending pending · $dead failed",
-                                style = type.monoSm,
-                                color = if (dead > 0uL) colors.crimsonText else colors.textSecondary,
-                            )
+                            if (outbox == null) {
+                                Text(
+                                    text = "Loading sync status...",
+                                    style = type.monoSm,
+                                    color = colors.textMuted,
+                                )
+                            } else {
+                                val pending = outbox.pendingCount
+                                val dead = outbox.deadLetterCount
+                                Text(
+                                    text = "$pending pending · $dead failed",
+                                    style = type.monoSm,
+                                    color = if (dead > 0uL) colors.crimsonText else colors.textSecondary,
+                                )
+                            }
                         }
                     }
 

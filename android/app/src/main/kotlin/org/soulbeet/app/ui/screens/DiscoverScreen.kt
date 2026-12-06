@@ -27,7 +27,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -88,6 +90,7 @@ fun DiscoverScreen(
     onOpenCultureEditor: () -> Unit,
     onDismissCultureEditor: () -> Unit,
     onSaveCultureProfile: (homeCountry: String?, ratio: Float, weatherCity: String?) -> Unit,
+    onRetryCultureProfile: () -> Unit = {},
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -139,6 +142,7 @@ fun DiscoverScreen(
                     onPlay = { onPlayMix(hero) },
                     onTogglePin = { onTogglePin(pinTarget, hero.title) },
                     onSteer = { option -> onSteerMix(hero.slug, option) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -154,7 +158,12 @@ fun DiscoverScreen(
 
         // 3. Fast Triage Swipeable Card Deck
         item(key = "fast_triage_deck") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val isLibraryReady = state.hasLoadedLibrarySnapshot && !state.isCompletingInitialSync
+            val showPendingCount = isLibraryReady || state.triageDeck.isNotEmpty()
+            Column(
+                modifier = Modifier.animateItem(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,16 +175,49 @@ fun DiscoverScreen(
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "${state.triageDeck.size} PENDING",
+                        text = when {
+                            showPendingCount -> "${state.triageDeck.size} PENDING"
+                            state.isCompletingInitialSync -> "SYNCING..."
+                            else -> "LOADING..."
+                        },
                         style = type.monoXs,
-                        color = colors.accentText,
+                        color = if (showPendingCount) colors.accentText else colors.textMuted,
                     )
                 }
 
                 val topCard = state.playback.currentTrackId?.let { curId ->
                     state.triageDeck.firstOrNull { it.discovery.songId == curId }
                 } ?: state.triageDeck.firstOrNull()
-                if (topCard == null) {
+                if (!isLibraryReady && topCard == null) {
+                    Surface(
+                        color = colors.surface,
+                        shape = SoulbeetShapes.lg,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.accentText,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Text(
+                                text = if (state.isCompletingInitialSync) {
+                                    "Syncing discovery queue..."
+                                } else {
+                                    "Loading discovery queue..."
+                                },
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                } else if (topCard == null) {
                     Surface(
                         color = colors.surface,
                         shape = SoulbeetShapes.lg,
@@ -223,15 +265,20 @@ fun DiscoverScreen(
         item(key = "taste_dna") {
             TasteDnaCard(
                 profile = state.cultureProfile,
+                hasLoadedCultureProfile = state.hasLoadedCultureProfile,
+                isOfflineOnly = state.config.offlineOnly,
                 liveWeatherLocationEnabled = liveWeatherLocationEnabled,
                 onEditClick = onOpenCultureEditor,
+                onRetryClick = onRetryCultureProfile,
+                modifier = Modifier.animateItem(),
             )
         }
     }
 
-    if (state.showCultureEditor) {
+    val loadedCultureProfile = state.cultureProfile
+    if (state.showCultureEditor && loadedCultureProfile != null) {
         CultureProfileEditorDialog(
-            initial = state.cultureProfile,
+            initial = loadedCultureProfile,
             liveWeatherLocationEnabled = liveWeatherLocationEnabled,
             onToggleLiveWeatherLocation = { enabled ->
                 if (!enabled) {
@@ -444,18 +491,112 @@ private fun SwipeableTriageCard(
 @Composable
 private fun TasteDnaCard(
     profile: UserCultureProfileUi?,
+    hasLoadedCultureProfile: Boolean,
+    isOfflineOnly: Boolean,
     liveWeatherLocationEnabled: Boolean,
     onEditClick: () -> Unit,
+    onRetryClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val weights = profile?.inferredAreaWeights.orEmpty()
+
+    if (profile == null) {
+        Surface(
+            color = colors.surface,
+            shape = SoulbeetShapes.lg,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Your Taste DNA",
+                        style = type.titleMd,
+                        color = colors.textPrimary,
+                    )
+                    if (!hasLoadedCultureProfile) {
+                        CircularProgressIndicator(
+                            color = colors.textMuted,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                if (!hasLoadedCultureProfile) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(SoulbeetShapes.full)
+                            .background(colors.surfaceHigh),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.55f)
+                            .height(14.dp)
+                            .clip(SoulbeetShapes.xs)
+                            .background(colors.surfaceHigh),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.38f)
+                            .height(12.dp)
+                            .clip(SoulbeetShapes.xs)
+                            .background(colors.surfaceHigh),
+                    )
+                } else if (isOfflineOnly) {
+                    Text(
+                        text = "Taste DNA unavailable offline",
+                        style = type.body,
+                        color = colors.textSecondary,
+                    )
+                    Text(
+                        text = "Connect online to load or edit your Taste DNA.",
+                        style = type.bodySm,
+                        color = colors.textMuted,
+                    )
+                } else {
+                    Text(
+                        text = "Couldn't load Taste DNA",
+                        style = type.body,
+                        color = colors.textSecondary,
+                    )
+                    OutlinedButton(
+                        onClick = onRetryClick,
+                        shape = SoulbeetShapes.full,
+                        border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = "Retry",
+                            style = type.bodySm,
+                            color = colors.leafText,
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val weights = profile.inferredAreaWeights
     val summary = remember(weights, profile) {
         if (weights.isNotEmpty()) {
             FormattingUtils.formatTasteDnaSummary(weights)
         } else {
-            val localPct = ((profile?.localCultureRatio ?: 0.45f) * 100f).roundToInt()
-            val country = profile?.homeCountry ?: "LOCAL"
+            val localPct = (profile.localCultureRatio * 100f).roundToInt()
+            val country = profile.homeCountry ?: "LOCAL"
             "$country $localPct% · INTL ${100 - localPct}%"
         }
     }
@@ -465,7 +606,7 @@ private fun TasteDnaCard(
         color = colors.surface,
         shape = SoulbeetShapes.lg,
         border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
@@ -503,7 +644,7 @@ private fun TasteDnaCard(
                 val barSegments = if (weights.isNotEmpty()) {
                     weights.take(4)
                 } else {
-                    val ratio = (profile?.localCultureRatio ?: 0.45f).coerceIn(0.05f, 0.95f)
+                    val ratio = profile.localCultureRatio.coerceIn(0.05f, 0.95f)
                     listOf("LOCAL" to ratio, "INTL" to (1f - ratio))
                 }
                 val palette = listOf(colors.leafSolid, colors.accentText, colors.gold, colors.borderStrong)
@@ -523,7 +664,7 @@ private fun TasteDnaCard(
                 color = colors.textSecondary,
             )
 
-            val savedWeatherCity = profile?.weatherCity?.trim()?.takeIf { it.isNotEmpty() }
+            val savedWeatherCity = profile.weatherCity?.trim()?.takeIf { it.isNotEmpty() }
             val weatherLabel = when {
                 liveWeatherLocationEnabled -> "Weather: Live (Approx.)"
                 savedWeatherCity != null -> "Weather: $savedWeatherCity"
@@ -535,7 +676,7 @@ private fun TasteDnaCard(
                 color = colors.textMuted,
             )
 
-            val localTags = profile?.inferredLocalTags.orEmpty()
+            val localTags = profile.inferredLocalTags
             if (localTags.isNotEmpty()) {
                 Text(
                     text = localTags.take(5).joinToString(" · "),
@@ -549,7 +690,7 @@ private fun TasteDnaCard(
 
 @Composable
 private fun CultureProfileEditorDialog(
-    initial: UserCultureProfileUi?,
+    initial: UserCultureProfileUi,
     liveWeatherLocationEnabled: Boolean,
     onToggleLiveWeatherLocation: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -557,10 +698,10 @@ private fun CultureProfileEditorDialog(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    var country by remember(initial?.homeCountry) { mutableStateOf(initial?.homeCountry ?: "") }
-    var weatherCity by remember(initial?.weatherCity) { mutableStateOf(initial?.weatherCity ?: "") }
-    var ratio by remember(initial?.localCultureRatio) {
-        mutableFloatStateOf(initial?.localCultureRatio ?: 0.45f)
+    var country by remember(initial.homeCountry) { mutableStateOf(initial.homeCountry ?: "") }
+    var weatherCity by remember(initial.weatherCity) { mutableStateOf(initial.weatherCity ?: "") }
+    var ratio by remember(initial.localCultureRatio) {
+        mutableFloatStateOf(initial.localCultureRatio)
     }
 
     AlertDialog(
@@ -647,7 +788,7 @@ private fun CultureProfileEditorDialog(
             TextButton(
                 onClick = {
                     val trimmedCity = weatherCity.trim()
-                    val existingCity = initial?.weatherCity?.trim().orEmpty()
+                    val existingCity = initial.weatherCity?.trim().orEmpty()
                     onSave(
                         country.takeIf { it.isNotBlank() },
                         ratio,

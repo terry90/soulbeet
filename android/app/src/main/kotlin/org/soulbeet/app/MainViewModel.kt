@@ -40,6 +40,7 @@ import org.soulbeet.app.data.CoarseLocationProvider
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
+import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
@@ -99,6 +100,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.time.LocalTime
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 enum class AppTab(val label: String) {
     HOME("Home"),
@@ -189,6 +191,7 @@ data class ContainerDetailUi(
     val tracks: List<FfiTrack>,
     val slug: String? = null,
     val playlistKind: String? = null,
+    val isLoading: Boolean = false,
 ) {
     val isStaticUserPlaylist: Boolean get() = kind == ContainerKind.USER_PLAYLIST
     val isSmartOrSystemPlaylist: Boolean get() = kind == ContainerKind.SMART_PLAYLIST
@@ -269,6 +272,10 @@ data class MatchPickerUiState(
 
 data class AppUiState(
     val isBooting: Boolean = true,
+    val hasLoadedLibrarySnapshot: Boolean = false,
+    val hasLoadedDiscoveryMeta: Boolean = false,
+    val hasLoadedCultureProfile: Boolean = false,
+    val isCompletingInitialSync: Boolean = false,
     val config: PersistedAppConfig = PersistedAppConfig(),
     val liveWeatherLocationEnabled: Boolean = false,
     val isConnecting: Boolean = false,
@@ -280,6 +287,7 @@ data class AppUiState(
     val currentTrackDetails: FfiTrack? = null,
     val currentDiscoveryInfo: FfiDiscoveryTrack? = null,
     val queueTracks: List<FfiTrack> = emptyList(),
+    val isLoadingQueue: Boolean = false,
     // Home & Discover
     val quickResume: List<QuickResumeItem> = emptyList(),
     val contextualMixes: List<ContextualMixUi> = emptyList(),
@@ -330,9 +338,11 @@ data class AppUiState(
     val showQueueSheet: Boolean = false,
     val showConnectSheet: Boolean = false,
     val connectState: FfiConnectState? = null,
+    val isConnectingConnectWs: Boolean = false,
     val showSettingsSheet: Boolean = false,
     val showTransfersSheet: Boolean = false,
     val transferSnapshot: FfiTransferSnapshot? = null,
+    val isConnectingTransfersWs: Boolean = false,
     val matchPickerState: MatchPickerUiState? = null,
     val showChangePasswordDialog: Boolean = false,
     val passwordChangeInFlight: Boolean = false,
@@ -431,16 +441,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefsStore: AppPreferencesStore =
         (application as? SoulbeetApplication)?.preferencesStore ?: AppPreferencesStore(appContext)
+    private val discoveryCache = DiscoveryCacheStore(application)
     private val apiClient = SoulbeetApiClient()
     private val mediaBridge = MediaControllerBridge(appContext)
     val artAuthority: String = CoverArtContentProvider.authorityFor(appContext)
 
-    private val _uiState = MutableStateFlow(AppUiState())
+    private val _uiState = MutableStateFlow(
+        AppUiState(
+            config = PersistedAppConfig(
+                oledMode = AppPreferencesStore.readOledModeSync(application),
+            ),
+        ),
+    )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     val playbackPositionMs: StateFlow<Long> = mediaBridge.playbackPositionMs
 
     private val cachePolicyMutex = Mutex()
+    private val sessionGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val librarySnapshotGen = java.util.concurrent.atomic.AtomicLong(0L)
 
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
@@ -456,8 +474,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var downloadAlbumJob: Job? = null
     private val downloadAlbumGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var bannerClearJob: Job? = null
-    private var contextualMixesJob: Job? = null
+    private var discoveryMetaJob: Job? = null
+    private var freshLocationMixesJob: Job? = null
     private val contextualMixesGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val cultureProfileGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var steerJob: Job? = null
+    private val steerJobGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var cultureUpdateJob: Job? = null
+    private var offlineToggleJob: Job? = null
+    private var lastDiscoveryConfigKey: DiscoveryConfigKey? = null
     private var mixDetailJob: Job? = null
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
@@ -467,8 +492,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var libraryTracksJob: Job? = null
     private var libraryTracksActionJob: Job? = null
     private val libraryTracksGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var activeTrackDetailsJob: Job? = null
+    private val activeTrackDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var connectWsJob: Job? = null
+    private val connectWsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var connectTransfersWsJob: Job? = null
+    private val connectTransfersWsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var transferSyncJob: Job? = null
     private val pendingImportedTitles = mutableListOf<String>()
     private var coverArtWarmJob: Job? = null
@@ -506,7 +535,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Observe persisted preferences (OLED, Offline Only, Auto secondary action, recent searches).
         viewModelScope.launch {
+            var previousConfig: PersistedAppConfig? = null
             prefsStore.configFlow.collectLatest { cfg ->
+                val prev = previousConfig
+                previousConfig = cfg
                 _uiState.update {
                     it.copy(
                         config = cfg,
@@ -526,8 +558,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ) {
                         connectWsIfOnline(core, cfg)
                     }
-                    if (_uiState.value.contextualMixes.isEmpty()) {
-                        refreshRemoteDiscoveryData(cfg)
+                    val stateSnap = _uiState.value
+                    val isBootOrInitialSync = stateSnap.isBooting || stateSnap.isCompletingInitialSync
+                    val transitionedToOnline = prev != null && prev.offlineOnly && !cfg.offlineOnly
+                    val transitionedToConfigured = prev != null && !prev.isConfigured && cfg.isConfigured
+                    val accountChanged = prev != null && (
+                        prev.serverUrl != cfg.serverUrl || prev.username != cfg.username
+                        )
+                    val weatherLocationChanged = prev != null &&
+                        prev.liveWeatherLocationEnabled != cfg.liveWeatherLocationEnabled
+                    if (!isBootOrInitialSync &&
+                        (transitionedToOnline || transitionedToConfigured || accountChanged || weatherLocationChanged)
+                    ) {
+                        val requestedKey = DiscoveryConfigKey.from(cfg)
+                        if (lastDiscoveryConfigKey != requestedKey) {
+                            refreshRemoteDiscoveryData(cfg)
+                        }
                     }
                 }
             }
@@ -541,13 +587,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val queueChanged = pb.queueTrackIds != prev.queueTrackIds
                 val playStateChanged = pb.isPlaying != prev.isPlaying
 
-                _uiState.update { state ->
-                    state.copy(
-                        playback = pb,
-                    )
-                }
                 if (trackChanged || queueChanged) {
-                    loadActiveTrackDetails(pb.currentTrackId, pb.queueTrackIds, clearLyrics = trackChanged)
+                    loadActiveTrackDetails(
+                        pb = pb,
+                        trackChanged = trackChanged,
+                        queueChanged = queueChanged,
+                    )
+                } else {
+                    _uiState.update { state -> state.copy(playback = pb) }
                 }
                 if (trackChanged || playStateChanged) {
                     pushConnectPlaybackSnapshot(pb)
@@ -571,22 +618,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Boot core & load initial data (await persisted config first to avoid cold-start race).
+        // Boot core & hydrate local SQLite + discovery cache before flipping isBooting = false.
         viewModelScope.launch {
-            val snapshotCfg = withContext(Dispatchers.IO) { prefsStore.getSnapshot() }
-            _uiState.update {
-                it.copy(
-                    config = snapshotCfg,
-                    liveWeatherLocationEnabled = snapshotCfg.liveWeatherLocationEnabled,
-                )
+            var snapshotCfg = _uiState.value.config
+            var core: CoreClient? = null
+            var bootCompleted = false
+            try {
+                snapshotCfg = withContext(Dispatchers.IO) { prefsStore.getSnapshot() }
+                val cachedDiscovery = if (snapshotCfg.isConfigured) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            discoveryCache.load(snapshotCfg.serverUrl, snapshotCfg.username)
+                        }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                val cachedMixes = cachedDiscovery?.mixes?.filterNot {
+                    it.kind == "seasonal" && it.trackCount == 0
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        config = snapshotCfg,
+                        liveWeatherLocationEnabled = snapshotCfg.liveWeatherLocationEnabled,
+                        contextualMixes = cachedMixes ?: state.contextualMixes,
+                        cultureProfile = cachedDiscovery?.cultureProfile ?: state.cultureProfile,
+                        hasLoadedDiscoveryMeta = if (snapshotCfg.isConfigured) {
+                            cachedMixes != null || snapshotCfg.offlineOnly
+                        } else {
+                            state.hasLoadedDiscoveryMeta
+                        },
+                        hasLoadedCultureProfile = if (snapshotCfg.isConfigured) {
+                            cachedDiscovery?.cultureProfile != null || snapshotCfg.offlineOnly
+                        } else {
+                            state.hasLoadedCultureProfile
+                        },
+                    )
+                }
+                core = if (snapshotCfg.isConfigured) {
+                    withContext(Dispatchers.IO) { SoulbeetCoreProvider.awaitOrNull() }
+                } else {
+                    null
+                }
+                if (core != null) {
+                    attachCoreListener(core)
+                    refreshLibrarySnapshot()
+                    val activePb = _uiState.value.playback
+                    if (!activePb.currentTrackId.isNullOrBlank() &&
+                        (_uiState.value.currentTrackDetails == null ||
+                            (activePb.queueTrackIds.isNotEmpty() && _uiState.value.queueTracks.isEmpty()))
+                    ) {
+                        loadActiveTrackDetails(
+                            pb = activePb,
+                            trackChanged = false,
+                            queueChanged = activePb.queueTrackIds.isNotEmpty(),
+                        )
+                    }
+                }
+                bootCompleted = true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("SoulbeetBoot", "Initial boot hydration failed", e)
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isBooting = false,
+                        hasLoadedLibrarySnapshot = if (it.config.isConfigured && SoulbeetCoreProvider.getOrNull() == null) {
+                            true
+                        } else {
+                            it.hasLoadedLibrarySnapshot
+                        },
+                    )
+                }
             }
-            val core = withContext(Dispatchers.IO) { SoulbeetCoreProvider.awaitOrNull() }
-            _uiState.update { it.copy(isBooting = false) }
-            if (core != null) {
-                attachCoreListener(core)
-                refreshLibrarySnapshot()
-                refreshRemoteDiscoveryData(snapshotCfg)
-                connectWsIfOnline(core, snapshotCfg)
+            if (bootCompleted) {
+                if (snapshotCfg.isConfigured && !snapshotCfg.offlineOnly) {
+                    refreshRemoteDiscoveryData(snapshotCfg)
+                }
+                val readyCore = core
+                if (readyCore != null) {
+                    connectWsIfOnline(readyCore, snapshotCfg)
+                }
             }
         }
     }
@@ -702,46 +815,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Verified! Persist session + Navidrome credentials only now.
             val resolvedUser = bootstrap.username.ifBlank { username }
+            sessionGen.incrementAndGet()
+            _uiState.update { it.copy(isCompletingInitialSync = true) }
+            var sessionSaved = false
             try {
-                prefsStore.saveSession(
-                    serverUrl = serverUrl,
-                    authKind = authKind,
-                    authToken = authToken,
-                    username = resolvedUser,
-                    navidrome = bootstrap.navidrome,
-                )
-            } catch (e: Exception) {
-                withContext(Dispatchers.IO) {
-                    runCatching { core.shutdown() }
-                    SoulbeetCoreProvider.clear(closeExisting = true)
-                    SoulbeetCoreProvider.markUnconfigured()
+                try {
+                    prefsStore.saveSession(
+                        serverUrl = serverUrl,
+                        authKind = authKind,
+                        authToken = authToken,
+                        username = resolvedUser,
+                        navidrome = bootstrap.navidrome,
+                    )
+                    sessionSaved = true
+                } catch (e: Exception) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { core.shutdown() }
+                        SoulbeetCoreProvider.clear(closeExisting = true)
+                        SoulbeetCoreProvider.markUnconfigured()
+                    }
+                    throw e
                 }
-                throw e
-            }
 
-            attachCoreListener(core)
-            SoulbeetWorkScheduler.schedulePeriodicSync(
-                context = appContext,
-                qualityProfile = baseSnapshot.qualityProfileKey,
-            )
+                attachCoreListener(core)
+                runCatching {
+                    SoulbeetWorkScheduler.schedulePeriodicSync(
+                        context = appContext,
+                        qualityProfile = baseSnapshot.qualityProfileKey,
+                    )
+                }.onFailure { err ->
+                    android.util.Log.w("SoulbeetSync", "Failed to schedule periodic sync", err)
+                }
 
-            _uiState.update { it.copy(isConnecting = false, connectError = null, isSyncing = true) }
-            val syncSucceeded = withContext(Dispatchers.IO) {
-                runCatching { core.syncNow(forceFull = false) }.isSuccess
+                val savedConfig = candidateConfig.copy(
+                    username = resolvedUser,
+                    navidrome = bootstrap.navidrome ?: candidateConfig.navidrome,
+                )
+                _uiState.update {
+                    it.copy(
+                        config = savedConfig,
+                        isConnecting = false,
+                        connectError = null,
+                        isSyncing = true,
+                    )
+                }
+                val syncSucceeded = withContext(Dispatchers.IO) {
+                    runCatching { core.syncNow(forceFull = false) }.isSuccess
+                }
+                _uiState.update { it.copy(isSyncing = false) }
+                if (syncSucceeded) {
+                    warmCoverArtInBackground(core)
+                }
+                refreshLibrarySnapshot()
+                refreshRemoteDiscoveryData(savedConfig)
+                connectWsIfOnline(core, savedConfig)
+                showNotice("Connected to Soulbeet")
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        isCompletingInitialSync = false,
+                        hasLoadedLibrarySnapshot = if (sessionSaved && !it.hasLoadedLibrarySnapshot) {
+                            true
+                        } else {
+                            it.hasLoadedLibrarySnapshot
+                        },
+                    )
+                }
             }
-            _uiState.update { it.copy(isSyncing = false) }
-            if (syncSucceeded) {
-                warmCoverArtInBackground(core)
-            }
-            refreshLibrarySnapshot()
-            refreshRemoteDiscoveryData()
-            connectWsIfOnline(core)
-            showNotice("Connected to Soulbeet")
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             _uiState.update {
                 it.copy(
                     isConnecting = false,
                     isSyncing = false,
+                    isCompletingInitialSync = false,
                     connectError = e.localizedMessage ?: "Connection bootstrap failed",
                 )
             }
@@ -750,7 +898,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disconnectSession() {
         val currentConfig = _uiState.value.config
+        sessionGen.incrementAndGet()
         viewModelScope.launch {
+            offlineToggleJob?.cancel()
+            offlineToggleJob = null
             localSearchJob?.cancel()
             localSearchGen.incrementAndGet()
             remoteSearchJob?.cancel()
@@ -764,12 +915,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             containerDetailJob?.cancel()
             containerDetailJob = null
             containerDetailGeneration.incrementAndGet()
+            mixDetailJob?.cancel()
+            mixDetailJob = null
+            mixDetailGen.incrementAndGet()
+            albumGuardPreviewJob?.cancel()
+            albumGuardPreviewJob = null
+            albumGuardPreviewGen.incrementAndGet()
             libraryTracksJob?.cancel()
             libraryTracksJob = null
             libraryTracksActionJob?.cancel()
             libraryTracksActionJob = null
             libraryTracksGen.incrementAndGet()
             librarySnapshotGen.incrementAndGet()
+            discoveryMetaJob?.cancel()
+            discoveryMetaJob = null
+            freshLocationMixesJob?.cancel()
+            freshLocationMixesJob = null
+            contextualMixesGen.incrementAndGet()
+            cultureProfileGen.incrementAndGet()
+            steerJob?.cancel()
+            steerJob = null
+            steerJobGen.incrementAndGet()
+            cultureUpdateJob?.cancel()
+            cultureUpdateJob = null
+            lastDiscoveryConfigKey = null
+            lyricsJob?.cancel()
+            lyricsJob = null
+            lyricsFetchSeq++
+            activeTrackDetailsJob?.cancel()
+            activeTrackDetailsJob = null
+            activeTrackDetailsGen.incrementAndGet()
+            connectWsJob?.cancel()
+            connectWsJob = null
+            connectWsGen.incrementAndGet()
+            connectTransfersWsJob?.cancel()
+            connectTransfersWsJob = null
+            connectTransfersWsGen.incrementAndGet()
+            transferSyncJob?.cancel()
+            transferSyncJob = null
             coverArtWarmJob?.cancel()
             coverArtWarmJob = null
             pinOperationJobs.values.forEach { it.cancel() }
@@ -779,6 +962,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     showSettingsSheet = false,
                     showNowPlayingSheet = false,
+                    isConnectingConnectWs = false,
+                    isConnectingTransfersWs = false,
                     pinningTargets = emptyMap(),
                     unpinningTargets = emptySet(),
                 )
@@ -822,6 +1007,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     File(appContext.cacheDir, "cover_art").listFiles()?.forEach { it.deleteRecursively() }
                 }
+                runCatching { discoveryCache.clear() }
 
                 // 5. Clear stored session credentials
                 prefsStore.clearSession()
@@ -830,13 +1016,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             transferSyncJob?.cancel()
             transferSyncJob = null
             pendingImportedTitles.clear()
+            connectWsJob?.cancel()
+            connectWsJob = null
+            connectWsGen.incrementAndGet()
             connectTransfersWsJob?.cancel()
             connectTransfersWsJob = null
+            connectTransfersWsGen.incrementAndGet()
             hiddenTriageIds.value = emptySet()
             inFlightTriageIds.clear()
             _uiState.update {
                 AppUiState(
                     isBooting = false,
+                    hasLoadedLibrarySnapshot = false,
+                    hasLoadedDiscoveryMeta = false,
+                    hasLoadedCultureProfile = false,
+                    isCompletingInitialSync = false,
+                    isConnectingConnectWs = false,
+                    isConnectingTransfersWs = false,
+                    isLoadingQueue = false,
+                    contextualMixes = emptyList(),
+                    cultureProfile = null,
                     config = it.config.copy(
                         authKind = StoredAuthKind.NONE,
                         authToken = "",
@@ -855,13 +1054,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(selectedTab = tab) }
-        if (tab == AppTab.DISCOVER && _uiState.value.contextualMixes.isEmpty()) {
-            viewModelScope.launch { refreshRemoteDiscoveryData() }
+        val snap = _uiState.value
+        if (tab == AppTab.DISCOVER &&
+            (snap.contextualMixes.isEmpty() || snap.cultureProfile == null) &&
+            discoveryMetaJob?.isActive != true
+        ) {
+            refreshRemoteDiscoveryData(snap.config)
         }
+    }
+
+    fun retryCultureProfile() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        _uiState.update {
+            if (it.cultureProfile == null) it.copy(hasLoadedCultureProfile = false) else it
+        }
+        refreshRemoteDiscoveryData(cfg)
     }
 
     fun toggleOfflineOnly() {
         val next = !_uiState.value.config.offlineOnly
+        val previousJob = offlineToggleJob
+        previousJob?.cancel()
         if (next) {
             remoteSearchJob?.cancel()
             remoteSearchGen.incrementAndGet()
@@ -871,18 +1085,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteArtistGen.incrementAndGet()
             downloadAlbumJob?.cancel()
             downloadAlbumGen.incrementAndGet()
+            discoveryMetaJob?.cancel()
+            discoveryMetaJob = null
+            freshLocationMixesJob?.cancel()
+            freshLocationMixesJob = null
+            contextualMixesGen.incrementAndGet()
+            cultureProfileGen.incrementAndGet()
+            steerJob?.cancel()
+            steerJob = null
+            steerJobGen.incrementAndGet()
+            cultureUpdateJob?.cancel()
+            cultureUpdateJob = null
+            lastDiscoveryConfigKey = null
             transferSyncJob?.cancel()
             transferSyncJob = null
             pendingImportedTitles.clear()
+            connectWsJob?.cancel()
+            connectWsJob = null
+            connectWsGen.incrementAndGet()
             connectTransfersWsJob?.cancel()
             connectTransfersWsJob = null
+            connectTransfersWsGen.incrementAndGet()
             shareController.onEnterOfflineMode()
         }
         _uiState.update { state ->
             state.copy(
                 config = state.config.copy(offlineOnly = next),
+                hasLoadedDiscoveryMeta = if (next) true else state.hasLoadedDiscoveryMeta,
+                hasLoadedCultureProfile = if (next) true else state.hasLoadedCultureProfile,
+                steeringInFlight = if (next) false else state.steeringInFlight,
                 connectState = if (next) null else state.connectState,
+                isConnectingConnectWs = if (next) false else state.isConnectingConnectWs,
                 transferSnapshot = if (next) null else state.transferSnapshot,
+                isConnectingTransfersWs = if (next) false else state.isConnectingTransfersWs,
                 matchPickerState = if (next) null else state.matchPickerState,
                 isSearchingRemote = if (next) false else state.isSearchingRemote,
                 remoteSearchError = if (next) null else state.remoteSearchError,
@@ -890,7 +1125,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 remoteArtistDetail = if (next) null else state.remoteArtistDetail,
             )
         }
-        viewModelScope.launch {
+        offlineToggleJob = viewModelScope.launch {
+            previousJob?.join()
+            ensureActive()
             prefsStore.setOfflineOnly(next)
             val core = SoulbeetCoreProvider.getOrNull()
             core?.setOfflineOnly(next)
@@ -1003,11 +1240,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowSettingsSheet(show: Boolean) {
-        _uiState.update {
-            it.copy(
+        val core = SoulbeetCoreProvider.getOrNull()
+        _uiState.update { state ->
+            val willLoadAcceptShares = show &&
+                state.config.isConfigured &&
+                !state.config.offlineOnly &&
+                !state.acceptSharesSaving &&
+                core != null &&
+                !core.isOfflineOnly()
+            state.copy(
                 showSettingsSheet = show,
-                showChangePasswordDialog = if (show) it.showChangePasswordDialog else false,
-                passwordChangeError = if (show) it.passwordChangeError else null,
+                showChangePasswordDialog = if (show) state.showChangePasswordDialog else false,
+                passwordChangeError = if (show) state.passwordChangeError else null,
+                acceptSharesLoading = if (willLoadAcceptShares) true else state.acceptSharesLoading,
+                acceptSharesError = if (willLoadAcceptShares) null else state.acceptSharesError,
             )
         }
         if (show) {
@@ -1021,37 +1267,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun setShowTransfersSheet(show: Boolean) {
+        val cfg = _uiState.value.config
+        val onlineConfigured = cfg.isConfigured && !cfg.offlineOnly
+        val willCheckDial = show && onlineConfigured && _uiState.value.transferSnapshot?.connected != true
         _uiState.update {
             it.copy(
                 showTransfersSheet = show,
                 matchPickerState = if (show) it.matchPickerState else null,
+                isConnectingTransfersWs = if (willCheckDial) true else it.isConnectingTransfersWs,
             )
         }
         if (show) {
             viewModelScope.launch {
-                val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-                if (!core.isOfflineOnly() && !_uiState.value.config.offlineOnly) {
+                var handedOffDial = false
+                try {
+                    val core = SoulbeetCoreProvider.getOrNull()
+                    if (core == null || core.isOfflineOnly() || _uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
+                        _uiState.update { it.copy(isConnectingTransfersWs = false) }
+                        return@launch
+                    }
                     val snap = withContext(Dispatchers.IO) {
                         runCatching { core.transferSnapshot() }.getOrNull()
                     }
-                    if (snap != null) {
-                        _uiState.update { it.copy(transferSnapshot = snap) }
-                        if (!snap.connected && connectTransfersWsJob?.isActive != true) {
-                            connectTransfersWsJob = viewModelScope.launch(Dispatchers.IO) {
-                                runCatching { core.connectTransfersWs() }
-                                    .onFailure { err ->
-                                        android.util.Log.w(
-                                            "SoulbeetTransfers",
-                                            "Failed to connect Transfers WebSocket",
-                                            err,
-                                        )
-                                    }
-                            }
-                        }
+                    val needDial = snap == null || !snap.connected
+                    _uiState.update {
+                        it.copy(
+                            transferSnapshot = snap ?: it.transferSnapshot,
+                            isConnectingTransfersWs = if (needDial) {
+                                true
+                            } else {
+                                connectTransfersWsJob?.isActive == true
+                            },
+                        )
+                    }
+                    if (needDial) {
+                        handedOffDial = true
+                        launchTransfersWsDial(core, force = false)
+                    }
+                } finally {
+                    if (willCheckDial && !handedOffDial && connectTransfersWsJob?.isActive != true) {
+                        _uiState.update { it.copy(isConnectingTransfersWs = false) }
                     }
                 }
             }
         }
+    }
+
+    fun reconnectTransfers() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) {
+            _uiState.update { it.copy(isConnectingTransfersWs = false) }
+            return
+        }
+        if (cfg.offlineOnly) {
+            _uiState.update { it.copy(isConnectingTransfersWs = false) }
+            showNotice("Disable Offline Only to reconnect")
+            return
+        }
+        val core = SoulbeetCoreProvider.getOrNull()
+        if (core == null || core.isOfflineOnly()) {
+            _uiState.update { it.copy(isConnectingTransfersWs = false) }
+            return
+        }
+        launchTransfersWsDial(core, force = true, notifyOnFailure = true)
     }
 
     fun loadMatchChoices(groupId: String, itemKey: String) {
@@ -1301,8 +1579,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setShowLyricsPanel(show: Boolean) {
-        _uiState.update { it.copy(showLyricsPanel = show) }
-        if (show && _uiState.value.lyricsData == null && !_uiState.value.isFetchingLyrics) {
+        if (!show) {
+            _uiState.update { it.copy(showLyricsPanel = false) }
+            return
+        }
+        var shouldFetch = false
+        _uiState.update { state ->
+            val needFetch = state.lyricsData == null &&
+                !state.isFetchingLyrics &&
+                state.playback.currentTrackId != null
+            val canFetchOnline = state.config.isConfigured && !state.config.offlineOnly
+            shouldFetch = needFetch
+            state.copy(
+                showLyricsPanel = true,
+                isFetchingLyrics = if (needFetch && canFetchOnline) true else state.isFetchingLyrics,
+                lyricsError = when {
+                    needFetch && !canFetchOnline -> "Go online to fetch synced lyrics"
+                    needFetch -> null
+                    else -> state.lyricsError
+                },
+            )
+        }
+        if (shouldFetch) {
             fetchCurrentTrackLyrics()
         }
     }
@@ -1320,29 +1618,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reconnectConnect(force: Boolean = false) {
         val cfg = _uiState.value.config
-        if (!cfg.isConfigured) return
+        if (!cfg.isConfigured) {
+            _uiState.update { it.copy(isConnectingConnectWs = false) }
+            return
+        }
         if (cfg.offlineOnly) {
+            _uiState.update { it.copy(isConnectingConnectWs = false) }
             if (force) showNotice("Disable Offline Only to reconnect")
             return
         }
+        val willCheckConnect = force || _uiState.value.connectState?.connected != true
+        if (willCheckConnect) {
+            _uiState.update { it.copy(isConnectingConnectWs = true) }
+        }
         viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val liveState = withContext(Dispatchers.IO) {
-                runCatching { core.connectState() }.getOrNull()
-            }
-            val liveTransfers = withContext(Dispatchers.IO) {
-                runCatching { core.transferSnapshot() }.getOrNull()
-            }
-            if (liveState != null || liveTransfers != null) {
+            var handedOffConnectDial = false
+            try {
+                val core = SoulbeetCoreProvider.getOrNull()
+                if (core == null || core.isOfflineOnly() || _uiState.value.config.offlineOnly || !_uiState.value.config.isConfigured) {
+                    _uiState.update {
+                        it.copy(
+                            isConnectingConnectWs = false,
+                            isConnectingTransfersWs = false,
+                        )
+                    }
+                    return@launch
+                }
+                val liveState = withContext(Dispatchers.IO) {
+                    runCatching { core.connectState() }.getOrNull()
+                }
+                val liveTransfers = withContext(Dispatchers.IO) {
+                    runCatching { core.transferSnapshot() }.getOrNull()
+                }
+                val needConnectDial = force || liveState?.connected != true
+                val needTransfersDial = force || liveTransfers?.connected != true
                 _uiState.update {
                     it.copy(
                         connectState = liveState ?: it.connectState,
                         transferSnapshot = liveTransfers ?: it.transferSnapshot,
+                        isConnectingConnectWs = if (needConnectDial) {
+                            true
+                        } else {
+                            connectWsJob?.isActive == true
+                        },
+                        isConnectingTransfersWs = if (needTransfersDial) {
+                            true
+                        } else {
+                            connectTransfersWsJob?.isActive == true
+                        },
                     )
                 }
-            }
-            if (force || liveState?.connected != true || liveTransfers?.connected != true) {
-                connectWsIfOnline(core, cfg, force = force)
+                if (needConnectDial) {
+                    handedOffConnectDial = true
+                    launchConnectWsDial(core, force = force)
+                }
+                if (needTransfersDial) {
+                    launchTransfersWsDial(core, force = force)
+                }
+            } finally {
+                if (willCheckConnect && !handedOffConnectDial && connectWsJob?.isActive != true) {
+                    _uiState.update { it.copy(isConnectingConnectWs = false) }
+                }
             }
         }
     }
@@ -2477,39 +2813,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice("Connect online to steer seasonal culture ratio")
             return
         }
-        viewModelScope.launch {
+        val mySessionGen = sessionGen.get()
+        val mySteerGen = steerJobGen.incrementAndGet()
+        freshLocationMixesJob?.cancel()
+        freshLocationMixesJob = null
+        contextualMixesGen.incrementAndGet()
+        steerJob?.cancel()
+        steerJob = viewModelScope.launch {
             _uiState.update { it.copy(steeringInFlight = true) }
-            apiClient.steerSeasonalPack(cfg, slug, steering).fold(
-                onSuccess = { updated ->
-                    var shouldReloadDetail = false
-                    _uiState.update { state ->
-                        val nextMixes = state.contextualMixes.map {
-                            if (it.slug == updated.slug) updated else it
+            try {
+                apiClient.steerSeasonalPack(cfg, slug, steering).fold(
+                    onSuccess = { updated ->
+                        if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                            return@fold
                         }
-                        val nextDetail = state.selectedMixDetail?.let { detail ->
-                            if (detail.mix.slug == updated.slug) {
-                                shouldReloadDetail = true
-                                detail.copy(mix = updated, isLoading = true)
-                            } else {
-                                detail
+                        var shouldReloadDetail = false
+                        var persistedMixes: List<ContextualMixUi> = emptyList()
+                        var applied = false
+                        _uiState.update { state ->
+                            shouldReloadDetail = false
+                            persistedMixes = emptyList()
+                            applied = false
+                            if (sessionGen.get() != mySessionGen || !state.config.isConfigured) {
+                                return@update state
+                            }
+                            applied = true
+                            val nextMixes = state.contextualMixes
+                                .map { if (it.slug == updated.slug) updated else it }
+                                .filterNot { it.kind == "seasonal" && it.trackCount == 0 }
+                            persistedMixes = nextMixes
+                            val isEmptySeasonal = updated.kind == "seasonal" && updated.trackCount == 0
+                            val nextDetail = state.selectedMixDetail?.let { detail ->
+                                if (detail.mix.slug == updated.slug) {
+                                    if (isEmptySeasonal) {
+                                        null
+                                    } else {
+                                        shouldReloadDetail = true
+                                        detail.copy(mix = updated, isLoading = true)
+                                    }
+                                } else {
+                                    detail
+                                }
+                            }
+                            state.copy(
+                                steeringInFlight = false,
+                                contextualMixes = nextMixes,
+                                selectedMixDetail = nextDetail,
+                            )
+                        }
+                        if (!applied) return@fold
+                        if (sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
+                            withContext(Dispatchers.IO) {
+                                if (sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
+                                    runCatching {
+                                        discoveryCache.saveMixes(cfg.serverUrl, cfg.username, persistedMixes)
+                                    }
+                                }
                             }
                         }
-                        state.copy(
-                            steeringInFlight = false,
-                            contextualMixes = nextMixes,
-                            selectedMixDetail = nextDetail,
-                        )
-                    }
-                    if (shouldReloadDetail) {
-                        openMixDetail(updated)
-                    }
-                    showNotice("Steered mix to ${steering.shortLabel}")
-                },
-                onFailure = { err ->
+                        if (shouldReloadDetail && sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
+                            openMixDetail(updated)
+                        }
+                        if (sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
+                            showNotice("Steered mix to ${steering.shortLabel}")
+                        }
+                    },
+                    onFailure = { err ->
+                        if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                            return@fold
+                        }
+                        _uiState.update { it.copy(steeringInFlight = false) }
+                        showNotice(err.localizedMessage ?: "Unable to update mix steering", isError = true)
+                    },
+                )
+            } finally {
+                if (steerJobGen.get() == mySteerGen) {
                     _uiState.update { it.copy(steeringInFlight = false) }
-                    showNotice(err.localizedMessage ?: "Unable to update mix steering", isError = true)
-                },
-            )
+                }
+            }
         }
     }
 
@@ -2531,17 +2912,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
             )
         }
-        contextualMixesJob?.cancel()
-        val gen = contextualMixesGen.incrementAndGet()
-        contextualMixesJob = viewModelScope.launch {
+        if ((wasEnabled != enabled || enabled) && updatedCfg.isConfigured && !updatedCfg.offlineOnly) {
+            refreshRemoteDiscoveryData(updatedCfg)
+        }
+        viewModelScope.launch {
             prefsStore.setLiveWeatherLocationEnabled(enabled)
-            if ((wasEnabled != enabled || enabled) && updatedCfg.isConfigured && !updatedCfg.offlineOnly) {
-                fetchContextualMixesWithLocation(updatedCfg)?.let { refreshedMixes ->
-                    if (contextualMixesGen.get() == gen) {
-                        _uiState.update { it.copy(contextualMixes = refreshedMixes) }
-                    }
-                }
-            }
         }
     }
 
@@ -2559,20 +2934,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice("Connect online to edit Taste DNA")
             return
         }
-        viewModelScope.launch {
+        val mySessionGen = sessionGen.get()
+        cultureUpdateJob?.cancel()
+        cultureUpdateJob = viewModelScope.launch {
             apiClient.updateCultureProfile(cfg, homeCountry, localCultureRatio, weatherCity).fold(
                 onSuccess = { updated ->
-                    _uiState.update { it.copy(cultureProfile = updated, showCultureEditor = false) }
-                    showNotice("Updated Taste DNA")
-                    val latestCfg = _uiState.value.config
-                    val gen = contextualMixesGen.incrementAndGet()
-                    fetchContextualMixesWithLocation(latestCfg)?.let { refreshedMixes ->
-                        if (contextualMixesGen.get() == gen) {
-                            _uiState.update { it.copy(contextualMixes = refreshedMixes) }
+                    if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                        return@fold
+                    }
+                    cultureProfileGen.incrementAndGet()
+                    var applied = false
+                    _uiState.update { state ->
+                        applied = false
+                        if (sessionGen.get() != mySessionGen || !state.config.isConfigured) {
+                            return@update state
+                        }
+                        applied = true
+                        state.copy(
+                            cultureProfile = updated,
+                            hasLoadedCultureProfile = true,
+                            showCultureEditor = false,
+                        )
+                    }
+                    if (!applied) return@fold
+                    if (sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
+                        withContext(Dispatchers.IO) {
+                            if (sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
+                                runCatching {
+                                    discoveryCache.saveCultureProfile(cfg.serverUrl, cfg.username, updated)
+                                }
+                            }
                         }
                     }
+                    if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                        return@fold
+                    }
+                    showNotice("Updated Taste DNA")
+                    val latestCfg = _uiState.value.config
+                    refreshRemoteDiscoveryData(latestCfg)
                 },
                 onFailure = { err ->
+                    if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                        return@fold
+                    }
                     showNotice(err.localizedMessage ?: "Failed to update Taste DNA", isError = true)
                 },
             )
@@ -2584,7 +2988,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun onSearchQueryChanged(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             localSearchJob?.cancel()
@@ -2593,6 +2996,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteSearchGen.incrementAndGet()
             _uiState.update {
                 it.copy(
+                    searchQuery = query,
                     searchResults = null,
                     isSearching = false,
                     isSearchingRemote = false,
@@ -2603,6 +3007,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         launchSplitSearch(
             query = trimmed,
+            displayQuery = query,
             localDelayMs = LOCAL_SEARCH_DEBOUNCE_MS,
             remoteDelayMs = REMOTE_SEARCH_DEBOUNCE_MS,
             isOfflineOnly = _uiState.value.config.offlineOnly,
@@ -2611,7 +3016,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitSearch(query: String = _uiState.value.searchQuery) {
         val trimmed = query.trim()
-        _uiState.update { it.copy(searchQuery = trimmed) }
         if (trimmed.isEmpty()) {
             localSearchJob?.cancel()
             remoteSearchJob?.cancel()
@@ -2619,6 +3023,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remoteSearchGen.incrementAndGet()
             _uiState.update {
                 it.copy(
+                    searchQuery = trimmed,
                     searchResults = null,
                     isSearching = false,
                     isSearchingRemote = false,
@@ -2630,6 +3035,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsStore.addRecentSearch(trimmed) }
         launchSplitSearch(
             query = trimmed,
+            displayQuery = trimmed,
             localDelayMs = 0L,
             remoteDelayMs = 0L,
             isOfflineOnly = _uiState.value.config.offlineOnly,
@@ -2664,14 +3070,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         localDelayMs: Long,
         remoteDelayMs: Long,
         isOfflineOnly: Boolean,
+        displayQuery: String? = null,
     ) {
         localSearchJob?.cancel()
         remoteSearchJob?.cancel()
         val lGen = localSearchGen.incrementAndGet()
         val rGen = remoteSearchGen.incrementAndGet()
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val prevResults = state.searchResults
+            val prevQuery = prevResults?.query?.trim().orEmpty()
+            val keepPreviousResults = prevResults != null && prevQuery.isNotEmpty() && (
+                query.startsWith(prevQuery, ignoreCase = true) ||
+                    prevQuery.startsWith(query, ignoreCase = true)
+                )
+            val nextResults = when {
+                !keepPreviousResults -> null
+                isOfflineOnly -> prevResults.copy(
+                    offlineOnly = true,
+                    onlineTracks = emptyList(),
+                    onlineAlbums = emptyList(),
+                    onlineArtists = emptyList(),
+                    remoteProvider = null,
+                    remoteFallbackUsed = false,
+                )
+                else -> prevResults
+            }
+            state.copy(
+                searchQuery = displayQuery ?: state.searchQuery,
+                searchResults = nextResults,
                 isSearching = true,
                 isSearchingRemote = !isOfflineOnly,
                 remoteSearchError = null,
@@ -3116,11 +3543,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun setLibraryCategory(category: LibraryCategory) {
-        _uiState.update { it.copy(libraryCategory = category) }
-        if (category == LibraryCategory.TRACKS &&
-            _uiState.value.libraryTracks.isEmpty() &&
-            !_uiState.value.libraryTracksLoading
-        ) {
+        var shouldLoadTracks = false
+        _uiState.update { state ->
+            val needLoad = category == LibraryCategory.TRACKS &&
+                state.libraryTracks.isEmpty() &&
+                !state.libraryTracksLoading
+            shouldLoadTracks = needLoad
+            state.copy(
+                libraryCategory = category,
+                libraryTracksLoading = if (needLoad) true else state.libraryTracksLoading,
+                libraryTracksError = if (needLoad) null else state.libraryTracksError,
+            )
+        }
+        if (shouldLoadTracks) {
             loadLibraryTracks(reset = true)
         }
     }
@@ -3595,29 +4030,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openPlaylistDetail(playlist: FfiPlaylist) {
         containerDetailJob?.cancel()
         val gen = containerDetailGeneration.incrementAndGet()
+        val target = FfiPinTarget.Playlist(playlist.id)
+        val isStaticUser = isOwnedStaticUserPlaylist(playlist, _uiState.value.config.username)
+        val initialSubtitle = if (playlist.songCount == 1L) "1 track" else "${playlist.songCount} tracks"
+        _uiState.update { state ->
+            state.copy(
+                selectedContainer = ContainerDetailUi(
+                    id = playlist.id,
+                    kind = if (isStaticUser) ContainerKind.USER_PLAYLIST else ContainerKind.SMART_PLAYLIST,
+                    title = playlist.name,
+                    subtitle = initialSubtitle,
+                    comment = playlist.comment,
+                    coverArtId = playlist.coverArtId,
+                    pinTarget = target,
+                    isPinned = state.pinnedTargets.any { it.target == target },
+                    tracks = emptyList(),
+                    slug = playlist.slug,
+                    playlistKind = playlist.kind,
+                    isLoading = true,
+                ),
+            )
+        }
         containerDetailJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core == null) {
+                if (containerDetailGeneration.get() == gen) {
+                    _uiState.update { state ->
+                        if (containerDetailGeneration.get() != gen) return@update state
+                        val cur = state.selectedContainer ?: return@update state
+                        if (cur.id != playlist.id) return@update state
+                        state.copy(selectedContainer = cur.copy(isLoading = false))
+                    }
+                }
+                return@launch
+            }
             val tracks = withContext(Dispatchers.IO) {
                 runCatching { core.listTracksByPlaylist(playlist.id) }.getOrDefault(emptyList())
             }
             if (containerDetailGeneration.get() != gen) return@launch
-            val target = FfiPinTarget.Playlist(playlist.id)
-            val isStaticUser = isOwnedStaticUserPlaylist(playlist, _uiState.value.config.username)
             _uiState.update { state ->
                 if (containerDetailGeneration.get() != gen) return@update state
+                val cur = state.selectedContainer
                 state.copy(
                     selectedContainer = ContainerDetailUi(
                         id = playlist.id,
                         kind = if (isStaticUser) ContainerKind.USER_PLAYLIST else ContainerKind.SMART_PLAYLIST,
-                        title = playlist.name,
+                        title = cur?.takeIf { it.id == playlist.id }?.title ?: playlist.name,
                         subtitle = if (tracks.size == 1) "1 track" else "${tracks.size} tracks",
-                        comment = playlist.comment,
+                        comment = cur?.takeIf { it.id == playlist.id }?.comment ?: playlist.comment,
                         coverArtId = playlist.coverArtId,
                         pinTarget = target,
-                        isPinned = isPinned(target),
+                        isPinned = state.pinnedTargets.any { it.target == target },
                         tracks = tracks,
                         slug = playlist.slug,
                         playlistKind = playlist.kind,
+                        isLoading = false,
                     ),
                 )
             }
@@ -3627,13 +4094,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openAlbumDetail(album: FfiAlbum) {
         containerDetailJob?.cancel()
         val gen = containerDetailGeneration.incrementAndGet()
+        val target = FfiPinTarget.Album(album.id)
+        val subtitle = buildString {
+            append(album.artistName)
+            album.year?.let { y -> append(" · $y") }
+        }
+        _uiState.update { state ->
+            state.copy(
+                selectedContainer = ContainerDetailUi(
+                    id = album.id,
+                    kind = ContainerKind.ALBUM,
+                    title = album.name,
+                    subtitle = subtitle,
+                    coverArtId = album.coverArtId,
+                    pinTarget = target,
+                    isPinned = state.pinnedTargets.any { it.target == target },
+                    tracks = emptyList(),
+                    isLoading = true,
+                ),
+            )
+        }
         containerDetailJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core == null) {
+                if (containerDetailGeneration.get() == gen) {
+                    _uiState.update { state ->
+                        if (containerDetailGeneration.get() != gen) return@update state
+                        val cur = state.selectedContainer ?: return@update state
+                        if (cur.id != album.id) return@update state
+                        state.copy(selectedContainer = cur.copy(isLoading = false))
+                    }
+                }
+                return@launch
+            }
             val tracks = withContext(Dispatchers.IO) {
                 runCatching { core.listTracksByAlbum(album.id) }.getOrDefault(emptyList())
             }
             if (containerDetailGeneration.get() != gen) return@launch
-            val target = FfiPinTarget.Album(album.id)
             _uiState.update { state ->
                 if (containerDetailGeneration.get() != gen) return@update state
                 state.copy(
@@ -3641,14 +4138,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = album.id,
                         kind = ContainerKind.ALBUM,
                         title = album.name,
-                        subtitle = buildString {
-                            append(album.artistName)
-                            album.year?.let { y -> append(" · $y") }
-                        },
+                        subtitle = subtitle,
                         coverArtId = album.coverArtId,
                         pinTarget = target,
-                        isPinned = isPinned(target),
+                        isPinned = state.pinnedTargets.any { it.target == target },
                         tracks = tracks,
+                        isLoading = false,
                     ),
                 )
             }
@@ -3658,8 +4153,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openArtistDetail(artist: FfiArtist) {
         containerDetailJob?.cancel()
         val gen = containerDetailGeneration.incrementAndGet()
+        val target = FfiPinTarget.Artist(artist.id)
+        val initialSubtitle = if (artist.albumCount == 1L) "1 album" else "${artist.albumCount} albums"
+        _uiState.update { state ->
+            state.copy(
+                selectedContainer = ContainerDetailUi(
+                    id = artist.id,
+                    kind = ContainerKind.ARTIST,
+                    title = artist.name,
+                    subtitle = initialSubtitle,
+                    coverArtId = artist.coverArtId,
+                    pinTarget = target,
+                    isPinned = state.pinnedTargets.any { it.target == target },
+                    tracks = emptyList(),
+                    isLoading = true,
+                ),
+            )
+        }
         containerDetailJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core == null) {
+                if (containerDetailGeneration.get() == gen) {
+                    _uiState.update { state ->
+                        if (containerDetailGeneration.get() != gen) return@update state
+                        val cur = state.selectedContainer ?: return@update state
+                        if (cur.id != artist.id) return@update state
+                        state.copy(selectedContainer = cur.copy(isLoading = false))
+                    }
+                }
+                return@launch
+            }
             val tracks = withContext(Dispatchers.IO) {
                 val albums = runCatching { core.listAlbums(artist.id) }.getOrDefault(emptyList())
                 albums.flatMap { al ->
@@ -3668,7 +4191,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (containerDetailGeneration.get() != gen) return@launch
-            val target = FfiPinTarget.Artist(artist.id)
             _uiState.update { state ->
                 if (containerDetailGeneration.get() != gen) return@update state
                 state.copy(
@@ -3679,8 +4201,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         subtitle = "${artist.albumCount} albums · ${tracks.size} tracks",
                         coverArtId = artist.coverArtId,
                         pinTarget = target,
-                        isPinned = isPinned(target),
+                        isPinned = state.pinnedTargets.any { it.target == target },
                         tracks = tracks,
+                        isLoading = false,
                     ),
                 )
             }
@@ -4054,12 +4577,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val fetchId = ++lyricsFetchSeq
         lyricsJob?.cancel()
+        _uiState.update { it.copy(isFetchingLyrics = true, lyricsError = null) }
         lyricsJob = viewModelScope.launch {
-            _uiState.update { it.copy(isFetchingLyrics = true, lyricsError = null) }
             try {
                 apiClient.fetchLyrics(cfg, songId, pb.artist, pb.title).fold(
                     onSuccess = { data ->
-                        if (_uiState.value.playback.currentTrackId != songId) return@fold
+                        if (lyricsFetchSeq != fetchId || _uiState.value.playback.currentTrackId != songId) return@fold
                         _uiState.update {
                             it.copy(
                                 lyricsData = data,
@@ -4073,7 +4596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     },
                     onFailure = { err ->
-                        if (_uiState.value.playback.currentTrackId != songId) return@fold
+                        if (lyricsFetchSeq != fetchId || _uiState.value.playback.currentTrackId != songId) return@fold
                         _uiState.update {
                             it.copy(
                                 lyricsFetched = true,
@@ -4206,7 +4729,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         core.setEventListener(
             object : CoreEventListener {
                 override fun onConnectStateChanged(state: FfiConnectState) {
-                    vmRef.get()?._uiState?.update { it.copy(connectState = state) }
+                    vmRef.get()?._uiState?.update {
+                        it.copy(
+                            connectState = state,
+                            isConnectingConnectWs = if (state.connected) false else it.isConnectingConnectWs,
+                        )
+                    }
                 }
 
                 override fun onConnectEvent(event: FfiConnectEvent) {
@@ -4275,7 +4803,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         core.setTransferListener(
             object : TransferEventListener {
                 override fun onTransfersChanged(snapshot: FfiTransferSnapshot) {
-                    vmRef.get()?._uiState?.update { it.copy(transferSnapshot = snapshot) }
+                    vmRef.get()?._uiState?.update {
+                        it.copy(
+                            transferSnapshot = snapshot,
+                            isConnectingTransfersWs = if (snapshot.connected) false else it.isConnectingTransfersWs,
+                        )
+                    }
                 }
 
                 override fun onTransferImported(item: String, title: String, batchId: String?) {
@@ -4326,21 +4859,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun connectWsIfOnline(
+    private fun launchConnectWsDial(
         core: CoreClient,
-        cfg: PersistedAppConfig = _uiState.value.config,
         force: Boolean = false,
     ) {
-        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) return
-        val needConnect = force || _uiState.value.connectState?.connected != true
-        val needTransfers = force || _uiState.value.transferSnapshot?.connected != true
-
-        if (needConnect && (force || connectWsJob?.isActive != true)) {
-            connectWsJob?.cancel()
-            connectWsJob = viewModelScope.launch {
+        val cfg = _uiState.value.config
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+            _uiState.update { it.copy(isConnectingConnectWs = false) }
+            return
+        }
+        if (!force && connectWsJob?.isActive == true) {
+            _uiState.update { it.copy(isConnectingConnectWs = true) }
+            return
+        }
+        connectWsJob?.cancel()
+        val gen = connectWsGen.incrementAndGet()
+        val mySessionGen = sessionGen.get()
+        _uiState.update { it.copy(isConnectingConnectWs = true) }
+        connectWsJob = viewModelScope.launch {
+            try {
                 val result = withContext(Dispatchers.IO) {
                     runCatching { core.connectWs(heartbeatIntervalSecs = 30uL) }
                 }
+                if (connectWsGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
                 result.onFailure { err ->
                     android.util.Log.w("SoulbeetConnect", "Failed to connect Soulbeet Connect WebSocket", err)
                     if (force) {
@@ -4350,28 +4891,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val liveState = withContext(Dispatchers.IO) {
                     runCatching { core.connectState() }.getOrNull()
                 }
+                if (connectWsGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
                 if (liveState != null) {
-                    _uiState.update { st -> st.copy(connectState = liveState) }
+                    _uiState.update { st ->
+                        st.copy(
+                            connectState = liveState,
+                            isConnectingConnectWs = false,
+                        )
+                    }
+                }
+            } finally {
+                if (connectWsGen.get() == gen) {
+                    _uiState.update { it.copy(isConnectingConnectWs = false) }
                 }
             }
         }
+    }
 
-        if (needTransfers && (force || connectTransfersWsJob?.isActive != true)) {
-            connectTransfersWsJob?.cancel()
-            connectTransfersWsJob = viewModelScope.launch {
+    private fun launchTransfersWsDial(
+        core: CoreClient,
+        force: Boolean = false,
+        notifyOnFailure: Boolean = false,
+    ) {
+        val cfg = _uiState.value.config
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+            _uiState.update { it.copy(isConnectingTransfersWs = false) }
+            return
+        }
+        if (!force && connectTransfersWsJob?.isActive == true) {
+            _uiState.update { it.copy(isConnectingTransfersWs = true) }
+            return
+        }
+        connectTransfersWsJob?.cancel()
+        val gen = connectTransfersWsGen.incrementAndGet()
+        val mySessionGen = sessionGen.get()
+        _uiState.update { it.copy(isConnectingTransfersWs = true) }
+        connectTransfersWsJob = viewModelScope.launch {
+            try {
                 val transfersResult = withContext(Dispatchers.IO) {
                     runCatching { core.connectTransfersWs() }
                 }
+                if (connectTransfersWsGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
                 transfersResult.onFailure { err ->
                     android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
+                    if (notifyOnFailure) {
+                        showNotice("Could not reconnect to Transfers", isError = true)
+                    }
                 }
                 val liveTransfers = withContext(Dispatchers.IO) {
                     runCatching { core.transferSnapshot() }.getOrNull()
                 }
+                if (connectTransfersWsGen.get() != gen || sessionGen.get() != mySessionGen) return@launch
                 if (liveTransfers != null) {
-                    _uiState.update { st -> st.copy(transferSnapshot = liveTransfers) }
+                    _uiState.update { st ->
+                        st.copy(
+                            transferSnapshot = liveTransfers,
+                            isConnectingTransfersWs = false,
+                        )
+                    }
+                }
+            } finally {
+                if (connectTransfersWsGen.get() == gen) {
+                    _uiState.update { it.copy(isConnectingTransfersWs = false) }
                 }
             }
+        }
+    }
+
+    private fun connectWsIfOnline(
+        core: CoreClient,
+        cfg: PersistedAppConfig = _uiState.value.config,
+        force: Boolean = false,
+    ) {
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+            _uiState.update {
+                it.copy(
+                    isConnectingConnectWs = false,
+                    isConnectingTransfersWs = false,
+                )
+            }
+            return
+        }
+        val needConnect = force || _uiState.value.connectState?.connected != true
+        val needTransfers = force || _uiState.value.transferSnapshot?.connected != true
+
+        if (needConnect) {
+            launchConnectWsDial(core, force = force)
+        }
+        if (needTransfers) {
+            launchTransfersWsDial(core, force = force)
         }
     }
 
@@ -4550,6 +5158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.libraryTracksHasMore
                 }
                 state.copy(
+                    hasLoadedLibrarySnapshot = true,
                     quickResume = quickItems,
                     playlists = playlists,
                     artists = artists,
@@ -4583,86 +5192,272 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun fetchContextualMixesWithLocation(
-        cfg: PersistedAppConfig,
-    ): List<ContextualMixUi>? {
-        val hour = LocalTime.now().hour
-        val coords = if (cfg.liveWeatherLocationEnabled) {
-            if (!CoarseLocationProvider.hasCoarseLocationPermission(appContext)) {
-                // Reconcile persisted flag if permission was revoked in Android Settings.
-                prefsStore.setLiveWeatherLocationEnabled(false)
-                _uiState.update { state ->
-                    state.copy(
-                        config = state.config.copy(liveWeatherLocationEnabled = false),
-                        liveWeatherLocationEnabled = false,
-                    )
-                }
-                null
-            } else {
-                withContext(Dispatchers.IO) {
-                    CoarseLocationProvider.getCoarseCoordinates(appContext)
-                }
-            }
-        } else {
-            null
-        }
-        return apiClient.fetchContextualMixes(
-            config = cfg,
-            localHour = hour,
-            lat = coords?.first,
-            lon = coords?.second,
-        )
-            .getOrNull()
-            ?.filterNot { it.kind == "seasonal" && it.trackCount == 0 }
-    }
-
-    private suspend fun refreshRemoteDiscoveryData(
+    private fun refreshRemoteDiscoveryData(
         cfg: PersistedAppConfig = _uiState.value.config,
     ) {
-        if (!cfg.isConfigured || cfg.offlineOnly) return
-        val gen = contextualMixesGen.incrementAndGet()
-        val mixes = fetchContextualMixesWithLocation(cfg)
-        val profile = apiClient.fetchCultureProfile(cfg).getOrNull()
-        _uiState.update { state ->
-            state.copy(
-                contextualMixes = if (mixes != null && contextualMixesGen.get() == gen) {
-                    mixes
+        freshLocationMixesJob?.cancel()
+        freshLocationMixesJob = null
+        discoveryMetaJob?.cancel()
+        discoveryMetaJob = null
+
+        if (!cfg.isConfigured) {
+            lastDiscoveryConfigKey = null
+            return
+        }
+        if (cfg.offlineOnly) {
+            lastDiscoveryConfigKey = null
+            _uiState.update {
+                it.copy(
+                    hasLoadedDiscoveryMeta = true,
+                    hasLoadedCultureProfile = true,
+                )
+            }
+            return
+        }
+
+        val mixesGen = contextualMixesGen.incrementAndGet()
+        val profileGen = cultureProfileGen.incrementAndGet()
+        val mySessionGen = sessionGen.get()
+        lastDiscoveryConfigKey = DiscoveryConfigKey.from(cfg)
+
+        discoveryMetaJob = viewModelScope.launch {
+            var locationPermissionOk = false
+            val cachedLoc = if (cfg.liveWeatherLocationEnabled) {
+                if (!CoarseLocationProvider.hasCoarseLocationPermission(appContext)) {
+                    // Reconcile persisted flag if permission was revoked in Android Settings.
+                    lastDiscoveryConfigKey = DiscoveryConfigKey.from(
+                        cfg.copy(liveWeatherLocationEnabled = false),
+                    )
+                    prefsStore.setLiveWeatherLocationEnabled(false)
+                    _uiState.update { state ->
+                        state.copy(
+                            config = state.config.copy(liveWeatherLocationEnabled = false),
+                            liveWeatherLocationEnabled = false,
+                        )
+                    }
+                    null
                 } else {
-                    state.contextualMixes
-                },
-                cultureProfile = profile ?: state.cultureProfile,
-            )
+                    locationPermissionOk = true
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            CoarseLocationProvider.getCachedCoarseCoordinates(appContext)
+                        }.getOrNull()
+                    }
+                }
+            } else {
+                null
+            }
+
+            val hour = LocalTime.now().hour
+            val (mixesResult, profileResult) = coroutineScope {
+                val mixesDeferred = async {
+                    apiClient.fetchContextualMixes(
+                        config = cfg,
+                        localHour = hour,
+                        lat = cachedLoc?.lat,
+                        lon = cachedLoc?.lon,
+                    )
+                }
+                val profileDeferred = async {
+                    apiClient.fetchCultureProfile(cfg)
+                }
+                mixesDeferred.await() to profileDeferred.await()
+            }
+
+            if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                return@launch
+            }
+            val mixesStillValid = contextualMixesGen.get() == mixesGen
+            val profileStillValid = cultureProfileGen.get() == profileGen
+            if (!mixesStillValid && !profileStillValid) return@launch
+
+            val filteredMixes = if (mixesStillValid) {
+                mixesResult.getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 }
+            } else {
+                null
+            }
+            val fetchedProfile = if (profileStillValid) {
+                profileResult.getOrNull()
+            } else {
+                null
+            }
+
+            _uiState.update { state ->
+                if (sessionGen.get() != mySessionGen || !state.config.isConfigured) {
+                    return@update state
+                }
+                val applyMixes = contextualMixesGen.get() == mixesGen
+                val applyProfile = cultureProfileGen.get() == profileGen
+                if (!applyMixes && !applyProfile) return@update state
+                state.copy(
+                    contextualMixes = if (applyMixes) (filteredMixes ?: state.contextualMixes) else state.contextualMixes,
+                    hasLoadedDiscoveryMeta = if (applyMixes) true else state.hasLoadedDiscoveryMeta,
+                    cultureProfile = if (applyProfile) (fetchedProfile ?: state.cultureProfile) else state.cultureProfile,
+                    hasLoadedCultureProfile = if (applyProfile) true else state.hasLoadedCultureProfile,
+                )
+            }
+
+            if (filteredMixes != null || fetchedProfile != null) {
+                withContext(Dispatchers.IO) {
+                    if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
+                        return@withContext
+                    }
+                    if (filteredMixes != null && contextualMixesGen.get() == mixesGen) {
+                        runCatching { discoveryCache.saveMixes(cfg.serverUrl, cfg.username, filteredMixes) }
+                    }
+                    if (fetchedProfile != null && cultureProfileGen.get() == profileGen) {
+                        runCatching { discoveryCache.saveCultureProfile(cfg.serverUrl, cfg.username, fetchedProfile) }
+                    }
+                }
+            }
+
+            // If live weather location is enabled and cached coords were absent or stale,
+            // quietly fetch a fresh coarse fix in the background without blocking initial mixes.
+            if (locationPermissionOk &&
+                (cachedLoc == null || !cachedLoc.isFresh) &&
+                contextualMixesGen.get() == mixesGen &&
+                sessionGen.get() == mySessionGen
+            ) {
+                freshLocationMixesJob = viewModelScope.launch {
+                    val freshCoords = withContext(Dispatchers.IO) {
+                        runCatching {
+                            CoarseLocationProvider.requestFreshCoarseCoordinates(appContext)
+                        }.getOrNull()
+                    } ?: return@launch
+                    if (contextualMixesGen.get() != mixesGen || sessionGen.get() != mySessionGen) {
+                        return@launch
+                    }
+
+                    val differsMeaningfully = cachedLoc == null ||
+                        abs(freshCoords.first - cachedLoc.lat) > COARSE_LOCATION_DELTA_THRESHOLD ||
+                        abs(freshCoords.second - cachedLoc.lon) > COARSE_LOCATION_DELTA_THRESHOLD
+                    if (!differsMeaningfully) return@launch
+
+                    val latestCfg = _uiState.value.config
+                    if (!latestCfg.isConfigured ||
+                        latestCfg.offlineOnly ||
+                        !latestCfg.liveWeatherLocationEnabled
+                    ) {
+                        return@launch
+                    }
+
+                    val freshMixes = apiClient.fetchContextualMixes(
+                        config = latestCfg,
+                        localHour = LocalTime.now().hour,
+                        lat = freshCoords.first,
+                        lon = freshCoords.second,
+                    ).getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 }
+                        ?: return@launch
+
+                    if (contextualMixesGen.get() != mixesGen ||
+                        sessionGen.get() != mySessionGen ||
+                        !_uiState.value.config.isConfigured
+                    ) {
+                        return@launch
+                    }
+                    _uiState.update { state ->
+                        if (contextualMixesGen.get() != mixesGen ||
+                            sessionGen.get() != mySessionGen ||
+                            !state.config.isConfigured
+                        ) {
+                            return@update state
+                        }
+                        state.copy(
+                            contextualMixes = freshMixes,
+                            hasLoadedDiscoveryMeta = true,
+                        )
+                    }
+                    withContext(Dispatchers.IO) {
+                        if (contextualMixesGen.get() == mixesGen &&
+                            sessionGen.get() == mySessionGen &&
+                            _uiState.value.config.isConfigured
+                        ) {
+                            runCatching {
+                                discoveryCache.saveMixes(
+                                    latestCfg.serverUrl,
+                                    latestCfg.username,
+                                    freshMixes,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     private fun loadActiveTrackDetails(
-        trackId: String?,
-        queueIds: List<String>,
-        clearLyrics: Boolean,
+        pb: MediaPlaybackUiState,
+        trackChanged: Boolean,
+        queueChanged: Boolean,
     ) {
-        if (clearLyrics) {
+        activeTrackDetailsJob?.cancel()
+        val gen = activeTrackDetailsGen.incrementAndGet()
+        val trackId = pb.currentTrackId
+        val queueIds = pb.queueTrackIds
+
+        if (trackChanged) {
             lyricsFetchSeq++
             lyricsJob?.cancel()
-            _uiState.update {
-                it.copy(
-                    lyricsData = null,
-                    lyricsError = null,
-                    isFetchingLyrics = false,
-                    lyricsFetched = false,
-                )
-            }
+            lyricsJob = null
         }
+
         if (trackId.isNullOrBlank()) {
-            _uiState.update {
-                it.copy(currentTrackDetails = null, currentDiscoveryInfo = null, queueTracks = emptyList())
+            _uiState.update { state ->
+                state.copy(
+                    playback = pb,
+                    currentTrackDetails = null,
+                    currentDiscoveryInfo = null,
+                    queueTracks = emptyList(),
+                    isLoadingQueue = false,
+                    lyricsData = if (trackChanged) null else state.lyricsData,
+                    lyricsError = if (trackChanged) null else state.lyricsError,
+                    isFetchingLyrics = if (trackChanged) false else state.isFetchingLyrics,
+                    lyricsFetched = if (trackChanged) false else state.lyricsFetched,
+                )
             }
             return
         }
-        if (clearLyrics && _uiState.value.showLyricsPanel) {
+
+        var shouldFetchLyrics = false
+        _uiState.update { state ->
+            val willFetchLyrics = trackChanged && state.showLyricsPanel
+            shouldFetchLyrics = willFetchLyrics
+            val canFetchLyricsOnline = state.config.isConfigured && !state.config.offlineOnly
+            val loadingQueue = queueIds.isNotEmpty() && (queueChanged || state.queueTracks.isEmpty())
+            state.copy(
+                playback = pb,
+                currentTrackDetails = if (trackChanged) null else state.currentTrackDetails,
+                currentDiscoveryInfo = if (trackChanged) null else state.currentDiscoveryInfo,
+                queueTracks = if (queueIds.isEmpty()) emptyList() else state.queueTracks,
+                isLoadingQueue = loadingQueue,
+                lyricsData = if (trackChanged) null else state.lyricsData,
+                lyricsError = when {
+                    willFetchLyrics && !canFetchLyricsOnline -> "Go online to fetch synced lyrics"
+                    trackChanged -> null
+                    else -> state.lyricsError
+                },
+                isFetchingLyrics = when {
+                    willFetchLyrics && canFetchLyricsOnline -> true
+                    trackChanged -> false
+                    else -> state.isFetchingLyrics
+                },
+                lyricsFetched = if (trackChanged) false else state.lyricsFetched,
+            )
+        }
+
+        if (shouldFetchLyrics) {
             fetchCurrentTrackLyrics()
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+
+        activeTrackDetailsJob = viewModelScope.launch(Dispatchers.IO) {
+            val core = SoulbeetCoreProvider.getOrNull()
+            if (core == null) {
+                if (activeTrackDetailsGen.get() == gen) {
+                    _uiState.update { it.copy(isLoadingQueue = false) }
+                }
+                return@launch
+            }
             val details = runCatching { core.getTrack(trackId) }.getOrNull()
             val discovery = runCatching { core.listDiscoveryTriage(pendingOnly = true) }
                 .getOrDefault(emptyList())
@@ -4675,11 +5470,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 emptyList()
             }
-            _uiState.update {
-                it.copy(
+            if (activeTrackDetailsGen.get() != gen) return@launch
+            _uiState.update { state ->
+                if (activeTrackDetailsGen.get() != gen) return@update state
+                state.copy(
                     currentTrackDetails = details,
                     currentDiscoveryInfo = discovery,
                     queueTracks = queue,
+                    isLoadingQueue = false,
                 )
             }
         }
@@ -4702,6 +5500,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class DiscoveryConfigKey(
+        val serverUrl: String,
+        val username: String,
+        val offlineOnly: Boolean,
+        val liveWeatherLocationEnabled: Boolean,
+    ) {
+        companion object {
+            fun from(cfg: PersistedAppConfig): DiscoveryConfigKey = DiscoveryConfigKey(
+                serverUrl = cfg.normalizedServerUrl(),
+                username = cfg.username.trim(),
+                offlineOnly = cfg.offlineOnly,
+                liveWeatherLocationEnabled = cfg.liveWeatherLocationEnabled,
+            )
+        }
+    }
+
     companion object {
         private const val IMMEDIATE_PIN_DOWNLOAD_CAP = 25
         private const val INFO_NOTICE_DURATION_MS = 3_000L
@@ -4709,6 +5523,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val WORK_IMMEDIATE_AUTO_CACHE = "soulbeet_immediate_auto_cache"
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
+        private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05
     }
 }
 

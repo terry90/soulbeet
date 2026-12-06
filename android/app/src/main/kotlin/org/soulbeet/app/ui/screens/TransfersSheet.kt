@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
@@ -72,6 +73,7 @@ fun TransfersSheet(
     onOpenMatchPicker: (groupId: String, itemKey: String) -> Unit,
     onCloseMatchPicker: () -> Unit,
     onResolveImportChoice: (itemKey: String, choice: FfiImportChoice) -> Unit,
+    onReconnect: () -> Unit = {},
     notice: UiNotice? = state.notice,
     onDismissNotice: () -> Unit = {},
 ) {
@@ -79,6 +81,12 @@ fun TransfersSheet(
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val snapshot = state.transferSnapshot
+    val isConnecting = !state.config.offlineOnly &&
+        state.isConnectingTransfersWs &&
+        snapshot?.connected != true
+    val isDisconnected = !state.config.offlineOnly &&
+        !isConnecting &&
+        snapshot?.connected != true
     val groups = snapshot?.groups.orEmpty()
     val needsAttention = snapshot?.needsAttentionCount?.toInt() ?: 0
     val discardableItems = remember(snapshot) {
@@ -127,12 +135,26 @@ fun TransfersSheet(
                             style = type.titleLg,
                             color = colors.textPrimary,
                         )
-                        if (snapshot?.connected == true) {
+                        if (snapshot?.connected == true && !state.config.offlineOnly) {
                             StatusPill(
                                 text = "LIVE",
                                 containerColor = colors.leafSurface,
                                 borderColor = colors.leafSolid.copy(alpha = 0.4f),
                                 textColor = colors.leafText,
+                            )
+                        } else if (isConnecting) {
+                            StatusPill(
+                                text = "CONNECTING",
+                                containerColor = colors.surface,
+                                borderColor = colors.borderDefault,
+                                textColor = colors.textSecondary,
+                            )
+                        } else if (isDisconnected) {
+                            StatusPill(
+                                text = "DISCONNECTED",
+                                containerColor = colors.surface,
+                                borderColor = colors.borderDefault,
+                                textColor = colors.textMuted,
                             )
                         }
                     }
@@ -154,7 +176,7 @@ fun TransfersSheet(
                     }
                 }
 
-                if (needsAttention > 0) {
+                if (needsAttention > 0 && !state.config.offlineOnly) {
                     Surface(
                         color = colors.goldSurface,
                         shape = SoulbeetShapes.md,
@@ -193,6 +215,14 @@ fun TransfersSheet(
                         )
                     }
 
+                    isConnecting -> {
+                        ConnectingTransfersCard()
+                    }
+
+                    isDisconnected -> {
+                        DisconnectedTransfersCard(onReconnect = onReconnect)
+                    }
+
                     groups.isEmpty() -> {
                         EmptyTransfersCard(
                             title = "No Active Transfers",
@@ -221,6 +251,85 @@ fun TransfersSheet(
                 onDismiss = onDismissNotice,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
+        }
+    }
+}
+
+@Composable
+private fun ConnectingTransfersCard() {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 22.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(
+                color = colors.leafSolid,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "Connecting to transfers...",
+                style = type.bodySm,
+                color = colors.textSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DisconnectedTransfersCard(
+    onReconnect: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    Surface(
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Disconnected from Transfers",
+                style = type.body,
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = "Live transfer updates are paused. Reconnect to check active downloads.",
+                style = type.bodySm,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+            )
+            OutlinedButton(
+                onClick = onReconnect,
+                shape = SoulbeetShapes.full,
+                border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = "Reconnect",
+                    style = type.bodySm,
+                    color = colors.leafText,
+                )
+            }
         }
     }
 }

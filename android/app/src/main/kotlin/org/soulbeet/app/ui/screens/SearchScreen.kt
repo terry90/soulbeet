@@ -130,7 +130,15 @@ fun SearchScreen(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val focusManager = LocalFocusManager.current
-    val results = state.searchResults
+    val trimmedQuery = state.searchQuery.trim()
+    val results = state.searchResults?.takeIf { res ->
+        val rq = res.query.trim()
+        trimmedQuery.isNotEmpty() && rq.isNotEmpty() && (
+            rq.equals(trimmedQuery, ignoreCase = true) ||
+                trimmedQuery.startsWith(rq, ignoreCase = true) ||
+                rq.startsWith(trimmedQuery, ignoreCase = true)
+            )
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Sticky Search Input & Filter Pills (All | Tracks | Albums | Artists)
@@ -341,7 +349,7 @@ fun SearchScreen(
                 val localTracks = if (showTracks) results?.localTracks.orEmpty() else emptyList()
                 val localAlbums = if (showAlbums) results?.localAlbums.orEmpty() else emptyList()
                 val matchingPlaylists = if (showPlaylists) {
-                    val q = state.searchQuery.trim().lowercase(Locale.ROOT)
+                    val q = trimmedQuery.lowercase(Locale.ROOT)
                     state.playlists.filter { it.name.lowercase(Locale.ROOT).contains(q) }
                 } else {
                     emptyList()
@@ -351,6 +359,7 @@ fun SearchScreen(
                 val onlineTracks = if (showCatalog && showTracks) results?.onlineTracks.orEmpty() else emptyList()
                 val onlineAlbums = if (showCatalog && showAlbums) results?.onlineAlbums.orEmpty() else emptyList()
 
+                val isWaitingForQueryResults = results == null && state.isSearching
                 val hasLibraryHits = localArtists.isNotEmpty() ||
                     localTracks.isNotEmpty() ||
                     localAlbums.isNotEmpty() ||
@@ -568,10 +577,38 @@ fun SearchScreen(
                     }
                 }
 
+                if (isWaitingForQueryResults) {
+                    item(key = "searching_query") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = if (state.config.offlineOnly) {
+                                    "Searching library..."
+                                } else {
+                                    "Searching..."
+                                },
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+
                 // =============================================================
                 // Section 2: Remote Catalog (debounced Deezer / MusicBrainz)
                 // =============================================================
-                if (showCatalog && (state.isSearchingRemote || hasCatalogHits || state.remoteSearchError != null)) {
+                if (!isWaitingForQueryResults && showCatalog && (state.isSearchingRemote || hasCatalogHits || state.remoteSearchError != null)) {
                     item(key = "header_remote_catalog") {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (hasLibraryHits) {

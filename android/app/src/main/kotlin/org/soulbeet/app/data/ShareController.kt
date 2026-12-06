@@ -367,15 +367,11 @@ internal class ShareController(
 
     fun openShareHistory() {
         val currentDirection = readState().shareHistory.direction
-        updateState { state ->
-            state.copy(
-                shareHistory = state.shareHistory.copy(
-                    isOpen = true,
-                    error = null,
-                ),
-            )
-        }
-        loadShareHistory(currentDirection)
+        loadShareHistory(
+            direction = currentDirection,
+            openSheet = true,
+            clearEntriesOnDirectionChange = false,
+        )
     }
 
     fun closeShareHistory() {
@@ -393,60 +389,51 @@ internal class ShareController(
     }
 
     fun setShareHistoryDirection(direction: FfiShareDirection) {
-        updateState { state ->
-            val directionChanged = state.shareHistory.direction != direction
-            state.copy(
-                shareHistory = state.shareHistory.copy(
-                    direction = direction,
-                    entries = if (directionChanged) emptyList() else state.shareHistory.entries,
-                    error = null,
-                ),
-            )
-        }
-        loadShareHistory(direction)
+        loadShareHistory(
+            direction = direction,
+            openSheet = false,
+            clearEntriesOnDirectionChange = true,
+        )
     }
 
     fun refreshShareHistory() {
-        loadShareHistory(readState().shareHistory.direction)
+        loadShareHistory(
+            direction = readState().shareHistory.direction,
+            openSheet = false,
+            clearEntriesOnDirectionChange = false,
+        )
     }
 
-    private fun loadShareHistory(direction: FfiShareDirection) {
+    private fun loadShareHistory(
+        direction: FfiShareDirection,
+        openSheet: Boolean,
+        clearEntriesOnDirectionChange: Boolean,
+    ) {
         historyJob?.cancel()
         val gen = shareHistoryGen.incrementAndGet()
 
-        if (isOfflineOnly()) {
-            updateState { state ->
-                state.copy(
-                    shareHistory = state.shareHistory.copy(
-                        isLoading = false,
-                        error = "Share history requires a connection to Soulbeet.",
-                    ),
-                )
-            }
-            return
+        val offlineError = if (isOfflineOnly()) {
+            "Share history requires a connection to Soulbeet."
+        } else {
+            null
         }
-
-        val core = coreProvider()
-        if (core == null) {
-            updateState { state ->
-                state.copy(
-                    shareHistory = state.shareHistory.copy(
-                        isLoading = false,
-                        error = "Not connected to Soulbeet.",
-                    ),
-                )
-            }
-            return
-        }
+        val core = if (offlineError == null) coreProvider() else null
+        val immediateError = offlineError ?: if (core == null) "Not connected to Soulbeet." else null
 
         updateState { state ->
+            val directionChanged = clearEntriesOnDirectionChange && state.shareHistory.direction != direction
             state.copy(
                 shareHistory = state.shareHistory.copy(
-                    isLoading = true,
-                    error = null,
+                    isOpen = if (openSheet) true else state.shareHistory.isOpen,
+                    direction = direction,
+                    entries = if (directionChanged) emptyList() else state.shareHistory.entries,
+                    isLoading = immediateError == null,
+                    error = immediateError,
                 ),
             )
         }
+
+        if (immediateError != null || core == null) return
 
         historyJob = scope.launch {
             try {
@@ -495,7 +482,16 @@ internal class ShareController(
             }
             return
         }
-        val core = coreProvider() ?: return
+        val core = coreProvider()
+        if (core == null) {
+            updateState {
+                it.copy(
+                    acceptSharesLoading = false,
+                    acceptSharesError = "Not connected to Soulbeet.",
+                )
+            }
+            return
+        }
         acceptSharesLoadJob?.cancel()
         val gen = acceptSharesGen.incrementAndGet()
         updateState {

@@ -152,6 +152,7 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun getSnapshot(): PersistedAppConfig {
         val current = configFlow.first()
+        writeOledModeSync(current.oledMode)
         if (current.deviceId.isNotBlank()) return current
         val newId = "android-${UUID.randomUUID()}"
         val name = defaultDeviceName()
@@ -225,6 +226,19 @@ class AppPreferencesStore(private val context: Context) {
 
     suspend fun setOledMode(enabled: Boolean) {
         dataStore.edit { it[KEY_OLED_MODE] = enabled }
+        writeOledModeSync(enabled)
+    }
+
+    private fun writeOledModeSync(enabled: Boolean) {
+        runCatching {
+            val prefs = (context.applicationContext ?: context)
+                .getSharedPreferences(UI_SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.contains(UI_SYNC_KEY_OLED_MODE) ||
+                prefs.getBoolean(UI_SYNC_KEY_OLED_MODE, false) != enabled
+            ) {
+                prefs.edit().putBoolean(UI_SYNC_KEY_OLED_MODE, enabled).apply()
+            }
+        }
     }
 
     suspend fun setOfflineOnly(enabled: Boolean) {
@@ -267,6 +281,15 @@ class AppPreferencesStore(private val context: Context) {
 
     companion object {
         private const val MAX_RECENT_SEARCHES = 8
+        private const val UI_SYNC_PREFS_NAME = "soulbeet_ui_sync"
+        private const val UI_SYNC_KEY_OLED_MODE = "oled_mode"
+
+        fun readOledModeSync(context: Context): Boolean =
+            runCatching {
+                (context.applicationContext ?: context)
+                    .getSharedPreferences(UI_SYNC_PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(UI_SYNC_KEY_OLED_MODE, false)
+            }.getOrDefault(false)
 
         private val KEY_SERVER_URL = stringPreferencesKey("server_url")
         private val KEY_AUTH_KIND = stringPreferencesKey("auth_kind")

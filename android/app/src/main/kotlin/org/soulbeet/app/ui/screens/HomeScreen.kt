@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -100,7 +101,10 @@ fun HomeScreen(
         // 1. Quick-Resume 2x3 Compact Grid
         if (state.quickResume.isNotEmpty()) {
             item(key = "quick_resume") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
                         text = "Jump Back In",
                         style = type.titleMd,
@@ -149,6 +153,7 @@ fun HomeScreen(
                     onPlay = { onPlayMix(hero) },
                     onTogglePin = { onTogglePin(pinTarget, hero.title) },
                     onSteer = { option -> onSteerMix(hero.slug, option) },
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
@@ -162,6 +167,7 @@ fun HomeScreen(
                     shape = SoulbeetShapes.md,
                     border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
                     modifier = Modifier
+                        .animateItem()
                         .fillMaxWidth()
                         .heightIn(min = 56.dp),
                 ) {
@@ -216,12 +222,18 @@ fun HomeScreen(
             onPlayMix = onPlayMix,
         )
 
-        // 5. Your Playlists Shelf (focused on user playlists; falls back to remaining mixes not shown above)
-        val homeShelfPlaylists = state.userPlaylists.ifEmpty { state.homeFallbackMixPlaylists }
+        // 5. Your Playlists Shelf (focused on user playlists; falls back to remaining mixes once discovery metadata is resolved)
+        val allowMixFallback = state.hasLoadedDiscoveryMeta || state.config.offlineOnly
+        val homeShelfPlaylists = state.userPlaylists.ifEmpty {
+            if (allowMixFallback) state.homeFallbackMixPlaylists else emptyList()
+        }
         if (homeShelfPlaylists.isNotEmpty()) {
             val isMixFallback = state.userPlaylists.isEmpty()
             item(key = "playlists_shelf") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
                         text = if (isMixFallback) "Discovery & Mixes" else "Your Playlists",
                         style = type.titleMd,
@@ -323,9 +335,10 @@ fun HomeScreen(
                     text = "Quick Play",
                     style = type.titleMd,
                     color = colors.textPrimary,
+                    modifier = Modifier.animateItem(),
                 )
             }
-            items(state.recentTracks, key = { it.id }) { track ->
+            items(state.recentTracks, key = { "recent_${it.id}" }) { track ->
                 val isCached = state.offlineTrackIds.contains(track.id)
                 TrackRow(
                     title = track.title,
@@ -343,50 +356,100 @@ fun HomeScreen(
                     onStarClick = { onStarTrack(track) },
                     onAddToPlaylistClick = { onAddToPlaylist(track) },
                     onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                    modifier = Modifier.animateItem(),
                 )
             }
         }
 
-        // Empty state when freshly connected with zero synced items
-        if (state.quickResume.isEmpty() && state.playlists.isEmpty() && state.recentTracks.isEmpty() && state.contextualMixes.isEmpty()) {
-            item(key = "home_empty") {
-                Surface(
-                    color = colors.surface,
-                    shape = SoulbeetShapes.lg,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+        // Loading / syncing / empty state when there are no items yet
+        val hasNoHomeContent = state.quickResume.isEmpty() &&
+            state.seasonalHeroMix == null &&
+            state.pendingDiscoveryCount == 0 &&
+            state.rollingAndMomentMixes.isEmpty() &&
+            homeShelfPlaylists.isEmpty() &&
+            state.recentTracks.isEmpty()
+        if (hasNoHomeContent) {
+            val canShowEmptyStudio = state.hasLoadedLibrarySnapshot &&
+                !state.isCompletingInitialSync &&
+                !state.isSyncing
+            if (!canShowEmptyStudio) {
+                item(key = "home_loading") {
+                    Surface(
+                        color = colors.surface,
+                        shape = SoulbeetShapes.lg,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier.animateItem(),
                     ) {
-                        Text(
-                            text = "Your studio is ready",
-                            style = type.titleMd,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "Sync your Navidrome library to populate Jump Back In, Discovery Triage, and offline playlists.",
-                            style = type.bodySm,
-                            color = colors.textSecondary,
-                        )
-                        TextButton(
-                            onClick = onTriggerSync,
-                            modifier = Modifier.heightIn(min = 48.dp),
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = null,
-                                tint = colors.leafText,
+                            CircularProgressIndicator(
+                                color = colors.leafSolid,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(24.dp),
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (state.isSyncing) "Syncing…" else "Sync Library Now",
-                                style = type.body,
-                                color = colors.leafText,
+                                text = if (state.isCompletingInitialSync || state.isSyncing) {
+                                    "Syncing your library..."
+                                } else {
+                                    "Loading your studio..."
+                                },
+                                style = type.titleMd,
+                                color = colors.textPrimary,
                             )
+                            Text(
+                                text = "Populating Jump Back In, mixes, and offline playlists.",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+            } else {
+                item(key = "home_empty") {
+                    Surface(
+                        color = colors.surface,
+                        shape = SoulbeetShapes.lg,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        modifier = Modifier.animateItem(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = "Your studio is ready",
+                                style = type.titleMd,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = "Sync your Navidrome library to populate Jump Back In, Discovery Triage, and offline playlists.",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                            TextButton(
+                                onClick = onTriggerSync,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Refresh,
+                                    contentDescription = null,
+                                    tint = colors.leafText,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Sync Library Now",
+                                    style = type.body,
+                                    color = colors.leafText,
+                                )
+                            }
                         }
                     }
                 }
