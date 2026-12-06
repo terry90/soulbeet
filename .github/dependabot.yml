@@ -7,6 +7,10 @@ updates:
     open-pull-requests-limit: 5
     # Stay within Cargo.toml semver ranges so 0.x / major API breaks do not spam red PRs.
     versioning-strategy: lockfile-only
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       rust-dependencies:
         patterns:
