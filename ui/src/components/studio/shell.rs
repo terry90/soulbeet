@@ -164,6 +164,7 @@ pub fn StudioSidebar(
     #[props(default)] pinned_seasonal: Option<ContextualMixSummary>,
     #[props(default)] on_open_seasonal: Option<EventHandler<String>>,
     #[props(default)] playlists: Vec<SidebarPlaylistItem>,
+    #[props(default)] playlists_loading: bool,
     #[props(default)] on_select_playlist: Option<EventHandler<String>>,
     #[props(default)] on_create_playlist: Option<EventHandler<()>>,
     #[props(default)] username: Option<String>,
@@ -301,149 +302,183 @@ pub fn StudioSidebar(
 
             // Pinned Seasonal Pack + Scrollable Mixes & Playlists
             div { class: "flex-1 overflow-y-auto studio-scrollbar px-3 py-3 space-y-4",
-                if let Some(seasonal) = pinned_seasonal {
-                    {
-                        let slug = seasonal.slug.clone();
-                        let title = format_mix_title(&seasonal);
-                        rsx! {
-                            div { class: "space-y-1.5",
-                                p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                                    "Seasonal"
-                                }
+                if playlists_loading {
+                    div {
+                        aria_busy: "true",
+                        aria_label: "Loading playlists",
+                        class: "space-y-1",
+                        div { class: "flex items-center justify-between px-2 min-h-[32px]",
+                            p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                "Your Playlists"
+                            }
+                            if let Some(create_cb) = on_create_playlist {
                                 button {
                                     r#type: "button",
-                                    class: "w-full p-2.5 rounded-[10px] bg-beet-accent-surface border border-beet-accent/30 hover:border-beet-accent/55 text-left transition-colors cursor-pointer space-y-1",
-                                    onclick: move |_| {
-                                        if let Some(cb) = &on_open_seasonal {
-                                            cb.call(slug.clone());
-                                        } else {
-                                            on_navigate.call(StudioNavSection::Discover);
-                                        }
-                                    },
-                                    div { class: "flex items-center gap-1.5 text-beet-accent-text",
-                                        IconSparkles { size: 13 }
-                                        span { class: "text-[13px] font-semibold truncate", "{title}" }
-                                    }
-                                    p { class: "tabular-nums-mono text-[10px] text-beet-text-secondary",
-                                        "{seasonal.track_count} TRACKS · SEASONAL PACK"
-                                    }
+                                    aria_label: "New playlist",
+                                    title: "New playlist",
+                                    class: "min-w-[32px] min-h-[32px] w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                                    onclick: move |_| create_cb.call(()),
+                                    IconPlus { size: 15 }
                                 }
                             }
                         }
-                    }
-                }
-
-                // Soulbeet Mixes (Seasonal, Rolling Discovery, Moment Mixes)
-                if !mix_playlists.is_empty() {
-                    div { class: "space-y-1",
-                        p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Soulbeet Mixes"
+                        for (idx, width_cls) in ["w-3/4", "w-2/3", "w-4/5", "w-3/5", "w-1/2"].into_iter().enumerate() {
+                            div {
+                                key: "pl-skel-{idx}",
+                                class: "w-full px-2 py-2 rounded-[8px] flex items-center justify-between gap-2",
+                                div { class: "flex items-center gap-2 min-w-0 flex-1",
+                                    div { class: "w-3.5 h-3.5 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                                    div { class: "h-3 {width_cls} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                }
+                                div { class: "w-5 h-2.5 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                            }
                         }
-                        for pl in mix_playlists.iter() {
-                            {
-                                let pid = pl.id.clone();
-                                let category = pl.category;
-                                rsx! {
+                    }
+                } else {
+                    if let Some(seasonal) = pinned_seasonal {
+                        {
+                            let slug = seasonal.slug.clone();
+                            let title = format_mix_title(&seasonal);
+                            rsx! {
+                                div { class: "space-y-1.5",
+                                    p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                        "Seasonal"
+                                    }
                                     button {
-                                        key: "mix-{pl.id}",
                                         r#type: "button",
-                                        class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
+                                        class: "w-full p-2.5 rounded-[10px] bg-beet-accent-surface border border-beet-accent/30 hover:border-beet-accent/55 text-left transition-colors cursor-pointer space-y-1",
                                         onclick: move |_| {
-                                            if let Some(cb) = &on_select_playlist {
-                                                cb.call(pid.clone());
+                                            if let Some(cb) = &on_open_seasonal {
+                                                cb.call(slug.clone());
                                             } else {
-                                                on_navigate.call(StudioNavSection::Library);
+                                                on_navigate.call(StudioNavSection::Discover);
                                             }
                                         },
-                                        span { class: "flex items-center gap-2 min-w-0",
-                                            match category {
-                                                PlaylistCategory::Seasonal => rsx! {
-                                                    IconSparkles { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
-                                                },
-                                                PlaylistCategory::Discovery => rsx! {
-                                                    IconCompass { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
-                                                },
-                                                PlaylistCategory::MomentMix => rsx! {
-                                                    IconRadio { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
-                                                },
-                                                _ => rsx! {
-                                                    IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
-                                                },
-                                            }
-                                            span { class: "truncate", "{pl.name}" }
+                                        div { class: "flex items-center gap-1.5 text-beet-accent-text",
+                                            IconSparkles { size: 13 }
+                                            span { class: "text-[13px] font-semibold truncate", "{title}" }
                                         }
-                                        span { class: "flex items-center gap-1.5 shrink-0",
-                                            if pl.is_offline_pinned {
-                                                span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
-                                            }
-                                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                "{pl.song_count}"
-                                            }
+                                        p { class: "tabular-nums-mono text-[10px] text-beet-text-secondary",
+                                            "{seasonal.track_count} TRACKS · SEASONAL PACK"
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                // Your Playlists (User & Custom Smart Playlists)
-                div { class: "space-y-1",
-                    div { class: "flex items-center justify-between px-2 min-h-[32px]",
-                        p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                            "Your Playlists"
-                        }
-                        if let Some(create_cb) = on_create_playlist {
-                            button {
-                                r#type: "button",
-                                aria_label: "New playlist",
-                                title: "New playlist",
-                                class: "min-w-[32px] min-h-[32px] w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
-                                onclick: move |_| create_cb.call(()),
-                                IconPlus { size: 15 }
+                    // Soulbeet Mixes (Seasonal, Rolling Discovery, Moment Mixes)
+                    if !mix_playlists.is_empty() {
+                        div { class: "space-y-1",
+                            p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                "Soulbeet Mixes"
                             }
-                        }
-                    }
-                    if user_playlists.is_empty() && mix_playlists.is_empty() && !has_pinned_seasonal {
-                        p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
-                            "Connect Navidrome to browse playlists."
-                        }
-                    } else if user_playlists.is_empty() {
-                        p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
-                            "No personal playlists yet."
-                        }
-                    } else {
-                        for pl in user_playlists.iter() {
-                            {
-                                let pid = pl.id.clone();
-                                let is_smart_badge = pl.category == PlaylistCategory::Smart;
-                                rsx! {
-                                    button {
-                                        key: "pl-{pl.id}",
-                                        r#type: "button",
-                                        class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
-                                        onclick: move |_| {
-                                            if let Some(cb) = &on_select_playlist {
-                                                cb.call(pid.clone());
-                                            } else {
-                                                on_navigate.call(StudioNavSection::Library);
+                            for pl in mix_playlists.iter() {
+                                {
+                                    let pid = pl.id.clone();
+                                    let category = pl.category;
+                                    rsx! {
+                                        button {
+                                            key: "mix-{pl.id}",
+                                            r#type: "button",
+                                            class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
+                                            onclick: move |_| {
+                                                if let Some(cb) = &on_select_playlist {
+                                                    cb.call(pid.clone());
+                                                } else {
+                                                    on_navigate.call(StudioNavSection::Library);
+                                                }
+                                            },
+                                            span { class: "flex items-center gap-2 min-w-0",
+                                                match category {
+                                                    PlaylistCategory::Seasonal => rsx! {
+                                                        IconSparkles { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
+                                                    },
+                                                    PlaylistCategory::Discovery => rsx! {
+                                                        IconCompass { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
+                                                    },
+                                                    PlaylistCategory::MomentMix => rsx! {
+                                                        IconRadio { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
+                                                    },
+                                                    _ => rsx! {
+                                                        IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
+                                                    },
+                                                }
+                                                span { class: "truncate", "{pl.name}" }
                                             }
-                                        },
-                                        span { class: "flex items-center gap-2 min-w-0",
-                                            IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
-                                            span { class: "truncate", "{pl.name}" }
-                                        }
-                                        span { class: "flex items-center gap-1.5 shrink-0",
-                                            if is_smart_badge {
-                                                span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[9px] font-semibold tracking-wider",
-                                                    "SMART"
+                                            span { class: "flex items-center gap-1.5 shrink-0",
+                                                if pl.is_offline_pinned {
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
+                                                }
+                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                    "{pl.song_count}"
                                                 }
                                             }
-                                            if pl.is_offline_pinned {
-                                                span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Your Playlists (User & Custom Smart Playlists)
+                    div { class: "space-y-1",
+                        div { class: "flex items-center justify-between px-2 min-h-[32px]",
+                            p { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                                "Your Playlists"
+                            }
+                            if let Some(create_cb) = on_create_playlist {
+                                button {
+                                    r#type: "button",
+                                    aria_label: "New playlist",
+                                    title: "New playlist",
+                                    class: "min-w-[32px] min-h-[32px] w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer",
+                                    onclick: move |_| create_cb.call(()),
+                                    IconPlus { size: 15 }
+                                }
+                            }
+                        }
+                        if user_playlists.is_empty() && mix_playlists.is_empty() && !has_pinned_seasonal {
+                            p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
+                                "Connect Navidrome to browse playlists."
+                            }
+                        } else if user_playlists.is_empty() {
+                            p { class: "px-2 py-2 text-[12px] text-beet-text-tertiary",
+                                "No personal playlists yet."
+                            }
+                        } else {
+                            for pl in user_playlists.iter() {
+                                {
+                                    let pid = pl.id.clone();
+                                    let is_smart_badge = pl.category == PlaylistCategory::Smart;
+                                    rsx! {
+                                        button {
+                                            key: "pl-{pl.id}",
+                                            r#type: "button",
+                                            class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
+                                            onclick: move |_| {
+                                                if let Some(cb) = &on_select_playlist {
+                                                    cb.call(pid.clone());
+                                                } else {
+                                                    on_navigate.call(StudioNavSection::Library);
+                                                }
+                                            },
+                                            span { class: "flex items-center gap-2 min-w-0",
+                                                IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
+                                                span { class: "truncate", "{pl.name}" }
                                             }
-                                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                "{pl.song_count}"
+                                            span { class: "flex items-center gap-1.5 shrink-0",
+                                                if is_smart_badge {
+                                                    span { class: "px-1.5 py-0.5 rounded bg-beet-surface-high border border-beet-border-subtle text-beet-text-tertiary tabular-nums-mono text-[9px] font-semibold tracking-wider",
+                                                        "SMART"
+                                                    }
+                                                }
+                                                if pl.is_offline_pinned {
+                                                    span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
+                                                }
+                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                    "{pl.song_count}"
+                                                }
                                             }
                                         }
                                     }
@@ -928,5 +963,37 @@ mod tests {
         assert!(html.contains("min-w-[44px] min-h-[44px]"), "{html}");
         assert!(html.contains("safe-top"), "{html}");
         assert!(html.contains("h-[60px]"), "{html}");
+    }
+
+    #[test]
+    fn sidebar_shows_skeleton_and_hides_unclassified_playlists_while_loading() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioSidebar {
+                    active: StudioNavSection::Home,
+                    on_navigate: |_| {},
+                    offline_only: false,
+                    on_toggle_offline: |_| {},
+                    playlists_loading: true,
+                    playlists: vec![SidebarPlaylistItem {
+                        id: "unclassified-mix".into(),
+                        name: "Morning Energy".into(),
+                        song_count: 14,
+                        is_smart: false,
+                        is_offline_pinned: false,
+                        category: PlaylistCategory::User,
+                    }],
+                    on_logout: |_| {},
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("aria-busy=\"true\""), "{html}");
+        assert!(html.contains("animate-pulse"), "{html}");
+        assert!(html.contains("bg-white/[0.06]"), "{html}");
+        assert!(!html.contains("Connect Navidrome to browse playlists."), "{html}");
+        assert!(!html.contains("No personal playlists yet."), "{html}");
+        assert!(!html.contains("Morning Energy"), "{html}");
     }
 }

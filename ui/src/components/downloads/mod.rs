@@ -18,7 +18,7 @@ pub use diagnostics::JobDiagnosticsPanel;
 use item::{DiscardHandler, DownloadAlbumCard, DownloadItem};
 pub use picker::{ChoicesLoader, MatchPicker};
 
-use crate::{friendly_error, Auth, IconDownload, IconShieldAlert, IconX};
+use crate::{friendly_error, Auth, IconDownload, IconLoader, IconShieldAlert, IconX};
 
 /// Whether clicking "Clear completed" may remove `file` from the transfers list.
 /// Active in-flight transfers and retryable skipped/failed items needing user
@@ -372,6 +372,9 @@ pub struct DownloadsProps {
     /// (for example Acquire & Play manual source choices).
     #[props(default)]
     pub extra_needs_attention: usize,
+    /// Whether the initial download snapshot has arrived from the server.
+    #[props(default = true)]
+    pub loaded: bool,
 }
 
 #[component]
@@ -488,8 +491,18 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
           // Content
           div { class: "flex-1 overflow-y-auto studio-scrollbar px-4 py-4 space-y-3",
             if entries.is_empty() {
-              TransfersEmptyState {
-                subtitle: Some("Downloads you start appear here with live progress."),
+              if !props.loaded {
+                div {
+                  role: "status",
+                  aria_busy: "true",
+                  class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                  IconLoader { size: 14 }
+                  span { "Loading active transfers..." }
+                }
+              } else {
+                TransfersEmptyState {
+                  subtitle: Some("Downloads you start appear here with live progress."),
+                }
               }
             }
 
@@ -546,6 +559,7 @@ pub fn Downloads(mut props: DownloadsProps) -> Element {
 pub fn InlineTransfers(
     downloads: Signal<HashMap<String, DownloadProgress>>,
     #[props(default)] extra_needs_attention: usize,
+    #[props(default = true)] loaded: bool,
 ) -> Element {
     let auth = try_use_context::<Auth>();
     let downloads_snapshot = downloads.read().clone();
@@ -593,8 +607,18 @@ pub fn InlineTransfers(
             }
 
             if entries.is_empty() {
-                TransfersEmptyState {
-                    subtitle: Some("Downloads started from Search appear here with live progress and match controls."),
+                if !loaded {
+                    div {
+                        role: "status",
+                        aria_busy: "true",
+                        class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                        IconLoader { size: 14 }
+                        span { "Loading active transfers..." }
+                    }
+                } else {
+                    TransfersEmptyState {
+                        subtitle: Some("Downloads started from Search appear here with live progress and match controls."),
+                    }
                 }
             } else {
                 div { class: "space-y-3",
@@ -1100,5 +1124,62 @@ mod tests {
             &row("f2", DownloadState::Failed("peer offline".into())).1
         ));
         assert!(is_clearable(&row("dup", DownloadState::ImportSkipped).1));
+    }
+
+    #[test]
+    fn inline_transfers_shows_loading_placeholder_before_initial_snapshot() {
+        let mut dom = VirtualDom::new(|| {
+            let downloads = use_signal(HashMap::new);
+            rsx! {
+                InlineTransfers {
+                    downloads,
+                    loaded: false,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Loading active transfers..."), "{html}");
+        assert!(html.contains("aria-busy=\"true\""), "{html}");
+        assert!(!html.contains("No active transfers"), "{html}");
+    }
+
+    #[test]
+    fn inline_transfers_shows_empty_state_when_loaded_and_empty() {
+        let mut dom = VirtualDom::new(|| {
+            let downloads = use_signal(HashMap::new);
+            rsx! {
+                InlineTransfers {
+                    downloads,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("No active transfers"), "{html}");
+        assert!(!html.contains("Loading active transfers..."), "{html}");
+    }
+
+    #[test]
+    fn inline_transfers_renders_rows_when_present_even_if_loaded_is_false() {
+        let mut dom = VirtualDom::new(|| {
+            let downloads = use_signal(|| {
+                let mut map = HashMap::new();
+                let (k, v) = row("Artist/Album/01 Track.flac", DownloadState::Queued);
+                map.insert(k, v);
+                map
+            });
+            rsx! {
+                InlineTransfers {
+                    downloads,
+                    loaded: false,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(!html.contains("Loading active transfers..."), "{html}");
+        assert!(!html.contains("No active transfers"), "{html}");
+        assert!(html.contains("01 Track.flac"), "{html}");
     }
 }

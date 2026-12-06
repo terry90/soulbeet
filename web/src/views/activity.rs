@@ -676,6 +676,7 @@ pub fn ActivityPage() -> Element {
     let mut resolve_error_for_item = use_signal(|| None::<(String, String)>);
 
     let mut import_jobs = use_signal(Vec::<ImportJobSummary>::new);
+    let mut import_jobs_loaded = use_signal(|| false);
     let mut refreshing_imports = use_signal(|| false);
     let mut resolving_job = use_signal(|| None::<String>);
     let mut clearing_imports = use_signal(|| false);
@@ -1002,6 +1003,7 @@ pub fn ActivityPage() -> Element {
             if let Ok(list) = auth.call(api::list_import_jobs()).await {
                 import_jobs.set(list);
             }
+            import_jobs_loaded.set(true);
             refreshing_imports.set(false);
         });
     });
@@ -1011,6 +1013,7 @@ pub fn ActivityPage() -> Element {
         if let Ok(list) = auth.call(api::list_import_jobs()).await {
             import_jobs.set(list);
         }
+        import_jobs_loaded.set(true);
         loop {
             gloo_timers::future::TimeoutFuture::new(8000).await;
             #[cfg(feature = "web")]
@@ -1110,6 +1113,7 @@ pub fn ActivityPage() -> Element {
             if let Ok(list) = auth.call(api::list_archival_upgrades()).await {
                 studio.archival_upgrades.set(list);
             }
+            studio.upgrades_loaded.set(true);
             refreshing_upgrades.set(false);
         });
     };
@@ -1210,6 +1214,7 @@ pub fn ActivityPage() -> Element {
                             InlineTransfers {
                                 downloads: studio.downloads,
                                 extra_needs_attention: acquire_needs_attention,
+                                loaded: (studio.downloads_loaded)(),
                             }
                         }
 
@@ -1748,7 +1753,15 @@ pub fn ActivityPage() -> Element {
                                 }
                             }
 
-                            if import_job_list.is_empty() {
+                            if !import_jobs_loaded() && import_job_list.is_empty() {
+                                div {
+                                    role: "status",
+                                    aria_busy: "true",
+                                    class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                                    IconLoader { size: 14 }
+                                    span { "Loading playlist imports..." }
+                                }
+                            } else if import_job_list.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
                                     "No playlist imports yet. Import a Spotify, YouTube Music, Deezer, or ListenBrainz playlist from Library to follow track matching and downloads here."
                                 }
@@ -1904,7 +1917,15 @@ pub fn ActivityPage() -> Element {
                                 }
                             }
 
-                            if upgrades.is_empty() {
+                            if !(studio.upgrades_loaded)() && upgrades.is_empty() {
+                                div {
+                                    role: "status",
+                                    aria_busy: "true",
+                                    class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                                    IconLoader { size: 14 }
+                                    span { "Loading archival upgrades..." }
+                                }
+                            } else if upgrades.is_empty() {
                                 div { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 text-[13px] leading-[1.4] text-beet-text-secondary",
                                     "No archival FLAC upgrade jobs scheduled yet."
                                 }

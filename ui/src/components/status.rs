@@ -140,7 +140,60 @@ fn downloader(health: &DownloaderHealth, meta: Option<&BackendMeta>) -> Service 
 }
 
 /// Each download backend, beets and Navidrome as the status list shows them.
-fn services(health: &SystemHealth, navidrome_status: NavidromeStatus) -> Vec<Service> {
+fn services(health: &SystemHealth, navidrome_status: NavidromeStatus, loaded: bool) -> Vec<Service> {
+    if !loaded {
+        let mut services: Vec<Service> = if health.downloaders.is_empty() {
+            vec![Service {
+                name: "Downloaders".to_string(),
+                severity: Severity::Checking,
+                dot: Severity::Checking.dot(),
+                label: "DOWNLOADERS CHECKING".to_string(),
+                reason: None,
+            }]
+        } else {
+            health
+                .downloaders
+                .iter()
+                .map(|d| {
+                    let name = d.name.to_uppercase();
+                    let lossy = if shared::backends::meta(&d.id)
+                        .is_some_and(|m| m.delivery == Delivery::LossyOnly)
+                    {
+                        " · LOSSY"
+                    } else {
+                        ""
+                    };
+                    Service {
+                        name: d.name.clone(),
+                        severity: Severity::Checking,
+                        dot: Severity::Checking.dot(),
+                        label: format!("{name} CHECKING{lossy}"),
+                        reason: None,
+                    }
+                })
+                .collect()
+        };
+
+        let (beets_dot, beets_chip) = importer_chip(HealthLevel::Checking);
+        services.extend([
+            Service {
+                name: "Beets".to_string(),
+                severity: Severity::Checking,
+                dot: beets_dot,
+                label: format!("BEETS {beets_chip}"),
+                reason: None,
+            },
+            Service {
+                name: "Navidrome".to_string(),
+                severity: Severity::Checking,
+                dot: Severity::Checking.dot(),
+                label: "NAVIDROME CHECKING".to_string(),
+                reason: None,
+            },
+        ]);
+        return services;
+    }
+
     let mut services: Vec<Service> = (health.downloaders.iter())
         .map(|d| downloader(d, shared::backends::meta(&d.id)))
         .collect();
@@ -214,7 +267,14 @@ fn summary(services: &[Service]) -> (Severity, String) {
     };
     let line = match worst {
         Severity::Fine => "All services online".to_string(),
-        Severity::Checking => format!("Checking {}", names(Severity::Checking).join(", ")),
+        Severity::Checking => {
+            let checking = names(Severity::Checking);
+            if checking.len() == services.len() && services.len() > 1 {
+                "Checking services...".to_string()
+            } else {
+                format!("Checking {}", checking.join(", "))
+            }
+        }
         Severity::Warning | Severity::Down => {
             let names = names(Severity::Warning);
             let verb = if names.len() == 1 { "needs" } else { "need" };
@@ -227,8 +287,17 @@ fn summary(services: &[Service]) -> (Severity, String) {
 /// One line saying which services need attention, which opens to each
 /// service's state and the reason for it.
 #[component]
-pub fn SystemStatus(health: SystemHealth, navidrome_status: NavidromeStatus) -> Element {
-    let services = services(&health, navidrome_status);
+pub fn SystemStatus(
+    health: SystemHealth,
+    navidrome_status: NavidromeStatus,
+    #[props(into, default)] loaded: Option<bool>,
+) -> Element {
+    let loaded = loaded.unwrap_or_else(|| {
+        try_use_context::<crate::Health>()
+            .map(|h| h.is_loaded())
+            .unwrap_or(true)
+    });
+    let services = services(&health, navidrome_status, loaded);
     let (worst, line) = summary(&services);
 
     rsx! {
@@ -572,5 +641,87 @@ mod tests {
             navidrome_hint(&unexplained, NavidromeStatus::Unknown).as_deref(),
             Some("Navidrome credentials not configured")
         );
+    }
+
+    #[test]
+    fn unloaded_health_shows_checking_services_instead_of_navidrome_down() {
+        let default_health = SystemHealth::default();
+        let rows = services(&default_health, NavidromeStatus::Unknown, false);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|s| s.severity == Severity::Checking));
+        assert!(rows.iter().all(|s| s.reason.is_none()));
+        assert_eq!(
+            rows.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+            vec!["DOWNLOADERS CHECKING", "BEETS CHECKING", "NAVIDROME CHECKING"]
+        );
+
+        let (worst, text) = summary(&rows);
+        assert_eq!(worst, Severity::Checking);
+        assert_eq!(text, "Checking services...");
+
+        // Render component with explicit `loaded: false` (plain bool).
+        let mut dom = VirtualDom::new_with_props(
+            |(health, navidrome_status): (SystemHealth, NavidromeStatus)| {
+                rsx! { SystemStatus { health, navidrome_status, loaded: false } }
+            },
+            (default_health, NavidromeStatus::NotLinked),
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(line(&html), "Checking services...");
+        assert!(!html.contains("bg-beet-crimson-text"), "{html}");
+        assert!(!html.contains("NAVIDROME OFFLINE"), "{html}");
+        assert!(!html.contains("NAVIDROME NOT LINKED"), "{html}");
+        assert!(!html.contains("needs attention"), "{html}");
+        for label in ["DOWNLOADERS CHECKING", "BEETS CHECKING", "NAVIDROME CHECKING"] {
+            assert!(
+                html.contains(&format!(">{label}</span>")),
+                "{label} in {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn unloaded_health_with_known_downloaders_marks_them_checking() {
+        use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+        let health = SystemHealth {
+            downloaders: vec![soulseek(Some(Failure::new(
+                FailureCode::BackendUnreachable,
+                Stage::SourceSearch,
+                RetryAdvice::SameSourceLater,
+                "slskd unreachable",
+            )))],
+            navidrome_online: false,
+            ..SystemHealth::default()
+        };
+        let rows = services(&health, NavidromeStatus::Offline, false);
+        assert!(rows.iter().all(|s| s.severity == Severity::Checking));
+        assert_eq!(
+            rows.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+            vec!["SOULSEEK CHECKING", "BEETS CHECKING", "NAVIDROME CHECKING"]
+        );
+        assert_eq!(
+            summary(&rows),
+            (Severity::Checking, "Checking services...".to_string())
+        );
+    }
+
+    #[test]
+    fn system_status_uses_health_context_loaded_state_when_prop_omitted() {
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(SystemHealth::default);
+            let loaded = use_signal(|| false);
+            use_context_provider(|| crate::Health::new(state, loaded));
+            rsx! {
+                SystemStatus {
+                    health: state.read().clone(),
+                    navidrome_status: NavidromeStatus::Connected,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert_eq!(line(&html), "Checking services...");
+        assert!(!html.contains("bg-beet-crimson-text"), "{html}");
     }
 }

@@ -27,12 +27,20 @@ impl From<&str> for SearchType {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SettingsLoadState {
+    Idle,
+    Loading(String),
+    Loaded(String),
+}
+
 /// Settings context that provides access to user settings throughout the app.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     state: Signal<Option<UserSettings>>,
     loaded: Signal<bool>,
     auth: Option<Auth>,
+    load_state: Option<Signal<SettingsLoadState>>,
 }
 
 impl Settings {
@@ -41,11 +49,17 @@ impl Settings {
             state,
             loaded,
             auth: None,
+            load_state: None,
         }
     }
 
     pub fn with_auth(mut self, auth: Option<Auth>) -> Self {
         self.auth = auth;
+        self
+    }
+
+    fn with_load_state(mut self, load_state: Signal<SettingsLoadState>) -> Self {
+        self.load_state = Some(load_state);
         self
     }
 
@@ -55,8 +69,27 @@ impl Settings {
     }
 
     /// Check if settings have finished loading.
+    ///
+    /// When an `Auth` context is attached, this returns `false` while logged out
+    /// or while the authenticated user's settings fetch is still in flight, and
+    /// returns `true` once the fetch completes (either with settings or a terminal
+    /// non-401 error).
     pub fn is_loaded(&self) -> bool {
-        *self.loaded.read()
+        if !*self.loaded.read() {
+            return false;
+        }
+        if let Some(auth) = self.auth {
+            let Some(current_user) = auth.user_id() else {
+                return false;
+            };
+            if let Some(load_state) = self.load_state {
+                return matches!(
+                    &*load_state.read(),
+                    SettingsLoadState::Loaded(uid) if uid == &current_user
+                );
+            }
+        }
+        true
     }
 
     /// Check if settings are still loading (inverse of is_loaded for convenience).
@@ -112,31 +145,76 @@ pub fn use_settings() -> Settings {
 }
 
 /// Provider component that loads settings and makes them available via context.
-/// Uses use_resource with auth dependency so settings refetch on login/logout.
+/// Tracks the authenticated user so logout resets cleanly and logging back in
+/// never exposes a stale `loaded == true` state while settings are still loading.
 #[component]
 pub fn SettingsProvider(children: Element) -> Element {
     let auth = try_use_context::<Auth>();
 
-    let settings_resource = use_resource(move || async move {
-        let auth = auth?;
-        if !auth.is_logged_in() {
-            return None;
-        }
-        auth.call(api::get_user_settings()).await.ok()
-    });
-
     let mut settings_state = use_signal(|| None::<UserSettings>);
     let mut loaded_signal = use_signal(|| false);
+    let mut load_state = use_signal(|| SettingsLoadState::Idle);
+    let mut fetch_generation = use_signal(|| 0u64);
 
     use_effect(move || {
-        let Some(s) = &*settings_resource.read() else {
+        let Some(auth) = auth else {
+            settings_state.set(None);
+            load_state.set(SettingsLoadState::Idle);
+            loaded_signal.set(true);
             return;
         };
-        settings_state.set(s.clone());
-        loaded_signal.set(true);
+
+        let Some(user_id) = auth.user_id() else {
+            fetch_generation.with_mut(|g| *g = g.wrapping_add(1));
+            settings_state.set(None);
+            load_state.set(SettingsLoadState::Idle);
+            loaded_signal.set(false);
+            return;
+        };
+
+        let already_active = matches!(
+            &*load_state.peek(),
+            SettingsLoadState::Loading(uid) | SettingsLoadState::Loaded(uid) if uid == &user_id
+        );
+        if already_active {
+            return;
+        }
+
+        let generation = {
+            let mut g = fetch_generation.write();
+            *g = g.wrapping_add(1);
+            *g
+        };
+        settings_state.set(None);
+        loaded_signal.set(false);
+        load_state.set(SettingsLoadState::Loading(user_id.clone()));
+
+        spawn(async move {
+            let result = auth.call(api::get_user_settings()).await;
+            if *fetch_generation.peek() != generation {
+                return;
+            }
+            if auth.peek_user_id().as_deref() != Some(user_id.as_str()) {
+                return;
+            }
+            match result {
+                Ok(settings) => {
+                    settings_state.set(Some(settings));
+                }
+                Err(_) => {
+                    settings_state.set(None);
+                }
+            }
+            load_state.set(SettingsLoadState::Loaded(user_id));
+            loaded_signal.set(true);
+        });
     });
 
-    use_context_provider(|| Settings::new(settings_state, loaded_signal).with_auth(auth));
+    use_context_provider(|| {
+        Settings::new(settings_state, loaded_signal)
+            .with_auth(auth)
+            .with_load_state(load_state)
+    });
 
     rsx! { {children} }
 }
@@ -144,6 +222,18 @@ pub fn SettingsProvider(children: Element) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use api::auth::AuthResponse;
+
+    fn auth_response(user_id: &str) -> AuthResponse {
+        AuthResponse {
+            username: format!("user-{user_id}"),
+            user_id: user_id.to_string(),
+            navidrome_status: Default::default(),
+            role: Default::default(),
+            rename_allowed: false,
+            password_change_required: false,
+        }
+    }
 
     #[test]
     fn settings_provider_mounts_safely_without_auth_context() {
@@ -157,5 +247,68 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("ok"), "{html}");
+    }
+
+    #[test]
+    fn settings_is_loaded_stays_false_across_logout_and_relogin_until_user_fetch_completes() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let mut auth_signal = Signal::new(None::<AuthResponse>);
+            let mut auth = Auth::new(auth_signal);
+            let mut state = Signal::new(None::<UserSettings>);
+            let mut loaded = Signal::new(false);
+            let mut load_state = Signal::new(SettingsLoadState::Idle);
+
+            let settings = Settings::new(state, loaded)
+                .with_auth(Some(auth))
+                .with_load_state(load_state);
+
+            // Logged out: not loaded.
+            assert!(!settings.is_loaded());
+
+            // Login starts: fetch in flight for u1 -> still not loaded.
+            auth.login(auth_response("u1"));
+            load_state.set(SettingsLoadState::Loading("u1".to_string()));
+            assert!(!settings.is_loaded());
+
+            // Fetch completes for u1 -> loaded.
+            state.set(Some(UserSettings::default()));
+            load_state.set(SettingsLoadState::Loaded("u1".to_string()));
+            loaded.set(true);
+            assert!(settings.is_loaded());
+
+            // Non-user auth mutation (e.g. navidrome status) keeps u1 loaded.
+            auth.set_navidrome_status(shared::system::NavidromeStatus::Connected);
+            assert!(settings.is_loaded());
+
+            // Logout immediately makes is_loaded() false even before effect clears signals.
+            auth_signal.set(None);
+            assert!(!settings.is_loaded());
+
+            // Logout effect resets state cleanly.
+            state.set(None);
+            load_state.set(SettingsLoadState::Idle);
+            loaded.set(false);
+            assert!(!settings.is_loaded());
+
+            // Re-login as u1 while fetch is still in flight -> must NOT report loaded.
+            auth.login(auth_response("u1"));
+            load_state.set(SettingsLoadState::Loading("u1".to_string()));
+            assert!(!settings.is_loaded());
+
+            // Terminal error completion for u1 still marks loaded so UI does not hang.
+            state.set(None);
+            load_state.set(SettingsLoadState::Loaded("u1".to_string()));
+            loaded.set(true);
+            assert!(settings.is_loaded());
+
+            // Direct user switch from u1 to u2 immediately reports not loaded.
+            auth.login(auth_response("u2"));
+            assert!(!settings.is_loaded());
+
+            // Once u2 finishes loading, is_loaded() becomes true again.
+            load_state.set(SettingsLoadState::Loaded("u2".to_string()));
+            assert!(settings.is_loaded());
+        });
     }
 }

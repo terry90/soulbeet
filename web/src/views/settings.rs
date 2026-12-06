@@ -102,17 +102,19 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 
 #[component]
 pub fn SettingsPage() -> Element {
-    let mut active_tab = use_signal(SettingsTab::default);
+    let SettingsTabRequest(mut requested_tab) = use_context();
+    let SsoLinkNotice(sso_notice) = use_context();
+    let mut active_tab = use_signal(|| requested_tab.peek().unwrap_or_default());
     let mut tab_elements = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None]));
     let auth = crate::auth::use_auth();
     let mut studio = crate::web_player::use_studio();
     let nav = use_navigator();
-    let SettingsTabRequest(mut requested_tab) = use_context();
-    let SsoLinkNotice(sso_notice) = use_context();
 
     use_effect(move || {
         if let Some(tab) = requested_tab() {
-            active_tab.set(tab);
+            if *active_tab.peek() != tab {
+                active_tab.set(tab);
+            }
             requested_tab.set(None);
         }
     });

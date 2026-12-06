@@ -337,6 +337,7 @@ pub fn SearchPage() -> Element {
     // Enabled download backends, personal library folder, auto-download tracking & multi-backend source picker
     let mut enabled_backends = use_signal::<Vec<BackendMeta>>(Vec::new);
     let mut user_folder = use_signal::<Option<Folder>>(|| None);
+    let mut folder_checked = use_signal(|| false);
     let mut download_states = use_signal::<HashMap<String, DownloadRowState>>(HashMap::new);
     let mut batch_to_item = use_signal::<HashMap<String, String>>(HashMap::new);
     let mut batch_to_name = use_signal::<HashMap<String, String>>(HashMap::new);
@@ -373,6 +374,7 @@ pub fn SearchPage() -> Element {
         if let Ok(folder) = auth.call(api::get_user_folder()).await {
             user_folder.set(folder);
         }
+        folder_checked.set(true);
     });
 
     // Fetch enabled download backends dynamically
@@ -1432,6 +1434,9 @@ pub fn SearchPage() -> Element {
 
     let acquire_map = studio.acquire_states.read().clone();
     let has_folder = user_folder.read().is_some();
+    let folder_missing = folder_checked() && !has_folder;
+    let download_allowed = !folder_missing;
+    let idle_ready = (studio.browse_loaded)() && (studio.mixes_loaded)();
     let in_direct_mode = direct_mode() && !offline_only;
     let direct_backends: Vec<BackendMeta> = enabled_backends
         .read()
@@ -1840,7 +1845,7 @@ pub fn SearchPage() -> Element {
                         }
                     }
 
-                    if !offline_only && (has_searched() || in_direct_mode) && !has_folder {
+                    if !offline_only && (has_searched() || in_direct_mode) && folder_missing {
                         div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
                             span { "Configure a music download folder in Settings to enable direct folder downloads." }
                             Link {
@@ -1855,6 +1860,7 @@ pub fn SearchPage() -> Element {
                         SystemStatus {
                             health: system_health.get(),
                             navidrome_status: auth.navidrome_status(),
+                            loaded: system_health.is_loaded(),
                         }
                     }
                 }
@@ -2100,7 +2106,7 @@ pub fn SearchPage() -> Element {
                                                             let track_for_src = track.clone();
                                                             let track_for_dl = track.clone();
                                                             let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
-                                                            let eff_state = if !has_folder { DownloadRowState::Disabled } else { dl_state };
+                                                            let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
                                                             let key = acquire_key(
                                                                 track.mbid.as_deref(),
                                                                 Some(&track.id),
@@ -2194,7 +2200,7 @@ pub fn SearchPage() -> Element {
                                                                 None
                                                             };
                                                             let dl_state = download_states.read().get(&aid).cloned().unwrap_or_default();
-                                                            let eff_state = if !has_folder { DownloadRowState::Disabled } else { dl_state };
+                                                            let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
                                                             let alb_src = album.clone();
                                                             let alb_dl = album.clone();
                                                             let alb_ed = album.clone();
@@ -2226,7 +2232,7 @@ pub fn SearchPage() -> Element {
                                                                         download_state: eff_state,
                                                                         download_states,
                                                                         acquire_map: acquire_map.clone(),
-                                                                        has_folder,
+                                                                        has_folder: download_allowed,
                                                                         on_toggle: move |_| toggle_expand_album(aid.clone()),
                                                                         on_artist_click: move |_| open_catalog_artist(art_id.clone(), art_name.clone()),
                                                                         on_editions,
@@ -2350,7 +2356,7 @@ pub fn SearchPage() -> Element {
                                                 .get(&alb.id)
                                                 .cloned()
                                                 .unwrap_or_default();
-                                            let alb_eff_state = if !has_folder {
+                                            let alb_eff_state = if folder_missing {
                                                 DownloadRowState::Disabled
                                             } else {
                                                 alb_dl_state
@@ -2447,7 +2453,7 @@ pub fn SearchPage() -> Element {
                                                                     .get(&track.id)
                                                                     .cloned()
                                                                     .unwrap_or_default();
-                                                                let eff_state = if !has_folder {
+                                                                let eff_state = if folder_missing {
                                                                     DownloadRowState::Disabled
                                                                 } else {
                                                                     dl_state
@@ -2562,38 +2568,88 @@ pub fn SearchPage() -> Element {
                 } else if !has_searched() {
                     // Idle State (Never Blank!)
                     div { class: "space-y-6 pt-1",
-                        if !mixes.is_empty() {
-                            section { class: "space-y-3",
-                                h2 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                    "Quick Mood & Seasonal Stations"
+                        if !idle_ready {
+                            div {
+                                aria_busy: "true",
+                                aria_label: "Loading stations and favorites",
+                                class: "space-y-6",
+                                section { class: "space-y-3",
+                                    div { class: "h-4 w-52 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                    div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3",
+                                        for (idx, title_w) in ["w-2/3", "w-3/4", "w-1/2"].into_iter().enumerate() {
+                                            div {
+                                                key: "srch-skel-mix-{idx}",
+                                                class: "flex items-center justify-between gap-3 p-3.5 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+                                                div { class: "min-w-0 flex-1 space-y-2",
+                                                    div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                                    div { class: "h-3 w-1/3 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                                }
+                                                div { class: "w-9 h-9 rounded-full bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                                            }
+                                        }
+                                    }
                                 }
-                                div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3",
-                                    for mix in mixes.iter().take(6) {
+
+                                section { class: "space-y-2",
+                                    div { class: "h-4 w-32 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                    div { class: "space-y-1.5",
+                                        for (idx, (title_w, sub_w)) in [
+                                            ("w-2/5", "w-1/4"),
+                                            ("w-1/2", "w-1/3"),
+                                            ("w-1/3", "w-1/4"),
+                                            ("w-2/5", "w-1/3"),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
                                         {
-                                            let slug_play = mix.slug.clone();
-                                            let track_word = if mix.track_count == 1 { "TRACK" } else { "TRACKS" };
-                                            rsx! {
-                                                article {
-                                                    key: "srch-mix-{mix.slug}",
-                                                    class: "group relative flex items-center justify-between gap-3 p-3.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
-                                                    div { class: "min-w-0",
-                                                        Link {
-                                                            to: Route::MixDetailPage { slug: mix.slug.clone() },
-                                                            class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
-                                                            "{format_mix_title(mix)}"
+                                            div {
+                                                key: "srch-skel-star-{idx}",
+                                                class: "flex items-center gap-3 px-2.5 py-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
+                                                div { class: "w-10 h-10 rounded-[6px] bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                                                div { class: "min-w-0 flex-1 space-y-1.5",
+                                                    div { class: "h-3.5 {title_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                                    div { class: "h-3 {sub_w} rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none" }
+                                                }
+                                                div { class: "h-3 w-10 rounded bg-white/[0.06] animate-pulse motion-reduce:animate-none shrink-0" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            if !mixes.is_empty() {
+                                section { class: "space-y-3",
+                                    h2 { class: "text-[16px] font-semibold text-beet-text-primary",
+                                        "Quick Mood & Seasonal Stations"
+                                    }
+                                    div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3",
+                                        for mix in mixes.iter().take(6) {
+                                            {
+                                                let slug_play = mix.slug.clone();
+                                                let track_word = if mix.track_count == 1 { "TRACK" } else { "TRACKS" };
+                                                rsx! {
+                                                    article {
+                                                        key: "srch-mix-{mix.slug}",
+                                                        class: "group relative flex items-center justify-between gap-3 p-3.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors",
+                                                        div { class: "min-w-0",
+                                                            Link {
+                                                                to: Route::MixDetailPage { slug: mix.slug.clone() },
+                                                                class: "block text-[14px] font-semibold text-beet-text-primary truncate rounded-[4px] after:absolute after:inset-0 after:content-[''] after:rounded-[12px]",
+                                                                "{format_mix_title(mix)}"
+                                                            }
+                                                            p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
+                                                                "{mix.track_count} {track_word}"
+                                                            }
                                                         }
-                                                        p { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary mt-0.5",
-                                                            "{mix.track_count} {track_word}"
+                                                        button {
+                                                            r#type: "button",
+                                                            aria_label: format!("Play {}", format_mix_title(mix)),
+                                                            class: "relative z-10 min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
+                                                            onclick: move |_| {
+                                                                studio.play_contextual_mix(auth, player, slug_play.clone());
+                                                            },
+                                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                                         }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        aria_label: format!("Play {}", format_mix_title(mix)),
-                                                        class: "relative z-10 min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
-                                                        onclick: move |_| {
-                                                            studio.play_contextual_mix(auth, player, slug_play.clone());
-                                                        },
-                                                        IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                                                     }
                                                 }
                                             }
@@ -2601,59 +2657,59 @@ pub fn SearchPage() -> Element {
                                     }
                                 }
                             }
-                        }
 
-                        if !starred.is_empty() {
-                            section { class: "space-y-2",
-                                h2 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                    "Recently Starred"
-                                }
-                                div { class: "space-y-1", role: "list",
-                                    for (idx, track) in starred.iter().take(6).enumerate() {
-                                        {
-                                            let queue = starred.clone();
-                                            let t_next = track.clone();
-                                            let t_queue = track.clone();
-                                            let t_pl = track.clone();
-                                            let t_star = track.clone();
-                                            let t_rate = track.clone();
-                                            let t_inspect = track.clone();
-                                            let row_state = if offline_only && !track.is_offline_cached {
-                                                TrackRowState::OfflineUnavailable
-                                            } else {
-                                                TrackRowState::Owned {
-                                                    is_offline_cached: track.is_offline_cached,
-                                                    starred: track.starred,
-                                                    rating: track.rating,
-                                                }
-                                            };
-                                            rsx! {
-                                                TrackRow {
-                                                    key: "srch-star-{track.id}",
-                                                    title: track.title.clone(),
-                                                    artist: track.artist.clone(),
-                                                    album: track.album.clone(),
-                                                    cover_art_url: track.cover_art_url.clone(),
-                                                    duration_secs: track.duration_secs,
-                                                    is_playing: player.is_track_playing(&track.id),
-                                                    state: row_state,
-                                                    on_play: move |_| player.play_queue(queue.clone(), idx),
-                                                    on_play_next: move |_| {
-                                                        player.enqueue_next(t_next.clone());
-                                                        studio.show_toast(format!("Playing \"{}\" next", t_next.title));
-                                                    },
-                                                    on_add_to_queue: move |_| {
-                                                        player.enqueue_last(t_queue.clone());
-                                                        studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
-                                                    },
-                                                    on_add_to_playlist: move |_| {
-                                                        studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
-                                                    },
-                                                    on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
-                                                    on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                                    on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
-                                                    on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
-                                                    on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
+                            if !starred.is_empty() {
+                                section { class: "space-y-2",
+                                    h2 { class: "text-[16px] font-semibold text-beet-text-primary",
+                                        "Recently Starred"
+                                    }
+                                    div { class: "space-y-1", role: "list",
+                                        for (idx, track) in starred.iter().take(6).enumerate() {
+                                            {
+                                                let queue = starred.clone();
+                                                let t_next = track.clone();
+                                                let t_queue = track.clone();
+                                                let t_pl = track.clone();
+                                                let t_star = track.clone();
+                                                let t_rate = track.clone();
+                                                let t_inspect = track.clone();
+                                                let row_state = if offline_only && !track.is_offline_cached {
+                                                    TrackRowState::OfflineUnavailable
+                                                } else {
+                                                    TrackRowState::Owned {
+                                                        is_offline_cached: track.is_offline_cached,
+                                                        starred: track.starred,
+                                                        rating: track.rating,
+                                                    }
+                                                };
+                                                rsx! {
+                                                    TrackRow {
+                                                        key: "srch-star-{track.id}",
+                                                        title: track.title.clone(),
+                                                        artist: track.artist.clone(),
+                                                        album: track.album.clone(),
+                                                        cover_art_url: track.cover_art_url.clone(),
+                                                        duration_secs: track.duration_secs,
+                                                        is_playing: player.is_track_playing(&track.id),
+                                                        state: row_state,
+                                                        on_play: move |_| player.play_queue(queue.clone(), idx),
+                                                        on_play_next: move |_| {
+                                                            player.enqueue_next(t_next.clone());
+                                                            studio.show_toast(format!("Playing \"{}\" next", t_next.title));
+                                                        },
+                                                        on_add_to_queue: move |_| {
+                                                            player.enqueue_last(t_queue.clone());
+                                                            studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
+                                                        },
+                                                        on_add_to_playlist: move |_| {
+                                                            studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
+                                                        },
+                                                        on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
+                                                        on_album_click: move |album| studio.navigate_to_album(nav, album),
+                                                        on_star: move |next| studio.star_track(auth, player, t_star.clone(), next),
+                                                        on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
+                                                        on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
+                                                    }
                                                 }
                                             }
                                         }
@@ -3004,7 +3060,7 @@ pub fn SearchPage() -> Element {
                                                         let track_for_src = track.clone();
                                                         let track_for_dl = track.clone();
                                                         let dl_state = download_states.read().get(&track.id).cloned().unwrap_or_default();
-                                                        let eff_state = if !has_folder { DownloadRowState::Disabled } else { dl_state };
+                                                        let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
                                                         let key = acquire_key(
                                                             track.mbid.as_deref(),
                                                             Some(&track.id),
@@ -3087,7 +3143,7 @@ pub fn SearchPage() -> Element {
                                                         let alb_title_open = album.title.clone();
                                                         let alb_artist_open = album.artist.clone();
                                                         let dl_state = download_states.read().get(&aid).cloned().unwrap_or_default();
-                                                        let eff_state = if !has_folder { DownloadRowState::Disabled } else { dl_state };
+                                                        let eff_state = if folder_missing { DownloadRowState::Disabled } else { dl_state };
                                                         let alb_src = album.clone();
                                                         let alb_dl = album.clone();
                                                         let alb_ed = album.clone();
@@ -3118,7 +3174,7 @@ pub fn SearchPage() -> Element {
                                                                     download_state: eff_state,
                                                                     download_states,
                                                                     acquire_map: acquire_map.clone(),
-                                                                    has_folder,
+                                                                    has_folder: download_allowed,
                                                                     on_toggle: move |_| {
                                                                         open_catalog_album(
                                                                             aid.clone(),
