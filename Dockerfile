@@ -159,7 +159,7 @@ RUN . /tmp/tier.env \
 
 # Static ffmpeg binaries (consumed by chroma-native when FFMPEG=true).
 # Declared before chroma-native so the bind-mount forward-reference resolves.
-FROM docker.io/mwader/static-ffmpeg:8.0.1 AS ffmpeg-stage
+FROM docker.io/mwader/static-ffmpeg:8.1.2 AS ffmpeg-stage
 
 # --- Chroma native deps (libchromaprint + libav* shared libs) ---
 # Empty for TIER=light (APT_EXTRAS=""); populated for medium/full.
