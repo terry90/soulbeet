@@ -2860,6 +2860,12 @@
       --tw-ring-color: color-mix(in oklab, var(--color-beet-leaf-glow) 40%, transparent);
     }
   }
+  .ring-white\/30 {
+    --tw-ring-color: color-mix(in srgb, #fff 30%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-ring-color: color-mix(in oklab, var(--color-white) 30%, transparent);
+    }
+  }
   .outline {
     outline-style: var(--tw-outline-style);
     outline-width: 1px;
@@ -4597,6 +4603,19 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
     transform: scaleY(1);
   }
 }
+.mix-sleeve-stage .mix-sleeve-svg {
+  transition: opacity 220ms ease;
+}
+.mix-sleeve-stage .mix-sleeve-canvas {
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.mix-sleeve-stage[data-animating="true"] .mix-sleeve-svg {
+  opacity: 0;
+}
+.mix-sleeve-stage[data-animating="true"] .mix-sleeve-canvas {
+  opacity: 1;
+}
 @media (prefers-reduced-motion: reduce) {
   .seam-light, .beet-seam-light {
     animation: none;
@@ -4608,6 +4627,14 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
   .beet-eq-bar {
     animation: none;
     transform: scaleY(0.75);
+  }
+  .mix-sleeve-stage .mix-sleeve-svg {
+    opacity: 1 !important;
+    transition: none;
+  }
+  .mix-sleeve-stage .mix-sleeve-canvas {
+    opacity: 0 !important;
+    display: none !important;
   }
 }
 body {

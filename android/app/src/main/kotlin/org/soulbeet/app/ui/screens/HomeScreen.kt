@@ -52,7 +52,9 @@ import org.soulbeet.app.ui.components.SeasonalHeroCard
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.classifyMixShelf
+import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveShelves
+import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiTrack
@@ -118,9 +120,17 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 pair.forEach { item ->
+                                    val isQuickTileActive = item.isPlaylist && (
+                                        item.id == state.activePlayingPlaylistId ||
+                                            isActiveMixSlug(
+                                                state.activePlayingMixSlug,
+                                                resolvePlaylistSleeveSlug(item.title, item.playlistSlug, item.playlistKind),
+                                            )
+                                        )
                                     QuickResumeTile(
                                         item = item,
                                         artAuthority = artAuthority,
+                                        isActive = isQuickTileActive,
                                         onClick = { onPlayContainer(item.containerMediaId, item.title) },
                                         modifier = Modifier.weight(1f),
                                     )
@@ -149,6 +159,7 @@ fun HomeScreen(
                     isPinned = isPinned,
                     downloadProgress = state.pinningTargets[pinTarget],
                     steeringInFlight = state.steeringInFlight,
+                    isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
                     onOpenDetail = { onOpenMix(hero) },
                     onPlay = { onPlayMix(hero) },
                     onTogglePin = { onTogglePin(pinTarget, hero.title) },
@@ -218,6 +229,7 @@ fun HomeScreen(
             rightNowMixes = rightNowMixes,
             collectionMixes = collectionMixes,
             keyPrefix = "home",
+            activeMixSlug = state.activePlayingMixSlug,
             onOpenMix = onOpenMix,
             onPlayMix = onPlayMix,
         )
@@ -256,6 +268,11 @@ fun HomeScreen(
                                     modifier = Modifier.padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
+                                        isActiveMixSlug(
+                                            state.activePlayingMixSlug,
+                                            resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                        )
                                     PlaylistArtwork(
                                         name = pl.name,
                                         coverArtId = pl.coverArtId,
@@ -264,6 +281,7 @@ fun HomeScreen(
                                         slug = pl.slug,
                                         kind = pl.kind,
                                         shape = SoulbeetShapes.sm,
+                                        isActive = isPlaylistActive,
                                     )
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(
@@ -465,6 +483,7 @@ private fun QuickResumeTile(
     artAuthority: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isActive: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -490,6 +509,7 @@ private fun QuickResumeTile(
                     kind = item.playlistKind,
                     shape = tileArtShape,
                     showBorder = false,
+                    isActive = isActive,
                 )
             } else {
                 TrackArtwork(

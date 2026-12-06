@@ -2,7 +2,8 @@ use dioxus::prelude::*;
 use shared::recommendation::CultureSteering;
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_art, IconCloudCheck, IconDownload, IconPlay,
+    mix_sleeve_theme, render_mix_sleeve_stage, IconCloudCheck, IconDownload, IconPlay,
+    MixSleeveLayout,
 };
 
 /// Formats the cultural mix ratio pill (e.g. `45% FR · 55% INTL`).
@@ -52,6 +53,8 @@ pub fn SeasonalHeroCard(
     #[props(default)] steering: CultureSteering,
     #[props(default)] is_pinned_offline: bool,
     #[props(default = true)] exclude_from_core_taste: bool,
+    #[props(default)] is_active: bool,
+    #[props(default = true)] enable_hover: bool,
     on_play: EventHandler<()>,
     #[props(default)] on_open: Option<EventHandler<()>>,
     #[props(default)] on_pin_offline: Option<EventHandler<()>>,
@@ -105,10 +108,17 @@ pub fn SeasonalHeroCard(
         format!("Open {title}, {track_count} {track_word}")
     };
 
+    let active_ring = if is_active {
+        " ring-1 ring-white/30"
+    } else {
+        ""
+    };
+
     if has_detail_route {
         return rsx! {
             article {
-                class: "group relative rounded-[16px] border border-beet-border-default hover:border-beet-border-strong bg-beet-surface text-left transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.99] {class}",
+                "data-mix-sleeve-host": "true",
+                class: "group relative rounded-[16px] border border-beet-border-default hover:border-beet-border-strong bg-beet-surface text-left transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.99]{active_ring} {class}",
                 style: "{section_style}",
 
                 div {
@@ -128,7 +138,13 @@ pub fn SeasonalHeroCard(
                         div {
                             class: "absolute inset-0",
                             style: "background:{theme.background};",
-                            {render_mix_sleeve_art(slug, &format!("hero-{hero_instance_id}-{slug}"))}
+                            {render_mix_sleeve_stage(
+                                slug,
+                                &format!("hero-{hero_instance_id}-{slug}"),
+                                MixSleeveLayout::Wide,
+                                is_active,
+                                enable_hover,
+                            )}
                         }
                     } else {
                         div {
@@ -188,8 +204,9 @@ pub fn SeasonalHeroCard(
     // Surfaces without a dedicated Mix Detail route (e.g. Desktop) retain compact inline controls.
     rsx! {
         section {
+            "data-mix-sleeve-host": "true",
             aria_label: "{title}",
-            class: "relative overflow-hidden rounded-[16px] border border-beet-border-default bg-beet-surface text-left {class}",
+            class: "relative overflow-hidden rounded-[16px] border border-beet-border-default bg-beet-surface text-left{active_ring} {class}",
             style: "{section_style}",
 
             if let Some(url) = show_art {
@@ -207,7 +224,13 @@ pub fn SeasonalHeroCard(
                     class: "absolute inset-0 pointer-events-none",
                     aria_hidden: "true",
                     style: "background:{theme.background};",
-                    {render_mix_sleeve_art(slug, &format!("hero-{hero_instance_id}-{slug}"))}
+                    {render_mix_sleeve_stage(
+                        slug,
+                        &format!("hero-{hero_instance_id}-{slug}"),
+                        MixSleeveLayout::Wide,
+                        is_active,
+                        enable_hover,
+                    )}
                 }
             } else {
                 div {

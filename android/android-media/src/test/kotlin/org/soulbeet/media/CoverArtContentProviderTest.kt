@@ -89,7 +89,14 @@ class CoverArtContentProviderTest {
         assertNull(CoverArtContentProvider.parseCoverArtId(Uri.parse("content://$authority/art/a/b")))
         assertNull(CoverArtContentProvider.parseCoverArtId(Uri.parse("content://$authority/other/123")))
         assertEquals("al-42", CoverArtContentProvider.parseCoverArtId(CoverArtContentProvider.uriFor(authority, "al-42")))
-        assertEquals("drive", CoverArtContentProvider.parseSleeveSlug(CoverArtContentProvider.sleeveUriFor(authority, "drive")))
+        val driveSleeve = CoverArtContentProvider.sleeveUriFor(authority, "drive")
+        assertEquals("drive", CoverArtContentProvider.parseSleeveSlug(driveSleeve))
+        assertEquals(
+            AutoArtworkRenderer.RENDER_VERSION.toString(),
+            driveSleeve.getQueryParameter(CoverArtContentProvider.QUERY_VERSION),
+        )
+        // Legacy URIs without ?v=2 must remain backward-compatible.
+        assertEquals("drive", CoverArtContentProvider.parseSleeveSlug(Uri.parse("content://$authority/sleeve/drive")))
         assertNull(CoverArtContentProvider.parseSleeveSlug(Uri.parse("content://$authority/sleeve/..")))
         assertEquals("playlist", CoverArtContentProvider.parseTileKind(CoverArtContentProvider.tileUriFor(authority, "playlist", "My Mix")))
         assertNull(CoverArtContentProvider.parseTileKind(Uri.parse("content://$authority/tile/playlist/..")))
@@ -106,6 +113,14 @@ class CoverArtContentProviderTest {
         val rnbSleeve = CoverArtContentProvider.sleeveUriFor(authority, "genre:R&B/Soul")
         assertEquals("genre", CoverArtContentProvider.parseSleeveSlug(rnbSleeve))
         assertEquals("R&B/Soul", rnbSleeve.getQueryParameter(CoverArtContentProvider.QUERY_LABEL))
+        assertEquals(
+            AutoArtworkRenderer.RENDER_VERSION.toString(),
+            rnbSleeve.getQueryParameter(CoverArtContentProvider.QUERY_VERSION),
+        )
+        // Legacy genre URI without ?v=2 must still parse cleanly.
+        val legacyGenreUri = Uri.parse("content://$authority/sleeve/genre?label=Jazz")
+        assertEquals("genre", CoverArtContentProvider.parseSleeveSlug(legacyGenreUri))
+        assertEquals("Jazz", legacyGenreUri.getQueryParameter(CoverArtContentProvider.QUERY_LABEL))
     }
 
     @Test

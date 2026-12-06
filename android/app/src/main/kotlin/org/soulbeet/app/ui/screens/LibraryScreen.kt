@@ -103,6 +103,8 @@ import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
+import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiDiscoveryTrack
@@ -356,6 +358,11 @@ fun LibraryScreen(
                     items(userPlaylists, key = { "user_${it.id}" }) { pl ->
                         val target = FfiPinTarget.Playlist(pl.id)
                         val isPinned = state.pinnedTargets.any { it.target == target }
+                        val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
+                            isActiveMixSlug(
+                                state.activePlayingMixSlug,
+                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                            )
                         PinnableContainerRow(
                             title = pl.name,
                             subtitle = "${pl.songCount} tracks",
@@ -366,6 +373,7 @@ fun LibraryScreen(
                             fallbackKind = ArtworkFallbackKind.PLAYLIST,
                             playlistSlug = pl.slug,
                             playlistKind = pl.kind,
+                            isActive = isPlaylistActive,
                             onClick = { onOpenPlaylist(pl) },
                             onTogglePin = { onTogglePin(target, pl.name) },
                         )
@@ -409,6 +417,11 @@ fun LibraryScreen(
                                 colors.accentSurface,
                             )
                         }
+                        val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
+                            isActiveMixSlug(
+                                state.activePlayingMixSlug,
+                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                            )
                         PinnableContainerRow(
                             title = pl.name,
                             subtitle = "${pl.songCount} tracks",
@@ -419,6 +432,7 @@ fun LibraryScreen(
                             fallbackKind = ArtworkFallbackKind.PLAYLIST,
                             playlistSlug = pl.slug,
                             playlistKind = pl.kind,
+                            isActive = isPlaylistActive,
                             badgeLabel = tagLabel,
                             badgeIcon = tagIcon,
                             badgeColor = tagTint,
@@ -1003,6 +1017,7 @@ private fun PinnableContainerRow(
     fallbackKind: ArtworkFallbackKind = ArtworkFallbackKind.ALBUM,
     playlistSlug: String? = null,
     playlistKind: String? = null,
+    isActive: Boolean = false,
     badgeLabel: String? = null,
     badgeIcon: ImageVector? = null,
     badgeColor: Color? = null,
@@ -1030,6 +1045,7 @@ private fun PinnableContainerRow(
                 slug = playlistSlug,
                 kind = playlistKind,
                 shape = SoulbeetShapes.xs,
+                isActive = isActive,
             )
         } else {
             TrackArtwork(
@@ -1231,6 +1247,7 @@ internal fun ContainerDetailSheet(
                         slug = detail.slug,
                         kind = detail.playlistKind,
                         shape = SoulbeetShapes.md,
+                        isActive = true,
                     )
                 } else {
                     TrackArtwork(

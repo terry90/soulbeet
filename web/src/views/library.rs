@@ -8,7 +8,7 @@ use shared::navidrome::{
     LibrarySongItem, LibrarySongSort, LibrarySongsQuery, LibraryStats, TopPlayedTrack,
 };
 use ui::{
-    dashboard::StatsOverview, friendly_error, resolve_playlist_mix_sleeve_slug,
+    dashboard::StatsOverview, friendly_error, normalize_mix_slug, resolve_playlist_mix_sleeve_slug,
     restore_focus_to_trigger, use_player, web_cover_art_url, ArtFallbackKind, ConfirmModal,
     CoverImage, IconChevronDown, IconChevronUp, IconListPlus, IconLoader, IconMoreHorizontal,
     IconPencil, IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShuffle, IconTrash2, IconX,
@@ -772,7 +772,27 @@ pub fn LibraryPage() -> Element {
                         for t in &mut tracks {
                             studio.apply_curation_overrides(t);
                         }
+                        let resolved_slug = {
+                            let pl_opt = studio
+                                .playlists
+                                .peek()
+                                .iter()
+                                .find(|p| p.id == pid)
+                                .cloned();
+                            let matched_slug = studio
+                                .contextual_mixes
+                                .peek()
+                                .iter()
+                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(pid.as_str()))
+                                .map(|m| m.slug.clone());
+                            resolve_playlist_mix_sleeve_slug(
+                                matched_slug.as_deref(),
+                                pl_opt.as_ref().map(|p| p.name.as_str()).unwrap_or(&name),
+                                pl_opt.as_ref().map(|p| p.comment.as_str()),
+                            )
+                        };
                         player.play_queue(tracks, 0);
+                        player.set_playback_source(resolved_slug, Some(pid.clone()));
                     }
                 }
                 Err(_) => {
@@ -1130,6 +1150,8 @@ pub fn LibraryPage() -> Element {
                                     .filter(|pl| pl.category.is_soulbeet_mix())
                                     .collect();
                                 mix_playlists.sort_by_key(|pl| pl.category.sort_rank());
+                                let active_mix_slug = player.active_mix_slug();
+                                let active_playlist_id = player.active_playlist_id();
 
                                 rsx! {
                                     div { class: "space-y-8",
@@ -1177,11 +1199,18 @@ pub fn LibraryPage() -> Element {
                                                                     delete_playlist_target.set(Some(pl_for_delete.clone()));
                                                                 })
                                                             });
+                                                            let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
+                                                                || mix_slug.as_deref().is_some_and(|s| {
+                                                                    active_mix_slug.as_deref().is_some_and(|a| {
+                                                                        normalize_mix_slug(a) == normalize_mix_slug(s)
+                                                                    })
+                                                                });
                                                             rsx! {
                                                                 PlaylistGridCard {
                                                                     key: "lib-pl-{pl.id}",
                                                                     playlist: (*pl).clone(),
                                                                     mix_slug,
+                                                                    is_active: pl_is_active,
                                                                     menu_open: menu_is_open,
                                                                     on_toggle_menu: move |()| {
                                                                         if open_playlist_menu.peek().as_deref() == Some(pid_menu.as_str()) {
@@ -1227,11 +1256,18 @@ pub fn LibraryPage() -> Element {
                                                                 &pl.name,
                                                                 Some(&pl.comment),
                                                             );
+                                                            let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
+                                                                || mix_slug.as_deref().is_some_and(|s| {
+                                                                    active_mix_slug.as_deref().is_some_and(|a| {
+                                                                        normalize_mix_slug(a) == normalize_mix_slug(s)
+                                                                    })
+                                                                });
                                                             rsx! {
                                                                 PlaylistGridCard {
                                                                     key: "lib-mix-{pl.id}",
                                                                     playlist: (*pl).clone(),
                                                                     mix_slug,
+                                                                    is_active: pl_is_active,
                                                                     on_open: move |pid: String| {
                                                                         let mix_slug = studio
                                                                             .contextual_mixes
@@ -2143,6 +2179,7 @@ pub fn LibraryPage() -> Element {
 fn PlaylistGridCard(
     playlist: SubsonicPlaylistSummary,
     #[props(default)] mix_slug: Option<String>,
+    #[props(default)] is_active: bool,
     #[props(default)] menu_open: bool,
     #[props(default)] on_toggle_menu: Option<EventHandler<()>>,
     #[props(default)] on_close_menu: Option<EventHandler<()>>,
@@ -2185,6 +2222,7 @@ fn PlaylistGridCard(
                         alt: playlist.name.clone(),
                         svg_id_prefix: format!("lib-pl-{}", playlist.id),
                         icon_size: 19,
+                        is_active,
                     }
                 }
                 div { class: "min-w-0 space-y-1",

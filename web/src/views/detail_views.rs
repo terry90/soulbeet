@@ -326,6 +326,12 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                         Some(&pl.comment),
                     );
                     let pl_cover_url = pl.cover_art_url(400);
+                    let src_slug_play = mix_slug.clone();
+                    let src_pid_play = pl.id.clone();
+                    let src_slug_shuffle = mix_slug.clone();
+                    let src_pid_shuffle = pl.id.clone();
+                    let src_slug_rows = mix_slug.clone();
+                    let src_pid_rows = pl.id.clone();
 
                     rsx! {
                         // Playlist Header
@@ -337,6 +343,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                     alt: pl.name.clone(),
                                     svg_id_prefix: format!("detail-pl-{}", pl.id),
                                     icon_size: 42,
+                                    is_active: true,
                                 }
                             }
 
@@ -391,6 +398,10 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         onclick: move |_| {
                                             if !tracks_for_play.is_empty() {
                                                 player.play_queue(tracks_for_play.clone(), 0);
+                                                player.set_playback_source(
+                                                    src_slug_play.clone(),
+                                                    Some(src_pid_play.clone()),
+                                                );
                                             }
                                         },
                                         IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
@@ -407,6 +418,10 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                     player.toggle_shuffle();
                                                 }
                                                 player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                player.set_playback_source(
+                                                    src_slug_shuffle.clone(),
+                                                    Some(src_pid_shuffle.clone()),
+                                                );
                                             }
                                         },
                                         IconShuffle { size: 14 }
@@ -652,6 +667,8 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                             })
                                         });
 
+                                        let src_slug_row = src_slug_rows.clone();
+                                        let src_pid_row = src_pid_rows.clone();
                                         rsx! {
                                             TrackRow {
                                                 key: "pl-det-{idx}-{track.id}",
@@ -664,7 +681,13 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: player.is_track_playing(&track.id),
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| {
+                                                    player.play_queue(all.clone(), idx);
+                                                    player.set_playback_source(
+                                                        src_slug_row.clone(),
+                                                        Some(src_pid_row.clone()),
+                                                    );
+                                                },
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
                                                     studio.show_toast(format!("Playing \"{}\" next", t_next.title));

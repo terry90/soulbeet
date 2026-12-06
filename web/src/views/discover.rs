@@ -10,10 +10,11 @@ use shared::recommendation::{
 };
 use shared::system::NavidromeStatus;
 use ui::{
-    format_mix_subtitle, format_mix_title, format_mix_window_badge, friendly_error, use_player,
-    web_cover_art_url, ArtFallbackKind, CoverImage, IconCheck, IconLoader, IconPause, IconPlay,
-    IconRadio, IconRefreshCw, IconSkipForward, IconSparkles, IconThumbsDown, MixSleeveShelves,
-    PlayerTrack, SeasonalHeroCard, TasteDnaBar, TrackRow, TrackRowState,
+    format_mix_subtitle, format_mix_title, format_mix_window_badge, friendly_error,
+    normalize_mix_slug, use_player, web_cover_art_url, ArtFallbackKind, CoverImage, IconCheck,
+    IconLoader, IconPause, IconPlay, IconRadio, IconRefreshCw, IconSkipForward, IconSparkles,
+    IconThumbsDown, MixSleeveShelves, PlayerTrack, SeasonalHeroCard, TasteDnaBar, TrackRow,
+    TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -736,6 +737,10 @@ pub fn DiscoverPage() -> Element {
                                 .country_code
                                 .clone()
                                 .unwrap_or_else(|| local_code.clone());
+                            let hero_is_active = player
+                                .active_mix_slug()
+                                .as_deref()
+                                .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&pack.slug));
                             rsx! {
                                 SeasonalHeroCard {
                                     title: format_mix_title(&pack),
@@ -747,6 +752,7 @@ pub fn DiscoverPage() -> Element {
                                     local_label: pack_country,
                                     steering: pack.steering.unwrap_or(CultureSteering::Balanced),
                                     exclude_from_core_taste: pack.exclude_from_core_taste,
+                                    is_active: hero_is_active,
                                     on_play: move |_| studio.play_contextual_mix(auth, player, slug_play.clone()),
                                     on_open: move |_| {
                                         nav.push(Route::MixDetailPage { slug: slug_open.clone() });
@@ -1177,6 +1183,7 @@ pub fn DiscoverPage() -> Element {
                 MixSleeveShelves {
                     mixes: other_mixes,
                     id_prefix: "disc".to_string(),
+                    active_mix_slug: player.active_mix_slug(),
                     on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                     on_open: move |slug| {
                         nav.push(Route::MixDetailPage { slug });

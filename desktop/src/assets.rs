@@ -10,15 +10,41 @@ use dioxus_desktop::use_asset_handler;
 use dioxus_desktop::wry::http::{header, Response as HttpResponse, StatusCode};
 
 const STUDIO_CSS: &str = include_str!("../../web/assets/tailwind.css");
+const MIX_SLEEVE_ANIM_JS: &str = include_str!("../../web/assets/mix_sleeve_animations.js");
 const SPACE_GROTESK_WOFF2: &[u8] =
     include_bytes!("../../web/assets/fonts/SpaceGrotesk-Variable.woff2");
 const COMMIT_MONO_WOFF2: &[u8] =
     include_bytes!("../../web/assets/fonts/CommitMono-Variable.woff2");
 
+#[component]
+fn MixSleeveAnimationAsset() -> Element {
+    use_asset_handler("studio-scripts", move |request, responder| {
+        let path = request.uri().path();
+        let resp = if path.ends_with("mix_sleeve_animations.js") {
+            HttpResponse::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(MIX_SLEEVE_ANIM_JS.as_bytes().to_vec())
+                .expect("valid script response")
+        } else {
+            HttpResponse::builder()
+                .status(StatusCode::NOT_FOUND)
+                .body(Vec::new())
+                .expect("valid 404 response")
+        };
+        responder.respond(resp);
+    });
+
+    rsx! {
+        document::Script { src: "/studio-scripts/mix_sleeve_animations.js" }
+    }
+}
+
 /// Mounts the Refined Midnight Studio stylesheet and bundled `Space Grotesk` + `Commit Mono`
 /// variable fonts inside a desktop window document.
 #[component]
-pub fn StudioAssets() -> Element {
+pub fn StudioAssets(#[props(default = true)] include_mix_animations: bool) -> Element {
     use_asset_handler("studio-fonts", move |request, responder| {
         let path = request.uri().path();
         let bytes = if path.ends_with("SpaceGrotesk-Variable.woff2") {
@@ -46,6 +72,9 @@ pub fn StudioAssets() -> Element {
 
     rsx! {
         document::Style { "{STUDIO_CSS}" }
+        if include_mix_animations {
+            MixSleeveAnimationAsset {}
+        }
         document::Style {
             "@font-face {{ font-family: \"Space Grotesk\"; src: url(\"/studio-fonts/SpaceGrotesk-Variable.woff2\") format(\"woff2\"); font-weight: 300 700; font-style: normal; font-display: swap; }}
             @font-face {{ font-family: \"Commit Mono\"; src: url(\"/studio-fonts/CommitMono-Variable.woff2\") format(\"woff2\"); font-weight: 200 700; font-style: normal; font-display: swap; }}
