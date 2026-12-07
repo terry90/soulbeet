@@ -11,7 +11,9 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 
 use crate::cache::CacheManager;
 use crate::db::{
-    get_cursor, now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx, set_cursor,
+    clear_dropped_song_tombstones, clear_dropped_song_tombstones_tx, delete_tracks_local_tx,
+    get_cursor, has_any_sonic_meta, has_any_sonic_neighbors, is_song_locally_dropped_exec,
+    now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx, set_cursor,
     upsert_album_exec, upsert_artist_exec, upsert_discovery_track_tx, upsert_playlist_exec,
     upsert_track_exec,
 };
@@ -23,6 +25,8 @@ use crate::models::{
 use crate::subsonic::{SubsonicAlbumDetail, SubsonicClient, SubsonicSong};
 
 const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
+pub const CURSOR_LAST_FULL_RECONCILE: &str = "last_full_reconcile_unix";
+pub const FULL_RECONCILE_INTERVAL_SECS: i64 = 86_400;
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
 const CURSOR_GENRES_JSON: &str = "genres_json";
 pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
@@ -33,6 +37,16 @@ const ALBUM_PAGE_SIZE: usize = 250;
 const ALBUM_DETAIL_CONCURRENCY: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
 const RATING_SYNC_PAGE_SIZE: usize = 500;
+const TRIAGE_DISAPPEARED_PROBE_LIMIT: usize = 64;
+const TRIAGE_PROBE_CONCURRENCY: usize = 4;
+const DISCOVERY_STATUS_BATCH_SIZE: usize = 500;
+pub const DROPPED_TOMBSTONE_TTL_SECS: i64 = 7 * 86_400;
+
+enum DiscoveryStatusesResult {
+    Authoritative(HashMap<String, String>),
+    Unsupported,
+    TransientError(String),
+}
 
 /// Synchronizes local SQLite mirror from Soulbeet (`/api/client/bootstrap`, Discovery)
 /// and Navidrome OpenSubsonic (`getArtists`, `getAlbumList2`, `getPlaylists`, `getStarred2`, `getGenres`).
@@ -173,11 +187,17 @@ impl SyncEngine {
             .ok_or(CoreError::NotConfigured("navidrome credentials"))?;
         let subsonic = SubsonicClient::new(self.http.clone(), creds);
 
-        let last_full = get_cursor(&self.pool, CURSOR_LAST_FULL_SYNC).await?;
-        let full_sync = force_full || last_full.is_none();
-        report.full_sync = full_sync;
-
         let now = now_unix();
+        let last_full = get_cursor(&self.pool, CURSOR_LAST_FULL_SYNC).await?;
+        let last_reconcile = get_cursor(&self.pool, CURSOR_LAST_FULL_RECONCILE)
+            .await?
+            .and_then(|raw| raw.trim().parse::<i64>().ok());
+        let reconcile_due = match last_reconcile {
+            None => true,
+            Some(ts) => now.saturating_sub(ts) >= FULL_RECONCILE_INTERVAL_SECS,
+        };
+        let full_sync = force_full || last_full.is_none() || reconcile_due;
+        report.full_sync = full_sync;
 
         // 1. Artists (batched in one transaction)
         if cancelled.load(Ordering::Relaxed) {
@@ -442,8 +462,11 @@ impl SyncEngine {
                 let mut total_duration_secs: i64 = 0;
                 let mut first_track_cover_art: Option<String> = None;
                 for song in detail.entry {
-                    total_duration_secs += song.duration.max(0);
                     let track_id = song.id.clone();
+                    if is_song_locally_dropped_exec(&mut *tx, &track_id).await? {
+                        continue;
+                    }
+                    total_duration_secs += song.duration.max(0);
                     if full_sync {
                         synced_track_ids.insert(track_id.clone());
                     }
@@ -670,7 +693,9 @@ impl SyncEngine {
         if full_sync && !cancelled.load(Ordering::Relaxed) {
             self.prune_absent_library_rows(&synced_artist_ids, &synced_album_ids, &synced_track_ids)
                 .await?;
-            set_cursor(&self.pool, CURSOR_LAST_FULL_SYNC, &now.to_string()).await?;
+            let now_str = now.to_string();
+            set_cursor(&self.pool, CURSOR_LAST_FULL_SYNC, &now_str).await?;
+            set_cursor(&self.pool, CURSOR_LAST_FULL_RECONCILE, &now_str).await?;
         }
 
         // 4c. Incremental rating/annotation refresh via paginated search3 (empty query)
@@ -697,7 +722,10 @@ impl SyncEngine {
         // 6. Optional Soulbeet Discovery triage queue sync
         if !cancelled.load(Ordering::Relaxed) {
             if let Some(base) = self.soulbeet_base_url.as_deref() {
-                match self.sync_discovery_triage(base, now).await {
+                match self
+                    .sync_discovery_triage(base, &subsonic, now, cancelled)
+                    .await
+                {
                     Ok(n) => report.discovery_tracks_synced = n,
                     Err(err) => report.warnings.push(format!("discovery sync failed: {err}")),
                 }
@@ -771,6 +799,19 @@ impl SyncEngine {
                     .bind(&tid)
                     .execute(&mut *tx)
                     .await?;
+                sqlx::query(
+                    r#"
+                    DELETE FROM discovery_tracks
+                    WHERE song_id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM mutation_outbox
+                          WHERE song_id = discovery_tracks.song_id AND dead_letter = 0
+                      )
+                    "#,
+                )
+                .bind(&tid)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query("DELETE FROM tracks WHERE id = ?")
                     .bind(&tid)
                     .execute(&mut *tx)
@@ -857,6 +898,62 @@ impl SyncEngine {
         sqlx::query("DELETE FROM track_sonic_meta WHERE song_id NOT IN (SELECT id FROM tracks)")
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM playlist_tracks WHERE track_id NOT IN (SELECT id FROM tracks)")
+            .execute(&mut *tx)
+            .await?;
+
+        // Garbage-collect dangling discovery_tracks rows whose song is no longer present in
+        // either local tracks or Navidrome's full-sync snapshot (preserving live outbox rows
+        // and tombstones for tracks still lingering in Navidrome before a scan completes).
+        let dangling_discovery: Vec<(String, String)> = sqlx::query_as(
+            r#"
+            SELECT id, song_id
+            FROM discovery_tracks
+            WHERE song_id IS NOT NULL
+              AND song_id NOT IN (SELECT id FROM tracks)
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox
+                  WHERE song_id = discovery_tracks.song_id AND dead_letter = 0
+              )
+            "#,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for (disc_id, sid) in dangling_discovery {
+            if !synced_track_ids.contains(&sid) {
+                sqlx::query("DELETE FROM discovery_tracks WHERE id = ?")
+                    .bind(&disc_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+
+        // Garbage-collect dropped_song_tombstones once Navidrome's full-sync snapshot confirms
+        // the track is gone OR the tombstone exceeds the 7-day safety TTL, unless a live
+        // (`dead_letter = 0`) `drop` mutation is still queued in the outbox.
+        let tombstone_cutoff = now_unix().saturating_sub(DROPPED_TOMBSTONE_TTL_SECS);
+        let tombstones: Vec<(String, i64)> = sqlx::query_as(
+            r#"
+            SELECT song_id, dropped_at
+            FROM dropped_song_tombstones
+            WHERE NOT EXISTS (
+                SELECT 1 FROM mutation_outbox
+                WHERE song_id = dropped_song_tombstones.song_id
+                  AND dead_letter = 0
+                  AND kind = 'drop'
+            )
+            "#,
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for (sid, dropped_at) in tombstones {
+            if !synced_track_ids.contains(&sid) || dropped_at <= tombstone_cutoff {
+                sqlx::query("DELETE FROM dropped_song_tombstones WHERE song_id = ?")
+                    .bind(&sid)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
 
         tx.commit().await?;
 
@@ -952,7 +1049,13 @@ impl SyncEngine {
         Ok(updated)
     }
 
-    async fn sync_discovery_triage(&self, base: &str, now: i64) -> CoreResult<usize> {
+    async fn sync_discovery_triage(
+        &self,
+        base: &str,
+        subsonic: &SubsonicClient,
+        now: i64,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<usize> {
         let url = format!("{}/api/discovery/triage", base.trim_end_matches('/'));
         let mut req = self.http.get(&url);
         if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
@@ -1004,91 +1107,139 @@ impl SyncEngine {
         let items: Vec<TriageItem> = resp.json().await?;
         let count = items.len();
         let mut synced_ids = HashSet::with_capacity(count);
-        let mut tx = self.pool.begin().await?;
+        let mut synced_pending_song_ids: HashSet<String> = HashSet::new();
+        let mut pending_disappeared: Vec<(String, String)> = Vec::new();
+        let mut removed_disappeared: Vec<(String, String)> = Vec::new();
 
-        for item in items {
-            synced_ids.insert(item.id.clone());
-            let reason_json = item
-                .reason
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-            let normalized_status = item.status.trim().to_ascii_lowercase();
-            let album = item.album.filter(|a| !a.is_empty());
-            let folder_path = item.path.filter(|p| !p.is_empty());
-            let profile_slug = item.profile.filter(|p| !p.is_empty());
-            let song_id_for_rating = item.song_id.clone();
-            let rating = item.rating;
+        {
+            let mut tx = self.pool.begin().await?;
 
-            upsert_discovery_track_tx(
-                &mut tx,
-                &LocalDiscoveryTrack {
-                    id: item.id,
-                    song_id: item.song_id,
-                    artist: item.artist,
-                    title: item.title,
-                    album,
-                    folder_path,
-                    profile_slug,
-                    mix_slug: item.pack_slug,
-                    status: normalized_status,
-                    created_at: item.created_at,
-                    expires_at: item.expires_at,
-                    reason_json,
-                    exclude_from_core_taste: item.exclude_from_core_taste,
-                    updated_at: now,
-                },
-                false,
-            )
-            .await?;
+            for item in items {
+                synced_ids.insert(item.id.clone());
+                let reason_json = item
+                    .reason
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?;
+                let normalized_status = item.status.trim().to_ascii_lowercase();
+                if normalized_status == "pending" {
+                    if let Some(ref sid) = item.song_id {
+                        if !sid.trim().is_empty() {
+                            synced_pending_song_ids.insert(sid.clone());
+                        }
+                    }
+                }
+                let album = item.album.filter(|a| !a.is_empty());
+                let folder_path = item.path.filter(|p| !p.is_empty());
+                let profile_slug = item.profile.filter(|p| !p.is_empty());
+                let song_id_for_rating = item.song_id.clone();
+                let rating = item.rating;
 
-            if let (Some(sid), Some(r)) = (song_id_for_rating.as_deref(), rating) {
+                upsert_discovery_track_tx(
+                    &mut tx,
+                    &LocalDiscoveryTrack {
+                        id: item.id,
+                        song_id: item.song_id,
+                        artist: item.artist,
+                        title: item.title,
+                        album,
+                        folder_path,
+                        profile_slug,
+                        mix_slug: item.pack_slug,
+                        status: normalized_status,
+                        created_at: item.created_at,
+                        expires_at: item.expires_at,
+                        reason_json,
+                        exclude_from_core_taste: item.exclude_from_core_taste,
+                        updated_at: now,
+                    },
+                    false,
+                )
+                .await?;
+
+                if let (Some(sid), Some(r)) = (song_id_for_rating.as_deref(), rating) {
+                    sqlx::query(
+                        r#"
+                        UPDATE tracks
+                        SET user_rating = ?, updated_at = ?
+                        WHERE id = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM mutation_outbox
+                              WHERE song_id = tracks.id AND dead_letter = 0
+                          )
+                        "#,
+                    )
+                    .bind(i64::from(r.min(5)))
+                    .bind(now)
+                    .bind(sid)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+
+            // Clear stale drop tombstones for tracks the server authoritatively still returns as
+            // pending (e.g. a dead-lettered offline drop or re-imported discovery track), as long
+            // as no live drop mutation is still queued locally.
+            for sid in &synced_pending_song_ids {
                 sqlx::query(
                     r#"
-                    UPDATE tracks
-                    SET user_rating = ?, updated_at = ?
-                    WHERE id = ?
+                    DELETE FROM dropped_song_tombstones
+                    WHERE song_id = ?
                       AND NOT EXISTS (
                           SELECT 1 FROM mutation_outbox
-                          WHERE song_id = tracks.id AND dead_letter = 0
+                          WHERE song_id = ? AND dead_letter = 0 AND kind = 'drop'
                       )
                     "#,
                 )
-                .bind(i64::from(r.min(5)))
-                .bind(now)
+                .bind(sid)
                 .bind(sid)
                 .execute(&mut *tx)
                 .await?;
             }
-        }
 
-        // Prune stale discovery tracks no longer in server triage queue (protecting pending outbox edits).
-        let local_rows: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT id, song_id FROM discovery_tracks")
-                .fetch_all(&mut *tx)
+            // Classify local discovery rows no longer present in server triage without assuming
+            // that disappearance means promotion (tracks may have been dropped or expired).
+            let local_rows: Vec<(String, Option<String>, String)> =
+                sqlx::query_as("SELECT id, song_id, LOWER(status) FROM discovery_tracks")
+                    .fetch_all(&mut *tx)
+                    .await?;
+            for (id, song_id, status) in local_rows {
+                if synced_ids.contains(&id) {
+                    continue;
+                }
+                let Some(sid) = song_id.filter(|s| !s.trim().is_empty()) else {
+                    sqlx::query("DELETE FROM discovery_tracks WHERE id = ?")
+                        .bind(&id)
+                        .execute(&mut *tx)
+                        .await?;
+                    continue;
+                };
+                let has_live_outbox: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0)",
+                )
+                .bind(&sid)
+                .fetch_one(&mut *tx)
                 .await?;
-        for (id, song_id) in local_rows {
-            if synced_ids.contains(&id) {
-                continue;
-            }
-            let res = sqlx::query(
-                r#"
-                DELETE FROM discovery_tracks
-                WHERE id = ?
-                  AND (
-                      song_id IS NULL
-                      OR NOT EXISTS (
-                          SELECT 1 FROM mutation_outbox
-                          WHERE song_id = discovery_tracks.song_id AND dead_letter = 0
-                      )
-                  )
-                "#,
-            )
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-            if res.rows_affected() > 0 {
-                if let Some(sid) = song_id {
+                if has_live_outbox != 0 {
+                    continue;
+                }
+                if matches!(status.as_str(), "removed" | "removing" | "expired") {
+                    removed_disappeared.push((id, sid));
+                } else if status == "promoted" {
+                    sqlx::query(
+                        r#"
+                        DELETE FROM discovery_tracks
+                        WHERE id = ?
+                          AND NOT EXISTS (
+                              SELECT 1 FROM mutation_outbox
+                              WHERE song_id = ? AND dead_letter = 0
+                          )
+                        "#,
+                    )
+                    .bind(&id)
+                    .bind(&sid)
+                    .execute(&mut *tx)
+                    .await?;
                     let still_pending: i64 = sqlx::query_scalar(
                         "SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ? AND LOWER(status) = 'pending'",
                     )
@@ -1112,12 +1263,533 @@ impl SyncEngine {
                         .execute(&mut *tx)
                         .await?;
                     }
+                } else if synced_pending_song_ids.contains(&sid) {
+                    sqlx::query("DELETE FROM discovery_tracks WHERE id = ?")
+                        .bind(&id)
+                        .execute(&mut *tx)
+                        .await?;
+                } else {
+                    pending_disappeared.push((id, sid));
+                }
+            }
+
+            tx.commit().await?;
+        }
+
+        if (pending_disappeared.is_empty() && removed_disappeared.is_empty())
+            || cancelled.load(Ordering::Relaxed)
+        {
+            return Ok(count);
+        }
+
+        // Group disappeared discovery rows by `song_id` while excluding any ID that now has a
+        // live (`dead_letter = 0`) `drop` outbox mutation.
+        struct DisappearedGroup {
+            song_id: String,
+            disc_ids: Vec<String>,
+            is_removed_tombstone: bool,
+        }
+
+        let mut groups: Vec<DisappearedGroup> = Vec::new();
+        let mut group_idx_by_song: HashMap<String, usize> = HashMap::new();
+        for (disc_id, sid, is_removed) in pending_disappeared
+            .into_iter()
+            .map(|(id, sid)| (id, sid, false))
+            .chain(
+                removed_disappeared
+                    .into_iter()
+                    .map(|(id, sid)| (id, sid, true)),
+            )
+        {
+            if let Some(&idx) = group_idx_by_song.get(&sid) {
+                let g = &mut groups[idx];
+                g.disc_ids.push(disc_id);
+                if is_removed {
+                    g.is_removed_tombstone = true;
+                }
+            } else {
+                let has_live_drop: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0 AND kind = 'drop')",
+                )
+                .bind(&sid)
+                .fetch_one(&self.pool)
+                .await?;
+                if has_live_drop != 0 {
+                    continue;
+                }
+                let idx = groups.len();
+                group_idx_by_song.insert(sid.clone(), idx);
+                groups.push(DisappearedGroup {
+                    song_id: sid,
+                    disc_ids: vec![disc_id],
+                    is_removed_tombstone: is_removed,
+                });
+            }
+        }
+
+        if groups.is_empty() || cancelled.load(Ordering::Relaxed) {
+            return Ok(count);
+        }
+
+        let query_song_ids: Vec<String> = groups.iter().map(|g| g.song_id.clone()).collect();
+        let status_map: Option<HashMap<String, String>> =
+            match self
+                .fetch_discovery_statuses(base, &query_song_ids, cancelled)
+                .await
+            {
+                DiscoveryStatusesResult::Authoritative(map) => Some(map),
+                DiscoveryStatusesResult::Unsupported => None,
+                DiscoveryStatusesResult::TransientError(err) => {
+                    tracing::debug!(
+                        "transient /api/discovery/statuses failure; deferring disappeared triage reconciliation: {err}"
+                    );
+                    return Ok(count);
+                }
+            };
+
+        let mut auth_removed: Vec<DisappearedGroup> = Vec::new();
+        let mut auth_promoted: Vec<DisappearedGroup> = Vec::new();
+        let mut fallback_pending: Vec<DisappearedGroup> = Vec::new();
+        let mut fallback_removed: Vec<DisappearedGroup> = Vec::new();
+
+        for group in groups {
+            let status = status_map
+                .as_ref()
+                .and_then(|m| m.get(&group.song_id))
+                .map(String::as_str);
+            match status {
+                Some("removed" | "removing" | "expired") => auth_removed.push(group),
+                Some("promoted") => auth_promoted.push(group),
+                Some("pending" | "promoting") => {
+                    // Server still considers the track pending or mid-promotion; leave untouched.
+                }
+                _ => {
+                    if group.is_removed_tombstone {
+                        fallback_removed.push(group);
+                    } else {
+                        fallback_pending.push(group);
+                    }
                 }
             }
         }
 
-        tx.commit().await?;
+        // 1. Authoritatively removed/removing/expired: purge locally and record a tombstone so
+        // immediate delta sync before Navidrome finishes scanning cannot resurrect the track.
+        for group in auth_removed {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let has_non_drop_outbox: i64 = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0 AND kind != 'drop')",
+            )
+            .bind(&group.song_id)
+            .fetch_one(&self.pool)
+            .await?;
+            if has_non_drop_outbox != 0 {
+                continue;
+            }
+            self.cache
+                .delete_tracks_local(std::slice::from_ref(&group.song_id))
+                .await?;
+            for disc_id in &group.disc_ids {
+                sqlx::query(
+                    r#"
+                    DELETE FROM discovery_tracks
+                    WHERE id = ?
+                      AND NOT EXISTS (
+                          SELECT 1 FROM mutation_outbox
+                          WHERE song_id = ? AND dead_letter = 0
+                      )
+                    "#,
+                )
+                .bind(disc_id)
+                .bind(&group.song_id)
+                .execute(&self.pool)
+                .await?;
+            }
+        }
+
+        // 2. Authoritatively promoted: clear any dead-lettered 'removed' discovery tombstone and
+        // dropped_song_tombstones row, delete stale discovery_tracks rows, and refresh `tracks`
+        // with `is_discovery = 0`.
+        if !auth_promoted.is_empty() && !cancelled.load(Ordering::Relaxed) {
+            let probed: Vec<(DisappearedGroup, CoreResult<SubsonicSong>)> =
+                futures::stream::iter(auth_promoted)
+                    .map(|group| async move {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        let res = subsonic.get_song(&group.song_id).await;
+                        Some((group, res))
+                    })
+                    .buffer_unordered(TRIAGE_PROBE_CONCURRENCY)
+                    .filter_map(|opt| async move { opt })
+                    .collect()
+                    .await;
+
+            for (group, probe_res) in probed {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut tx = self.pool.begin().await?;
+                let has_live_outbox: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0)",
+                )
+                .bind(&group.song_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if has_live_outbox != 0 {
+                    tx.commit().await?;
+                    continue;
+                }
+
+                clear_dropped_song_tombstones_tx(&mut tx, std::slice::from_ref(&group.song_id))
+                    .await?;
+                for disc_id in &group.disc_ids {
+                    sqlx::query("DELETE FROM discovery_tracks WHERE id = ?")
+                        .bind(disc_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                if synced_pending_song_ids.contains(&group.song_id) {
+                    sqlx::query(
+                        "DELETE FROM discovery_tracks WHERE song_id = ? AND LOWER(status) IN ('removed', 'removing', 'expired')",
+                    )
+                    .bind(&group.song_id)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ?")
+                        .bind(&group.song_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+
+                let still_pending: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ? AND LOWER(status) = 'pending'",
+                )
+                .bind(&group.song_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                if still_pending == 0 {
+                    match probe_res {
+                        Ok(song) => {
+                            let mut local = song_to_local(song, now);
+                            local.is_discovery = false;
+                            if local.path.as_deref().is_some_and(is_discovery_path) {
+                                local.path = None;
+                            }
+                            let clear_stale_path = local.path.is_none();
+                            upsert_track_exec(&mut *tx, &local, false).await?;
+                            if clear_stale_path {
+                                clear_stale_discovery_path_tx(&mut tx, &group.song_id, now)
+                                    .await?;
+                            }
+                        }
+                        Err(err) => {
+                            tracing::debug!(
+                                song_id = %group.song_id,
+                                "getSong failed while refreshing authoritatively promoted track; flipping local row if present: {err}"
+                            );
+                            sqlx::query(
+                                r#"
+                                UPDATE tracks
+                                SET is_discovery = 0, updated_at = ?
+                                WHERE id = ?
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM mutation_outbox
+                                      WHERE song_id = tracks.id AND dead_letter = 0
+                                  )
+                                "#,
+                            )
+                            .bind(now)
+                            .bind(&group.song_id)
+                            .execute(&mut *tx)
+                            .await?;
+                            clear_stale_discovery_path_tx(&mut tx, &group.song_id, now).await?;
+                        }
+                    }
+                }
+                tx.commit().await?;
+            }
+        }
+
+        // 3. Fallback for pending disappeared rows (older server returning 404/405/501 or song ID
+        // absent from `/api/discovery/statuses`):
+        // - 404 / 410 / Subsonic code 70 -> dropped/expired -> delete locally & clear tombstone
+        // - Ok(song) -> ONLY promote when previously stored local `tracks.path` was a real
+        //   `Discovery/` path AND `song.path` is now a different, non-empty, non-`Discovery/` path
+        //   (never blindly promote when Navidrome `ReportRealPath` may be disabled!)
+        // - Otherwise / transient error -> leave untouched for next sync / full reconcile
+        if !fallback_pending.is_empty() && !cancelled.load(Ordering::Relaxed) {
+            let probe_batch: Vec<DisappearedGroup> = fallback_pending
+                .into_iter()
+                .take(TRIAGE_DISAPPEARED_PROBE_LIMIT)
+                .collect();
+            let probed: Vec<(DisappearedGroup, CoreResult<SubsonicSong>)> =
+                futures::stream::iter(probe_batch)
+                    .map(|group| async move {
+                        if cancelled.load(Ordering::Relaxed) {
+                            return None;
+                        }
+                        let res = subsonic.get_song(&group.song_id).await;
+                        Some((group, res))
+                    })
+                    .buffer_unordered(TRIAGE_PROBE_CONCURRENCY)
+                    .filter_map(|opt| async move { opt })
+                    .collect()
+                    .await;
+
+            for (group, probe_res) in probed {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                let sid = &group.song_id;
+                match probe_res {
+                    Err(ref err) if is_missing_item_error(err) => {
+                        let has_non_drop_outbox: i64 = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0 AND kind != 'drop')",
+                        )
+                        .bind(sid)
+                        .fetch_one(&self.pool)
+                        .await?;
+                        if has_non_drop_outbox != 0 {
+                            continue;
+                        }
+                        self.cache
+                            .delete_tracks_local(std::slice::from_ref(sid))
+                            .await?;
+                        let has_live_drop: i64 = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0 AND kind = 'drop')",
+                        )
+                        .bind(sid)
+                        .fetch_one(&self.pool)
+                        .await?;
+                        if has_live_drop == 0 {
+                            clear_dropped_song_tombstones(&self.pool, std::slice::from_ref(sid))
+                                .await?;
+                        }
+                        for disc_id in &group.disc_ids {
+                            sqlx::query(
+                                r#"
+                                DELETE FROM discovery_tracks
+                                WHERE id = ?
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM mutation_outbox
+                                      WHERE song_id = ? AND dead_letter = 0
+                                  )
+                                "#,
+                            )
+                            .bind(disc_id)
+                            .bind(sid)
+                            .execute(&self.pool)
+                            .await?;
+                        }
+                    }
+                    Ok(song) => {
+                        let old_path: Option<String> = sqlx::query_scalar(
+                            "SELECT path FROM tracks WHERE id = ? LIMIT 1",
+                        )
+                        .bind(sid)
+                        .fetch_optional(&self.pool)
+                        .await?
+                        .flatten();
+                        let new_path = song
+                            .path
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|p| !p.is_empty());
+                        let proven_promoted = match (old_path.as_deref().map(str::trim), new_path) {
+                            (Some(old), Some(new)) => {
+                                is_discovery_path(old) && !is_discovery_path(new) && old != new
+                            }
+                            _ => false,
+                        };
+                        if !proven_promoted {
+                            tracing::debug!(
+                                song_id = %sid,
+                                "fallback getSong cannot prove promotion (ReportRealPath may be disabled or scan pending); keeping local pending state"
+                            );
+                            continue;
+                        }
+                        let mut tx = self.pool.begin().await?;
+                        let mut deleted_any = false;
+                        for disc_id in &group.disc_ids {
+                            let del = sqlx::query(
+                                r#"
+                                DELETE FROM discovery_tracks
+                                WHERE id = ?
+                                  AND NOT EXISTS (
+                                      SELECT 1 FROM mutation_outbox
+                                      WHERE song_id = ? AND dead_letter = 0
+                                  )
+                                "#,
+                            )
+                            .bind(disc_id)
+                            .bind(sid)
+                            .execute(&mut *tx)
+                            .await?;
+                            if del.rows_affected() > 0 {
+                                deleted_any = true;
+                            }
+                        }
+                        if deleted_any {
+                            let still_pending: i64 = sqlx::query_scalar(
+                                "SELECT COUNT(1) FROM discovery_tracks WHERE song_id = ? AND LOWER(status) = 'pending'",
+                            )
+                            .bind(sid)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                            if still_pending == 0 {
+                                clear_dropped_song_tombstones_tx(
+                                    &mut tx,
+                                    std::slice::from_ref(sid),
+                                )
+                                .await?;
+                                let mut local = song_to_local(song, now);
+                                local.is_discovery = false;
+                                upsert_track_exec(&mut *tx, &local, false).await?;
+                            }
+                        }
+                        tx.commit().await?;
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            song_id = %sid,
+                            "transient getSong error while resolving disappeared discovery track; keeping local pending state: {err}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 4. Fallback for local removed/removing/expired tombstones once outbox has drained:
+        // remove any stray local track rows immediately, and drop both tombstones once
+        // Navidrome confirms the song is gone (404/410/70).
+        if !fallback_removed.is_empty() && !cancelled.load(Ordering::Relaxed) {
+            let probe_batch: Vec<DisappearedGroup> = fallback_removed
+                .into_iter()
+                .take(TRIAGE_DISAPPEARED_PROBE_LIMIT)
+                .collect();
+            for group in probe_batch {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                let sid = &group.song_id;
+                let has_live_outbox: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM mutation_outbox WHERE song_id = ? AND dead_letter = 0)",
+                )
+                .bind(sid)
+                .fetch_one(&self.pool)
+                .await?;
+                if has_live_outbox != 0 {
+                    continue;
+                }
+                match subsonic.get_song(sid).await {
+                    Err(ref err) if is_missing_item_error(err) => {
+                        self.cache
+                            .delete_tracks_local(std::slice::from_ref(sid))
+                            .await?;
+                        clear_dropped_song_tombstones(&self.pool, std::slice::from_ref(sid))
+                            .await?;
+                        for disc_id in &group.disc_ids {
+                            sqlx::query("DELETE FROM discovery_tracks WHERE id = ?")
+                                .bind(disc_id)
+                                .execute(&self.pool)
+                                .await?;
+                        }
+                    }
+                    _ => {
+                        // Still present in Navidrome (scan lag) or transient error: keep the
+                        // tombstone rows so sync/Endless stay blocked, while purging any stray
+                        // track/sonic/offline rows if present.
+                        let _cache_guard = self.cache.lock_cache().await;
+                        let mut tx = self.pool.begin().await?;
+                        let (_, pin_removed, offline_paths) =
+                            delete_tracks_local_tx(&mut tx, &[sid.as_str()], false).await?;
+                        tx.commit().await?;
+                        for path in offline_paths {
+                            let _ = tokio::fs::remove_file(path).await;
+                        }
+                        if pin_removed {
+                            self.cache.reconcile_after_pin_removal_locked().await?;
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(count)
+    }
+
+    async fn fetch_discovery_statuses(
+        &self,
+        base: &str,
+        song_ids: &[String],
+        cancelled: &AtomicBool,
+    ) -> DiscoveryStatusesResult {
+        let mut unique: Vec<&str> = Vec::with_capacity(song_ids.len());
+        let mut seen: HashSet<&str> = HashSet::with_capacity(song_ids.len());
+        for raw in song_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed) {
+                unique.push(trimmed);
+            }
+        }
+        if unique.is_empty() {
+            return DiscoveryStatusesResult::Authoritative(HashMap::new());
+        }
+
+        let url = format!("{}/api/discovery/statuses", base.trim_end_matches('/'));
+        let auth_header = self
+            .soulbeet_auth
+            .read()
+            .await
+            .as_ref()
+            .map(SoulbeetAuth::header_name_and_value);
+
+        let mut combined: HashMap<String, String> = HashMap::new();
+        for chunk in unique.chunks(DISCOVERY_STATUS_BATCH_SIZE) {
+            if cancelled.load(Ordering::Relaxed) {
+                return DiscoveryStatusesResult::TransientError("sync cancelled".to_string());
+            }
+            let mut req = self
+                .http
+                .post(&url)
+                .json(&serde_json::json!({ "song_ids": chunk }));
+            if let Some((name, ref val)) = auth_header {
+                req = req.header(name, val);
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(err) => return DiscoveryStatusesResult::TransientError(err.to_string()),
+            };
+            let status = resp.status();
+            if matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND
+                    | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                    | reqwest::StatusCode::NOT_IMPLEMENTED
+            ) {
+                return DiscoveryStatusesResult::Unsupported;
+            }
+            if !status.is_success() {
+                return DiscoveryStatusesResult::TransientError(format!(
+                    "HTTP {}",
+                    status.as_u16()
+                ));
+            }
+            match resp.json::<HashMap<String, String>>().await {
+                Ok(page_map) => {
+                    for (k, v) in page_map {
+                        combined.insert(k, v.trim().to_ascii_lowercase());
+                    }
+                }
+                Err(err) => return DiscoveryStatusesResult::TransientError(err.to_string()),
+            }
+        }
+
+        DiscoveryStatusesResult::Authoritative(combined)
     }
 
     async fn sync_sonic_neighbors(&self, base: &str) -> CoreResult<()> {
@@ -1174,6 +1846,12 @@ impl SyncEngine {
             }
         } else {
             set_cursor(&self.pool, CURSOR_SONIC_AVAILABLE, "0").await?;
+            let has_local_sonic = has_any_sonic_neighbors(&self.pool).await?
+                || has_any_sonic_meta(&self.pool).await?;
+            if cur_version != Some(0) || has_local_sonic {
+                replace_sonic_neighbors_tx(&self.pool, &[]).await?;
+                set_cursor(&self.pool, CURSOR_SONIC_NEIGHBORS_VERSION, "0").await?;
+            }
         }
         Ok(())
     }
@@ -1316,6 +1994,9 @@ impl SyncEngine {
             let mut total_duration_secs: i64 = 0;
 
             for mt in materialized.tracks {
+                if is_song_locally_dropped_exec(&mut *tx, &mt.song_id).await? {
+                    continue;
+                }
                 let dur = i64::from(mt.duration_s.unwrap_or(0));
                 total_duration_secs += dur;
                 let exists: i64 =
@@ -1464,11 +2145,57 @@ impl SyncEngine {
     }
 }
 
+async fn clear_stale_discovery_path_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    song_id: &str,
+    now: i64,
+) -> CoreResult<()> {
+    let existing_path: Option<String> =
+        sqlx::query_scalar("SELECT path FROM tracks WHERE id = ? LIMIT 1")
+            .bind(song_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .flatten();
+    if existing_path.as_deref().is_some_and(is_discovery_path) {
+        sqlx::query(
+            r#"
+            UPDATE tracks
+            SET path = NULL, updated_at = ?
+            WHERE id = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox
+                  WHERE song_id = tracks.id AND dead_letter = 0
+              )
+            "#,
+        )
+        .bind(now)
+        .bind(song_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 async fn store_album_detail_tx(
     tx: &mut Transaction<'_, Sqlite>,
     detail: &SubsonicAlbumDetail,
     now: i64,
 ) -> CoreResult<usize> {
+    let mut live_songs = Vec::with_capacity(detail.song.len());
+    for song in &detail.song {
+        if !is_song_locally_dropped_exec(&mut **tx, &song.id).await? {
+            live_songs.push(song);
+        }
+    }
+    if !detail.song.is_empty() && live_songs.is_empty() {
+        return Ok(0);
+    }
+    let (song_count, duration_secs) = if live_songs.len() == detail.song.len() {
+        (detail.song_count, detail.duration)
+    } else {
+        let dur: i64 = live_songs.iter().map(|s| s.duration.max(0)).sum();
+        (live_songs.len() as i64, dur)
+    };
     upsert_album_exec(
         &mut **tx,
         &LocalAlbum {
@@ -1478,8 +2205,8 @@ async fn store_album_detail_tx(
             artist_name: detail.artist.clone(),
             year: detail.year,
             genre: detail.genre.clone(),
-            song_count: detail.song_count,
-            duration_secs: detail.duration,
+            song_count,
+            duration_secs,
             cover_art_id: detail.cover_art.clone(),
             starred: detail.starred.is_some(),
             created_at: detail.created.clone(),
@@ -1489,7 +2216,7 @@ async fn store_album_detail_tx(
     .await?;
 
     let mut synced = 0usize;
-    for song in &detail.song {
+    for song in live_songs {
         upsert_track_exec(&mut **tx, &song_to_local(song.clone(), now), false).await?;
         synced += 1;
     }
@@ -1727,7 +2454,7 @@ fn slugify(input: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-fn is_missing_album_error(err: &CoreError) -> bool {
+fn is_missing_item_error(err: &CoreError) -> bool {
     matches!(
         err,
         CoreError::ServerHttp {
@@ -1753,7 +2480,7 @@ async fn fetch_album_details_batch(
             }
             match subsonic.get_album(&album_id).await {
                 Ok(detail) => Ok(Some(detail)),
-                Err(err) if is_missing_album_error(&err) => {
+                Err(err) if is_missing_item_error(&err) => {
                     tracing::warn!(
                         album_id = %album_id,
                         "skipping missing album during sync: {err}"
@@ -1900,10 +2627,10 @@ mod tests {
                                 })
                                 .into_response()
                             }
-                            // 2: version 0 with empty entries clears local cache
+                            // 2: real server payload when sonic index is empty (`available: false`, `version: 0`)
                             _ => Json(SonicNeighborsResponse {
                                 version: 0,
-                                available: true,
+                                available: false,
                                 entries: vec![],
                             })
                             .into_response(),
@@ -1962,10 +2689,19 @@ mod tests {
         engine.sync_sonic_neighbors(&base).await.unwrap();
         assert!(db::has_any_sonic_neighbors(&pool).await.unwrap());
 
-        // Mode 2 (version 0 + empty entries) clears local table and updates version cursor to 0.
+        // Mode 2 (real server wire payload: available=false, version=0, empty entries) wipes both
+        // track_sonic_neighbors and track_sonic_meta and updates cursors to 0.
         mode.store(2, Ordering::SeqCst);
         engine.sync_sonic_neighbors(&base).await.unwrap();
         assert!(!db::has_any_sonic_neighbors(&pool).await.unwrap());
+        assert!(!db::has_any_sonic_meta(&pool).await.unwrap());
+        assert_eq!(
+            db::get_cursor(&pool, CURSOR_SONIC_AVAILABLE)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("0")
+        );
         assert_eq!(
             db::get_cursor(&pool, CURSOR_SONIC_NEIGHBORS_VERSION)
                 .await

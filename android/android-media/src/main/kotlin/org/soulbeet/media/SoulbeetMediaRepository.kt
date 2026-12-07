@@ -104,6 +104,29 @@ class SoulbeetMediaRepository {
     private val _playbackState = MutableStateFlow(MediaPlaybackUiState())
     val playbackState: StateFlow<MediaPlaybackUiState> = _playbackState.asStateFlow()
 
+    private val _pendingDropTrackIds = MutableStateFlow<Set<String>>(emptySet())
+    val pendingDropTrackIds: StateFlow<Set<String>> = _pendingDropTrackIds.asStateFlow()
+
+    fun setPendingDropTrackIds(ids: Set<String>) {
+        val clean = ids.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        _pendingDropTrackIds.value = clean
+    }
+
+    fun addPendingDropTrackId(trackId: String) {
+        val clean = trackId.trim()
+        if (clean.isEmpty()) return
+        _pendingDropTrackIds.update { it + clean }
+    }
+
+    fun removePendingDropTrackId(trackId: String) {
+        val clean = trackId.trim()
+        if (clean.isEmpty()) return
+        _pendingDropTrackIds.update { it - clean }
+    }
+
     fun updateActiveTrack(
         trackId: String?,
         title: String,
@@ -280,6 +303,7 @@ class SoulbeetMediaRepository {
 
     fun reset() {
         _playbackState.value = MediaPlaybackUiState()
+        _pendingDropTrackIds.value = emptySet()
     }
 
     companion object {

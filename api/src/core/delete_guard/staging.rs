@@ -103,6 +103,15 @@ pub(crate) async fn remove_claimed_in(
     {
         warn!("Could not mark '{}' removed: {e}", track.title);
     }
+    if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        crate::core::sonic::SONIC
+            .remove_song_ids_in(db, &[song_id.to_string()])
+            .await;
+        crate::core::endless::record_recently_deleted_songs(
+            &folder.user_id,
+            &[song_id.to_string()],
+        );
+    }
     if let Err(e) = DiscoveryHistoryRow::update_outcome_in(
         db,
         &folder.user_id,

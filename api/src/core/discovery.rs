@@ -396,6 +396,7 @@ pub(crate) async fn expire_in(
     let pending = DiscoveryTrackRow::get_pending_by_folder_in(db, &folder.id).await?;
     let seasonal = SeasonalExpiryLookup::load_for_tracks_in(db, &folder.user_id, &pending).await;
     let mut expired = 0;
+    let mut expired_song_ids: Vec<String> = Vec::new();
     for track in &pending {
         if !expirable.contains(&track.id) {
             continue;
@@ -407,7 +408,17 @@ pub(crate) async fn expire_in(
             continue;
         }
         match remove_staged_in(db, queue, track, folder, StagedOutcome::Expired).await {
-            Ok(()) => expired += 1,
+            Ok(()) => {
+                expired += 1;
+                if let Some(sid) = track
+                    .song_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    expired_song_ids.push(sid.to_string());
+                }
+            }
             Err(f) if is_not_pending(&f) => debug!(
                 "{} of user {} is no longer pending, so it does not expire",
                 track.title, folder.user_id
@@ -421,16 +432,32 @@ pub(crate) async fn expire_in(
         }
     }
     if expired > 0 {
-        crate::events::notify_user(
-            &UserId::new(&folder.user_id),
-            &[
-                shared::events::StateDomain::Discovery,
-                shared::events::StateDomain::Mixes,
-                shared::events::StateDomain::Playlists,
-            ],
-            None,
-            None,
-        );
+        let user = UserId::new(&folder.user_id);
+        crate::core::scan::spawn_quick_scan(user.clone());
+        for sid in &expired_song_ids {
+            crate::events::notify_user(
+                &user,
+                &[shared::events::StateDomain::Curation],
+                Some(shared::events::CurationPatch {
+                    song_id: sid.clone(),
+                    starred: None,
+                    rating: None,
+                    dropped: Some(true),
+                    kept: None,
+                }),
+                Some(sid.clone()),
+            );
+        }
+        let mut domains = vec![
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Library,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Playlists,
+        ];
+        if expired_song_ids.is_empty() {
+            domains.push(shared::events::StateDomain::Curation);
+        }
+        crate::events::notify_user(&user, &domains, None, None);
     }
     Ok(expired)
 }
@@ -864,6 +891,11 @@ async fn promote_claimed(
         "Promoted discovery track: {} -> {}",
         track.title, target_folder.path
     );
+    crate::core::scan::spawn_quick_scan(user.clone());
+    if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        crate::core::endless::clear_recently_deleted_songs(user.as_str(), &[song_id.to_string()]);
+        crate::core::sonic::SONIC.enqueue_song_ids(vec![song_id.to_string()]);
+    }
     crate::events::notify_user(
         user,
         &[
@@ -899,19 +931,102 @@ pub(crate) async fn remove_in(
         .map_err(NotDone::Unclaimed)?;
     (remove_claimed_in(db, queue, &track, &folder, StagedOutcome::Removed).await)
         .map_err(NotDone::Claimed)?;
+    let patch_song_id = track
+        .song_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let patch = patch_song_id
+        .as_ref()
+        .map(|sid| shared::events::CurationPatch {
+            song_id: sid.clone(),
+            starred: None,
+            rating: None,
+            dropped: Some(true),
+            kept: None,
+        });
+    let resource_id = patch_song_id.or_else(|| Some(track.id.clone()));
     crate::events::notify_user(
         user,
         &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Library,
             shared::events::StateDomain::Discovery,
             shared::events::StateDomain::Mixes,
         ],
-        None,
-        Some(track.id.clone()),
+        patch,
+        resource_id,
     );
     Ok(DiscoveryTrack {
         status: DiscoveryStatus::Removed,
         ..track
     })
+}
+
+/// Maximum number of unique non-empty song IDs accepted per `/api/discovery/statuses` call.
+pub(crate) const MAX_DISCOVERY_STATUS_IDS: usize = 500;
+
+/// Returns the authoritative latest discovery status (lowercased) per `song_id` for `user_id`,
+/// capped to [`MAX_DISCOVERY_STATUS_IDS`] unique non-empty IDs.
+///
+/// Ordering matches `endless::classify_discovery_rows`: newest `created_at` wins, with ties broken
+/// in favor of active statuses (`promoted` > `promoting` > `pending` > non-active) and then `id DESC`.
+/// Song IDs with no `discovery_tracks` row owned by `user_id` are omitted.
+pub(crate) async fn get_discovery_statuses_in(
+    db: &SqlitePool,
+    user_id: &str,
+    song_ids: &[String],
+) -> Result<HashMap<String, String>, String> {
+    let mut seen = HashSet::new();
+    let unique: Vec<&str> = song_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && seen.insert(*s))
+        .take(MAX_DISCOVERY_STATUS_IDS)
+        .collect();
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut qb = sqlx::QueryBuilder::new(
+        "SELECT t.song_id, t.status \
+         FROM discovery_tracks t \
+         JOIN folders f ON f.id = t.folder_id \
+         WHERE f.user_id = ",
+    );
+    qb.push_bind(user_id);
+    qb.push(" AND t.song_id IN (");
+    let mut separated = qb.separated(", ");
+    for sid in &unique {
+        separated.push_bind(*sid);
+    }
+    separated.push_unseparated(
+        ") ORDER BY t.created_at DESC, \
+         CASE LOWER(TRIM(t.status)) \
+             WHEN 'promoted' THEN 3 \
+             WHEN 'promoting' THEN 2 \
+             WHEN 'pending' THEN 1 \
+             ELSE 0 \
+         END DESC, \
+         t.id DESC",
+    );
+
+    let rows: Vec<(String, String)> = qb
+        .build_query_as()
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let mut statuses = HashMap::new();
+    for (song_id, status) in rows {
+        let sid = song_id.trim();
+        let norm = status.trim().to_ascii_lowercase();
+        if !sid.is_empty() && !norm.is_empty() {
+            statuses.entry(sid.to_string()).or_insert(norm);
+        }
+    }
+    Ok(statuses)
 }
 
 /// Where `folder`'s Discovery folder is in Navidrome (place_in over the known roots). When no
@@ -1869,5 +1984,192 @@ mod tests {
         );
         assert_eq!(lib.track_status("t-extended").await, "Removed");
         assert!(!extended_path.exists());
+    }
+
+    #[tokio::test]
+    async fn get_discovery_statuses_returns_latest_lowercase_status_scoped_per_user() {
+        let lib = Library::new().await;
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, created_at) \
+             VALUES \
+             ('r1', 's-repromoted', 'A', 'Art', 'LP', '/p/1.flac', 'alice-music', 'Balanced', 'Removed', '2026-01-01 00:00:00'), \
+             ('r2', 's-repromoted', 'A', 'Art', 'LP', '/p/2.flac', 'alice-music', 'Balanced', 'Promoted', '2026-02-01 00:00:00'), \
+             ('r3', 's-dropped', 'B', 'Art', 'LP', '/p/3.flac', 'alice-music', 'Balanced', 'Pending', '2026-01-01 00:00:00'), \
+             ('r4', 's-dropped', 'B', 'Art', 'LP', '/p/4.flac', 'alice-music', 'Balanced', 'Removed', '2026-02-01 00:00:00'), \
+             ('r5', 's-tie', 'C', 'Art', 'LP', '/p/5.flac', 'alice-music', 'Balanced', 'Removed', '2026-03-01 00:00:00'), \
+             ('r6', 's-tie', 'C', 'Art', 'LP', '/p/6.flac', 'alice-music', 'Balanced', 'Pending', '2026-03-01 00:00:00'), \
+             ('r7', 's-expired', 'D', 'Art', 'LP', '/p/7.flac', 'alice-music', 'Balanced', 'Expired', '2026-03-01 00:00:00'), \
+             ('r8', 's-bob-only', 'E', 'Art', 'LP', '/p/8.flac', 'bob-music', 'Balanced', 'Pending', '2026-04-01 00:00:00'), \
+             ('r9', 's-dropped', 'B', 'Art', 'LP', '/p/9.flac', 'bob-music', 'Balanced', 'Promoted', '2026-05-01 00:00:00')",
+        )
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let requested = vec![
+            "s-repromoted".into(),
+            " s-dropped ".into(),
+            "s-tie".into(),
+            "s-expired".into(),
+            "s-bob-only".into(),
+            "s-unknown".into(),
+            "   ".into(),
+            "s-repromoted".into(),
+        ];
+        let got = get_discovery_statuses_in(&lib.db, "alice", &requested)
+            .await
+            .unwrap();
+        assert_eq!(got.get("s-repromoted").map(String::as_str), Some("promoted"));
+        assert_eq!(got.get("s-dropped").map(String::as_str), Some("removed"));
+        assert_eq!(got.get("s-tie").map(String::as_str), Some("pending"));
+        assert_eq!(got.get("s-expired").map(String::as_str), Some("expired"));
+        assert!(!got.contains_key("s-bob-only"));
+        assert!(!got.contains_key("s-unknown"));
+        assert_eq!(got.len(), 4);
+
+        // Verify 500-ID cap is enforced cleanly.
+        let mut many: Vec<String> = (0..510).map(|i| format!("s-cap-{i}")).collect();
+        many.push("s-expired".into());
+        let capped = get_discovery_statuses_in(&lib.db, "alice", &many)
+            .await
+            .unwrap();
+        assert!(
+            !capped.contains_key("s-expired"),
+            "IDs past the 500 unique cap must be ignored"
+        );
+    }
+
+    #[tokio::test]
+    async fn expire_in_and_remove_in_emit_curation_patch_dropped_events() {
+        use shared::download::DownloadEvent;
+        use shared::events::{CurationPatch, StateDomain};
+
+        let lib = Library::new().await;
+        let uid = format!("disc-ev-{}", uuid::Uuid::new_v4());
+        sqlx::query("INSERT INTO users (id, username, password_hash, role) VALUES (?, ?, 'h', 'user')")
+            .bind(&uid)
+            .bind(&uid)
+            .execute(&lib.db)
+            .await
+            .unwrap();
+        let rel_dir = format!("music/{uid}");
+        let folder_id = format!("{uid}-music");
+        lib.folder(&uid, &folder_id, &rel_dir, false).await;
+        let folder = Folder {
+            id: folder_id.clone(),
+            user_id: uid.clone(),
+            name: "Music".into(),
+            path: lib.root.join(&rel_dir).to_string_lossy().into_owned(),
+        };
+
+        let user = UserId::new(&uid);
+        let sender = crate::globals::get_or_create_user_channel(&user).await;
+        let mut rx = sender.subscribe();
+
+        let exp_path = lib
+            .root
+            .join(&rel_dir)
+            .join("Discovery/Balanced/Act/Expired.flac");
+        let rem_path = lib
+            .root
+            .join(&rel_dir)
+            .join("Discovery/Balanced/Act/Removed.flac");
+        std::fs::create_dir_all(exp_path.parent().unwrap()).unwrap();
+        std::fs::write(&exp_path, b"audio").unwrap();
+        std::fs::write(&rem_path, b"audio").unwrap();
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, created_at) \
+             VALUES \
+             ('t-exp-ev', 's-exp-ev', 'Old Track', 'Act', 'LP', ?, ?, 'Balanced', 'Pending', '2026-01-01 00:00:00'), \
+             ('t-rem-ev', 's-rem-ev', 'Drop Track', 'Act', 'LP', ?, ?, 'Balanced', 'Pending', '2026-01-01 00:00:00')",
+        )
+        .bind(exp_path.to_string_lossy().as_ref())
+        .bind(&folder_id)
+        .bind(rem_path.to_string_lossy().as_ref())
+        .bind(&folder_id)
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let (queue, _stub) = stub_queue();
+        let expirable = HashSet::from(["t-exp-ev".to_string()]);
+        let now = "2026-02-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert_eq!(
+            expire_in(&lib.db, &queue, &folder, &HashMap::new(), now, &expirable).await,
+            Ok(1)
+        );
+
+        let mut exp_events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            exp_events.push(ev);
+        }
+        assert!(
+            exp_events.iter().any(|ev| matches!(
+                ev,
+                DownloadEvent::DomainChanged {
+                    domain: StateDomain::Curation,
+                    curation_patch: Some(CurationPatch {
+                        song_id,
+                        dropped: Some(true),
+                        ..
+                    }),
+                    ..
+                } if song_id == "s-exp-ev"
+            )),
+            "expire_in must broadcast CurationPatch(dropped=true) for expired track, got: {exp_events:?}"
+        );
+        assert!(exp_events.iter().any(|ev| matches!(
+            ev,
+            DownloadEvent::DomainChanged {
+                domain: StateDomain::Library,
+                ..
+            }
+        )));
+        assert!(exp_events.iter().any(|ev| matches!(
+            ev,
+            DownloadEvent::DomainChanged {
+                domain: StateDomain::Discovery,
+                ..
+            }
+        )));
+
+        remove_in(&lib.db, &queue, &user, "t-rem-ev").await.unwrap();
+        let mut rem_events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            rem_events.push(ev);
+        }
+        assert!(
+            rem_events.iter().any(|ev| matches!(
+                ev,
+                DownloadEvent::DomainChanged {
+                    domain: StateDomain::Curation,
+                    curation_patch: Some(CurationPatch {
+                        song_id,
+                        dropped: Some(true),
+                        ..
+                    }),
+                    ..
+                } if song_id == "s-rem-ev"
+            )),
+            "remove_in must broadcast CurationPatch(dropped=true) for removed track, got: {rem_events:?}"
+        );
+        assert!(rem_events.iter().any(|ev| matches!(
+            ev,
+            DownloadEvent::DomainChanged {
+                domain: StateDomain::Library,
+                ..
+            }
+        )));
+        assert!(rem_events.iter().any(|ev| matches!(
+            ev,
+            DownloadEvent::DomainChanged {
+                domain: StateDomain::Discovery,
+                ..
+            }
+        )));
     }
 }

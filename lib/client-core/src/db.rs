@@ -159,6 +159,10 @@ pub async fn upsert_album(pool: &SqlitePool, album: &LocalAlbum) -> CoreResult<(
 /// Preserves existing local `starred`, `user_rating`, and `is_discovery` values whenever
 /// `preserve_pending_curation` is true OR a live (non-dead-letter) outbox mutation exists
 /// for `tracks.id`, eliminating TOCTOU clobber races during long syncs.
+/// Skips inserting/updating tracks that have a live pending `drop` outbox mutation, a
+/// `removed`/`removing`/`expired` tombstone in `discovery_tracks`, or a row in
+/// `dropped_song_tombstones` so concurrent or delta syncs can never resurrect a dropped or
+/// expired track.
 pub async fn upsert_track_exec<'e, E>(
     executor: E,
     track: &LocalTrack,
@@ -177,7 +181,7 @@ where
             is_discovery, created_at, rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak,
             updated_at
         )
-        VALUES (
+        SELECT
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             CASE
                 WHEN ? OR EXISTS (
@@ -188,6 +192,17 @@ where
                 ELSE 0
             END,
             ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+            SELECT 1 FROM mutation_outbox
+            WHERE song_id = ? AND dead_letter = 0 AND kind = 'drop'
+        )
+          AND NOT EXISTS (
+            SELECT 1 FROM discovery_tracks
+            WHERE song_id = ? AND LOWER(status) IN ('removed', 'removing', 'expired')
+        )
+          AND NOT EXISTS (
+            SELECT 1 FROM dropped_song_tombstones dst
+            WHERE dst.song_id = ?
         )
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
@@ -276,6 +291,9 @@ where
     .bind(track.rg_track_peak)
     .bind(track.rg_album_peak)
     .bind(track.updated_at)
+    .bind(&track.id)
+    .bind(&track.id)
+    .bind(&track.id)
     .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
@@ -425,6 +443,7 @@ pub async fn delete_album_local(
     .fetch_all(&mut *tx)
     .await?;
 
+    let now = now_unix();
     let mut offline_paths = Vec::new();
     let mut track_pin_removed = false;
     for tid in &track_ids {
@@ -458,6 +477,13 @@ pub async fn delete_album_local(
             .bind(tid)
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO dropped_song_tombstones (song_id, dropped_at) VALUES (?, ?)",
+        )
+        .bind(tid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
     }
 
     sqlx::query(
@@ -524,8 +550,9 @@ pub async fn delete_album_local(
 }
 
 /// Deletes specific tracks from the local SQLite mirror along with their playlist/discovery
-/// memberships, track pins, and offline download rows inside a single SQLite transaction,
-/// updating affected album/playlist counts and pruning any album that becomes empty.
+/// memberships, sonic neighbor/meta entries, track pins, and offline download rows inside a
+/// single SQLite transaction, updating affected album/playlist counts and pruning any album
+/// that becomes empty.
 /// Returns `(tracks_removed, pin_removed, removed_offline_paths)`.
 pub async fn delete_tracks_local(
     pool: &SqlitePool,
@@ -540,17 +567,42 @@ pub async fn delete_tracks_local(
         return Ok((0, false, Vec::new()));
     }
     let mut tx = pool.begin().await?;
+    let res = delete_tracks_local_tx(&mut tx, &ids, true).await?;
+    tx.commit().await?;
+    Ok(res)
+}
+
+/// Transactional helper shared by [`delete_tracks_local`] and `OutboxMutation::Drop`.
+/// When `delete_discovery_rows` is `false`, `discovery_tracks` tombstones (e.g. `status = 'removed'`)
+/// are preserved so concurrent syncs and Endless keep treating the dropped track as excluded.
+pub(crate) async fn delete_tracks_local_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    ids: &[&str],
+    delete_discovery_rows: bool,
+) -> CoreResult<(u64, bool, Vec<String>)> {
+    let now = now_unix();
     let mut removed: u64 = 0;
     let mut pin_removed = false;
     let mut offline_paths = Vec::new();
     let mut affected_albums: HashSet<String> = HashSet::new();
     let mut affected_playlists: HashSet<String> = HashSet::new();
 
-    for id in ids {
+    for &raw_id in ids {
+        let id = raw_id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        sqlx::query(
+            "INSERT OR REPLACE INTO dropped_song_tombstones (song_id, dropped_at) VALUES (?, ?)",
+        )
+        .bind(id)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
         if let Some(album_id) =
             sqlx::query_scalar::<_, Option<String>>("SELECT album_id FROM tracks WHERE id = ?")
                 .bind(id)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await?
                 .flatten()
         {
@@ -559,7 +611,7 @@ pub async fn delete_tracks_local(
         let pls: Vec<String> =
             sqlx::query_scalar("SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id = ?")
                 .bind(id)
-                .fetch_all(&mut *tx)
+                .fetch_all(&mut **tx)
                 .await?;
         affected_playlists.extend(pls);
 
@@ -567,43 +619,45 @@ pub async fn delete_tracks_local(
             "SELECT local_path FROM offline_downloads WHERE track_id = ?",
         )
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         {
             offline_paths.push(local_path);
         }
         sqlx::query("DELETE FROM offline_downloads WHERE track_id = ?")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let tp =
             sqlx::query("DELETE FROM offline_pins WHERE target_kind = 'track' AND target_id = ?")
                 .bind(id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         if tp.rows_affected() > 0 {
             pin_removed = true;
         }
         sqlx::query("DELETE FROM playlist_tracks WHERE track_id = ?")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        if delete_discovery_rows {
+            sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ?")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+        }
         sqlx::query("DELETE FROM track_sonic_neighbors WHERE song_id = ? OR neighbor_song_id = ?")
             .bind(id)
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         sqlx::query("DELETE FROM track_sonic_meta WHERE song_id = ?")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         let res = sqlx::query("DELETE FROM tracks WHERE id = ?")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         removed += res.rows_affected();
     }
@@ -611,27 +665,27 @@ pub async fn delete_tracks_local(
     for aid in affected_albums {
         let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tracks WHERE album_id = ?")
             .bind(&aid)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
         if remaining == 0 {
             let artist_id: Option<String> =
                 sqlx::query_scalar("SELECT artist_id FROM albums WHERE id = ?")
                     .bind(&aid)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await?
                     .flatten();
             let ap = sqlx::query(
                 "DELETE FROM offline_pins WHERE target_kind = 'album' AND target_id = ?",
             )
             .bind(&aid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
             if ap.rows_affected() > 0 {
                 pin_removed = true;
             }
             sqlx::query("DELETE FROM albums WHERE id = ?")
                 .bind(&aid)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             if let Some(art_id) = artist_id {
                 sqlx::query(
@@ -639,7 +693,7 @@ pub async fn delete_tracks_local(
                 )
                 .bind(&art_id)
                 .bind(&art_id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             }
         } else {
@@ -654,7 +708,7 @@ pub async fn delete_tracks_local(
             .bind(remaining)
             .bind(&aid)
             .bind(&aid)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
     }
@@ -675,11 +729,10 @@ pub async fn delete_tracks_local(
             "#,
         )
         .bind(&pid)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     }
 
-    tx.commit().await?;
     Ok((removed, pin_removed, offline_paths))
 }
 
@@ -783,6 +836,121 @@ pub async fn pending_outbox_song_ids(pool: &SqlitePool) -> CoreResult<HashSet<St
     .fetch_all(pool)
     .await?;
     Ok(ids.into_iter().collect())
+}
+
+/// Removes `dropped_song_tombstones` rows for the specified `song_ids` inside an existing
+/// SQLite transaction.
+pub async fn clear_dropped_song_tombstones_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    song_ids: &[String],
+) -> CoreResult<()> {
+    for raw_id in song_ids {
+        let id = raw_id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        sqlx::query("DELETE FROM dropped_song_tombstones WHERE song_id = ?")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Removes `dropped_song_tombstones` rows for the specified `song_ids`.
+pub async fn clear_dropped_song_tombstones(
+    pool: &SqlitePool,
+    song_ids: &[String],
+) -> CoreResult<()> {
+    if song_ids.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    clear_dropped_song_tombstones_tx(&mut tx, song_ids).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Returns true when `song_id` has a live pending `drop` outbox mutation, a
+/// `removed`/`removing`/`expired` tombstone in `discovery_tracks`, or a row in
+/// `dropped_song_tombstones`.
+pub(crate) async fn is_song_locally_dropped_exec<'e, E>(
+    executor: E,
+    song_id: &str,
+) -> CoreResult<bool>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let trimmed = song_id.trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let dropped: i64 = sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM mutation_outbox
+            WHERE song_id = ?1 AND dead_letter = 0 AND kind = 'drop'
+        ) OR EXISTS(
+            SELECT 1 FROM discovery_tracks
+            WHERE song_id = ?1 AND LOWER(status) IN ('removed', 'removing', 'expired')
+        ) OR EXISTS(
+            SELECT 1 FROM dropped_song_tombstones
+            WHERE song_id = ?1
+        )
+        "#,
+    )
+    .bind(trimmed)
+    .fetch_one(executor)
+    .await?;
+    Ok(dropped != 0)
+}
+
+/// Returns all `song_id`s currently excluded locally because of a pending `drop` outbox
+/// mutation, a `removed`/`removing`/`expired` discovery tombstone, or a row in
+/// `dropped_song_tombstones`.
+pub(crate) async fn locally_dropped_song_ids(pool: &SqlitePool) -> CoreResult<HashSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        r#"
+        SELECT song_id FROM mutation_outbox
+        WHERE dead_letter = 0 AND kind = 'drop'
+        UNION
+        SELECT song_id FROM discovery_tracks
+        WHERE song_id IS NOT NULL AND LOWER(status) IN ('removed', 'removing', 'expired')
+        UNION
+        SELECT song_id FROM dropped_song_tombstones
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Returns all `song_id`s currently disliked locally (`tracks.user_rating = 1` or whose latest
+/// live `mutation_outbox` `rate` mutation sets `rating == 1`).
+pub(crate) async fn locally_disliked_song_ids(pool: &SqlitePool) -> CoreResult<HashSet<String>> {
+    let track_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM tracks WHERE user_rating = 1")
+            .fetch_all(pool)
+            .await?;
+    let mut disliked: HashSet<String> = track_ids.into_iter().collect();
+
+    let outbox_rates: Vec<(String, String)> = sqlx::query_as(
+        "SELECT song_id, payload_json FROM mutation_outbox WHERE dead_letter = 0 AND kind = 'rate' ORDER BY seq ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (song_id, payload_json) in outbox_rates {
+        if let Ok(crate::models::OutboxMutation::Rate { rating, .. }) =
+            serde_json::from_str::<crate::models::OutboxMutation>(&payload_json)
+        {
+            if rating == 1 {
+                disliked.insert(song_id);
+            } else {
+                disliked.remove(&song_id);
+            }
+        }
+    }
+    Ok(disliked)
 }
 
 /// Returns true when `song_id` is currently a pending discovery track according to local SQLite
@@ -1446,6 +1614,47 @@ pub async fn replace_sonic_neighbors_tx(
         qb.build().execute(&mut *tx).await?;
     }
 
+    // Never re-introduce sonic edges or metadata for locally dropped/expired tracks
+    // whose server-side cleanup or scan has not yet caught up.
+    sqlx::query(
+        r#"
+        DELETE FROM track_sonic_neighbors
+        WHERE song_id IN (
+            SELECT song_id FROM mutation_outbox WHERE dead_letter = 0 AND kind = 'drop'
+            UNION
+            SELECT song_id FROM discovery_tracks
+            WHERE song_id IS NOT NULL AND LOWER(status) IN ('removed', 'removing', 'expired')
+            UNION
+            SELECT song_id FROM dropped_song_tombstones
+        )
+           OR neighbor_song_id IN (
+            SELECT song_id FROM mutation_outbox WHERE dead_letter = 0 AND kind = 'drop'
+            UNION
+            SELECT song_id FROM discovery_tracks
+            WHERE song_id IS NOT NULL AND LOWER(status) IN ('removed', 'removing', 'expired')
+            UNION
+            SELECT song_id FROM dropped_song_tombstones
+        )
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"
+        DELETE FROM track_sonic_meta
+        WHERE song_id IN (
+            SELECT song_id FROM mutation_outbox WHERE dead_letter = 0 AND kind = 'drop'
+            UNION
+            SELECT song_id FROM discovery_tracks
+            WHERE song_id IS NOT NULL AND LOWER(status) IN ('removed', 'removing', 'expired')
+            UNION
+            SELECT song_id FROM dropped_song_tombstones
+        )
+        "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+
     tx.commit().await?;
     Ok(())
 }
@@ -1532,6 +1741,15 @@ pub async fn get_sonic_meta_for_songs(
 pub async fn has_any_sonic_neighbors(pool: &SqlitePool) -> CoreResult<bool> {
     let exists: i64 =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM track_sonic_neighbors LIMIT 1)")
+            .fetch_one(pool)
+            .await?;
+    Ok(exists != 0)
+}
+
+/// Returns true if the local SQLite database has at least one cached sonic metadata row.
+pub async fn has_any_sonic_meta(pool: &SqlitePool) -> CoreResult<bool> {
+    let exists: i64 =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM track_sonic_meta LIMIT 1)")
             .fetch_one(pool)
             .await?;
     Ok(exists != 0)

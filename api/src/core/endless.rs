@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use rand::Rng;
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -37,10 +37,12 @@ use crate::core::library::{navidrome_failure, navidrome_for};
 use crate::core::recommend::{listenbrainz_for, plan_for, DiscoveryServices};
 use crate::core::sonic::SONIC;
 use crate::db::DB;
+use crate::models::deletion_review::DeletionReviewRow;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user_settings::UserSettings;
 
 const CATALOG_CACHE_TTL: Duration = Duration::from_secs(45);
+const RECENTLY_DELETED_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_CACHED_USERS: usize = 32;
 const GRAPH_TIMEOUT: Duration = Duration::from_millis(800);
 const RADIO_RESOLVE_TIMEOUT: Duration = Duration::from_millis(400);
@@ -61,6 +63,191 @@ struct CachedCatalog {
 
 static CATALOG_CACHE: LazyLock<Mutex<HashMap<(String, String), CachedCatalog>>> =
     LazyLock::new(Default::default);
+
+type UserSongTimestamps<T> = HashMap<String, HashMap<String, T>>;
+
+static RECENTLY_DELETED_SONG_IDS: LazyLock<RwLock<UserSongTimestamps<Instant>>> =
+    LazyLock::new(Default::default);
+
+static RECENTLY_CLEARED_SONG_IDS: LazyLock<RwLock<UserSongTimestamps<DateTime<Utc>>>> =
+    LazyLock::new(Default::default);
+
+/// Records `song_ids` as recently deleted from disk for `user_id` so Endless, Start Radio, and
+/// offline sonic-neighbor exports immediately exclude them during Navidrome scan lag.
+pub(crate) fn record_recently_deleted_songs(user_id: &str, song_ids: &[String]) {
+    let uid = user_id.trim();
+    if uid.is_empty() || song_ids.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    {
+        let mut deleted = RECENTLY_DELETED_SONG_IDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entries = deleted.entry(uid.to_string()).or_default();
+        entries.retain(|_, ts| now.saturating_duration_since(*ts) < RECENTLY_DELETED_TTL);
+        for sid in song_ids {
+            let clean = sid.trim();
+            if !clean.is_empty() {
+                entries.insert(clean.to_string(), now);
+            }
+        }
+        if entries.is_empty() {
+            deleted.remove(uid);
+        }
+    }
+    {
+        let mut cleared = RECENTLY_CLEARED_SONG_IDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entries) = cleared.get_mut(uid) {
+            for sid in song_ids {
+                entries.remove(sid.trim());
+            }
+            if entries.is_empty() {
+                cleared.remove(uid);
+            }
+        }
+    }
+    invalidate_catalog_cache(uid);
+}
+
+/// Clears `song_ids` (or all entries for `user_id` when `song_ids` is empty) from the
+/// recently-deleted exclusion cache (e.g. when a track is re-imported or in tests).
+pub(crate) fn clear_recently_deleted_songs(user_id: &str, song_ids: &[String]) {
+    let uid = user_id.trim();
+    if uid.is_empty() {
+        return;
+    }
+    if song_ids.is_empty() {
+        {
+            let mut deleted = RECENTLY_DELETED_SONG_IDS
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            deleted.remove(uid);
+        }
+        {
+            let mut cleared = RECENTLY_CLEARED_SONG_IDS
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            cleared.remove(uid);
+        }
+        invalidate_catalog_cache(uid);
+        return;
+    }
+
+    let now_utc = Utc::now();
+    let ttl_chrono = chrono::Duration::seconds(RECENTLY_DELETED_TTL.as_secs() as i64);
+    {
+        let mut deleted = RECENTLY_DELETED_SONG_IDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entries) = deleted.get_mut(uid) {
+            for sid in song_ids {
+                entries.remove(sid.trim());
+            }
+            if entries.is_empty() {
+                deleted.remove(uid);
+            }
+        }
+    }
+    {
+        let mut cleared = RECENTLY_CLEARED_SONG_IDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entries = cleared.entry(uid.to_string()).or_default();
+        entries.retain(|_, ts| now_utc.signed_duration_since(*ts) < ttl_chrono);
+        for sid in song_ids {
+            let clean = sid.trim();
+            if !clean.is_empty() {
+                entries.insert(clean.to_string(), now_utc);
+            }
+        }
+        if entries.is_empty() {
+            cleared.remove(uid);
+        }
+    }
+    invalidate_catalog_cache(uid);
+}
+
+fn parse_sqlite_utc(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    DateTime::parse_from_rfc3339(trimmed)
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S")
+                .map(|naive| naive.and_utc())
+        })
+        .ok()
+}
+
+async fn load_recently_deleted_song_ids(
+    db: Option<&SqlitePool>,
+    user_id: &str,
+) -> HashSet<String> {
+    let now = Instant::now();
+    let mut excluded: HashSet<String> = {
+        let map = RECENTLY_DELETED_SONG_IDS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        map.get(user_id)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|(_, ts)| now.saturating_duration_since(**ts) < RECENTLY_DELETED_TTL)
+                    .map(|(sid, _)| sid.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    if let Some(db) = db {
+        let now_utc = Utc::now();
+        let ttl_chrono = chrono::Duration::seconds(RECENTLY_DELETED_TTL.as_secs() as i64);
+        let cleared: HashMap<String, DateTime<Utc>> = {
+            let map = RECENTLY_CLEARED_SONG_IDS
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            map.get(user_id)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter(|(_, ts)| now_utc.signed_duration_since(**ts) < ttl_chrono)
+                        .map(|(sid, ts)| (sid.clone(), *ts))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        match DeletionReviewRow::recent_non_replaced_song_ids_in(
+            db,
+            user_id,
+            RECENTLY_DELETED_TTL.as_secs() as i64,
+        )
+        .await
+        {
+            Ok(rows) => {
+                for (sid, created_at) in rows {
+                    let clean = sid.trim();
+                    if clean.is_empty() {
+                        continue;
+                    }
+                    if let Some(&cleared_at) = cleared.get(clean) {
+                        if parse_sqlite_utc(&created_at).is_some_and(|dt| dt <= cleared_at) {
+                            continue;
+                        }
+                    }
+                    excluded.insert(clean.to_string());
+                }
+            }
+            Err(e) => {
+                warn!("Endless could not load recent deletion_reviews for {user_id}: {e}");
+            }
+        }
+    }
+
+    excluded
+}
 
 /// Drops cached Endless catalog snapshots for `user_id`.
 pub(crate) fn invalidate_catalog_cache(user_id: &str) {
@@ -306,13 +493,49 @@ async fn fetch_catalog_cached(
     Ok(songs)
 }
 
-/// Returns the set of Navidrome song IDs visible to `ctx`, using the 45-second per-user catalog cache.
+/// Returns the set of Navidrome song IDs eligible for `ctx`'s Endless and offline sonic
+/// neighbor graph, using the 45-second per-user catalog cache and live SQLite discovery state.
 pub(crate) async fn allowed_song_ids_for_user(ctx: &UserCtx) -> Result<HashSet<String>, Failure> {
-    let navi = navidrome_for(&ServerNavidrome, ctx, Stage::LibraryCheck).await?;
+    allowed_song_ids_for_user_in(&ServerNavidrome, &DB, ctx).await
+}
+
+pub(crate) async fn allowed_song_ids_for_user_in(
+    navidrome: &dyn NavidromeOf,
+    db: &SqlitePool,
+    ctx: &UserCtx,
+) -> Result<HashSet<String>, Failure> {
+    let settings = UserSettings::get_in(db, &ctx.user_id)
+        .await
+        .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
+    let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck).await?;
     let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
-    Ok(catalog.iter().map(|s| s.id.clone()).collect())
+    let filters = load_discovery_filter_sets(Some(db), &ctx.user_id).await;
+    let include_discovery = settings.endless_include_discovery;
+
+    Ok(catalog
+        .iter()
+        .filter(|song| {
+            if song.rating == 1 {
+                return false;
+            }
+            if filters
+                .excluded
+                .matches_song(&song.id, &song.track_key, &song.path)
+            {
+                return false;
+            }
+            let is_pending_discovery = filters.pending_ids.contains(&song.id)
+                || filters.pending_keys.contains(&song.track_key)
+                || is_discovery_path(&song.path);
+            if is_pending_discovery && !include_discovery {
+                return false;
+            }
+            true
+        })
+        .map(|s| s.id.clone())
+        .collect())
 }
 
 /// Live server entry point for `POST /api/endless/next`.
@@ -604,29 +827,168 @@ async fn gather_graph_signals(
     signals
 }
 
-async fn load_pending_discovery_sets(
+/// Hard-banned discovery tracks (Removed, Removing, or Expired) that must never be recommended
+/// by Endless, Start Radio, or exported in sonic-neighbors even while Navidrome's catalog still
+/// contains them before a rescan finishes.
+#[derive(Debug, Default)]
+pub(crate) struct ExcludedDiscoverySets {
+    /// Exact Navidrome `song_id`s from Removed / Removing / Expired rows, excluding any `song_id`
+    /// that also has a newer-or-equal Pending / Promoting / Promoted row.
+    pub song_ids: HashSet<String>,
+    /// Normalized `artist:title` keys from Removed / Removing / Expired rows with no recorded
+    /// `song_id`, excluding any key that has an active Pending / Promoting / Promoted row.
+    pub unlinked_track_keys: HashSet<String>,
+    /// Normalized `artist:title` keys from Removed / Removing / Expired rows that must still be
+    /// banned when the Navidrome path is a `Discovery/` path (excluding active Pending / Promoting
+    /// keys), without falsely banning a later permanent-library re-download with a new `song_id`.
+    pub discovery_path_track_keys: HashSet<String>,
+}
+
+impl ExcludedDiscoverySets {
+    pub(crate) fn matches_song(&self, song_id: &str, track_key: &str, path: &str) -> bool {
+        if !song_id.is_empty() && self.song_ids.contains(song_id) {
+            return true;
+        }
+        if !track_key.is_empty() && self.unlinked_track_keys.contains(track_key) {
+            return true;
+        }
+        if !track_key.is_empty()
+            && is_discovery_path(path)
+            && self.discovery_path_track_keys.contains(track_key)
+        {
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+struct DiscoveryFilterSets {
+    pending_ids: HashSet<String>,
+    pending_keys: HashSet<String>,
+    excluded: ExcludedDiscoverySets,
+}
+
+fn classify_discovery_rows(rows: Vec<DiscoveryTrackRow>) -> DiscoveryFilterSets {
+    let mut filters = DiscoveryFilterSets::default();
+    let mut active_staging_keys: HashSet<String> = HashSet::new();
+    let mut any_active_keys: HashSet<String> = HashSet::new();
+    let mut latest_active_by_song_id: HashMap<String, String> = HashMap::new();
+
+    for row in &rows {
+        let status = row.status.trim().to_ascii_lowercase();
+        let key = CandidateSet::key(&row.artist, &row.title);
+        let song_id = row
+            .song_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match status.as_str() {
+            "pending" => {
+                if let Some(sid) = song_id {
+                    filters.pending_ids.insert(sid.to_string());
+                    latest_active_by_song_id
+                        .entry(sid.to_string())
+                        .and_modify(|ts| {
+                            if row.created_at > *ts {
+                                *ts = row.created_at.clone();
+                            }
+                        })
+                        .or_insert_with(|| row.created_at.clone());
+                }
+                if !key.is_empty() {
+                    filters.pending_keys.insert(key.clone());
+                    active_staging_keys.insert(key.clone());
+                    any_active_keys.insert(key);
+                }
+            }
+            "promoting" => {
+                if let Some(sid) = song_id {
+                    latest_active_by_song_id
+                        .entry(sid.to_string())
+                        .and_modify(|ts| {
+                            if row.created_at > *ts {
+                                *ts = row.created_at.clone();
+                            }
+                        })
+                        .or_insert_with(|| row.created_at.clone());
+                }
+                if !key.is_empty() {
+                    active_staging_keys.insert(key.clone());
+                    any_active_keys.insert(key);
+                }
+            }
+            "promoted" => {
+                if let Some(sid) = song_id {
+                    latest_active_by_song_id
+                        .entry(sid.to_string())
+                        .and_modify(|ts| {
+                            if row.created_at > *ts {
+                                *ts = row.created_at.clone();
+                            }
+                        })
+                        .or_insert_with(|| row.created_at.clone());
+                }
+                if !key.is_empty() {
+                    any_active_keys.insert(key);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for row in &rows {
+        let status = row.status.trim().to_ascii_lowercase();
+        if !matches!(status.as_str(), "removed" | "removing" | "expired") {
+            continue;
+        }
+        let key = CandidateSet::key(&row.artist, &row.title);
+        let song_id = row
+            .song_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(sid) = song_id {
+            let superseded_by_active = latest_active_by_song_id
+                .get(sid)
+                .is_some_and(|active_ts| active_ts.as_str() >= row.created_at.as_str());
+            if !superseded_by_active {
+                filters.excluded.song_ids.insert(sid.to_string());
+            }
+            if !key.is_empty() && !active_staging_keys.contains(&key) {
+                filters.excluded.discovery_path_track_keys.insert(key);
+            }
+        } else if !key.is_empty() {
+            if !any_active_keys.contains(&key) {
+                filters.excluded.unlinked_track_keys.insert(key);
+            } else if !active_staging_keys.contains(&key) {
+                filters.excluded.discovery_path_track_keys.insert(key);
+            }
+        }
+    }
+
+    filters
+}
+
+async fn load_discovery_filter_sets(
     db: Option<&SqlitePool>,
     user_id: &str,
-) -> (HashSet<String>, HashSet<String>) {
-    let Some(db) = db else {
-        return (HashSet::new(), HashSet::new());
+) -> DiscoveryFilterSets {
+    let mut filters = match db {
+        Some(db) => match DiscoveryTrackRow::all_rows_for_user_in(db, user_id).await {
+            Ok(rows) => classify_discovery_rows(rows),
+            Err(e) => {
+                warn!("Endless could not load discovery tracks for {user_id}: {e}");
+                DiscoveryFilterSets::default()
+            }
+        },
+        None => DiscoveryFilterSets::default(),
     };
-    let rows = match DiscoveryTrackRow::pending_for_user_in(db, user_id).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            warn!("Endless could not load pending discovery tracks for {user_id}: {e}");
-            return (HashSet::new(), HashSet::new());
-        }
-    };
-    let mut ids = HashSet::new();
-    let mut keys = HashSet::new();
-    for row in rows {
-        if let Some(song_id) = row.song_id.filter(|s| !s.trim().is_empty()) {
-            ids.insert(song_id);
-        }
-        keys.insert(CandidateSet::key(&row.artist, &row.title));
-    }
-    (ids, keys)
+    let recently_deleted = load_recently_deleted_song_ids(db, user_id).await;
+    filters.excluded.song_ids.extend(recently_deleted);
+    filters
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -746,6 +1108,7 @@ fn score_and_select<'a, R: Rng>(
     catalog: &'a [CatalogSong],
     pending_discovery_ids: &HashSet<String>,
     pending_discovery_keys: &HashSet<String>,
+    excluded_discovery: &ExcludedDiscoverySets,
     recent_played_ids: &[String],
     recent_skipped_ids: &[String],
     exclude_song_ids: &HashSet<&str>,
@@ -785,6 +1148,9 @@ fn score_and_select<'a, R: Rng>(
     for song in catalog {
         // Hard bans (never relaxed).
         if song.rating == 1 {
+            continue;
+        }
+        if excluded_discovery.matches_song(&song.id, &song.track_key, &song.path) {
             continue;
         }
         if exclude_song_ids.contains(song.id.as_str()) {
@@ -1319,7 +1685,7 @@ pub(crate) async fn next_tracks_in(
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
 
-    let (pending_ids, pending_keys) = load_pending_discovery_sets(Some(db), &ctx.user_id).await;
+    let filters = load_discovery_filter_sets(Some(db), &ctx.user_id).await;
 
     let feel = req
         .feel
@@ -1367,8 +1733,9 @@ pub(crate) async fn next_tracks_in(
         let mut rng = rand::rng();
         score_and_select(
             &catalog,
-            &pending_ids,
-            &pending_keys,
+            &filters.pending_ids,
+            &filters.pending_keys,
+            &filters.excluded,
             &recent_played,
             &recent_skipped,
             &exclude_set,
@@ -1477,31 +1844,45 @@ pub(crate) async fn start_radio_in(
     let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
-    let (pending_ids, pending_keys) = load_pending_discovery_sets(db, &ctx.user_id).await;
+    let filters = load_discovery_filter_sets(db, &ctx.user_id).await;
 
     let library_keys: HashSet<String> = catalog.iter().map(|s| s.track_key.clone()).collect();
     let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
     let seed_artist_key = discovery_name(&seed_artist);
     let include_discovery = settings.endless_include_discovery;
 
+    let is_excluded_discovery = |song: &CatalogSong| -> bool {
+        filters
+            .excluded
+            .matches_song(&song.id, &song.track_key, &song.path)
+    };
     let is_pending_discovery = |song: &CatalogSong| -> bool {
-        pending_ids.contains(&song.id)
-            || pending_keys.contains(&song.track_key)
+        filters.pending_ids.contains(&song.id)
+            || filters.pending_keys.contains(&song.track_key)
             || is_discovery_path(&song.path)
     };
-    let is_allowed_seed =
-        |song: &CatalogSong| -> bool { song.rating != 1 && (include_discovery || !is_pending_discovery(song)) };
+    let is_allowed_seed = |song: &CatalogSong| -> bool {
+        song.rating != 1
+            && !is_excluded_discovery(song)
+            && (include_discovery || !is_pending_discovery(song))
+    };
 
-    // Apply hard rating != 1 guardrail to explicit `seed_song_id` before pushing to `owned_tracks`.
+    // Apply hard rating != 1 and excluded-discovery guardrails to explicit `seed_song_id`
+    // before pushing to `owned_tracks`.
     if let Some(song) = fetched_seed_song {
-        let catalog_rating_is_one = by_id
-            .get(song.id.as_str())
-            .is_some_and(|c| c.rating == 1);
-        if song.user_rating == Some(1) || catalog_rating_is_one {
+        let artist_name = song.artist.clone().unwrap_or_default();
+        let song_track_key = CandidateSet::key(&artist_name, &song.title);
+        let song_path = song.path.as_deref().unwrap_or("");
+        let catalog_entry = by_id.get(song.id.as_str()).copied();
+        let catalog_rating_is_one = catalog_entry.is_some_and(|c| c.rating == 1);
+        let is_excluded_seed = filters
+            .excluded
+            .matches_song(&song.id, &song_track_key, song_path)
+            || catalog_entry.is_some_and(is_excluded_discovery);
+        if song.user_rating == Some(1) || catalog_rating_is_one || is_excluded_seed {
             banned_seed_ids.insert(song.id);
         } else {
-            let artist_name = song.artist.clone().unwrap_or_default();
-            owned_keys.insert(CandidateSet::key(&artist_name, &song.title));
+            owned_keys.insert(song_track_key);
             owned_tracks.push(SeedRadioTrack {
                 song_id: song.id.clone(),
                 title: song.title,
@@ -1525,19 +1906,24 @@ pub(crate) async fn start_radio_in(
     if seed_song_ids.is_empty() {
         if let Some(ref track_name) = seed_track {
             let target_key = CandidateSet::key(&seed_artist, track_name);
-            if let Some(found) = catalog.iter().find(|s| s.track_key == target_key) {
-                if is_allowed_seed(found) {
-                    seed_song_ids.push(found.id.clone());
-                    owned_keys.insert(found.track_key.clone());
-                    owned_tracks.push(catalog_song_to_radio_track(
-                        found,
-                        "Radio seed".to_string(),
-                        CandidateReason::RadioSeed {
-                            seed_artist: seed_artist.clone(),
-                        },
-                    ));
-                } else if found.rating == 1 {
-                    banned_seed_ids.insert(found.id.clone());
+            if let Some(found) = catalog
+                .iter()
+                .find(|s| s.track_key == target_key && is_allowed_seed(s))
+            {
+                seed_song_ids.push(found.id.clone());
+                owned_keys.insert(found.track_key.clone());
+                owned_tracks.push(catalog_song_to_radio_track(
+                    found,
+                    "Radio seed".to_string(),
+                    CandidateReason::RadioSeed {
+                        seed_artist: seed_artist.clone(),
+                    },
+                ));
+            } else {
+                for found in catalog.iter().filter(|s| s.track_key == target_key) {
+                    if found.rating == 1 || is_excluded_discovery(found) {
+                        banned_seed_ids.insert(found.id.clone());
+                    }
                 }
             }
         }
@@ -1615,8 +2001,9 @@ pub(crate) async fn start_radio_in(
             let mut rng = rand::rng();
             score_and_select(
                 &catalog,
-                &pending_ids,
-                &pending_keys,
+                &filters.pending_ids,
+                &filters.pending_keys,
+                &filters.excluded,
                 &seed_song_ids,
                 &[],
                 &already_in_radio,
@@ -1920,6 +2307,7 @@ mod tests {
             &catalog,
             &HashSet::new(),
             &HashSet::new(),
+            &ExcludedDiscoverySets::default(),
             &["s-seed".into()],
             &[],
             &HashSet::from(["s-seed"]),
@@ -1955,6 +2343,7 @@ mod tests {
             &catalog,
             &pending_ids,
             &HashSet::new(),
+            &ExcludedDiscoverySets::default(),
             &["s-seed".into()],
             &[],
             &HashSet::from(["s-seed"]),
@@ -1976,6 +2365,7 @@ mod tests {
             &catalog,
             &pending_ids,
             &HashSet::new(),
+            &ExcludedDiscoverySets::default(),
             &["s-seed".into()],
             &[],
             &HashSet::from(["s-seed"]),
@@ -2047,6 +2437,7 @@ mod tests {
             &catalog,
             &HashSet::new(),
             &HashSet::new(),
+            &ExcludedDiscoverySets::default(),
             &["s-seed".into()],
             &["s-skip".into()],
             &HashSet::from(["s-seed"]),
@@ -2094,6 +2485,7 @@ mod tests {
             &catalog,
             &HashSet::new(),
             &HashSet::new(),
+            &ExcludedDiscoverySets::default(),
             &["s-0".into()],
             &[],
             &HashSet::from(["s-0"]),
@@ -2132,6 +2524,7 @@ mod tests {
             &tiny,
             &HashSet::new(),
             &HashSet::new(),
+            &ExcludedDiscoverySets::default(),
             &["t-1".into()],
             &[],
             &HashSet::from(["t-1"]),
@@ -2191,6 +2584,7 @@ mod tests {
                 &catalog,
                 &HashSet::new(),
                 &HashSet::new(),
+                &ExcludedDiscoverySets::default(),
                 &["s-seed".into()],
                 &[],
                 &exclude,
@@ -2210,6 +2604,7 @@ mod tests {
                 &catalog,
                 &HashSet::new(),
                 &HashSet::new(),
+                &ExcludedDiscoverySets::default(),
                 &["s-seed".into()],
                 &[],
                 &exclude,
@@ -2635,5 +3030,719 @@ mod tests {
             "start_radio_in took {:?}, exceeding fast bound",
             start.elapsed()
         );
+    }
+
+    #[tokio::test]
+    async fn real_discovery_drop_excludes_track_from_endless_for_real_and_fake_paths() {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::discovery::remove_in;
+        use crate::import_queue::test_support::stub_queue;
+
+        let lib = Library::new().await;
+        let (queue, _stub_imp) = stub_queue();
+        let ctx = test_ctx("alice");
+        let mut settings = UserSettings::defaults("alice");
+        settings.endless_include_discovery = true;
+
+        // Stage two pending discovery tracks: one with hydrated song_id and one without song_id.
+        let staged_with_id = lib
+            .root
+            .join("music/alice/Discovery/Balanced/Drop Band/Dropped Real.flac");
+        let staged_unlinked = lib
+            .root
+            .join("music/alice/Discovery/Balanced/Ghost Band/Dropped Fake.flac");
+        std::fs::create_dir_all(staged_with_id.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(staged_unlinked.parent().unwrap()).unwrap();
+        std::fs::write(&staged_with_id, b"audio-1").unwrap();
+        std::fs::write(&staged_unlinked, b"audio-2").unwrap();
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-drop-1', 's-drop-real', 'Dropped Real', 'Drop Band', 'EP', ?, 'alice-music', 'Balanced', 'Pending')",
+        )
+        .bind(staged_with_id.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-drop-2', NULL, 'Dropped Fake', 'Ghost Band', 'EP', ?, 'alice-music', 'Balanced', 'Pending')",
+        )
+        .bind(staged_unlinked.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        // Execute the real discovery removal pipeline (marks Removed, unlinks staged files).
+        remove_in(&lib.db, &queue, &lib.alice(), "dt-drop-1")
+            .await
+            .unwrap();
+        remove_in(&lib.db, &queue, &lib.alice(), "dt-drop-2")
+            .await
+            .unwrap();
+        assert!(!staged_with_id.exists());
+        assert!(!staged_unlinked.exists());
+
+        // Simulate Navidrome BEFORE its quick scan finishes: both dropped tracks still linger,
+        // one with a real Discovery/ path and one with a fake ReportRealPath-off path.
+        let stub = NavidromeStub::start();
+        let catalog_json = subsonic_ok(
+            r#""searchResult3":{"song":[
+                {"id":"s-seed","title":"Seed","artist":"Anchor","album":"LP","duration":200},
+                {"id":"s-keep","title":"Owned Track","artist":"Keeper","album":"LP 2","duration":210},
+                {"id":"s-drop-real","title":"Dropped Real","artist":"Drop Band","album":"EP","duration":190,"path":"Discovery/Balanced/Drop Band/Dropped Real.flac"},
+                {"id":"s-drop-fake","title":"Dropped Fake","artist":"Ghost Band","album":"EP","duration":190,"path":"Ghost Band/EP/Dropped Fake.flac"}
+            ]}"#,
+        );
+        stub.answer("/rest/search3", &[&catalog_json]);
+
+        let sonic = RwLock::new(SonicIndex::default());
+        for include_discovery in [false, true] {
+            let resp = next_tracks_in(
+                &StubNavidrome(stub.client()),
+                &StubKnowledge::empty(),
+                None,
+                &lib.db,
+                &sonic,
+                &ctx,
+                &settings,
+                &EndlessRequest {
+                    recent_played_ids: vec!["s-seed".into()],
+                    recent_skipped_ids: vec![],
+                    exclude_song_ids: vec!["s-seed".into()],
+                    feel: Some(EndlessFeel::Balanced),
+                    count: Some(10),
+                    include_discovery: Some(include_discovery),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                resp.tracks.len(),
+                1,
+                "include_discovery={include_discovery} must exclude both dropped tracks"
+            );
+            assert_eq!(resp.tracks[0].song_id, "s-keep");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_discovery_expire_excludes_track_from_endless_and_all_start_radio_paths() {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::discovery::expire_in;
+        use crate::import_queue::test_support::stub_queue;
+        use crate::models::folder::Folder;
+
+        let lib = Library::new().await;
+        let (queue, _stub_imp) = stub_queue();
+        let ctx = test_ctx("alice");
+        let mut settings = UserSettings::defaults("alice");
+        settings.endless_include_discovery = true;
+
+        let folder = Folder {
+            id: "alice-music".into(),
+            user_id: "alice".into(),
+            name: "Music".into(),
+            path: lib.root.join("music/alice").to_string_lossy().into_owned(),
+        };
+        let staged = lib
+            .root
+            .join("music/alice/Discovery/Balanced/Old Band/Expired Song.flac");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"audio-expired").unwrap();
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status, created_at) \
+             VALUES ('dt-exp-1', 's-expired', 'Expired Song', 'Old Band', 'EP', ?, 'alice-music', 'Balanced', 'Pending', '2026-01-01 00:00:00')",
+        )
+        .bind(staged.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let scans_before = crate::core::scan::quick_scan_count_for("alice");
+        let expirable = HashSet::from(["dt-exp-1".to_string()]);
+        let lifetimes = HashMap::from([("Balanced".to_string(), 7u32)]);
+        let expired_count = expire_in(
+            &lib.db,
+            &queue,
+            &folder,
+            &lifetimes,
+            Utc::now(),
+            &expirable,
+        )
+        .await
+        .unwrap();
+        assert_eq!(expired_count, 1);
+        assert!(!staged.exists());
+        assert!(
+            crate::core::scan::quick_scan_count_for("alice") > scans_before,
+            "expire_in must trigger spawn_quick_scan when tracks expire"
+        );
+
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/getSong",
+            &[&subsonic_ok(
+                r#""song":{"id":"s-expired","title":"Expired Song","artist":"Old Band","album":"EP","albumId":"alb-exp","duration":180,"path":"Old Band/EP/Expired Song.flac"}"#,
+            )],
+        );
+        stub.answer(
+            "/rest/search3",
+            &[&subsonic_ok(
+                r#""searchResult3":{"song":[
+                    {"id":"s-expired","title":"Expired Song","artist":"Old Band","album":"EP","albumId":"alb-exp","duration":180,"path":"Old Band/EP/Expired Song.flac"},
+                    {"id":"s-good-1","title":"Fresh Song","artist":"Old Band","album":"LP","albumId":"alb-1","duration":200},
+                    {"id":"s-good-2","title":"Another Song","artist":"Other Band","album":"LP 2","albumId":"alb-2","duration":210}
+                ]}"#,
+            )],
+        );
+
+        let sonic = RwLock::new(SonicIndex::default());
+        let kb = StubKnowledge::empty();
+
+        // 1. Endless must never return the expired track even when include_discovery = true.
+        let endless = next_tracks_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            &lib.db,
+            &sonic,
+            &ctx,
+            &settings,
+            &EndlessRequest {
+                recent_played_ids: vec!["s-good-1".into()],
+                recent_skipped_ids: vec![],
+                exclude_song_ids: vec!["s-good-1".into()],
+                feel: Some(EndlessFeel::Balanced),
+                count: Some(10),
+                include_discovery: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!endless.tracks.iter().any(|t| t.song_id == "s-expired"));
+        assert!(endless.tracks.iter().any(|t| t.song_id == "s-good-2"));
+
+        // 2. Start Radio by seed_song_id pointing to the expired track.
+        let radio_by_id = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&lib.db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: Some("s-expired".into()),
+                seed_artist: None,
+                seed_track: None,
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!radio_by_id
+            .owned_tracks
+            .iter()
+            .any(|t| t.song_id == "s-expired"));
+
+        // 3. Start Radio by seed_artist + seed_track pointing to the expired track.
+        let radio_by_track = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&lib.db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Old Band".into()),
+                seed_track: Some("Expired Song".into()),
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!radio_by_track
+            .owned_tracks
+            .iter()
+            .any(|t| t.song_id == "s-expired"));
+
+        // 4. Start Radio by pure seed_artist.
+        let radio_by_artist = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&lib.db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Old Band".into()),
+                seed_track: None,
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!radio_by_artist
+            .owned_tracks
+            .iter()
+            .any(|t| t.song_id == "s-expired"));
+        assert!(radio_by_artist
+            .owned_tracks
+            .iter()
+            .any(|t| t.song_id == "s-good-1"));
+    }
+
+    #[tokio::test]
+    async fn allowed_song_ids_and_sonic_neighbors_filter_discovery_removed_and_one_star_tracks() {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::discovery::remove_in;
+        use crate::core::sonic::SonicManager;
+        use crate::import_queue::test_support::stub_queue;
+        use soulbeet::sonic::SonicRuntimeInfo;
+        use std::path::PathBuf;
+
+        let lib = Library::new().await;
+        let (queue, _stub_imp) = stub_queue();
+        let ctx = test_ctx("alice");
+
+        let staged_pending = lib
+            .root
+            .join("music/alice/Discovery/Balanced/Pend Act/Pend Song.flac");
+        let staged_removing = lib
+            .root
+            .join("music/alice/Discovery/Balanced/Rem Act/Rem Song.flac");
+        let staged_expired = lib
+            .root
+            .join("music/alice/Discovery/Balanced/Exp Act/Exp Song.flac");
+        for p in [&staged_pending, &staged_removing, &staged_expired] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"audio").unwrap();
+        }
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES \
+             ('dt-pend', 's-pend', 'Pend Song', 'Pend Act', 'EP', ?, 'alice-music', 'Balanced', 'Pending'), \
+             ('dt-rem', 's-rem', 'Rem Song', 'Rem Act', 'EP', ?, 'alice-music', 'Balanced', 'Removing'), \
+             ('dt-exp', 's-exp', 'Exp Song', 'Exp Act', 'EP', ?, 'alice-music', 'Balanced', 'Expired')",
+        )
+        .bind(staged_pending.to_string_lossy().as_ref())
+        .bind(staged_removing.to_string_lossy().as_ref())
+        .bind(staged_expired.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/search3",
+            &[&subsonic_ok(
+                r#""searchResult3":{"song":[
+                    {"id":"s-ok-1","title":"Lib One","artist":"Act 1","album":"A1","duration":200},
+                    {"id":"s-ok-2","title":"Lib Two","artist":"Act 2","album":"A2","duration":200},
+                    {"id":"s-hate","title":"Hated","artist":"Act 3","album":"A3","duration":200,"userRating":1},
+                    {"id":"s-pend","title":"Pend Song","artist":"Pend Act","album":"EP","duration":200,"path":"Discovery/Balanced/Pend Act/Pend Song.flac"},
+                    {"id":"s-rem","title":"Rem Song","artist":"Rem Act","album":"EP","duration":200,"path":"Rem Act/EP/Rem Song.flac"},
+                    {"id":"s-exp","title":"Exp Song","artist":"Exp Act","album":"EP","duration":200,"path":"Exp Act/EP/Exp Song.flac"}
+                ]}"#,
+            )],
+        );
+
+        let mgr = SonicManager::with_runtime(
+            SonicRuntimeInfo {
+                available: false,
+                sonic_dir: PathBuf::from("/opt/sonic"),
+                worker_script: PathBuf::from("/opt/sonic/worker.py"),
+                model_path: PathBuf::from("/opt/sonic/model.onnx"),
+                site_packages: PathBuf::from("/opt/sonic/site"),
+                python_bin: None,
+                ffmpeg_bin: None,
+                model_name: "discogs-effnet".into(),
+                missing_reason: Some("test".into()),
+            },
+            1,
+        );
+        {
+            let mut idx = mgr.index().write().unwrap();
+            for (sid, vec) in [
+                ("s-ok-1", vec![1.0, 0.0, 0.0]),
+                ("s-ok-2", vec![0.9, 0.4359, 0.0]),
+                ("s-hate", vec![0.999, 0.044, 0.0]),
+                ("s-pend", vec![0.998, 0.063, 0.0]),
+                ("s-rem", vec![0.997, 0.077, 0.0]),
+                ("s-exp", vec![0.996, 0.089, 0.0]),
+            ] {
+                idx.upsert(SonicTrackEntry {
+                    song_id: sid.into(),
+                    bpm: Some(120.0),
+                    camelot_key: Some("8A".into()),
+                    energy: Some(0.8),
+                    embedding: vec,
+                });
+            }
+        }
+
+        // Default endless_include_discovery = false: only s-ok-1 and s-ok-2 are allowed.
+        let allowed_default =
+            allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
+                .await
+                .unwrap();
+        assert_eq!(
+            allowed_default,
+            HashSet::from(["s-ok-1".to_string(), "s-ok-2".to_string()])
+        );
+
+        let exp_default = mgr
+            .export_neighbors_for_user(&ctx.user_id, &allowed_default, None)
+            .await;
+        assert!(exp_default.available);
+        assert_eq!(exp_default.entries.len(), 2);
+        let ok1_default = exp_default
+            .entries
+            .iter()
+            .find(|e| e.song_id == "s-ok-1")
+            .unwrap();
+        assert_eq!(ok1_default.neighbors.len(), 1);
+        assert_eq!(ok1_default.neighbors[0].neighbor_song_id, "s-ok-2");
+
+        // Enable endless_include_discovery: s-pend is now included, while s-hate, s-rem, s-exp
+        // remain strictly excluded and the export version changes immediately.
+        UserSettings::upsert_in(
+            &lib.db,
+            "alice",
+            crate::models::user_settings::UpdateUserSettings {
+                endless_include_discovery: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let allowed_with_disc =
+            allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
+                .await
+                .unwrap();
+        assert_eq!(
+            allowed_with_disc,
+            HashSet::from([
+                "s-ok-1".to_string(),
+                "s-ok-2".to_string(),
+                "s-pend".to_string()
+            ])
+        );
+        let exp_with_disc = mgr
+            .export_neighbors_for_user(&ctx.user_id, &allowed_with_disc, Some(exp_default.version))
+            .await;
+        assert_ne!(exp_with_disc.version, exp_default.version);
+        assert_eq!(exp_with_disc.entries.len(), 3);
+
+        // Drop dt-pend via the real removal pipeline: even while Navidrome still lists s-pend,
+        // allowed_song_ids immediately excludes s-pend and export_neighbors recomputes cleanly.
+        remove_in(&lib.db, &queue, &lib.alice(), "dt-pend")
+            .await
+            .unwrap();
+        let allowed_after_drop =
+            allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
+                .await
+                .unwrap();
+        assert_eq!(
+            allowed_after_drop,
+            HashSet::from(["s-ok-1".to_string(), "s-ok-2".to_string()])
+        );
+        let exp_after_drop = mgr
+            .export_neighbors_for_user(
+                &ctx.user_id,
+                &allowed_after_drop,
+                Some(exp_with_disc.version),
+            )
+            .await;
+        assert_ne!(exp_after_drop.version, exp_with_disc.version);
+        assert_eq!(exp_after_drop.entries.len(), 2);
+        assert!(!exp_after_drop
+            .entries
+            .iter()
+            .any(|e| e.song_id == "s-pend"));
+    }
+
+    #[tokio::test]
+    async fn redownloaded_or_repromoted_track_after_prior_removal_is_not_falsely_banned() {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let settings = UserSettings::defaults("alice");
+
+        // Case A: Track X was removed with song_id = 's-old-x', later manually re-downloaded
+        // into permanent library with a NEW song_id = 's-new-x' (no Promoted row).
+        // Case B: Track Y was expired with song_id = NULL, later suggested again and Promoted.
+        // Case C: Track Z was Promoted into permanent library, later a duplicate discovery row
+        // for Track Z was removed with song_id = NULL.
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status, created_at) \
+             VALUES \
+             ('dt-x-old', 's-old-x', 'Track X', 'Act X', 'LP', '/music/alice/Discovery/Balanced/x.flac', ?, 'Balanced', 'Removed', '2026-01-01 00:00:00'), \
+             ('dt-y-old', NULL, 'Track Y', 'Act Y', 'LP', '/music/alice/Discovery/Balanced/y1.flac', ?, 'Balanced', 'Expired', '2026-01-01 00:00:00'), \
+             ('dt-y-new', 's-y-kept', 'Track Y', 'Act Y', 'LP', '/music/alice/Discovery/Balanced/y2.flac', ?, 'Balanced', 'Promoted', '2026-02-01 00:00:00'), \
+             ('dt-z-kept', 's-z-kept', 'Track Z', 'Act Z', 'LP', '/music/alice/Discovery/Balanced/z1.flac', ?, 'Balanced', 'Promoted', '2026-01-01 00:00:00'), \
+             ('dt-z-dup', NULL, 'Track Z', 'Act Z', 'LP', '/music/alice/Discovery/Balanced/z2.flac', ?, 'Balanced', 'Removed', '2026-02-01 00:00:00')",
+        )
+        .bind(&folder_id)
+        .bind(&folder_id)
+        .bind(&folder_id)
+        .bind(&folder_id)
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/search3",
+            &[&subsonic_ok(
+                r#""searchResult3":{"song":[
+                    {"id":"s-seed","title":"Seed","artist":"Anchor","album":"A","duration":200},
+                    {"id":"s-old-x","title":"Track X","artist":"Act X","album":"LP","duration":200,"path":"Act X/LP/Track X.flac"},
+                    {"id":"s-new-x","title":"Track X","artist":"Act X","album":"LP","duration":200,"path":"Act X/LP/Track X.flac"},
+                    {"id":"s-y-kept","title":"Track Y","artist":"Act Y","album":"LP","duration":200,"path":"Act Y/LP/Track Y.flac"},
+                    {"id":"s-z-kept","title":"Track Z","artist":"Act Z","album":"LP","duration":200,"path":"Act Z/LP/Track Z.flac"},
+                    {"id":"s-z-stale-disc","title":"Track Z","artist":"Act Z","album":"LP","duration":200,"path":"Discovery/Balanced/Act Z/Track Z.flac"}
+                ]}"#,
+            )],
+        );
+
+        let allowed = allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &db, &ctx)
+            .await
+            .unwrap();
+        assert!(
+            !allowed.contains("s-old-x"),
+            "old removed discovery song_id must stay banned"
+        );
+        assert!(
+            !allowed.contains("s-z-stale-disc"),
+            "lingering Discovery/ path copy of removed duplicate must stay banned"
+        );
+        assert!(
+            allowed.contains("s-new-x"),
+            "re-downloaded permanent library track with new song_id must NOT be falsely banned"
+        );
+        assert!(
+            allowed.contains("s-y-kept"),
+            "re-promoted track after prior unlinked expiry must NOT be falsely banned"
+        );
+        assert!(
+            allowed.contains("s-z-kept"),
+            "previously promoted track must NOT be falsely banned by later duplicate discovery removal"
+        );
+
+        let sonic = RwLock::new(SonicIndex::default());
+        let endless = next_tracks_in(
+            &StubNavidrome(stub.client()),
+            &StubKnowledge::empty(),
+            None,
+            &db,
+            &sonic,
+            &ctx,
+            &settings,
+            &EndlessRequest {
+                recent_played_ids: vec!["s-seed".into()],
+                recent_skipped_ids: vec![],
+                exclude_song_ids: vec!["s-seed".into()],
+                feel: Some(EndlessFeel::Balanced),
+                count: Some(10),
+                include_discovery: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        let picked_ids: HashSet<&str> = endless.tracks.iter().map(|t| t.song_id.as_str()).collect();
+        assert!(!picked_ids.contains("s-old-x"));
+        assert!(!picked_ids.contains("s-z-stale-disc"));
+        assert!(picked_ids.contains("s-new-x"));
+        assert!(picked_ids.contains("s-y-kept"));
+        assert!(picked_ids.contains("s-z-kept"));
+    }
+
+    #[tokio::test]
+    async fn guard_carry_out_immediately_excludes_deleted_permanent_song_during_navidrome_scan_lag()
+    {
+        use crate::core::delete_guard::test_support::Library;
+        use crate::core::delete_guard::{ForgetVia, Origin, Verdict};
+        use crate::import_queue::test_support::stub_queue;
+        use shared::navidrome::DeletionReason;
+
+        let lib = Library::new().await;
+        let (queue, _stub_imp) = stub_queue();
+
+        let del_id = format!("s-perm-del-{}", Uuid::new_v4());
+        let repl_id = format!("s-perm-repl-{}", Uuid::new_v4());
+        let keep_id = format!("s-perm-keep-{}", Uuid::new_v4());
+        let seed_id = format!("s-perm-seed-{}", Uuid::new_v4());
+
+        lib.song(&del_id, "alice/Del/deleted.flac", b"audio-del");
+        lib.song(&repl_id, "alice/Repl/replaced.flac", b"audio-repl");
+
+        let guard = lib.guard();
+        // 1. Delete `del_id` via real Guard::carry_out with Cleanup (non-Replaced).
+        let Verdict::Library(checked_del) = guard.check_song(&lib.alice(), &del_id).await.unwrap()
+        else {
+            panic!("expected library verdict for del_id");
+        };
+        guard
+            .carry_out(
+                &lib.alice(),
+                checked_del,
+                DeletionReason::Cleanup,
+                &Origin::Ui,
+                ForgetVia::Queue(queue.clone()),
+            )
+            .await
+            .unwrap();
+
+        // 2. Delete `repl_id` via real Guard::carry_out with Replaced (must NOT be excluded).
+        let Verdict::Library(checked_repl) =
+            guard.check_song(&lib.alice(), &repl_id).await.unwrap()
+        else {
+            panic!("expected library verdict for repl_id");
+        };
+        guard
+            .carry_out(
+                &lib.alice(),
+                checked_repl,
+                DeletionReason::Replaced,
+                &Origin::Ui,
+                ForgetVia::Queue(queue.clone()),
+            )
+            .await
+            .unwrap();
+
+        let ctx = test_ctx("alice");
+        let settings = UserSettings::defaults("alice");
+
+        // Navidrome still lists all songs during scan lag before rescan completes.
+        let stub = NavidromeStub::start();
+        let search_body = subsonic_ok(&format!(
+            r#""searchResult3":{{"song":[
+                {{"id":"{seed_id}","title":"Anchor","artist":"Lag Band","album":"LP","duration":200}},
+                {{"id":"{del_id}","title":"Deleted Track","artist":"Lag Band","album":"LP","duration":200}},
+                {{"id":"{repl_id}","title":"Replaced Track","artist":"Lag Band","album":"LP","duration":200}},
+                {{"id":"{keep_id}","title":"Kept Track","artist":"Lag Band","album":"LP","duration":200}}
+            ]}}"#
+        ));
+        let get_song_del = subsonic_ok(&format!(
+            r#""song":{{"id":"{del_id}","title":"Deleted Track","artist":"Lag Band","album":"LP","duration":200}}"#
+        ));
+        stub.answer("/rest/search3", &[&search_body]);
+        stub.answer("/rest/getSong", &[&get_song_del]);
+
+        // allowed_song_ids_for_user_in immediately excludes del_id and keeps repl_id + keep_id.
+        let allowed = allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
+            .await
+            .unwrap();
+        assert!(!allowed.contains(&del_id));
+        assert!(allowed.contains(&repl_id));
+        assert!(allowed.contains(&keep_id));
+
+        // next_tracks_in immediately excludes del_id.
+        let sonic = RwLock::new(SonicIndex::default());
+        let endless = next_tracks_in(
+            &StubNavidrome(stub.client()),
+            &StubKnowledge::empty(),
+            None,
+            &lib.db,
+            &sonic,
+            &ctx,
+            &settings,
+            &EndlessRequest {
+                recent_played_ids: vec![seed_id.clone()],
+                recent_skipped_ids: vec![],
+                exclude_song_ids: vec![seed_id.clone()],
+                feel: Some(EndlessFeel::Balanced),
+                count: Some(10),
+                include_discovery: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!endless.tracks.iter().any(|t| t.song_id == del_id));
+        assert!(endless.tracks.iter().any(|t| t.song_id == keep_id));
+        assert!(endless.tracks.iter().any(|t| t.song_id == repl_id));
+
+        // start_radio_in (explicit seed_song_id AND artist seed) immediately excludes del_id.
+        let radio_by_id = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &StubKnowledge::empty(),
+            None,
+            Some(&lib.db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: Some(del_id.clone()),
+                seed_artist: None,
+                seed_track: None,
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!radio_by_id.owned_tracks.iter().any(|t| t.song_id == del_id));
+        assert!(radio_by_id
+            .owned_tracks
+            .iter()
+            .any(|t| t.song_id == keep_id));
+
+        let radio_by_artist = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &StubKnowledge::empty(),
+            None,
+            Some(&lib.db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Lag Band".into()),
+                seed_track: Some("Deleted Track".into()),
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!radio_by_artist
+            .owned_tracks
+            .iter()
+            .any(|t| t.song_id == del_id));
+
+        // Even if the in-memory cache is wiped (simulated server restart during scan lag),
+        // recent deletion_reviews still excludes del_id.
+        {
+            let mut map = RECENTLY_DELETED_SONG_IDS.write().unwrap();
+            if let Some(entries) = map.get_mut("alice") {
+                entries.remove(&del_id);
+            }
+        }
+        let allowed_after_restart =
+            allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
+                .await
+                .unwrap();
+        assert!(!allowed_after_restart.contains(&del_id));
+        assert!(allowed_after_restart.contains(&repl_id));
+
+        // Simulating re-import via clear_recently_deleted_songs un-excludes del_id.
+        clear_recently_deleted_songs("alice", std::slice::from_ref(&del_id));
+        let allowed_after_reimport =
+            allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
+                .await
+                .unwrap();
+        assert!(allowed_after_reimport.contains(&del_id));
     }
 }

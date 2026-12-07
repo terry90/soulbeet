@@ -252,6 +252,37 @@ internal object EndlessQueueHelper {
             iter.remove()
         }
     }
+
+    /**
+     * Builds the deduplicated `excludeSongIds` list for an Endless refill request, merging the
+     * active queue, session play history, and any tracks currently staged inside the 5-second
+     * non-blocking Undo drop window.
+     */
+    fun buildExcludeSongIds(
+        currentQueueIds: Collection<String>,
+        sessionHistoryIds: Collection<String>,
+        pendingDropTrackIds: Collection<String>,
+    ): List<String> = LinkedHashSet<String>(
+        currentQueueIds.size + sessionHistoryIds.size + pendingDropTrackIds.size,
+    ).apply {
+        currentQueueIds.forEach { id -> if (id.isNotBlank()) add(id) }
+        sessionHistoryIds.forEach { id -> if (id.isNotBlank()) add(id) }
+        pendingDropTrackIds.forEach { id -> if (id.isNotBlank()) add(id) }
+    }.toList()
+
+    /**
+     * Filters candidate Endless tracks returned by the server/core, dropping blank IDs, tracks
+     * already present in the live queue, and tracks currently staged inside the 5-second Undo
+     * drop window.
+     */
+    fun filterFreshEndlessTracks(
+        tracks: List<FfiEndlessTrack>,
+        existingQueueIds: Set<String>,
+        pendingDropTrackIds: Set<String>,
+    ): List<FfiEndlessTrack> = tracks.filter { track ->
+        val id = track.songId
+        id.isNotBlank() && id !in existingQueueIds && id !in pendingDropTrackIds
+    }
 }
 
 /**
@@ -1485,6 +1516,14 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         false
                     }
                 },
+                onRemoveTrackFromQueue = { droppedId ->
+                    val p = player
+                    if (p != null && droppedId.isNotBlank()) {
+                        AutoBrowseTree.removeTrackFromQueue(p, droppedId)
+                    } else {
+                        false
+                    }
+                },
                 onStartTrackRadio = { seedTrackId ->
                     startArtistRadioForTrack(core, seedTrackId)
                 },
@@ -2184,10 +2223,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         val expectedGen = queueGeneration.get()
         val currentQueueIds = extractQueueTrackIds(currentPlayer)
-        val excludeIds = LinkedHashSet<String>(currentQueueIds.size + sessionHistoryIds.size).apply {
-            addAll(currentQueueIds)
-            addAll(sessionHistoryIds)
-        }.toList()
+        val excludeIds = EndlessQueueHelper.buildExcludeSongIds(
+            currentQueueIds = currentQueueIds,
+            sessionHistoryIds = sessionHistoryIds,
+            pendingDropTrackIds = repository.pendingDropTrackIds.value,
+        )
         val activeFallbackId = currentPlayer.currentMediaItem
             ?.let { AutoBrowseTree.resolveTrackId(it) }
             ?.takeIf { it.isNotBlank() }
@@ -2231,8 +2271,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (repository.playbackState.value.isRemoteControlling) return@launch
 
                 val existingIds = extractQueueTrackIds(activePlayer).toHashSet()
-                val freshTracks = response?.tracks.orEmpty()
-                    .filter { it.songId.isNotBlank() && it.songId !in existingIds }
+                val pendingDropsNow = repository.pendingDropTrackIds.value
+                val freshTracks = EndlessQueueHelper.filterFreshEndlessTracks(
+                    tracks = response?.tracks.orEmpty(),
+                    existingQueueIds = existingIds,
+                    pendingDropTrackIds = pendingDropsNow,
+                )
                 if (freshTracks.isEmpty()) {
                     consecutiveEndlessFailures++
                     lastEndlessFailureMs = System.currentTimeMillis()
@@ -2246,6 +2290,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                         isEndless = true,
                         sourceLabelOverride = "Endless",
                     )
+                }.filterNot { item ->
+                    AutoBrowseTree.resolveTrackId(item) in repository.pendingDropTrackIds.value
                 }
                 if (queueGeneration.get() != expectedGen || !endlessEnabled) return@launch
                 val playerNow = player ?: return@launch

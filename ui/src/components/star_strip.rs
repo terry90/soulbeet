@@ -75,7 +75,7 @@ pub fn StarStrip(
 
     let (icon_size, btn_class) = match size {
         StarStripSize::Compact => (14u32, "w-6 h-6 [@media(hover:none)]:w-9 [@media(hover:none)]:h-9"),
-        StarStripSize::Standard => (18u32, "w-8 h-8 [@media(hover:none)]:w-10 [@media(hover:none)]:h-10"),
+        StarStripSize::Standard => (18u32, "w-8 h-8 [@media(hover:none)]:w-9 [@media(hover:none)]:h-9"),
     };
 
     rsx! {

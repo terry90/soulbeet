@@ -414,7 +414,7 @@ fn QueueTabBody(
                                 aria_label: "Refresh Endless queue",
                                 title: "Refresh Endless picks",
                                 disabled: endless_loading,
-                                class: "min-w-[28px] min-h-[28px] w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
+                                class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[34px] [@media(hover:none)]:min-h-[34px] rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                                 onclick: move |_| {
                                     if let Some(cb) = on_refresh_endless {
                                         cb.call(());
@@ -431,9 +431,9 @@ fn QueueTabBody(
                             aria_checked: if endless_enabled { "true" } else { "false" },
                             aria_label: "Toggle Endless playback",
                             class: if endless_enabled {
-                                "min-h-[26px] px-2.5 py-0.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer transition-colors"
+                                "min-h-[26px] [@media(hover:none)]:min-h-[34px] [@media(hover:none)]:min-w-[34px] px-2.5 py-0.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer transition-colors"
                             } else {
-                                "min-h-[26px] px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-tertiary hover:text-beet-text-primary text-[11px] font-medium cursor-pointer transition-colors"
+                                "min-h-[26px] [@media(hover:none)]:min-h-[34px] [@media(hover:none)]:min-w-[34px] px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-tertiary hover:text-beet-text-primary text-[11px] font-medium cursor-pointer transition-colors"
                             },
                             onclick: move |_| {
                                 let next = !endless_enabled;
@@ -467,7 +467,7 @@ fn QueueTabBody(
                                         r#type: "button",
                                         role: "radio",
                                         aria_checked: if selected { "true" } else { "false" },
-                                        class: "min-h-[26px] py-0.5 px-1.5 rounded-[6px] border text-[11px] transition-colors cursor-pointer {cls}",
+                                        class: "min-h-[28px] [@media(hover:none)]:min-h-[34px] py-0.5 px-1 rounded-[6px] border text-[11px] whitespace-nowrap truncate transition-colors cursor-pointer {cls}",
                                         onclick: move |_| {
                                             if let Some(cb) = on_change_endless_feel {
                                                 cb.call(feel);
@@ -562,9 +562,14 @@ fn QueueRowItem(
 ) -> Element {
     let player = use_player();
     let row_cls = if is_current {
-        "bg-beet-surface border-beet-leaf-solid/35 hover:bg-beet-surface-high/70 hover:border-beet-leaf-solid/50"
+        "bg-beet-surface border-beet-leaf-solid/35 hover:bg-beet-surface-high hover:border-beet-leaf-solid/50"
     } else {
         "bg-transparent border-transparent hover:bg-beet-surface-low"
+    };
+    let overlay_bg_cls = if is_current {
+        "sm:from-beet-surface sm:via-beet-surface/95 sm:group-hover:from-beet-surface-high sm:group-hover:via-beet-surface-high/95"
+    } else {
+        "sm:from-beet-surface-low sm:via-beet-surface-low/95"
     };
     let artist_for_click = item.artist.clone();
     let queue_for_index = queue_snapshot.clone();
@@ -577,19 +582,20 @@ fn QueueRowItem(
                 .map(str::to_string)
         })
         .flatten();
+    let has_line3 = endless_reason.is_some() || item.is_discovery;
 
     rsx! {
         div {
             role: "listitem",
-            class: "group flex items-center gap-3 px-3 py-2 rounded-[8px] border transition-colors {row_cls}",
+            class: "group relative flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] border transition-colors {row_cls}",
             button {
                 r#type: "button",
-                class: "w-7 shrink-0 inline-flex items-center justify-end tabular-nums-mono text-[12px] text-beet-text-tertiary cursor-pointer",
+                class: "w-5 shrink-0 inline-flex items-center justify-center text-center tabular-nums-mono text-[12px] text-beet-text-tertiary cursor-pointer",
                 aria_label: format!("Play {}", item.title),
                 onclick: move |_| player.play_queue(queue_for_index.clone(), idx),
                 if is_current && is_playing {
                     span {
-                        class: "inline-flex items-end justify-end gap-[2px] h-3.5",
+                        class: "inline-flex items-end justify-center gap-[2px] h-3.5",
                         aria_hidden: "true",
                         span { class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
                         span {
@@ -605,7 +611,7 @@ fn QueueRowItem(
                     IconPlay {
                         size: 12,
                         filled: true,
-                        class: "text-beet-leaf-text ml-0.5".to_string(),
+                        class: "text-beet-leaf-text".to_string(),
                     }
                 } else {
                     "{idx + 1}"
@@ -616,51 +622,71 @@ fn QueueRowItem(
                 button {
                     r#type: "button",
                     class: if is_current {
-                        "block w-full text-left text-[13px] font-semibold text-beet-leaf-text truncate cursor-pointer"
+                        "block w-full text-left text-[13px] leading-[1.3] font-semibold text-beet-leaf-text truncate cursor-pointer"
                     } else {
-                        "block w-full text-left text-[13px] font-medium text-beet-text-primary truncate cursor-pointer"
+                        "block w-full text-left text-[13px] leading-[1.3] font-medium text-beet-text-primary truncate cursor-pointer"
                     },
                     onclick: move |_| player.play_queue(queue_snapshot.clone(), idx),
                     "{item.title}"
                 }
-                if let Some(artist_cb) = on_artist_click {
-                    button {
-                        r#type: "button",
-                        class: "block max-w-full text-left text-[11px] text-beet-text-secondary hover:text-beet-text-primary hover:underline truncate cursor-pointer",
-                        onclick: move |evt: MouseEvent| {
-                            evt.stop_propagation();
-                            artist_cb.call(artist_for_click.clone());
-                        },
-                        "{item.artist}"
+                div { class: "flex items-center gap-1.5 mt-0.5 min-w-0",
+                    if let Some(artist_cb) = on_artist_click {
+                        button {
+                            r#type: "button",
+                            class: "block max-w-full text-left text-[11px] leading-[1.35] text-beet-text-secondary hover:text-beet-text-primary hover:underline truncate cursor-pointer",
+                            onclick: move |evt: MouseEvent| {
+                                evt.stop_propagation();
+                                artist_cb.call(artist_for_click.clone());
+                            },
+                            "{item.artist}"
+                        }
+                    } else {
+                        span { class: "block text-[11px] leading-[1.35] text-beet-text-secondary truncate",
+                            "{item.artist}"
+                        }
                     }
-                } else {
-                    span { class: "block text-[11px] text-beet-text-secondary truncate",
-                        "{item.artist}"
+                    if !item.is_discovery && item.is_offline_cached {
+                        span {
+                            class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0",
+                            title: "Available offline",
+                        }
                     }
                 }
-                if let Some(reason) = endless_reason {
-                    span { class: "inline-block mt-1 px-1.5 py-0.5 rounded-[5px] bg-beet-surface-high text-[10px] font-medium text-beet-text-tertiary truncate max-w-full",
-                        "{reason}"
+                if has_line3 {
+                    div { class: "flex items-center gap-1.5 mt-1 min-w-0",
+                        if item.is_discovery {
+                            span { class: "inline-flex items-center shrink-0 px-1.5 py-0.5 rounded-[5px] bg-beet-accent-surface text-beet-accent-text text-[10px] leading-none font-semibold uppercase tracking-wider",
+                                "DISC"
+                            }
+                        }
+                        if let Some(reason) = endless_reason {
+                            span { class: "inline-flex items-center px-1.5 py-0.5 rounded-[5px] bg-beet-surface-high text-beet-text-tertiary text-[10px] leading-none font-medium truncate max-w-full",
+                                "{reason}"
+                            }
+                        }
                     }
                 }
             }
 
-            if item.is_discovery {
-                span { class: "px-1.5 py-0.5 rounded-[6px] bg-beet-accent-surface text-beet-accent-text tabular-nums-mono text-[11px] font-semibold shrink-0",
-                    "DISC"
+            if !can_reorder {
+                if let Some(dur) = item.duration_secs {
+                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0 sm:group-hover:opacity-0 sm:group-focus-within:opacity-0 [@media(hover:none)]:opacity-100 transition-opacity",
+                        "{format_duration(dur)}"
+                    }
                 }
-            } else if item.is_offline_cached {
-                span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow shrink-0", title: "Available offline" }
             }
 
-            if can_reorder {
-                div { class: "flex items-center gap-1 shrink-0 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-within:opacity-100 transition-opacity",
+            // Unified trailing action cluster: desktop hover/focus overlay pill so idle rows
+            // reclaim full text width; inline on touch screens with compact 32px targets.
+            div {
+                class: "flex items-center gap-0.5 [@media(hover:none)]:gap-1 shrink-0 sm:absolute sm:right-2 sm:top-1/2 sm:-translate-y-1/2 sm:pl-5 sm:bg-gradient-to-l {overlay_bg_cls} sm:to-transparent sm:opacity-0 sm:pointer-events-none sm:group-hover:opacity-100 sm:group-hover:pointer-events-auto sm:group-focus-within:opacity-100 sm:group-focus-within:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:translate-y-0 [@media(hover:none)]:pl-0 [@media(hover:none)]:bg-none [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto transition-opacity",
+                if can_reorder {
                     if is_endless_item {
                         button {
                             r#type: "button",
                             aria_label: format!("Add {} to Up Next", item.title),
                             title: "Add to Up Next",
-                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer",
+                            class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[32px] [@media(hover:none)]:min-h-[32px] [@media(hover:none)]:w-8 [@media(hover:none)]:h-8 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer",
                             onclick: move |_| player.promote_to_manual(idx),
                             IconListPlus { size: 12 }
                         }
@@ -670,7 +696,11 @@ fn QueueRowItem(
                             r#type: "button",
                             aria_label: format!("Move {} up", item.title),
                             title: "Move up",
-                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
+                            class: if is_endless_item {
+                                "min-w-[28px] min-h-[28px] w-7 h-7 rounded-[6px] inline-flex [@media(hover:none)]:hidden items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer"
+                            } else {
+                                "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[32px] [@media(hover:none)]:min-h-[32px] [@media(hover:none)]:w-8 [@media(hover:none)]:h-8 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer"
+                            },
                             onclick: move |_| player.move_queue_item(idx, idx - 1),
                             IconChevronUp { size: 12 }
                         }
@@ -682,25 +712,20 @@ fn QueueRowItem(
                             r#type: "button",
                             aria_label: format!("Move {} down", item.title),
                             title: "Move down",
-                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
+                            class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[32px] [@media(hover:none)]:min-h-[32px] [@media(hover:none)]:w-8 [@media(hover:none)]:h-8 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer",
                             onclick: move |_| player.move_queue_item(idx, idx + 1),
                             IconChevronDown { size: 12 }
                         }
                     }
                 }
-            } else if let Some(dur) = item.duration_secs {
-                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                    "{format_duration(dur)}"
+                button {
+                    r#type: "button",
+                    aria_label: format!("Remove {} from queue", item.title),
+                    title: "Remove from queue",
+                    class: "min-w-[28px] min-h-[28px] w-7 h-7 [@media(hover:none)]:min-w-[32px] [@media(hover:none)]:min-h-[32px] [@media(hover:none)]:w-8 [@media(hover:none)]:h-8 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-surface-high cursor-pointer shrink-0",
+                    onclick: move |_| player.remove_from_queue(idx),
+                    IconX { size: 13 }
                 }
-            }
-
-            button {
-                r#type: "button",
-                aria_label: format!("Remove {} from queue", item.title),
-                title: "Remove from queue",
-                class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-crimson-text hover:bg-beet-surface-high opacity-75 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-visible:opacity-100 cursor-pointer transition-opacity shrink-0",
-                onclick: move |_| player.remove_from_queue(idx),
-                IconX { size: 13 }
             }
         }
     }
@@ -1011,8 +1036,8 @@ mod tests {
         });
         playing_dom.rebuild_in_place();
         let html = dioxus_ssr::render(&playing_dom);
-        assert!(html.contains("gap-3 px-3 py-2"), "{html}");
-        assert!(html.contains("w-7 shrink-0"), "{html}");
+        assert!(html.contains("gap-2.5 px-2.5 py-2"), "{html}");
+        assert!(html.contains("w-5 shrink-0"), "{html}");
         assert!(html.contains("beet-eq-bar"), "{html}");
         assert!(!html.contains("▶"), "{html}");
 
@@ -1172,5 +1197,50 @@ mod tests {
             !html.contains("Move Manual Second down"),
             "Last manual track must not move down into Endless section: {html}"
         );
+    }
+
+    #[test]
+    fn queue_row_uses_hover_overlay_and_line3_metadata_for_endless_and_discovery() {
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut s = PlayerState::default();
+                let mut e1 = sample_track("e1", "Very Long Ambient Discovery Track Title");
+                e1.origin = QueueItemOrigin::Endless;
+                e1.is_discovery = true;
+                e1.reason_label = Some("Similar sonic texture".into());
+                s.current_track = Some(sample_track("c1", "Now Song"));
+                s.queue = vec![
+                    sample_track("c1", "Now Song"),
+                    sample_track("m1", "Manual Next"),
+                    e1,
+                ];
+                s.queue_index = Some(0);
+                s.status = PlaybackStatus::Playing;
+                s.endless = true;
+                s
+            });
+            let pos = use_signal(|| 0.0f64);
+            let dur = use_signal(|| 180.0f64);
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    QueueTabBody {}
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("sm:absolute sm:right-2 sm:top-1/2"), "{html}");
+        assert!(html.contains("[@media(hover:none)]:hidden"), "{html}");
+        assert!(html.contains("inline-flex items-center px-1.5 py-0.5 rounded-[5px] bg-beet-surface-high text-beet-text-tertiary text-[10px] leading-none"), "{html}");
+        assert!(html.contains("DISC"), "{html}");
+        assert!(html.contains("Similar sonic texture"), "{html}");
+        assert!(html.contains("aria-label=\"Add Very Long Ambient Discovery Track Title to Up Next\""), "{html}");
+        assert!(html.contains("aria-label=\"Move Very Long Ambient Discovery Track Title up\""), "{html}");
+        assert!(html.contains("aria-label=\"Remove Very Long Ambient Discovery Track Title from queue\""), "{html}");
+        assert!(html.contains("whitespace-nowrap truncate"), "{html}");
     }
 }

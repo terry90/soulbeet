@@ -365,6 +365,9 @@ async fn remove_discovery_track(
     );
     let work = async move {
         let removed = discovery::remove_in(&db, &queue, &user, &track_id).await;
+        if removed.is_ok() {
+            crate::core::scan::spawn_quick_scan(user.clone());
+        }
         track_answer(&args, &track_id, removed, "removed")
     };
     let name = REMOVE_DISCOVERY_TRACK.name;

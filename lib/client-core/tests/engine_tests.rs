@@ -2701,7 +2701,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
     assert!(!starred.is_discovery);
     assert_eq!(starred.user_rating, 0);
 
-    // Drop must mark discovery track removed WITHOUT stamping user_rating = 1.
+    // Drop must immediately purge the track locally and mark discovery_tracks as removed.
     core.enqueue_mutation(OutboxMutation::Drop {
         song_id: "s-drop".to_string(),
         discovery_track_id: Some("disc-s-drop".to_string()),
@@ -2709,9 +2709,10 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
     })
     .await
     .unwrap();
-    let dropped = get_track(core.pool(), "s-drop").await.unwrap().unwrap();
-    assert!(!dropped.is_discovery);
-    assert_eq!(dropped.user_rating, 0);
+    assert!(
+        get_track(core.pool(), "s-drop").await.unwrap().is_none(),
+        "dropped track must be removed from local tracks table immediately"
+    );
     let dropped_status: String =
         sqlx::query_scalar("SELECT status FROM discovery_tracks WHERE id = 'disc-s-drop'")
             .fetch_one(core.pool())
@@ -6123,4 +6124,2038 @@ async fn cover_art_single_flight_deduplicates_concurrent_misses() {
     for res in results {
         assert_eq!(res.expect("follower should receive cached path"), first_path);
     }
+}
+
+#[tokio::test]
+async fn outbox_drop_purges_track_sonic_offline_and_excludes_from_endless_while_draining_cleanly() {
+    use client_core::db::{replace_sonic_neighbors_tx, upsert_discovery_track};
+    use client_core::endless::endless_next_local;
+    use client_core::models::LocalDiscoveryTrack;
+    use shared::endless::{EndlessRequest, SonicNeighborEdge, SonicNeighborsEntry};
+
+    let state = Arc::new(StubState::default());
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    // Seed an additional owned track so Endless always has a valid candidate besides s1 (seed) and s2 (dropped).
+    let now = now_unix();
+    upsert_track(
+        core.pool(),
+        &LocalTrack {
+            id: "s-owned".to_string(),
+            title: "Owned Keeper".to_string(),
+            artist_id: Some("ar-owned".to_string()),
+            artist_name: "Owned Artist".to_string(),
+            album_id: Some("al-owned".to_string()),
+            album_name: "Owned Album".to_string(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 200,
+            year: Some(2020),
+            genre: Some("Electronic".to_string()),
+            bit_rate: Some(900),
+            suffix: Some("flac".to_string()),
+            content_type: Some("audio/flac".to_string()),
+            size_bytes: Some(10_000_000),
+            cover_art_id: None,
+            path: Some("Owned Artist/Owned Album/01.flac".to_string()),
+            starred: false,
+            user_rating: 0,
+            play_count: 0,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            rg_track_gain: None,
+            rg_album_gain: None,
+            rg_track_peak: None,
+            rg_album_peak: None,
+            updated_at: now,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+
+    // Seed bidirectional sonic neighbor edges + sonic metadata for s1 <-> s2 and s1 <-> s-owned.
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[
+            SonicNeighborsEntry {
+                song_id: "s1".into(),
+                bpm: Some(122.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.8),
+                neighbors: vec![
+                    SonicNeighborEdge {
+                        neighbor_song_id: "s2".into(),
+                        similarity: 0.99,
+                    },
+                    SonicNeighborEdge {
+                        neighbor_song_id: "s-owned".into(),
+                        similarity: 0.60,
+                    },
+                ],
+            },
+            SonicNeighborsEntry {
+                song_id: "s2".into(),
+                bpm: Some(122.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.8),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s1".into(),
+                    similarity: 0.99,
+                }],
+            },
+            SonicNeighborsEntry {
+                song_id: "s-owned".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.7),
+                neighbors: vec![],
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Download s2 offline with a track pin so we verify offline file unlinking + pin cleanup too.
+    let cached_s2 = core
+        .download_track("s2", &AudioQualityProfile::LosslessFlac, true, Some("manual"))
+        .await
+        .unwrap();
+    let cached_s2_path = std::path::PathBuf::from(&cached_s2.local_path);
+    assert!(cached_s2_path.exists());
+
+    // Enqueue real OutboxMutation::Drop for pending discovery track s2.
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id: "s2".to_string(),
+        discovery_track_id: Some("disc-1".to_string()),
+        confirm_delete: true,
+    })
+    .await
+    .unwrap();
+
+    // Immediate local cleanup checks: tracks, sonic tables (both directions), offline downloads/file, pins, playlists.
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+    assert!(!cached_s2_path.exists(), "cached offline file for dropped track must be unlinked");
+
+    let sonic_edges_for_s2: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM track_sonic_neighbors WHERE song_id = 's2' OR neighbor_song_id = 's2'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(sonic_edges_for_s2, 0);
+
+    let sonic_meta_for_s2: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM track_sonic_meta WHERE song_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(sonic_meta_for_s2, 0);
+
+    let offline_rows_for_s2: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM offline_downloads WHERE track_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(offline_rows_for_s2, 0);
+
+    let pin_rows_for_s2: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM offline_pins WHERE target_kind = 'track' AND target_id = 's2'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(pin_rows_for_s2, 0);
+
+    let pl_rows_for_s2: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM playlist_tracks WHERE track_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(pl_rows_for_s2, 0);
+
+    let disc_status: String =
+        sqlx::query_scalar("SELECT status FROM discovery_tracks WHERE id = 'disc-1'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(disc_status, "removed");
+
+    // Endless (both include_discovery = false and include_discovery = true) must NEVER return s2.
+    for include_discovery in [false, true] {
+        let resp = endless_next_local(
+            core.pool(),
+            false,
+            EndlessRequest {
+                recent_played_ids: vec!["s1".into()],
+                count: Some(10),
+                include_discovery: Some(include_discovery),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            !resp.tracks.iter().any(|t| t.song_id == "s2"),
+            "dropped track s2 must never appear in endless_next_local (include_discovery={include_discovery})"
+        );
+        assert!(resp.tracks.iter().any(|t| t.song_id == "s-owned"));
+    }
+
+    // Defense-in-depth: even if a legacy tracks row still exists alongside removed/removing/expired
+    // discovery_tracks or a pending drop outbox row, endless_next_local must hard-exclude all of them.
+    for (song_id, status) in [
+        ("legacy-removed", "Removed"),
+        ("legacy-removing", "removing"),
+        ("legacy-expired", "EXPIRED"),
+    ] {
+        sqlx::query(
+            "INSERT INTO tracks (id, title, artist_name, album_name, duration_secs, is_discovery, updated_at) \
+             VALUES (?, ?, 'Artist', 'Album', 180, 0, ?)",
+        )
+        .bind(song_id)
+        .bind(song_id)
+        .bind(now)
+        .execute(core.pool())
+        .await
+        .unwrap();
+        upsert_discovery_track(
+            core.pool(),
+            &LocalDiscoveryTrack {
+                id: format!("dt-{song_id}"),
+                song_id: Some(song_id.to_string()),
+                artist: "Artist".into(),
+                title: song_id.to_string(),
+                album: Some("Album".into()),
+                folder_path: None,
+                profile_slug: None,
+                mix_slug: None,
+                status: status.to_string(),
+                created_at: None,
+                expires_at: None,
+                reason_json: None,
+                exclude_from_core_taste: false,
+                updated_at: now,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO tracks (id, title, artist_name, album_name, duration_secs, is_discovery, updated_at) \
+         VALUES ('legacy-outbox-drop', 'Pending Drop', 'Artist', 'Album', 180, 0, ?)",
+    )
+    .bind(now)
+    .execute(core.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mutation_outbox (idempotency_key, kind, song_id, payload_json, created_at, attempts, next_retry_at, dead_letter) \
+         VALUES ('k-legacy-drop', 'drop', 'legacy-outbox-drop', '{}', ?, 0, 0, 0)",
+    )
+    .bind(now)
+    .execute(core.pool())
+    .await
+    .unwrap();
+
+    for include_discovery in [false, true] {
+        let resp = endless_next_local(
+            core.pool(),
+            false,
+            EndlessRequest {
+                recent_played_ids: vec!["s1".into()],
+                count: Some(20),
+                include_discovery: Some(include_discovery),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for forbidden in [
+            "s2",
+            "legacy-removed",
+            "legacy-removing",
+            "legacy-expired",
+            "legacy-outbox-drop",
+        ] {
+            assert!(
+                !resp.tracks.iter().any(|t| t.song_id == forbidden),
+                "forbidden track {forbidden} must never be returned (include_discovery={include_discovery})"
+            );
+        }
+    }
+
+    // Drain outbox: deleting s2 from `tracks` must NOT break POST /api/curation/drop dispatch.
+    sqlx::query("DELETE FROM mutation_outbox WHERE idempotency_key = 'k-legacy-drop'")
+        .execute(core.pool())
+        .await
+        .unwrap();
+    let drain = core.drain_outbox().await.unwrap();
+    assert_eq!(drain.replayed, 1);
+    assert_eq!(drain.failed, 0);
+    assert_eq!(*state.curation_log.lock().await, vec!["drop:s2".to_string()]);
+}
+
+#[tokio::test]
+async fn sync_discovery_triage_distinguishes_dropped_promoted_and_transient_errors() {
+    use client_core::db::replace_sonic_neighbors_tx;
+    use client_core::endless::endless_next_local;
+    use shared::endless::{EndlessRequest, SonicNeighborEdge, SonicNeighborsEntry};
+
+    #[derive(Clone)]
+    enum SongProbeMode {
+        PresentOwned(Option<String>),
+        PresentStillDiscovery,
+        MissingCode70,
+        Transient500,
+    }
+
+    #[derive(Default)]
+    struct TriageProbeState {
+        base_url: Mutex<String>,
+        triage_items: Mutex<Vec<Value>>,
+        song_modes: Mutex<HashMap<String, SongProbeMode>>,
+    }
+
+    let st = Arc::new(TriageProbeState::default());
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(|State(st): State<Arc<TriageProbeState>>| async move {
+                let base_url = st.base_url.lock().await.clone();
+                Json(json!({
+                    "user_id": "u1",
+                    "username": "alice",
+                    "is_admin": false,
+                    "navidrome": {
+                        "base_url": base_url,
+                        "username": "alice",
+                        "subsonic_salt": "salt",
+                        "subsonic_token": "token",
+                        "api_version": "1.16.1",
+                        "client_name": "Soulbeet"
+                    },
+                    "promote_threshold": 3,
+                    "auto_delete_enabled": true,
+                    "discovery_enabled": true
+                }))
+            }),
+        )
+        .route(
+            "/api/discovery/triage",
+            get(|State(st): State<Arc<TriageProbeState>>| async move {
+                Json(st.triage_items.lock().await.clone())
+            }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "A",
+                                "artist": [{ "id": "ar1", "name": "Artist 1", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![json!({
+                        "id": "al1",
+                        "name": "Mixed",
+                        "artist": "Artist 1",
+                        "artistId": "ar1",
+                        "songCount": 4,
+                        "duration": 800,
+                        "created": "2026-10-01T00:00:00Z"
+                    })]
+                } else {
+                    vec![]
+                };
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": albums }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "album": {
+                            "id": "al1",
+                            "name": "Mixed",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "songCount": 4,
+                            "duration": 800,
+                            "created": "2026-10-01T00:00:00Z",
+                            "song": [
+                                { "id": "s-seed", "title": "Seed", "artist": "Artist 1", "artistId": "ar1", "album": "Mixed", "albumId": "al1", "duration": 200, "genre": "Electronic", "year": 2022, "path": "Artist 1/Mixed/01 Seed.flac" },
+                                { "id": "s-dropped", "title": "Dropped Pick", "artist": "Artist 2", "artistId": "ar2", "album": "Mixed", "albumId": "al1", "duration": 200, "genre": "Electronic", "year": 2022, "path": "Discovery/Balanced/Dropped.flac" },
+                                { "id": "s-promoted", "title": "Promoted Pick", "artist": "Artist 3", "artistId": "ar3", "album": "Mixed", "albumId": "al1", "duration": 200, "genre": "Electronic", "year": 2022, "path": "Discovery/Balanced/Promoted.flac" },
+                                { "id": "s-transient", "title": "Transient Pick", "artist": "Artist 4", "artistId": "ar4", "album": "Mixed", "albumId": "al1", "duration": 200, "genre": "Electronic", "year": 2022, "path": "Discovery/Balanced/Transient.flac" }
+                            ]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getSong",
+            get(
+                |State(st): State<Arc<TriageProbeState>>,
+                 Query(q): Query<HashMap<String, String>>| async move {
+                    let id = q.get("id").cloned().unwrap_or_default();
+                    let mode = st.song_modes.lock().await.get(&id).cloned();
+                    match mode {
+                        Some(SongProbeMode::PresentOwned(path)) => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "subsonic-response": {
+                                    "status": "ok",
+                                    "version": "1.16.1",
+                                    "song": {
+                                        "id": id,
+                                        "title": "Promoted Pick",
+                                        "artist": "Artist 3",
+                                        "artistId": "ar3",
+                                        "album": "Mixed",
+                                        "albumId": "al1",
+                                        "duration": 200,
+                                        "genre": "Electronic",
+                                        "year": 2022,
+                                        "path": path
+                                    }
+                                }
+                            })),
+                        ),
+                        Some(SongProbeMode::PresentStillDiscovery) => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "subsonic-response": {
+                                    "status": "ok",
+                                    "version": "1.16.1",
+                                    "song": {
+                                        "id": id,
+                                        "title": "Transient Pick",
+                                        "artist": "Artist 4",
+                                        "artistId": "ar4",
+                                        "album": "Mixed",
+                                        "albumId": "al1",
+                                        "duration": 200,
+                                        "path": "Discovery/Balanced/Transient.flac"
+                                    }
+                                }
+                            })),
+                        ),
+                        Some(SongProbeMode::Transient500) => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": "temporary navidrome outage" })),
+                        ),
+                        _ => (
+                            StatusCode::OK,
+                            Json(json!({
+                                "subsonic-response": {
+                                    "status": "failed",
+                                    "version": "1.16.1",
+                                    "error": { "code": 70, "message": "data not found" }
+                                }
+                            })),
+                        ),
+                    }
+                },
+            ),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} } }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": { "song": [] } } }))
+            }),
+        )
+        .with_state(st.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *st.base_url.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Initial triage contains all 3 discovery tracks as Pending.
+    *st.triage_items.lock().await = vec![
+        json!({ "id": "dt-dropped", "song_id": "s-dropped", "artist": "Artist 2", "title": "Dropped Pick", "status": "Pending" }),
+        json!({ "id": "dt-promoted", "song_id": "s-promoted", "artist": "Artist 3", "title": "Promoted Pick", "status": "Pending" }),
+        json!({ "id": "dt-transient", "song_id": "s-transient", "artist": "Artist 4", "title": "Transient Pick", "status": "Pending" }),
+    ];
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    let initial = core.sync_now(false).await.unwrap();
+    assert!(initial.full_sync);
+    assert_eq!(initial.discovery_tracks_synced, 3);
+
+    // Seed sonic neighbor edges (both directions) and sonic meta for s-dropped.
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[
+            SonicNeighborsEntry {
+                song_id: "s-seed".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.7),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s-dropped".into(),
+                    similarity: 0.96,
+                }],
+            },
+            SonicNeighborsEntry {
+                song_id: "s-dropped".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.7),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s-seed".into(),
+                    similarity: 0.96,
+                }],
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    // Now all 3 disappear from GET /api/discovery/triage:
+    // - s-dropped returns Subsonic code 70 (dropped/expired) -> must be deleted cleanly!
+    // - s-promoted returns 200 at an owned path -> must be promoted (is_discovery = 0)!
+    // - s-transient hits HTTP 500 -> must stay pending (is_discovery = 1)!
+    st.triage_items.lock().await.clear();
+    {
+        let mut modes = st.song_modes.lock().await;
+        modes.insert("s-dropped".into(), SongProbeMode::MissingCode70);
+        modes.insert(
+            "s-promoted".into(),
+            SongProbeMode::PresentOwned(Some("Artist 3/Mixed/01 Promoted Pick.flac".into())),
+        );
+        modes.insert("s-transient".into(), SongProbeMode::Transient500);
+    }
+
+    let delta = core.sync_now(false).await.unwrap();
+    assert!(!delta.full_sync);
+
+    // 1. s-dropped must be completely deleted from tracks, sonic tables (both directions), and discovery_tracks.
+    assert!(get_track(core.pool(), "s-dropped").await.unwrap().is_none());
+    let dropped_edges: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM track_sonic_neighbors WHERE song_id = 's-dropped' OR neighbor_song_id = 's-dropped'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(dropped_edges, 0);
+    let dropped_meta: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM track_sonic_meta WHERE song_id = 's-dropped'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(dropped_meta, 0);
+    let dropped_dt: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE id = 'dt-dropped'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(dropped_dt, 0);
+
+    // 2. s-promoted must remain in tracks with is_discovery = 0 and updated path, and no pending discovery row.
+    let promoted = get_track(core.pool(), "s-promoted").await.unwrap().unwrap();
+    assert!(!promoted.is_discovery);
+    assert_eq!(
+        promoted.path.as_deref(),
+        Some("Artist 3/Mixed/01 Promoted Pick.flac")
+    );
+    let promoted_dt: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE id = 'dt-promoted'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(promoted_dt, 0);
+
+    // 3. s-transient hit HTTP 500 -> must NOT be promoted (is_discovery remains true, discovery_tracks intact).
+    let transient = get_track(core.pool(), "s-transient").await.unwrap().unwrap();
+    assert!(transient.is_discovery);
+    let transient_dt: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE id = 'dt-transient'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(transient_dt, 1);
+
+    // 4. Endless (include_discovery = false) must return s-promoted and NEVER s-dropped or s-transient.
+    let endless = endless_next_local(
+        core.pool(),
+        false,
+        EndlessRequest {
+            recent_played_ids: vec!["s-seed".into()],
+            count: Some(10),
+            include_discovery: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let returned_ids: Vec<&str> = endless.tracks.iter().map(|t| t.song_id.as_str()).collect();
+    assert_eq!(returned_ids, vec!["s-promoted"]);
+
+    // 5. If s-transient still resides under Discovery/ in Navidrome (scan lag), it also must NOT be promoted yet.
+    st.song_modes
+        .lock()
+        .await
+        .insert("s-transient".into(), SongProbeMode::PresentStillDiscovery);
+    let delta2 = core.sync_now(false).await.unwrap();
+    assert!(!delta2.full_sync);
+    assert!(get_track(core.pool(), "s-transient").await.unwrap().unwrap().is_discovery);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn periodic_24h_full_reconcile_prunes_absent_rows_without_force_full() {
+    use client_core::db::{replace_sonic_neighbors_tx, set_cursor};
+    use client_core::sync::{CURSOR_LAST_FULL_RECONCILE, FULL_RECONCILE_INTERVAL_SECS};
+    use shared::endless::{SonicNeighborEdge, SonicNeighborsEntry};
+
+    let hide_s2 = Arc::new(AtomicBool::new(false));
+    let hide_s2_album = hide_s2.clone();
+    let base_url_slot = Arc::new(Mutex::new(String::new()));
+    let base_url_boot = base_url_slot.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(move || {
+                let base_url_boot = base_url_boot.clone();
+                async move {
+                    let base_url = base_url_boot.lock().await.clone();
+                    Json(json!({
+                        "user_id": "u1",
+                        "username": "alice",
+                        "is_admin": false,
+                        "navidrome": {
+                            "base_url": base_url,
+                            "username": "alice",
+                            "subsonic_salt": "salt",
+                            "subsonic_token": "token",
+                            "api_version": "1.16.1",
+                            "client_name": "Soulbeet"
+                        },
+                        "promote_threshold": 3,
+                        "auto_delete_enabled": true,
+                        "discovery_enabled": true
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/triage",
+            get(|| async { Json(json!([])) }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "A",
+                                "artist": [{ "id": "ar1", "name": "Artist 1", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![json!({
+                        "id": "al1",
+                        "name": "Album 1",
+                        "artist": "Artist 1",
+                        "artistId": "ar1",
+                        "songCount": 2,
+                        "duration": 400,
+                        "created": "2026-10-01T00:00:00Z"
+                    })]
+                } else {
+                    vec![]
+                };
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": albums }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(move || {
+                let hide_s2_album = hide_s2_album.clone();
+                async move {
+                    let mut songs = vec![json!({
+                        "id": "s1",
+                        "title": "Alive Track",
+                        "artist": "Artist 1",
+                        "artistId": "ar1",
+                        "album": "Album 1",
+                        "albumId": "al1",
+                        "duration": 200,
+                        "path": "Artist 1/Album 1/01.flac"
+                    })];
+                    if !hide_s2_album.load(Ordering::SeqCst) {
+                        songs.push(json!({
+                            "id": "s2",
+                            "title": "Soon Deleted Track",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "album": "Album 1",
+                            "albumId": "al1",
+                            "duration": 200,
+                            "path": "Artist 1/Album 1/02.flac"
+                        }));
+                    }
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "album": {
+                                "id": "al1",
+                                "name": "Album 1",
+                                "artist": "Artist 1",
+                                "artistId": "ar1",
+                                "songCount": songs.len(),
+                                "duration": 200 * songs.len(),
+                                "created": "2026-10-01T00:00:00Z",
+                                "song": songs
+                            }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} } }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": { "song": [] } } }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *base_url_slot.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // Initial full sync populates s1 and s2 and records last_full_reconcile_unix.
+    let first = core.sync_now(false).await.unwrap();
+    assert!(first.full_sync);
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_some());
+    assert!(
+        get_cursor(core.pool(), CURSOR_LAST_FULL_RECONCILE)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Seed sonic edges (both directions) + sonic meta + discovery_tracks row for s2.
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[
+            SonicNeighborsEntry {
+                song_id: "s1".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.8),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s2".into(),
+                    similarity: 0.91,
+                }],
+            },
+            SonicNeighborsEntry {
+                song_id: "s2".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.8),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s1".into(),
+                    similarity: 0.91,
+                }],
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO discovery_tracks (id, song_id, artist, title, status, updated_at) \
+         VALUES ('dt-s2', 's2', 'Artist 1', 'Soon Deleted Track', 'expired', ?)",
+    )
+    .bind(now_unix())
+    .execute(core.pool())
+    .await
+    .unwrap();
+
+    // Delete s2 on the server, and age last_full_reconcile_unix past 24 hours.
+    hide_s2.store(true, Ordering::SeqCst);
+    let stale_ts = now_unix() - FULL_RECONCILE_INTERVAL_SECS - 10;
+    set_cursor(core.pool(), CURSOR_LAST_FULL_RECONCILE, &stale_ts.to_string())
+        .await
+        .unwrap();
+
+    // Call sync_now(false) (NOT force_full!): must auto-upgrade to full reconciliation and prune s2!
+    let reconciled = core.sync_now(false).await.unwrap();
+    assert!(
+        reconciled.full_sync,
+        "sync_now(false) must auto-upgrade to full reconciliation when >24h have elapsed"
+    );
+    assert!(get_track(core.pool(), "s1").await.unwrap().is_some());
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+
+    let remaining_s2_edges: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM track_sonic_neighbors WHERE song_id = 's2' OR neighbor_song_id = 's2'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining_s2_edges, 0);
+
+    let remaining_s2_meta: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM track_sonic_meta WHERE song_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(remaining_s2_meta, 0);
+
+    let remaining_s2_dt: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE song_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(remaining_s2_dt, 0);
+
+    // Subsequent sync_now(false) right away must run fast delta sync (not full).
+    let next_delta = core.sync_now(false).await.unwrap();
+    assert!(!next_delta.full_sync);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn concurrent_sync_cannot_resurrect_track_with_pending_drop_in_outbox() {
+    use client_core::db::replace_sonic_neighbors_tx;
+    use client_core::endless::endless_next_local;
+    use shared::endless::{EndlessRequest, SonicNeighborEdge, SonicNeighborsEntry};
+
+    let state = Arc::new(StubState::default());
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // Initial full sync brings in s1 and s2 (and playlists referencing s2).
+    core.sync_now(true).await.unwrap();
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_some());
+
+    // Enqueue OutboxMutation::Drop for s2 WITHOUT draining outbox (simulates offline or in-flight drop).
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id: "s2".to_string(),
+        discovery_track_id: Some("disc-1".to_string()),
+        confirm_delete: true,
+    })
+    .await
+    .unwrap();
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+
+    // Run BOTH a delta sync and a full sync while the server still serves s2 in albums, playlists, and triage!
+    let delta = core.sync_now(false).await.unwrap();
+    assert!(!delta.full_sync);
+    assert!(
+        get_track(core.pool(), "s2").await.unwrap().is_none(),
+        "delta sync must not resurrect a track with a pending Drop outbox mutation"
+    );
+
+    let full = core.sync_now(true).await.unwrap();
+    assert!(full.full_sync);
+    assert!(
+        get_track(core.pool(), "s2").await.unwrap().is_none(),
+        "full sync must not resurrect a track with a pending Drop outbox mutation"
+    );
+
+    // Playlist sync must also not re-add s2 into playlist_tracks.
+    let pl_s2: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM playlist_tracks WHERE track_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(pl_s2, 0);
+
+    // Sonic neighbors sync (replace_sonic_neighbors_tx) must strip any edges/meta referencing pending-drop s2.
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[
+            SonicNeighborsEntry {
+                song_id: "s1".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.8),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s2".into(),
+                    similarity: 0.99,
+                }],
+            },
+            SonicNeighborsEntry {
+                song_id: "s2".into(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.8),
+                neighbors: vec![SonicNeighborEdge {
+                    neighbor_song_id: "s1".into(),
+                    similarity: 0.99,
+                }],
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let sonic_s2: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM track_sonic_neighbors WHERE song_id = 's2' OR neighbor_song_id = 's2'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(sonic_s2, 0);
+    let meta_s2: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM track_sonic_meta WHERE song_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(meta_s2, 0);
+
+    // Endless must never return s2 (for both include_discovery = false and true).
+    for include_discovery in [false, true] {
+        let resp = endless_next_local(
+            core.pool(),
+            false,
+            EndlessRequest {
+                recent_played_ids: vec!["s1".into()],
+                count: Some(10),
+                include_discovery: Some(include_discovery),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!resp.tracks.iter().any(|t| t.song_id == "s2"));
+    }
+}
+
+#[tokio::test]
+async fn cross_device_delete_tracks_local_and_delete_album_local_resist_delta_resurrection_and_gc_on_full_reconcile() {
+    use client_core::db::replace_sonic_neighbors_tx;
+    use client_core::endless::endless_next_local;
+    use client_core::sync::DROPPED_TOMBSTONE_TTL_SECS;
+    use shared::endless::{EndlessRequest, SonicNeighborEdge, SonicNeighborsEntry};
+
+    let hide_s2 = Arc::new(AtomicBool::new(false));
+    let hide_s2_album = hide_s2.clone();
+    let hide_s2_playlist = hide_s2.clone();
+    let base_url_slot = Arc::new(Mutex::new(String::new()));
+    let base_url_boot = base_url_slot.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(move || {
+                let base_url_boot = base_url_boot.clone();
+                async move {
+                    let base_url = base_url_boot.lock().await.clone();
+                    Json(json!({
+                        "user_id": "u1",
+                        "username": "alice",
+                        "is_admin": false,
+                        "navidrome": {
+                            "base_url": base_url,
+                            "username": "alice",
+                            "subsonic_salt": "salt",
+                            "subsonic_token": "token",
+                            "api_version": "1.16.1",
+                            "client_name": "Soulbeet"
+                        },
+                        "promote_threshold": 3,
+                        "auto_delete_enabled": true,
+                        "discovery_enabled": true
+                    }))
+                }
+            }),
+        )
+        .route("/api/discovery/triage", get(|| async { Json(json!([])) }))
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "A",
+                                "artist": [{ "id": "ar1", "name": "Artist 1", "albumCount": 2 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![
+                        json!({
+                            "id": "al1",
+                            "name": "Album 1",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "songCount": 2,
+                            "duration": 400,
+                            "created": "2026-10-01T00:00:00Z"
+                        }),
+                        json!({
+                            "id": "al2",
+                            "name": "Album 2",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "songCount": 1,
+                            "duration": 200,
+                            "created": "2026-10-02T00:00:00Z"
+                        }),
+                    ]
+                } else {
+                    vec![]
+                };
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": albums }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let hide_s2_album = hide_s2_album.clone();
+                async move {
+                    let aid = q.get("id").cloned().unwrap_or_else(|| "al1".to_string());
+                    let album = if aid == "al2" {
+                        json!({
+                            "id": "al2",
+                            "name": "Album 2",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "songCount": 1,
+                            "duration": 200,
+                            "created": "2026-10-02T00:00:00Z",
+                            "song": [{
+                                "id": "s3",
+                                "title": "Album Two Track",
+                                "artist": "Artist 1",
+                                "artistId": "ar1",
+                                "album": "Album 2",
+                                "albumId": "al2",
+                                "duration": 200,
+                                "path": "Artist 1/Album 2/01.flac"
+                            }]
+                        })
+                    } else {
+                        let mut songs = vec![json!({
+                            "id": "s1",
+                            "title": "Keep Track",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "album": "Album 1",
+                            "albumId": "al1",
+                            "duration": 200,
+                            "path": "Artist 1/Album 1/01.flac"
+                        })];
+                        if !hide_s2_album.load(Ordering::SeqCst) {
+                            songs.push(json!({
+                                "id": "s2",
+                                "title": "Cross-Device Dropped Track",
+                                "artist": "Artist 1",
+                                "artistId": "ar1",
+                                "album": "Album 1",
+                                "albumId": "al1",
+                                "duration": 200,
+                                "path": "Artist 1/Album 1/02.flac"
+                            }));
+                        }
+                        json!({
+                            "id": "al1",
+                            "name": "Album 1",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "songCount": songs.len(),
+                            "duration": 200 * songs.len(),
+                            "created": "2026-10-01T00:00:00Z",
+                            "song": songs
+                        })
+                    };
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "album": album
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "playlists": {
+                            "playlist": [{
+                                "id": "pl-smart",
+                                "name": "Favorites",
+                                "comment": "smart playlist",
+                                "owner": "alice",
+                                "songCount": 2,
+                                "duration": 400,
+                                "changed": "2026-10-01T00:00:00Z"
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getPlaylist",
+            get(move || {
+                let hide_s2_playlist = hide_s2_playlist.clone();
+                async move {
+                    let mut entries = vec![json!({
+                        "id": "s1",
+                        "title": "Keep Track",
+                        "artist": "Artist 1",
+                        "artistId": "ar1",
+                        "album": "Album 1",
+                        "albumId": "al1",
+                        "duration": 200,
+                        "path": "Artist 1/Album 1/01.flac"
+                    })];
+                    if !hide_s2_playlist.load(Ordering::SeqCst) {
+                        entries.push(json!({
+                            "id": "s2",
+                            "title": "Cross-Device Dropped Track",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "album": "Album 1",
+                            "albumId": "al1",
+                            "duration": 200,
+                            "path": "Artist 1/Album 1/02.flac"
+                        }));
+                    }
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "playlist": {
+                                "id": "pl-smart",
+                                "name": "Favorites",
+                                "comment": "smart playlist",
+                                "owner": "alice",
+                                "songCount": entries.len(),
+                                "duration": 200 * entries.len(),
+                                "changed": "2026-10-01T00:00:00Z",
+                                "entry": entries
+                            }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} } }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": { "song": [] } } }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *base_url_slot.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // Initial full sync populates s1, s2 (al1), and s3 (al2).
+    let first = core.sync_now(false).await.unwrap();
+    assert!(first.full_sync);
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_some());
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_some());
+
+    // Cross-device delete arrives for s2 (via delete_tracks_local) and album al2 (via delete_album_local).
+    assert_eq!(core.delete_tracks_local(&["s2".to_string()]).await.unwrap(), 1);
+    assert!(core.delete_album_local("al2").await.unwrap());
+
+    // Immediate delta sync while Navidrome STILL serves s2 and al2/s3 (scan lag):
+    // neither s2 nor s3 may be resurrected in tracks, playlist_tracks, sonic tables, or Endless!
+    let delta = core.sync_now(false).await.unwrap();
+    assert!(!delta.full_sync);
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+    assert!(get_track(core.pool(), "s3").await.unwrap().is_none());
+
+    let pl_s2: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM playlist_tracks WHERE track_id = 's2'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(pl_s2, 0);
+
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[SonicNeighborsEntry {
+            song_id: "s1".into(),
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.7),
+            neighbors: vec![
+                SonicNeighborEdge {
+                    neighbor_song_id: "s2".into(),
+                    similarity: 0.99,
+                },
+                SonicNeighborEdge {
+                    neighbor_song_id: "s3".into(),
+                    similarity: 0.95,
+                },
+            ],
+        }],
+    )
+    .await
+    .unwrap();
+    let sonic_dropped: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM track_sonic_neighbors WHERE neighbor_song_id IN ('s2', 's3')",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(sonic_dropped, 0);
+
+    let endless = endless_next_local(
+        core.pool(),
+        false,
+        EndlessRequest {
+            recent_played_ids: vec!["s1".into()],
+            count: Some(10),
+            include_discovery: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!endless.tracks.iter().any(|t| t.song_id == "s2" || t.song_id == "s3"));
+
+    // Tombstone for s2 is preserved on full sync while Navidrome still returns s2,
+    // and garbage-collected once Navidrome stops returning s2!
+    let full_while_present = core.sync_now(true).await.unwrap();
+    assert!(full_while_present.full_sync);
+    assert!(get_track(core.pool(), "s2").await.unwrap().is_none());
+    let tomb_s2_before: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM dropped_song_tombstones WHERE song_id = 's2'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(tomb_s2_before, 1);
+
+    // Age s3 tombstone past 7-day TTL while al2/s3 is still on server -> full reconcile GCs s3 tombstone.
+    let stale_ts = now_unix() - DROPPED_TOMBSTONE_TTL_SECS - 60;
+    sqlx::query("UPDATE dropped_song_tombstones SET dropped_at = ? WHERE song_id = 's3'")
+        .bind(stale_ts)
+        .execute(core.pool())
+        .await
+        .unwrap();
+
+    // Now Navidrome finishes scanning and removes s2.
+    hide_s2.store(true, Ordering::SeqCst);
+    let full_after_removed = core.sync_now(true).await.unwrap();
+    assert!(full_after_removed.full_sync);
+
+    let tomb_s2_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM dropped_song_tombstones WHERE song_id = 's2'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        tomb_s2_after, 0,
+        "tombstone must be garbage-collected once full sync confirms Navidrome dropped s2"
+    );
+    let tomb_s3_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM dropped_song_tombstones WHERE song_id = 's3'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        tomb_s3_after, 0,
+        "stale tombstone older than 7 days must be garbage-collected on full reconcile"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn same_device_permanent_track_drop_after_outbox_drain_cannot_resurrect_on_delta_sync() {
+    use client_core::endless::endless_next_local;
+    use shared::endless::EndlessRequest;
+
+    let state = Arc::new(StubState::default());
+    let base_url = start_stub_server(state.clone()).await;
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // Initial full sync populates owned library track s1 (no discovery_tracks row for s1).
+    core.sync_now(true).await.unwrap();
+    assert!(get_track(core.pool(), "s1").await.unwrap().is_some());
+
+    // Enqueue OutboxMutation::Drop for permanent library track s1 (`discovery_track_id: None`).
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id: "s1".to_string(),
+        discovery_track_id: None,
+        confirm_delete: true,
+    })
+    .await
+    .unwrap();
+    assert!(get_track(core.pool(), "s1").await.unwrap().is_none());
+
+    // Drain outbox -> server accepts POST /api/curation/drop and removes the outbox row.
+    let drain = core.drain_outbox().await.unwrap();
+    assert_eq!(drain.replayed, 1);
+    assert_eq!(drain.failed, 0);
+    assert_eq!(core.outbox().pending_count().await.unwrap(), 0);
+
+    // Immediate delta sync while Navidrome still returns s1 in albums & playlists (scan lag):
+    // dropped_song_tombstones MUST prevent resurrection in tracks, playlists, and Endless!
+    let delta = core.sync_now(false).await.unwrap();
+    assert!(!delta.full_sync);
+    assert!(
+        get_track(core.pool(), "s1").await.unwrap().is_none(),
+        "delta sync after outbox drain must not resurrect dropped permanent track s1"
+    );
+    let pl_s1: i64 =
+        sqlx::query_scalar("SELECT COUNT(1) FROM playlist_tracks WHERE track_id = 's1'")
+            .fetch_one(core.pool())
+            .await
+            .unwrap();
+    assert_eq!(pl_s1, 0);
+
+    let endless = endless_next_local(
+        core.pool(),
+        false,
+        EndlessRequest {
+            recent_played_ids: vec!["s2".into()],
+            count: Some(10),
+            include_discovery: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!endless.tracks.iter().any(|t| t.song_id == "s1"));
+}
+
+#[tokio::test]
+async fn sync_discovery_triage_uses_authoritative_statuses_with_report_real_path_off_and_restores_dead_lettered_promoted() {
+    use client_core::db::replace_sonic_neighbors_tx;
+    use shared::endless::{SonicNeighborEdge, SonicNeighborsEntry};
+
+    #[derive(Clone)]
+    enum StatusEndpointMode {
+        Ok(HashMap<String, String>),
+        Http404,
+        Http500,
+    }
+
+    struct StatusReconcileState {
+        base_url: Mutex<String>,
+        triage_items: Mutex<Vec<Value>>,
+        status_mode: Mutex<StatusEndpointMode>,
+        song_missing: Mutex<HashSet<String>>,
+        drop_returns_409: AtomicBool,
+    }
+
+    let st = Arc::new(StatusReconcileState {
+        base_url: Mutex::new(String::new()),
+        triage_items: Mutex::new(Vec::new()),
+        status_mode: Mutex::new(StatusEndpointMode::Ok(HashMap::new())),
+        song_missing: Mutex::new(HashSet::new()),
+        drop_returns_409: AtomicBool::new(false),
+    });
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(|State(st): State<Arc<StatusReconcileState>>| async move {
+                let base_url = st.base_url.lock().await.clone();
+                Json(json!({
+                    "user_id": "u1",
+                    "username": "alice",
+                    "is_admin": false,
+                    "navidrome": {
+                        "base_url": base_url,
+                        "username": "alice",
+                        "subsonic_salt": "salt",
+                        "subsonic_token": "token",
+                        "api_version": "1.16.1",
+                        "client_name": "Soulbeet"
+                    },
+                    "promote_threshold": 3,
+                    "auto_delete_enabled": true,
+                    "discovery_enabled": true
+                }))
+            }),
+        )
+        .route(
+            "/api/discovery/triage",
+            get(|State(st): State<Arc<StatusReconcileState>>| async move {
+                Json(st.triage_items.lock().await.clone())
+            }),
+        )
+        .route(
+            "/api/discovery/statuses",
+            post(
+                |State(st): State<Arc<StatusReconcileState>>, Json(body): Json<Value>| async move {
+                    let mode = st.status_mode.lock().await.clone();
+                    match mode {
+                        StatusEndpointMode::Ok(map) => {
+                            let req_ids: Vec<String> = body
+                                .get("song_ids")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|v| v.as_str().map(ToString::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let mut out = HashMap::new();
+                            for id in req_ids {
+                                if let Some(val) = map.get(&id) {
+                                    out.insert(id, val.clone());
+                                }
+                            }
+                            (StatusCode::OK, Json(json!(out))).into_response()
+                        }
+                        StatusEndpointMode::Http404 => StatusCode::NOT_FOUND.into_response(),
+                        StatusEndpointMode::Http500 => {
+                            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                        }
+                    }
+                },
+            ),
+        )
+        .route(
+            "/api/curation/drop",
+            post(|State(st): State<Arc<StatusReconcileState>>| async move {
+                if st.drop_returns_409.load(Ordering::SeqCst) {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "already promoted",
+                            "details": { "retry_advice": "permanent" }
+                        })),
+                    )
+                        .into_response()
+                } else {
+                    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+                }
+            }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "A",
+                                "artist": [{ "id": "ar1", "name": "Artist 1", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![json!({
+                        "id": "al1",
+                        "name": "Fake Path Album",
+                        "artist": "Artist 1",
+                        "artistId": "ar1",
+                        "songCount": 4,
+                        "duration": 800,
+                        "created": "2026-10-01T00:00:00Z"
+                    })]
+                } else {
+                    vec![]
+                };
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": albums }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(|| async {
+                // ReportRealPath = false: Navidrome returns fake metadata-derived non-Discovery paths!
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "album": {
+                            "id": "al1",
+                            "name": "Fake Path Album",
+                            "artist": "Artist 1",
+                            "artistId": "ar1",
+                            "songCount": 4,
+                            "duration": 800,
+                            "created": "2026-10-01T00:00:00Z",
+                            "song": [
+                                { "id": "s-exp", "title": "Expired Track", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/01 - Expired Track.flac" },
+                                { "id": "s-rem", "title": "Removed Track", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/02 - Removed Track.flac" },
+                                { "id": "s-dl-promo", "title": "Promoted Elsewhere", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/03 - Promoted Elsewhere.flac" },
+                                { "id": "s-fallback-fake", "title": "Fallback Fake Path", "artist": "Artist", "artistId": "ar1", "album": "Album", "albumId": "al1", "duration": 200, "path": "Artist/Album/04 - Fallback Fake Path.flac" }
+                            ]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getSong",
+            get(
+                |State(st): State<Arc<StatusReconcileState>>,
+                 Query(q): Query<HashMap<String, String>>| async move {
+                    let id = q.get("id").cloned().unwrap_or_default();
+                    if st.song_missing.lock().await.contains(&id) {
+                        return Json(json!({
+                            "subsonic-response": {
+                                "status": "failed",
+                                "version": "1.16.1",
+                                "error": { "code": 70, "message": "data not found" }
+                            }
+                        }));
+                    }
+                    Json(json!({
+                        "subsonic-response": {
+                            "status": "ok",
+                            "version": "1.16.1",
+                            "song": {
+                                "id": id,
+                                "title": format!("Title {id}"),
+                                "artist": "Artist",
+                                "artistId": "ar1",
+                                "album": "Album",
+                                "albumId": "al1",
+                                "duration": 200,
+                                "path": format!("Artist/Album/01 - {id}.flac")
+                            }
+                        }
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} } }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } } }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({ "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": { "song": [] } } }))
+            }),
+        )
+        .with_state(st.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *st.base_url.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    *st.triage_items.lock().await = vec![
+        json!({ "id": "dt-exp", "song_id": "s-exp", "artist": "Artist", "title": "Expired Track", "status": "Pending" }),
+        json!({ "id": "dt-rem", "song_id": "s-rem", "artist": "Artist", "title": "Removed Track", "status": "Pending" }),
+        json!({ "id": "dt-dl-promo", "song_id": "s-dl-promo", "artist": "Artist", "title": "Promoted Elsewhere", "status": "Pending" }),
+        json!({ "id": "dt-fallback-fake", "song_id": "s-fallback-fake", "artist": "Artist", "title": "Fallback Fake Path", "status": "Pending" }),
+    ];
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(false).await.unwrap();
+
+    // Seed sonic data for s-exp so we also verify sonic purge on authoritative expired/removed.
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[SonicNeighborsEntry {
+            song_id: "s-exp".into(),
+            bpm: Some(124.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.8),
+            neighbors: vec![SonicNeighborEdge {
+                neighbor_song_id: "s-rem".into(),
+                similarity: 0.9,
+            }],
+        }],
+    )
+    .await
+    .unwrap();
+
+    // Case A (Medium #8): user drops s-dl-promo offline, then server returns permanent 409 because
+    // another device already promoted it -> outbox row dead-letters while local discovery_tracks
+    // has 'removed' and dropped_song_tombstones has s-dl-promo.
+    core.enqueue_mutation(OutboxMutation::Drop {
+        song_id: "s-dl-promo".to_string(),
+        discovery_track_id: Some("dt-dl-promo".to_string()),
+        confirm_delete: true,
+    })
+    .await
+    .unwrap();
+    assert!(get_track(core.pool(), "s-dl-promo").await.unwrap().is_none());
+    st.drop_returns_409.store(true, Ordering::SeqCst);
+    let drain = core.drain_outbox().await.unwrap();
+    assert_eq!(drain.failed, 1);
+    assert_eq!(core.outbox().dead_lettered().await.unwrap().len(), 1);
+
+    // Now all tracks disappear from GET /api/discovery/triage.
+    st.triage_items.lock().await.clear();
+
+    // 1. Transient 500 from /api/discovery/statuses must leave local state untouched (neither promote nor delete!).
+    *st.status_mode.lock().await = StatusEndpointMode::Http500;
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s-exp").await.unwrap().unwrap().is_discovery);
+    assert!(get_track(core.pool(), "s-rem").await.unwrap().unwrap().is_discovery);
+    assert!(get_track(core.pool(), "s-fallback-fake").await.unwrap().unwrap().is_discovery);
+
+    // 2. Older server 404 fallback on /api/discovery/statuses with ReportRealPath = false (fake path):
+    // must NEVER misclassify s-fallback-fake as promoted!
+    *st.status_mode.lock().await = StatusEndpointMode::Http404;
+    core.sync_now(false).await.unwrap();
+    let fallback_track = get_track(core.pool(), "s-fallback-fake")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        fallback_track.is_discovery,
+        "404 fallback with fake non-Discovery path must never blindly flip is_discovery to false"
+    );
+    let fallback_dt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM discovery_tracks WHERE id = 'dt-fallback-fake'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(fallback_dt, 1);
+
+    // 3. Authoritative /api/discovery/statuses response:
+    // - s-exp: "expired" -> deleted + tombstoned (even though Navidrome still returns fake path!)
+    // - s-rem: "removed" -> deleted + tombstoned
+    // - s-dl-promo: "promoted" -> clears dead-lettered 'removed' tombstone & dropped_song_tombstones, restores owned track!
+    // - s-fallback-fake: omitted, and Navidrome returns code 70 -> deleted + tombstone cleared!
+    let mut status_map = HashMap::new();
+    status_map.insert("s-exp".to_string(), "expired".to_string());
+    status_map.insert("s-rem".to_string(), "removed".to_string());
+    status_map.insert("s-dl-promo".to_string(), "promoted".to_string());
+    *st.status_mode.lock().await = StatusEndpointMode::Ok(status_map);
+    st.song_missing.lock().await.insert("s-fallback-fake".to_string());
+
+    core.sync_now(false).await.unwrap();
+
+    // s-exp and s-rem are deleted, purged from sonic tables, and tombstoned!
+    assert!(get_track(core.pool(), "s-exp").await.unwrap().is_none());
+    assert!(get_track(core.pool(), "s-rem").await.unwrap().is_none());
+    let exp_sonic: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM track_sonic_neighbors WHERE song_id = 's-exp' OR neighbor_song_id = 's-rem'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(exp_sonic, 0);
+    let exp_tomb: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM dropped_song_tombstones WHERE song_id IN ('s-exp', 's-rem')",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(exp_tomb, 2);
+
+    // Immediate delta sync while Navidrome still serves s-exp / s-rem must NOT resurrect them!
+    core.sync_now(false).await.unwrap();
+    assert!(get_track(core.pool(), "s-exp").await.unwrap().is_none());
+    assert!(get_track(core.pool(), "s-rem").await.unwrap().is_none());
+
+    // s-dl-promo (dead-lettered Drop, authoritatively promoted) is restored with is_discovery = false
+    // and both tombstones are cleared!
+    let restored = get_track(core.pool(), "s-dl-promo")
+        .await
+        .unwrap()
+        .expect("authoritatively promoted track must be restored after dead-lettered Drop");
+    assert!(!restored.is_discovery);
+    let promo_tomb: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM dropped_song_tombstones WHERE song_id = 's-dl-promo'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(promo_tomb, 0);
+    let promo_dt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM discovery_tracks WHERE song_id = 's-dl-promo'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(promo_dt, 0);
+
+    // s-fallback-fake confirmed missing (code 70) -> deleted AND tombstone cleared!
+    assert!(get_track(core.pool(), "s-fallback-fake").await.unwrap().is_none());
+    let fallback_tomb: i64 = sqlx::query_scalar(
+        "SELECT COUNT(1) FROM dropped_song_tombstones WHERE song_id = 's-fallback-fake'",
+    )
+    .fetch_one(core.pool())
+    .await
+    .unwrap();
+    assert_eq!(fallback_tomb, 0);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn offline_one_star_rating_excludes_track_from_online_endless_next_and_start_radio_before_drain() {
+    use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+    use shared::recommendation::{CandidateReason, SeedRadioResponse, SeedRadioTrack};
+
+    let captured_excludes: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_excludes_handler = captured_excludes.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/endless/next",
+            post(move |Json(body): Json<Value>| {
+                let captured = captured_excludes_handler.clone();
+                async move {
+                    let excludes: Vec<String> = body
+                        .pointer("/req/exclude_song_ids")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(ToString::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    *captured.lock().await = excludes;
+
+                    // Deliberately return BOTH s-disliked and s-good to also test post-response filtering!
+                    Json(EndlessResponse {
+                        tracks: vec![
+                            EndlessTrack {
+                                song_id: "s-disliked".into(),
+                                title: "Disliked Offline".into(),
+                                artist: "Artist".into(),
+                                album: Some("Album".into()),
+                                album_id: Some("al1".into()),
+                                cover_art_id: None,
+                                duration: 200,
+                                rating: 0,
+                                starred: false,
+                                is_discovery: false,
+                                reason_label: "Similar vibe".into(),
+                                replay_gain: None,
+                                score: 0.99,
+                            },
+                            EndlessTrack {
+                                song_id: "s-good".into(),
+                                title: "Good Track".into(),
+                                artist: "Artist".into(),
+                                album: Some("Album".into()),
+                                album_id: Some("al1".into()),
+                                cover_art_id: None,
+                                duration: 210,
+                                rating: 5,
+                                starred: true,
+                                is_discovery: false,
+                                reason_label: "Similar vibe".into(),
+                                replay_gain: None,
+                                score: 0.90,
+                            },
+                        ],
+                        feel: EndlessFeel::Balanced,
+                        used_sonic: true,
+                    })
+                }
+            }),
+        )
+        .route(
+            "/api/radio/start",
+            post(|| async {
+                Json(SeedRadioResponse {
+                    radio_id: "radio-1".into(),
+                    seed_label: "Seed".into(),
+                    owned_tracks: vec![
+                        SeedRadioTrack {
+                            song_id: "s-disliked".into(),
+                            title: "Disliked Offline".into(),
+                            artist: "Artist".into(),
+                            album: Some("Album".into()),
+                            album_id: Some("al1".into()),
+                            cover_art_id: None,
+                            duration: Some(200),
+                            rating: Some(0),
+                            starred: false,
+                            reason_label: Some("Same artist".into()),
+                            replay_gain: None,
+                            reason: CandidateReason::InternationalContextual {
+                                mix_slug: "radio".into(),
+                            },
+                        },
+                        SeedRadioTrack {
+                            song_id: "s-good".into(),
+                            title: "Good Track".into(),
+                            artist: "Artist".into(),
+                            album: Some("Album".into()),
+                            album_id: Some("al1".into()),
+                            cover_art_id: None,
+                            duration: Some(210),
+                            rating: Some(5),
+                            starred: true,
+                            reason_label: Some("Same artist".into()),
+                            replay_gain: None,
+                            reason: CandidateReason::InternationalContextual {
+                                mix_slug: "radio".into(),
+                            },
+                        },
+                    ],
+                    prefetch_candidates: vec![],
+                })
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // Enqueue offline 1-star rating for s-disliked WITHOUT draining outbox (even without a row in `tracks`!).
+    core.enqueue_mutation(OutboxMutation::Rate {
+        song_id: "s-disliked".to_string(),
+        rating: 1,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+
+    // Online endless_next must include s-disliked in exclude_song_ids AND strip it from the response.
+    let endless_resp = core
+        .endless_next(EndlessRequest {
+            recent_played_ids: vec!["s-seed".into()],
+            count: Some(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        captured_excludes
+            .lock()
+            .await
+            .contains(&"s-disliked".to_string()),
+        "online /api/endless/next request must include offline 1-star track in exclude_song_ids"
+    );
+    let endless_ids: Vec<&str> = endless_resp
+        .tracks
+        .iter()
+        .map(|t| t.song_id.as_str())
+        .collect();
+    assert_eq!(endless_ids, vec!["s-good"]);
+
+    // Online start_radio must also filter out s-disliked before drain.
+    let radio_tracks = core
+        .start_radio(Some("s-seed".into()), None, 10)
+        .await
+        .unwrap();
+    let radio_ids: Vec<&str> = radio_tracks.iter().map(|t| t.song_id.as_str()).collect();
+    assert_eq!(radio_ids, vec!["s-good"]);
+
+    // If the user changes their mind offline and re-rates s-disliked to 4 stars before drain,
+    // s-disliked must no longer be excluded.
+    core.enqueue_mutation(OutboxMutation::Rate {
+        song_id: "s-disliked".to_string(),
+        rating: 4,
+        discovery_track_id: None,
+    })
+    .await
+    .unwrap();
+    let endless_after_rerate = core
+        .endless_next(EndlessRequest {
+            recent_played_ids: vec!["s-seed".into()],
+            count: Some(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        !captured_excludes
+            .lock()
+            .await
+            .contains(&"s-disliked".to_string()),
+        "re-rating offline to 4 stars must remove track from exclude_song_ids"
+    );
+    assert!(endless_after_rerate
+        .tracks
+        .iter()
+        .any(|t| t.song_id == "s-disliked"));
+
+    server.abort();
 }

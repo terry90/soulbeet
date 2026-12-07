@@ -36,7 +36,7 @@ use shared::client::{
 };
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
-    AcquireAndPlayResponse, AcquireAndPlayStage, ImportChoice, MatchChoices,
+    AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, ImportChoice, MatchChoices,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
@@ -3343,6 +3343,7 @@ impl DesktopStudio {
                     );
                 }
             }
+            PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {}
             PlayerCommand::MoveQueueItem { .. } => {
                 // Reordering remote queues in place is not a dedicated Connect command.
             }
@@ -3596,6 +3597,10 @@ impl DesktopStudio {
                 }
                 self.maybe_trigger_endless_refill(player);
             }
+            PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {
+                self.schedule_gapless_prefetch(player);
+                self.maybe_trigger_endless_refill(player);
+            }
             PlayerCommand::ClearQueue => {
                 self.resume_on_endless_append.set(false);
                 self.endless_empty_key.set(None);
@@ -3753,11 +3758,18 @@ impl DesktopStudio {
 
             let mut exclude_seen: HashSet<String> = HashSet::new();
             let mut exclude_song_ids: Vec<String> = Vec::new();
+            let pending_drop_ids: Vec<String> = self
+                .pending_drops
+                .peek()
+                .hidden_ids()
+                .map(str::to_string)
+                .collect();
             for id in st
                 .queue
                 .iter()
                 .map(|t| t.id.as_str())
                 .chain(st.session_history_ids.iter().map(String::as_str))
+                .chain(pending_drop_ids.iter().map(String::as_str))
             {
                 let trimmed = id.trim();
                 if !trimmed.is_empty() && exclude_seen.insert(trimmed.to_string()) {
@@ -4531,9 +4543,22 @@ impl DesktopStudio {
                                     }
                                 }
                             }
-                            Ok(TransferEvent::DomainChanged { domain, rev, .. }) => {
+                            Ok(TransferEvent::DomainChanged {
+                                domain,
+                                rev,
+                                curation_patch,
+                                ..
+                            }) => {
                                 if rev <= applied_revisions.get(domain) {
                                     continue;
+                                }
+                                if let Some(ref patch) = curation_patch {
+                                    apply_desktop_remote_curation_patch(
+                                        &mut studio,
+                                        player,
+                                        &core,
+                                        patch,
+                                    );
                                 }
                                 applied_revisions.set(domain, rev);
                                 trigger_silent_domain_sync(
@@ -5272,8 +5297,8 @@ impl DesktopStudio {
         if mode == GuardModalMode::HardBlocked {
             return;
         }
-        if player.is_track_current(&track.id) {
-            player.next();
+        if !track.id.is_empty() {
+            player.remove_track_from_queue(&track.id);
         }
         let Some(core) = self.core.peek().clone() else {
             return;
@@ -7289,6 +7314,95 @@ impl DesktopStudio {
             win.close();
         }
         self.mini_player_open.set(false);
+    }
+}
+
+fn apply_desktop_remote_curation_patch(
+    studio: &mut DesktopStudio,
+    player: PlayerContext,
+    core: &Arc<SoulbeetCore>,
+    patch: &CurationPatch,
+) {
+    let song_id = patch.song_id.trim();
+    if song_id.is_empty() {
+        return;
+    }
+    let cleared_discovery = patch.kept == Some(true) || patch.dropped == Some(true);
+    let rating = patch.rating.map(|r| r.min(5));
+
+    if patch.starred.is_some() || rating.is_some() || cleared_discovery {
+        player.state_signal().write().apply_curation_update(
+            song_id,
+            patch.starred,
+            rating,
+            cleared_discovery,
+        );
+        if let Some(ref mut saved) = *studio.saved_local_player.write() {
+            saved.state.apply_curation_update(
+                song_id,
+                patch.starred,
+                rating,
+                cleared_discovery,
+            );
+        }
+    }
+
+    if patch.dropped == Some(true) {
+        let matches_id = |t: &PlayerTrack| {
+            (!t.id.is_empty() && t.id == song_id)
+                || t.discovery_track_id
+                    .as_deref()
+                    .is_some_and(|did| !did.is_empty() && did == song_id)
+        };
+        if studio.controlled_device_id.peek().is_none() {
+            let has_non_current = {
+                let state_sig = player.state_signal();
+                let st = state_sig.peek();
+                st.queue
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| Some(i) != st.queue_index && matches_id(t))
+            };
+            if has_non_current {
+                studio.apply_local_player_command(
+                    player,
+                    PlayerCommand::RemoveUpcomingTrackFromQueue(song_id.to_string()),
+                );
+            }
+        } else {
+            if let Some(ref mut saved) = *studio.saved_local_player.write() {
+                saved.state.remove_upcoming_track_from_queue(
+                    song_id,
+                    &mut saved.position_secs,
+                    &mut saved.duration_secs,
+                );
+            }
+            let has_non_current = {
+                let state_sig = player.state_signal();
+                let st = state_sig.peek();
+                st.queue
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| Some(i) != st.queue_index && matches_id(t))
+            };
+            if has_non_current {
+                let mut pos = *player.position_signal().peek();
+                let mut dur = *player.duration_signal().peek();
+                player
+                    .state_signal()
+                    .write()
+                    .remove_upcoming_track_from_queue(song_id, &mut pos, &mut dur);
+            }
+        }
+
+        let core_del = Arc::clone(core);
+        let id_owned = song_id.to_string();
+        let mut studio_bg = *studio;
+        spawn(async move {
+            if core_del.delete_tracks_local(&[id_owned]).await.is_ok() {
+                studio_bg.bump_library();
+            }
+        });
     }
 }
 

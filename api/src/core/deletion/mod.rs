@@ -222,6 +222,7 @@ pub(crate) async fn confirm(
         .map(|e| e.song_id.clone())
         .collect();
     if !deleted_ids.is_empty() {
+        crate::core::scan::spawn_quick_scan(app.user.clone());
         for sid in &deleted_ids {
             crate::events::notify_user(
                 &app.user,

@@ -639,6 +639,17 @@ pub async fn get_discovery_tracks() -> Result<Vec<DiscoveryTrack>, ServerFnError
     }
 }
 
+/// Authoritative latest discovery status (lowercased) per requested `song_id` owned by the
+/// authenticated user (capped to 500 unique non-empty IDs; unknown IDs are omitted).
+#[post("/api/discovery/statuses", auth: AuthSession)]
+pub async fn get_discovery_statuses(
+    song_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, ServerFnError> {
+    crate::core::discovery::get_discovery_statuses_in(&crate::db::DB, &auth.0.user_id, &song_ids)
+        .await
+        .map_err(server_error)
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TrackActionRequest {
     pub track_id: String,
@@ -666,6 +677,7 @@ pub async fn remove_discovery_track(req: TrackActionRequest) -> Result<(), Serve
     let removed = remove_in(&crate::db::DB, &IMPORT_QUEUE, &auth.0.id(), &req.track_id)
         .await
         .map_err(|n| failure_error(n.into_failure()))?;
+    crate::core::scan::spawn_quick_scan(auth.0.id());
     if let Some(pack_slug) = removed
         .pack_slug
         .as_deref()

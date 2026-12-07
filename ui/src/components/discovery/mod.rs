@@ -364,6 +364,7 @@ fn note_outcome(
 #[derive(Clone)]
 struct PendingDrop {
     track_id: String,
+    song_id: Option<String>,
     title: String,
     artist: String,
 }
@@ -372,6 +373,7 @@ struct PendingDrop {
 fn DiscoveryTrackList() -> Element {
     let mut tracks = use_resource(|| async { api::get_discovery_tracks().await });
     let mut pending_drop: Signal<Option<PendingDrop>> = use_signal(|| None);
+    let player_opt = try_use_context::<crate::PlayerContext>();
 
     let items = match &*tracks.read() {
         Some(Ok(items)) => items.clone(),
@@ -394,14 +396,22 @@ fn DiscoveryTrackList() -> Element {
     // A failed Drop leaves the file in place, so the row stays as it is with
     // its reason under it. A reload could move it to history, where the
     // reason is not shown: the server may leave the track Removing.
-    let handle_remove = move |track_id: String| async move {
+    let handle_remove = move |track_id: String, song_id: Option<String>| async move {
         let req = api::TrackActionRequest {
             track_id: track_id.clone(),
         };
         let outcome = api::remove_discovery_track(req).await;
         let dropped = outcome.is_ok();
-        note_outcome(&mut action_errors.write(), track_id, outcome);
+        note_outcome(&mut action_errors.write(), track_id.clone(), outcome);
         if dropped {
+            if let Some(player) = player_opt {
+                if let Some(sid) = song_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    player.remove_track_from_queue(sid);
+                }
+                if !track_id.trim().is_empty() {
+                    player.remove_track_from_queue(&track_id);
+                }
+            }
             tracks.restart();
         }
     };
@@ -451,6 +461,7 @@ fn DiscoveryTrackList() -> Element {
                                     {
                                         let id_promote = track.id.clone();
                                         let id_remove = track.id.clone();
+                                        let song_id_remove = track.song_id.clone();
                                         let title_remove = track.title.clone();
                                         let artist_remove = track.artist.clone();
                                         let action_error = action_errors.read().get(&track.id).cloned();
@@ -479,6 +490,7 @@ fn DiscoveryTrackList() -> Element {
                                                             onclick: move |_| {
                                                                 pending_drop.set(Some(PendingDrop {
                                                                     track_id: id_remove.clone(),
+                                                                    song_id: song_id_remove.clone(),
                                                                     title: title_remove.clone(),
                                                                     artist: artist_remove.clone(),
                                                                 }));
@@ -547,8 +559,9 @@ fn DiscoveryTrackList() -> Element {
                     danger: true,
                     on_confirm: move |_| {
                         let id = pending.track_id.clone();
+                        let song_id = pending.song_id.clone();
                         pending_drop.set(None);
-                        spawn(async move { handle_remove(id).await });
+                        spawn(async move { handle_remove(id, song_id).await });
                     },
                     on_cancel: move |_| pending_drop.set(None),
                 }

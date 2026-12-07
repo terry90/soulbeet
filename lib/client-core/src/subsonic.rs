@@ -156,6 +156,16 @@ impl SubsonicClient {
         })
     }
 
+    pub async fn get_song(&self, song_id: &str) -> CoreResult<SubsonicSong> {
+        let payload: SongDetailPayload = self
+            .get_json("getSong", &[("id", song_id.to_string())])
+            .await?;
+        payload.song.ok_or_else(|| CoreError::Subsonic {
+            code: 70,
+            message: format!("song {song_id} not found"),
+        })
+    }
+
     pub async fn get_playlists(&self) -> CoreResult<Vec<SubsonicPlaylistSummary>> {
         let payload: PlaylistsPayload = self.get_json("getPlaylists", &[]).await?;
         Ok(payload.playlists.map(|p| p.playlist).unwrap_or_default())
@@ -437,6 +447,12 @@ pub struct SubsonicAlbumSummary {
 struct AlbumDetailPayload {
     #[serde(default)]
     album: Option<SubsonicAlbumDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SongDetailPayload {
+    #[serde(default)]
+    song: Option<SubsonicSong>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

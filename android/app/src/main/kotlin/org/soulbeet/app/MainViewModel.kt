@@ -36,6 +36,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.data.AcquireAndPlayOutcome
 import org.soulbeet.app.data.AcquireWsEvent
+import org.soulbeet.app.data.AlbumCurationResultUi
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.CoarseLocationProvider
@@ -761,6 +762,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val hiddenTriageIds = MutableStateFlow<Set<String>>(emptySet())
     private val inFlightTriageIds: MutableSet<String> = mutableSetOf()
+    internal var mediaRepository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared
+    internal var coreClientProvider: () -> CoreClient? = { SoulbeetCoreProvider.getOrNull() }
+    internal var removeTrackFromQueueAction: (String) -> Unit = { mediaBridge.removeTrackFromQueue(it) }
+    internal var removeUpcomingTrackFromQueueAction: (String) -> Unit = {
+        mediaBridge.removeUpcomingTrackFromQueue(it)
+    }
+    internal var skipNextAction: () -> Unit = { mediaBridge.skipNext() }
+    internal var remoteCommandSender: (FfiConnectCommand) -> Unit = { sendRemoteCommand(it) }
+    internal var dropAlbumAction: suspend (PersistedAppConfig, String, String, Boolean) -> Result<AlbumCurationResultUi> =
+        { cfg, albumId, idempotencyKey, protectOnly ->
+            apiClient.dropAlbum(
+                config = cfg,
+                albumId = albumId,
+                idempotencyKey = idempotencyKey,
+                protectOnly = protectOnly,
+            )
+        }
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     private var localSearchJob: Job? = null
     private var remoteSearchJob: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -854,6 +873,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         commitScope = appScope,
         onCommit = { action -> commitDropMutation(action) },
         onUndo = { action ->
+            if (action.trackId.isNotBlank()) {
+                mediaRepository.removePendingDropTrackId(action.trackId)
+            }
             val keysToRestore = listOfNotNull(action.trackId, action.discoveryTrackId)
                 .filter { it.isNotBlank() }
                 .toSet()
@@ -3378,16 +3400,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (hasTrackId) {
+            mediaRepository.addPendingDropTrackId(trackId)
             val currentState = _uiState.value
             if (currentState.isRemoteControlling) {
-                val remoteIdx = currentState.controlledSnapshot?.let { snap ->
-                    findRemoteQueueIndexForTrackId(snap, trackId)
-                }
-                if (remoteIdx != null) {
-                    sendRemoteCommand(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
+                val remoteIndices = currentState.controlledSnapshot?.let { snap ->
+                    findAllRemoteQueueIndicesForTrackId(snap, trackId)
+                }.orEmpty()
+                for (remoteIdx in remoteIndices) {
+                    remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
                 }
             } else {
-                mediaBridge.removeTrackFromQueue(trackId)
+                removeTrackFromQueueAction(trackId)
             }
         }
         undoController.scheduleDrop(
@@ -3636,22 +3659,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val idempotencyKey = "drop-album-${preview.albumId}-${System.currentTimeMillis()}"
-                val result = apiClient.dropAlbum(
-                    config = cfg,
-                    albumId = preview.albumId,
-                    idempotencyKey = idempotencyKey,
-                    protectOnly = protectOnly,
-                )
+                val result = dropAlbumAction(cfg, preview.albumId, idempotencyKey, protectOnly)
                 result.fold(
                     onSuccess = { res ->
                         val deletedSet = res.deletedSongIds.toSet()
                         val protectedSet = res.protectedSongIds.toSet()
-                        for (sid in res.deletedSongIds) {
-                            mediaBridge.removeTrackFromQueue(sid)
-                        }
-                        if (protectedSet.isNotEmpty() && _uiState.value.playback.currentTrackId in protectedSet) {
-                            mediaBridge.skipNext()
-                        }
+                        purgeAlbumDeletionFromQueue(res.deletedSongIds, protectedSet)
                         val fullAlbumRemoved = !protectOnly &&
                             res.protectedTracks == 0 &&
                             res.blockedTracks == 0 &&
@@ -3675,9 +3688,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
 
-                        val core = SoulbeetCoreProvider.getOrNull()
+                        val core = coreClientProvider()
                         if (core != null) {
-                            withContext(Dispatchers.IO) {
+                            withContext(ioDispatcher) {
                                 if (fullAlbumRemoved) {
                                     runCatching { core.deleteAlbumLocal(preview.albumId) }
                                 } else if (res.deletedSongIds.isNotEmpty()) {
@@ -3788,11 +3801,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal fun purgeAlbumDeletionFromQueue(
+        deletedSongIds: List<String>,
+        protectedSongIds: Set<String>,
+    ) {
+        val currentState = _uiState.value
+        if (currentState.isRemoteControlling) {
+            val remoteIndices = currentState.controlledSnapshot?.let { snap ->
+                val allIndices = LinkedHashSet<UInt>()
+                for (sid in deletedSongIds) {
+                    allIndices.addAll(findAllRemoteQueueIndicesForTrackId(snap, sid))
+                }
+                allIndices.sortedDescending()
+            }.orEmpty()
+            for (remoteIdx in remoteIndices) {
+                remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
+            }
+            if (protectedSongIds.isNotEmpty() && currentState.controlledSnapshot?.songId in protectedSongIds) {
+                remoteCommandSender(FfiConnectCommand.Next)
+            }
+        } else {
+            for (sid in deletedSongIds) {
+                removeTrackFromQueueAction(sid)
+            }
+            if (protectedSongIds.isNotEmpty() && currentState.playback.currentTrackId in protectedSongIds) {
+                skipNextAction()
+            }
+        }
+    }
+
     fun confirmGuardedRemoval(preview: DeleteGuardPreviewUi) {
         _uiState.update { it.copy(guardSheetPreview = null) }
         val mode = preview.toPendingDropMode()
-        if (_uiState.value.playback.currentTrackId == preview.songId) {
-            mediaBridge.skipNext()
+        if (preview.songId.isNotBlank()) {
+            mediaRepository.addPendingDropTrackId(preview.songId)
+            val currentState = _uiState.value
+            if (currentState.isRemoteControlling) {
+                val remoteIndices = currentState.controlledSnapshot?.let { snap ->
+                    findAllRemoteQueueIndicesForTrackId(snap, preview.songId)
+                }.orEmpty()
+                for (remoteIdx in remoteIndices) {
+                    remoteCommandSender(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
+                }
+            } else {
+                removeTrackFromQueueAction(preview.songId)
+            }
         }
         val sourceLabel = when (mode) {
             PendingDropMode.DropDiscovery -> "Discovery"
@@ -3812,58 +3865,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private suspend fun commitDropMutation(action: PendingDropAction) {
-        val core = SoulbeetCoreProvider.getOrNull() ?: return
-        val keysToRelease = listOfNotNull(action.trackId, action.discoveryTrackId)
-            .filter { it.isNotBlank() }
-            .toSet()
-        val enqueued = withContext(Dispatchers.IO) {
-            runCatching {
-                for (mutation in action.toMutations()) {
-                    core.enqueueMutation(mutation)
+    internal suspend fun commitDropMutation(action: PendingDropAction) {
+        try {
+            val core = coreClientProvider() ?: return
+            val keysToRelease = listOfNotNull(action.trackId, action.discoveryTrackId)
+                .filter { it.isNotBlank() }
+                .toSet()
+            val enqueued = withContext(ioDispatcher) {
+                runCatching {
+                    for (mutation in action.toMutations()) {
+                        core.enqueueMutation(mutation)
+                    }
+                }.also { result ->
+                    if (result.isSuccess) {
+                        runCatching { SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext) }
+                    }
+                }.isSuccess
+            }
+            if (!enqueued && keysToRelease.isNotEmpty()) {
+                hiddenTriageIds.update { it - keysToRelease }
+            }
+            if (enqueued &&
+                (action.mode == PendingDropMode.DeleteFromLibrary ||
+                    action.mode == PendingDropMode.DropDiscovery) &&
+                action.trackId.isNotBlank()
+            ) {
+                val trackPinTarget = FfiPinTarget.Track(action.trackId)
+                val activePinJob = withContext(Dispatchers.Main.immediate) {
+                    removeTrackFromQueueAction(action.trackId)
+                    pinOperationJobs.remove(trackPinTarget)
                 }
-                SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
-            }.isSuccess
-        }
-        if (!enqueued && keysToRelease.isNotEmpty()) {
-            hiddenTriageIds.update { it - keysToRelease }
-        }
-        if (enqueued && action.mode == PendingDropMode.DeleteFromLibrary && action.trackId.isNotBlank()) {
-            val trackPinTarget = FfiPinTarget.Track(action.trackId)
-            val activePinJob = withContext(Dispatchers.Main.immediate) {
-                mediaBridge.removeTrackFromQueue(action.trackId)
-                pinOperationJobs.remove(trackPinTarget)
-            }
-            activePinJob?.cancel()
-            if (activePinJob != null) {
-                withTimeoutOrNull(1_500L) {
-                    runCatching { activePinJob.join() }
+                activePinJob?.cancel()
+                if (activePinJob != null) {
+                    withTimeoutOrNull(1_500L) {
+                        runCatching { activePinJob.join() }
+                    }
+                }
+                // For DropDiscovery, OutboxMutation.Drop deletes local track/sonic/offline rows
+                // while keeping the discovery_tracks 'removed' tombstone so sync cannot resurrect it.
+                if (action.mode == PendingDropMode.DeleteFromLibrary) {
+                    withContext(ioDispatcher) {
+                        runCatching { core.deleteTracksLocal(listOf(action.trackId)) }
+                    }
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        libraryTracks = state.libraryTracks.filterNot { it.id == action.trackId },
+                        starredTracks = state.starredTracks.filterNot { it.id == action.trackId },
+                        recentTracks = state.recentTracks.filterNot { it.id == action.trackId },
+                        offlineTracks = state.offlineTracks.filterNot { it.id == action.trackId },
+                        offlineTrackIds = state.offlineTrackIds - action.trackId,
+                        pinnedTargets = state.pinnedTargets.filterNot { it.target == trackPinTarget },
+                        pinningTargets = state.pinningTargets - trackPinTarget,
+                        unpinningTargets = state.unpinningTargets - trackPinTarget,
+                        selectedContainer = state.selectedContainer?.let { container ->
+                            container.copy(
+                                tracks = container.tracks.filterNot { it.id == action.trackId },
+                            )
+                        },
+                    )
                 }
             }
-            withContext(Dispatchers.IO) {
-                runCatching { core.deleteTracksLocal(listOf(action.trackId)) }
+            refreshLibrarySnapshot()
+            if (enqueued && keysToRelease.isNotEmpty()) {
+                hiddenTriageIds.update { it - keysToRelease }
             }
-            _uiState.update { state ->
-                state.copy(
-                    libraryTracks = state.libraryTracks.filterNot { it.id == action.trackId },
-                    starredTracks = state.starredTracks.filterNot { it.id == action.trackId },
-                    recentTracks = state.recentTracks.filterNot { it.id == action.trackId },
-                    offlineTracks = state.offlineTracks.filterNot { it.id == action.trackId },
-                    offlineTrackIds = state.offlineTrackIds - action.trackId,
-                    pinnedTargets = state.pinnedTargets.filterNot { it.target == trackPinTarget },
-                    pinningTargets = state.pinningTargets - trackPinTarget,
-                    unpinningTargets = state.unpinningTargets - trackPinTarget,
-                    selectedContainer = state.selectedContainer?.let { container ->
-                        container.copy(
-                            tracks = container.tracks.filterNot { it.id == action.trackId },
-                        )
-                    },
-                )
+        } finally {
+            if (action.trackId.isNotBlank() && undoController.pending.value?.trackId != action.trackId) {
+                mediaRepository.removePendingDropTrackId(action.trackId)
             }
-        }
-        refreshLibrarySnapshot()
-        if (enqueued && keysToRelease.isNotEmpty()) {
-            hiddenTriageIds.update { it - keysToRelease }
         }
     }
 
@@ -5874,7 +5944,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun onConnectStateUpdated(state: FfiConnectState?) {
+    internal fun onConnectStateUpdated(state: FfiConnectState?) {
         val selfId = _uiState.value.config.deviceId
         val localIsPlaying = _uiState.value.playback.isPlaying
         if (state?.activeDeviceId == null || state.activeDeviceId == selfId) {
@@ -6157,7 +6227,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyRemoteCurationPatch(patch: FfiCurationPatch) {
+    internal fun applyRemoteCurationPatch(patch: FfiCurationPatch) {
         val songId = patch.songId.trim()
         if (songId.isEmpty()) return
         val patchStarred = patch.starred
@@ -6166,8 +6236,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (removedFromDiscovery) {
             hiddenTriageIds.update { it + songId }
         }
-        // Patch active/remote track badges and library track rows in-place (audio-safe: never
-        // interrupts playback or alters queue order).
+        if (patch.dropped == true) {
+            // Audio-safe cross-device drop cleanup: remove all non-current/upcoming occurrences
+            // from the local queue (keeping active playback uninterrupted) and purge local SQLite
+            // track + sonic rows so offline Endless never recommends a remotely dropped track.
+            removeUpcomingTrackFromQueueAction(songId)
+            viewModelScope.launch(ioDispatcher) {
+                coreClientProvider()?.let { core ->
+                    runCatching { core.deleteTracksLocal(listOf(songId)) }
+                }
+            }
+        }
+        // Patch active/remote track badges and library track rows in-place.
         val patchRatingLong = patchRating?.toLong()
         _uiState.update { state ->
             val updatedCurrent = state.currentTrackDetails?.let { t ->
@@ -6206,10 +6286,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 state.libraryTracks
             }
+            val updatedStarredTracks = if (patch.dropped == true || patchStarred == false) {
+                state.starredTracks.filterNot { it.id == songId }
+            } else {
+                state.starredTracks
+            }
+            val updatedRecentTracks = if (patch.dropped == true) {
+                state.recentTracks.filterNot { it.id == songId }
+            } else {
+                state.recentTracks
+            }
+            val updatedOfflineTracks = if (patch.dropped == true) {
+                state.offlineTracks.filterNot { it.id == songId }
+            } else {
+                state.offlineTracks
+            }
+            val updatedOfflineIds = if (patch.dropped == true) {
+                state.offlineTrackIds - songId
+            } else {
+                state.offlineTrackIds
+            }
+            val updatedTriageDeck = if (removedFromDiscovery) {
+                state.triageDeck.filterNot { it.discovery.songId == songId }
+            } else {
+                state.triageDeck
+            }
+            val updatedSelectedContainer = if (patch.dropped == true) {
+                state.selectedContainer?.let { container ->
+                    container.copy(
+                        tracks = container.tracks.filterNot { it.id == songId },
+                    )
+                }
+            } else {
+                state.selectedContainer
+            }
             state.copy(
                 currentTrackDetails = updatedCurrent,
                 remoteTrackDetails = updatedRemote,
                 libraryTracks = updatedLibraryTracks,
+                starredTracks = updatedStarredTracks,
+                recentTracks = updatedRecentTracks,
+                offlineTracks = updatedOfflineTracks,
+                offlineTrackIds = updatedOfflineIds,
+                triageDeck = updatedTriageDeck,
+                selectedContainer = updatedSelectedContainer,
             )
         }
     }
@@ -7540,4 +7660,36 @@ internal fun findRemoteQueueIndexForTrackId(
         }
     }
     return null
+}
+
+/**
+ * Resolves ALL 0-based queue indices of [trackId] inside a controlled remote device's
+ * [FfiPlaybackSnapshot], sorted in descending order so consecutive `RemoveFromQueue` commands
+ * never shift earlier target indices.
+ */
+internal fun findAllRemoteQueueIndicesForTrackId(
+    snapshot: FfiPlaybackSnapshot,
+    trackId: String,
+): List<UInt> {
+    if (trackId.isBlank()) return emptyList()
+    val indices = LinkedHashSet<UInt>()
+    if (snapshot.queueTracks.isNotEmpty()) {
+        for (rowIdx in snapshot.queueTracks.indices) {
+            if (snapshot.queueTracks[rowIdx].songId == trackId) {
+                indices.add(remoteQueueIndexForRow(snapshot, rowIdx))
+            }
+        }
+    }
+    if (snapshot.queueSongIds.isNotEmpty()) {
+        for (idIdx in snapshot.queueSongIds.indices) {
+            if (snapshot.queueSongIds[idIdx] == trackId) {
+                indices.add(
+                    (snapshot.queueWindowStart.toLong() + idIdx.toLong())
+                        .coerceIn(0L, UInt.MAX_VALUE.toLong())
+                        .toUInt(),
+                )
+            }
+        }
+    }
+    return indices.sortedDescending()
 }

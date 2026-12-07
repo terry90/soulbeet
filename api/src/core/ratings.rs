@@ -774,18 +774,45 @@ pub(crate) async fn sync_in(
             }
         }
     }
-    if c.deleted_tracks > 0 || c.removed_tracks > 0 || c.promoted_tracks > 0 || c.kept_tracks > 0 {
+    let mut dropped_song_ids: Vec<String> = Vec::new();
+    let mut seen_dropped: HashSet<&str> = HashSet::new();
+    for track in &report.tracks {
+        if track.failure.is_none()
+            && matches!(
+                track.action,
+                SyncAction::Delete | SyncAction::RemoveFromDiscovery
+            )
+        {
+            let sid = track.song_id.trim();
+            if !sid.is_empty() && seen_dropped.insert(sid) {
+                dropped_song_ids.push(sid.to_string());
+            }
+        }
+    }
+    for sid in &dropped_song_ids {
         crate::events::notify_user(
             &user,
-            &[
-                shared::events::StateDomain::Curation,
-                shared::events::StateDomain::Library,
-                shared::events::StateDomain::Mixes,
-                shared::events::StateDomain::Discovery,
-            ],
-            None,
-            None,
+            &[shared::events::StateDomain::Curation],
+            Some(shared::events::CurationPatch {
+                song_id: sid.clone(),
+                starred: None,
+                rating: None,
+                dropped: Some(true),
+                kept: None,
+            }),
+            Some(sid.clone()),
         );
+    }
+    if c.deleted_tracks > 0 || c.removed_tracks > 0 || c.promoted_tracks > 0 || c.kept_tracks > 0 {
+        let mut domains = vec![
+            shared::events::StateDomain::Library,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+        ];
+        if dropped_song_ids.is_empty() {
+            domains.push(shared::events::StateDomain::Curation);
+        }
+        crate::events::notify_user(&user, &domains, None, None);
     }
     info!(
         "Ratings sync complete: {} songs scanned, {} deleted, {} promoted, {} removed, {} kept",
@@ -855,19 +882,34 @@ pub(crate) async fn remove_disliked_pending_in(
         else {
             continue;
         };
-        let result = match Folder::get_by_id_in(db, &track.folder_id).await {
+        let (folder_user_id, result) = match Folder::get_by_id_in(db, &track.folder_id).await {
             Ok(Some(folder)) => {
-                remove_staged_in(db, queue, track, &folder, StagedOutcome::Removed).await
+                let uid = folder.user_id.clone();
+                let res =
+                    remove_staged_in(db, queue, track, &folder, StagedOutcome::Removed).await;
+                (Some(uid), res)
             }
-            Ok(None) => Err(folder_not_found()),
-            Err(e) => Err(database_failure(Stage::Delete, e)),
+            Ok(None) => (None, Err(folder_not_found())),
+            Err(e) => (None, Err(database_failure(Stage::Delete, e))),
         };
         match &result {
             Err(f) if is_not_pending(f) => {
                 info!("Skipped removing track {}: {}", track.title, f.message)
             }
             Err(f) => warn!("Failed to remove track {}: {}", track.title, logged(f)),
-            Ok(()) => {}
+            Ok(()) => {
+                if !song.id.is_empty() && track.song_id.as_deref() != Some(song.id.as_str()) {
+                    crate::core::sonic::SONIC
+                        .remove_song_ids_in(db, std::slice::from_ref(&song.id))
+                        .await;
+                    if let Some(uid) = folder_user_id.as_deref() {
+                        crate::core::endless::record_recently_deleted_songs(
+                            uid,
+                            std::slice::from_ref(&song.id),
+                        );
+                    }
+                }
+            }
         }
         let entry = SyncedTrack::of(song, SyncAction::RemoveFromDiscovery, Some(track));
         removed.push(entry.with_failure(result.err()));
@@ -965,6 +1007,18 @@ async fn auto_delete_songs_with_options(
                         Ok(None) => Err(folder_not_found()),
                         Err(e) => Err(database_failure(Stage::Delete, e)),
                     };
+                    if result.is_ok()
+                        && !song.id.is_empty()
+                        && track.song_id.as_deref() != Some(song.id.as_str())
+                    {
+                        crate::core::sonic::SONIC
+                            .remove_song_ids_in(guard.db, std::slice::from_ref(&song.id))
+                            .await;
+                        crate::core::endless::record_recently_deleted_songs(
+                            actor.as_str(),
+                            std::slice::from_ref(&song.id),
+                        );
+                    }
                     if result.as_ref().is_err_and(is_not_pending) {
                         skipped("no longer pending in discovery");
                     }
@@ -2633,5 +2687,110 @@ mod tests {
         assert!(!album_dir.join("x.lrc").exists());
         assert!(!album_dir.join("cover.jpg").exists());
         assert!(!album_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn sync_in_emits_curation_patch_dropped_for_removed_discovery_and_auto_deleted_library() {
+        use shared::download::DownloadEvent;
+        use shared::events::{CurationPatch, StateDomain};
+
+        let lib = Library::new().await;
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                auto_delete_enabled: Some(true),
+                external_rating_sync_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+
+        let lib_song_id = format!("s-sync-lib-{}", uuid::Uuid::new_v4());
+        let disc_song_id = format!("s-sync-disc-{}", uuid::Uuid::new_v4());
+        lib.song(&lib_song_id, "alice/B/sync-del.flac", b"audio-lib");
+        lib.fake.rates("alice", &lib_song_id, 1);
+
+        let staged = lib
+            .root
+            .join("music/alice/Discovery/Explore/sync-drop.flac");
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"audio-disc").unwrap();
+        lib.pending_track(
+            "t-sync-drop",
+            "alice-music",
+            "Explore",
+            &staged,
+            Some(&disc_song_id),
+        )
+        .await;
+
+        let user = UserId::new("alice");
+        let sender = crate::globals::get_or_create_user_channel(&user).await;
+        let mut rx = sender.subscribe();
+
+        let navi = NavidromeStub::start();
+        navi.answer(
+            "/rest/search3",
+            &[&search3_body(&[
+                (&lib_song_id, "Auto Delete Song", 1),
+                (&disc_song_id, "Disliked Pending Song", 1),
+            ])],
+        );
+
+        let (of, guard, runs, discovery, queue) = (
+            NavidromeFor(Ok(navi.client())),
+            lib.guard(),
+            SyncRuns::default(),
+            effects(),
+            queue(),
+        );
+        let deps = deps(&lib, &of, &guard, &queue, &discovery, &runs);
+        let report = sync_in(&deps, &test_ctx("alice"), AutoDeletePermit::Allowed)
+            .await
+            .unwrap();
+        assert_eq!(report.counts().deleted_tracks, 1);
+        assert_eq!(report.counts().removed_tracks, 1);
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                DownloadEvent::DomainChanged {
+                    domain: StateDomain::Curation,
+                    curation_patch: Some(CurationPatch {
+                        song_id,
+                        dropped: Some(true),
+                        ..
+                    }),
+                    ..
+                } if song_id == &lib_song_id
+            )),
+            "sync_in must emit CurationPatch(dropped=true) for auto-deleted library track"
+        );
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                DownloadEvent::DomainChanged {
+                    domain: StateDomain::Curation,
+                    curation_patch: Some(CurationPatch {
+                        song_id,
+                        dropped: Some(true),
+                        ..
+                    }),
+                    ..
+                } if song_id == &disc_song_id
+            )),
+            "sync_in must emit CurationPatch(dropped=true) for removed pending discovery track"
+        );
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            DownloadEvent::DomainChanged {
+                domain: StateDomain::Library,
+                ..
+            }
+        )));
     }
 }

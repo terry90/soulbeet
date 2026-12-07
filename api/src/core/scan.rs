@@ -188,15 +188,35 @@ pub(crate) async fn start_scan_with_options_for(
     Ok(ScanStart::NoAccount)
 }
 
+#[cfg(test)]
+static QUICK_SCAN_CALLS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
+
+/// Counts how many times `spawn_quick_scan` was triggered for `user_id` during tests.
+#[cfg(test)]
+pub(crate) fn quick_scan_count_for(user_id: &str) -> usize {
+    let calls = QUICK_SCAN_CALLS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    calls.iter().filter(|u| u.as_str() == user_id).count()
+}
+
 /// Fire-and-forget best-effort quick Navidrome scan after a library mutation (such as track or
-/// album deletion) so Navidrome drops removed files promptly instead of waiting for its next
-/// scheduled scan. Never fails or blocks the caller.
+/// album deletion, discovery drop/expiry, or promotion) so Navidrome updates removed or moved
+/// files promptly instead of waiting for its next scheduled scan. Never fails or blocks the caller.
 pub(crate) fn spawn_quick_scan(user: UserId) {
+    #[cfg(test)]
+    {
+        let mut calls = QUICK_SCAN_CALLS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        calls.push(user.to_string());
+    }
+    #[cfg(not(test))]
     tokio::spawn(async move {
         let own = match crate::services::navidrome_client_for_user(user.as_str()).await {
             Ok(client) => client,
             Err(err) => {
-                debug!("Skipping post-delete Navidrome scan for {user}: {err}");
+                debug!("Skipping post-mutation Navidrome scan for {user}: {err}");
                 return;
             }
         };
@@ -210,13 +230,13 @@ pub(crate) fn spawn_quick_scan(user: UserId) {
         .await
         {
             Ok(ScanStart::Started) => {
-                debug!("Started post-delete Navidrome scan for {user}");
+                debug!("Started post-mutation Navidrome scan for {user}");
             }
             Ok(ScanStart::NoAccount) => {
-                debug!("No Navidrome scan account available for post-delete scan ({user})");
+                debug!("No Navidrome scan account available for post-mutation scan ({user})");
             }
             Err(err) => {
-                tracing::warn!("Post-delete Navidrome scan failed for {user}: {err}");
+                tracing::warn!("Post-mutation Navidrome scan failed for {user}: {err}");
             }
         }
     });

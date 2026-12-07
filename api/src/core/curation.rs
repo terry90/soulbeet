@@ -1075,6 +1075,13 @@ async fn drop_pending_discovery(
         return Err(failure);
     }
 
+    if !song_id.is_empty() && track.song_id.as_deref() != Some(song_id) {
+        crate::core::sonic::SONIC
+            .remove_song_ids_in(guard.db, &[song_id.to_string()])
+            .await;
+        crate::core::endless::record_recently_deleted_songs(&ctx.user_id, &[song_id.to_string()]);
+    }
+
     let starred = if !song_id.is_empty() {
         match navi.set_star(ctx, song_id, false).await {
             Ok(()) => Some(false),
