@@ -1163,12 +1163,35 @@ fn load_web_prefs() -> Option<PersistedWebPrefs> {
 #[cfg(feature = "web")]
 fn save_web_prefs(state: &PlayerState) {
     let prefs = PersistedWebPrefs::from_state(state);
+    save_persisted_web_prefs(&prefs);
+}
+
+#[cfg(feature = "web")]
+fn save_persisted_web_prefs(prefs: &PersistedWebPrefs) {
     if let (Some(storage), Ok(json)) = (
         web_sys::window().and_then(|w| w.local_storage().ok().flatten()),
-        serde_json::to_string(&prefs),
+        serde_json::to_string(prefs),
     ) {
         let _ = storage.set_item(WEB_PLAYER_PREFS_STORAGE_KEY, &json);
     }
+}
+
+/// Persists only ReplayGain preferences without clobbering local volume/mute/shuffle/repeat
+/// when the tab is currently mirroring a remote Soulbeet Connect device.
+#[cfg(feature = "web")]
+fn save_web_replay_gain_prefs(
+    mode: ReplayGainMode,
+    preamp_db: f32,
+    local_backup_state: Option<&PlayerState>,
+) {
+    let sanitized_preamp = sanitize_preamp_db(preamp_db);
+    let mut prefs = match local_backup_state {
+        Some(local_st) => PersistedWebPrefs::from_state(local_st),
+        None => load_web_prefs().unwrap_or_default(),
+    };
+    prefs.replay_gain_mode = mode.as_str().to_string();
+    prefs.replay_gain_preamp_db = sanitized_preamp;
+    save_persisted_web_prefs(&prefs);
 }
 
 fn load_web_session() -> Option<PersistedWebSession> {
@@ -3695,15 +3718,39 @@ impl Drop for WebAudioEngine {
     }
 }
 
+/// Outcome of attempting to lazily build the Web Audio API gain graph.
+#[cfg(feature = "web")]
+enum GainGraphInit {
+    /// `AudioContext` is running and wired to `MediaElementAudioSourceNode -> GainNode -> destination`.
+    Ready(WebAudioGainGraph),
+    /// Browser autoplay policy kept the newly created `AudioContext` suspended (non-running);
+    /// closed without attaching `<audio>` so playback remains audible via fallback `audio.volume`
+    /// until a genuine user gesture attaches the graph.
+    Deferred,
+}
+
+/// Resumes an already-attached Web Audio `AudioContext` whenever it is not `Running`
+/// (covering both `Suspended` and Safari's `"interrupted"` state).
+#[cfg(feature = "web")]
+fn resume_active_audio_context(gain_stage: &RefCell<GainStage>) {
+    if let GainStage::Active(graph) = &*gain_stage.borrow() {
+        if graph.ctx.state() != web_sys::AudioContextState::Running {
+            let _ = graph.ctx.resume();
+        }
+    }
+}
+
 /// Applies the effective volume and ReplayGain multiplier to `WebAudioEngine`.
 ///
 /// For same-origin streams (e.g. `/api/navidrome-proxy/rest/stream.view`), lazily attaches a
-/// Web Audio API `MediaElementAudioSourceNode -> GainNode -> destination` graph on playback
-/// gesture, keeps `audio.volume = 1.0`, and smoothly ramps gain with a 20ms time constant.
+/// Web Audio API `MediaElementAudioSourceNode -> GainNode -> destination` graph on a genuine
+/// user playback gesture (ONLY if `AudioContext` starts `Running`), keeps `audio.volume = 1.0`,
+/// and smoothly ramps gain with a 20ms time constant.
 ///
-/// For cross-origin streams (when `NAVIDROME_PUBLIC_URL` points to another origin) or if
-/// `AudioContext` initialization fails, NEVER attaches `MediaElementAudioSourceNode` (avoiding
-/// CORS silence) and cleanly falls back to `audio.set_volume((user_volume * rg_linear).clamp(0.0, 1.0))`.
+/// For cross-origin streams (when `NAVIDROME_PUBLIC_URL` points to another origin), non-gesture
+/// reload restores, or if `AudioContext` initialization fails, NEVER attaches
+/// `MediaElementAudioSourceNode` (avoiding CORS or suspended-context silence) and cleanly falls
+/// back to `audio.set_volume((user_volume * rg_linear).clamp(0.0, 1.0))`.
 #[cfg(feature = "web")]
 fn apply_web_gain(
     engine: &WebAudioEngine,
@@ -3718,9 +3765,12 @@ fn apply_web_gain(
         if let Some(url) = stream_url.filter(|u| is_same_origin_stream_url(u, page_origin.as_deref())) {
             let _ = url;
             match build_web_audio_gain_graph(&engine.audio, effective_gain) {
-                Ok(graph) => {
+                Ok(GainGraphInit::Ready(graph)) => {
                     engine.audio.set_volume(1.0);
                     *engine.gain_stage.borrow_mut() = GainStage::Active(graph);
+                }
+                Ok(GainGraphInit::Deferred) => {
+                    // Leave `GainStage::Uninit` so a subsequent user gesture can attach cleanly.
                 }
                 Err(err) => {
                     warn!("Web Audio GainNode unavailable, falling back to audio.volume: {err}");
@@ -3732,13 +3782,15 @@ fn apply_web_gain(
 
     match &*engine.gain_stage.borrow() {
         GainStage::Active(graph) => {
-            if allow_init_graph && graph.ctx.state() == web_sys::AudioContextState::Suspended {
+            if graph.ctx.state() != web_sys::AudioContextState::Running {
                 let _ = graph.ctx.resume();
             }
             engine.audio.set_volume(1.0);
             engine.audio.set_muted(state.muted);
             let now = graph.ctx.current_time();
-            let _ = graph.gain.gain().set_target_at_time(effective_gain, now, 0.02);
+            let param = graph.gain.gain();
+            let _ = param.cancel_scheduled_values(now);
+            let _ = param.set_target_at_time(effective_gain, now, 0.02);
         }
         GainStage::Uninit | GainStage::Unavailable => {
             let fallback_vol = (sanitize_volume(state.volume) * rg_linear).clamp(0.0, 1.0);
@@ -3752,9 +3804,18 @@ fn apply_web_gain(
 fn build_web_audio_gain_graph(
     audio: &web_sys::HtmlAudioElement,
     initial_gain: f32,
-) -> Result<WebAudioGainGraph, String> {
+) -> Result<GainGraphInit, String> {
     let ctx = web_sys::AudioContext::new()
         .map_err(|e| format!("AudioContext::new failed: {e:?}"))?;
+    if ctx.state() != web_sys::AudioContextState::Running {
+        let _ = ctx.resume();
+    }
+    if ctx.state() != web_sys::AudioContextState::Running {
+        // Never call `create_media_element_source` on a non-running AudioContext, or browser
+        // autoplay policy will permanently mute the <audio> element until resumed.
+        let _ = ctx.close();
+        return Ok(GainGraphInit::Deferred);
+    }
     let source = ctx
         .create_media_element_source(audio)
         .map_err(|e| format!("createMediaElementSource failed: {e:?}"))?;
@@ -3767,11 +3828,91 @@ fn build_web_audio_gain_graph(
         .map_err(|e| format!("source.connect(gain) failed: {e:?}"))?;
     gain.connect_with_audio_node(&ctx.destination())
         .map_err(|e| format!("gain.connect(destination) failed: {e:?}"))?;
-    Ok(WebAudioGainGraph {
+    Ok(GainGraphInit::Ready(WebAudioGainGraph {
         ctx,
         _source: source,
         gain,
-    })
+    }))
+}
+
+/// Fetches OpenSubsonic `replayGain` metadata in the background when the active local track
+/// originated from a server DTO without ReplayGain tags (Library Songs, Discovery Triage,
+/// Contextual Mix, restored session, or Connect handoff) and smoothly ramps GainNode on arrival.
+#[cfg(feature = "web")]
+fn spawn_web_replay_gain_hydration(
+    engine: &WebAudioEngine,
+    state_snap: &PlayerState,
+    nav: Option<&NavidromeSessionInfo>,
+    mut player_state: Signal<PlayerState>,
+    expected_gen: u64,
+) {
+    if state_snap.remote_device_id.is_some()
+        || state_snap.replay_gain_mode == ReplayGainMode::Off
+    {
+        return;
+    }
+    let Some(track) = state_snap.current_track.as_ref() else {
+        return;
+    };
+    if track.replay_gain.is_some() || track.id.is_empty() {
+        return;
+    }
+    let Some(info) = nav else {
+        return;
+    };
+
+    let info_owned = info.clone();
+    let song_id = track.id.clone();
+    let gen_ref = Rc::clone(&engine.load_gen);
+    let gain_stage_ref = Rc::clone(&engine.gain_stage);
+    let audio_ref = engine.audio.clone();
+    spawn(async move {
+        if let Ok(Some(fetched)) = crate::navidrome_web::fetch_song(&info_owned, &song_id).await {
+            let Some(rg) = fetched.replay_gain else {
+                return;
+            };
+            if gen_ref.get() != expected_gen {
+                return;
+            }
+            let updated_snap = {
+                let mut w = player_state.write();
+                if w.remote_device_id.is_none()
+                    && w.current_track.as_ref().is_some_and(|t| t.id == song_id)
+                {
+                    if let Some(ref mut cur) = w.current_track {
+                        cur.replay_gain = Some(rg);
+                    }
+                    for q in &mut w.queue {
+                        if q.id == song_id && q.replay_gain.is_none() {
+                            q.replay_gain = Some(rg);
+                        }
+                    }
+                    Some(w.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(snap) = updated_snap {
+                let (rg_linear, effective_gain) = compute_web_effective_gain(&snap);
+                match &*gain_stage_ref.borrow() {
+                    GainStage::Active(graph) => {
+                        if graph.ctx.state() != web_sys::AudioContextState::Running {
+                            let _ = graph.ctx.resume();
+                        }
+                        let now = graph.ctx.current_time();
+                        let param = graph.gain.gain();
+                        let _ = param.cancel_scheduled_values(now);
+                        let _ = param.set_target_at_time(effective_gain, now, 0.02);
+                    }
+                    GainStage::Uninit | GainStage::Unavailable => {
+                        let fallback_vol =
+                            (sanitize_volume(snap.volume) * rg_linear).clamp(0.0, 1.0);
+                        audio_ref.set_volume(f64::from(fallback_vol));
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[cfg(feature = "web")]
@@ -4085,6 +4226,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
         let runtime = dioxus::core::Runtime::current();
         let scope_id = dioxus::core::current_scope_id();
+        let gain_stage = Rc::new(RefCell::new(GainStage::Uninit));
         let load_gen = Rc::new(Cell::new(0u64));
         let loaded_track_id = Rc::new(RefCell::new(None::<String>));
         let pending_seek_secs = Rc::new(Cell::new(None::<f64>));
@@ -4193,6 +4335,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             let pending_restore_ref = Rc::clone(&pending_restore);
             let pending_autoplay_ref = Rc::clone(&pending_restore_autoplay_gen);
             let load_gen_ref = Rc::clone(&load_gen);
+            let gain_stage_ref = Rc::clone(&gain_stage);
             let last_save_ref = Rc::clone(&last_session_save_ms);
             let rt = Rc::clone(&runtime);
             let mut state_sig = player_state;
@@ -4257,6 +4400,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                                 studio_ref.local_device_id,
                             );
                         } else {
+                            resume_active_audio_context(&gain_stage_ref);
                             match audio_ref.play() {
                                 Ok(promise) => {
                                     let mut st = state_sig;
@@ -4334,6 +4478,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         // OpenSubsonic now-playing scrobble ONCE per play (suppressed for discovery previews)
         {
             let audio_ref = audio.clone();
+            let gain_stage_ref = Rc::clone(&gain_stage);
             let loaded_ref = Rc::clone(&loaded_track_id);
             let pending_seek_ref = Rc::clone(&pending_seek_secs);
             let pending_restore_ref = Rc::clone(&pending_restore);
@@ -4360,6 +4505,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         let _ = audio_ref.pause();
                         return (None, None);
                     }
+                    resume_active_audio_context(&gain_stage_ref);
                     {
                         let mut w = state_sig.write();
                         w.status = PlaybackStatus::Playing;
@@ -4566,7 +4712,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
         Rc::new(Some(WebAudioEngine {
             audio,
-            gain_stage: Rc::new(RefCell::new(GainStage::Uninit)),
+            gain_stage,
             load_gen,
             loaded_track_id,
             pending_seek_secs,
@@ -4580,13 +4726,22 @@ pub fn WebStudioProvider(children: Element) -> Element {
         }))
     });
 
-    // Re-evaluate ReplayGain whenever album source context changes (e.g. `set_album_source`
-    // called right after `play_queue` on a single-track album under `ReplayGainMode::Auto`).
+    // Re-evaluate ReplayGain only when the queue's playback-source tuple actually changes
+    // (e.g. `set_album_source` called right after `play_queue` on a single-track album under
+    // `ReplayGainMode::Auto`), avoiding redundant gain updates on unrelated `player_state` writes.
     #[cfg(feature = "web")]
     {
         let audio_for_rg_ctx = Rc::clone(&audio_handle);
+        let source_ctx_memo = use_memo(move || {
+            let st = player_state.read();
+            (
+                st.source_album_id.clone(),
+                st.source_playlist_id.clone(),
+                st.source_mix_slug.clone(),
+            )
+        });
         use_effect(move || {
-            let _album_src = player_state.read().source_album_id.clone();
+            let _ = source_ctx_memo.read();
             if let Some(engine) = audio_for_rg_ctx.as_ref() {
                 let st = player_state.peek().clone();
                 if st.remote_device_id.is_none() && st.current_track.is_some() {
@@ -4987,13 +5142,34 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 }
                 PlayerCommand::SetReplayGainMode(mode) => {
                     player_state.write().replay_gain_mode = mode;
+                    if let Some(ref mut backup) = *local_backup.write() {
+                        backup.state.replay_gain_mode = mode;
+                    }
                     #[cfg(feature = "web")]
-                    save_web_prefs(&player_state.peek());
+                    {
+                        let preamp = player_state.peek().replay_gain_preamp_db;
+                        save_web_replay_gain_prefs(
+                            mode,
+                            preamp,
+                            local_backup.peek().as_ref().map(|b| &b.state),
+                        );
+                    }
                 }
                 PlayerCommand::SetReplayGainPreampDb(preamp_db) => {
-                    player_state.write().replay_gain_preamp_db = sanitize_preamp_db(preamp_db);
+                    let sanitized = sanitize_preamp_db(preamp_db);
+                    player_state.write().replay_gain_preamp_db = sanitized;
+                    if let Some(ref mut backup) = *local_backup.write() {
+                        backup.state.replay_gain_preamp_db = sanitized;
+                    }
                     #[cfg(feature = "web")]
-                    save_web_prefs(&player_state.peek());
+                    {
+                        let mode = player_state.peek().replay_gain_mode;
+                        save_web_replay_gain_prefs(
+                            mode,
+                            sanitized,
+                            local_backup.peek().as_ref().map(|b| &b.state),
+                        );
+                    }
                 }
                 PlayerCommand::TrackEnded
                 | PlayerCommand::ClearQueue
@@ -5163,7 +5339,24 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 | PlayerCommand::SetReplayGainMode(_)
                 | PlayerCommand::SetReplayGainPreampDb(_)
                 | PlayerCommand::ToggleShuffle => {
-                    apply_web_gain(engine, &next_state, None, false);
+                    let current_src = audio.src();
+                    let has_src = engine.loaded_track_id.borrow().is_some()
+                        && !current_src.trim().is_empty();
+                    apply_web_gain(
+                        engine,
+                        &next_state,
+                        has_src.then_some(current_src.as_str()),
+                        has_src,
+                    );
+                    if matches!(cmd, PlayerCommand::SetReplayGainMode(_)) {
+                        spawn_web_replay_gain_hydration(
+                            engine,
+                            &next_state,
+                            bootstrap.peek().as_ref().and_then(|b| b.navidrome.as_ref()),
+                            player_state,
+                            engine.load_gen.get(),
+                        );
+                    }
                 }
                 PlayerCommand::Seek(secs) => {
                     if secs.is_finite() {
@@ -6541,7 +6734,10 @@ fn start_web_audio_restore(
 
     let url = ui::subsonic_stream_url(nav, &track.id);
     engine.audio.set_src(&url);
-    apply_web_gain(engine, &state_snap, Some(&url), should_autoplay);
+    // Page reload is not a user gesture: keep GainNode uninitialized (fallback audio.volume)
+    // so browser autoplay policies never silence audio on a suspended AudioContext.
+    apply_web_gain(engine, &state_snap, Some(&url), false);
+    spawn_web_replay_gain_hydration(engine, &state_snap, Some(nav), *player_state, next_gen);
 
     if !should_autoplay {
         let _ = engine.audio.pause();
@@ -6791,61 +6987,7 @@ fn start_web_audio_track(
     let url = ui::subsonic_stream_url(info, &track.id);
     engine.audio.set_src(&url);
     apply_web_gain(engine, &state_snap, Some(&url), autoplay);
-
-    // If this track originated from a server DTO without ReplayGain metadata (e.g. Library Songs,
-    // Discovery Triage, Contextual Mix, or Connect handoff), fetch its OpenSubsonic `replayGain`
-    // once in the background and ramp GainNode smoothly when it arrives.
-    if track.replay_gain.is_none() && state_snap.replay_gain_mode != ReplayGainMode::Off {
-        let info_owned = info.clone();
-        let song_id = track.id.clone();
-        let mut st_sig = *player_state;
-        let gen_ref = Rc::clone(&engine.load_gen);
-        let gain_stage_ref = Rc::clone(&engine.gain_stage);
-        let audio_ref = engine.audio.clone();
-        spawn(async move {
-            if let Ok(Some(fetched)) = crate::navidrome_web::fetch_song(&info_owned, &song_id).await {
-                let Some(rg) = fetched.replay_gain else {
-                    return;
-                };
-                if gen_ref.get() != next_gen {
-                    return;
-                }
-                let updated_snap = {
-                    let mut w = st_sig.write();
-                    if w.current_track.as_ref().is_some_and(|t| t.id == song_id) {
-                        if let Some(ref mut cur) = w.current_track {
-                            cur.replay_gain = Some(rg);
-                        }
-                        for q in &mut w.queue {
-                            if q.id == song_id && q.replay_gain.is_none() {
-                                q.replay_gain = Some(rg);
-                            }
-                        }
-                        Some(w.clone())
-                    } else {
-                        None
-                    }
-                };
-                if let Some(snap) = updated_snap {
-                    let (rg_linear, effective_gain) = compute_web_effective_gain(&snap);
-                    match &*gain_stage_ref.borrow() {
-                        GainStage::Active(graph) => {
-                            let now = graph.ctx.current_time();
-                            let _ = graph
-                                .gain
-                                .gain()
-                                .set_target_at_time(effective_gain, now, 0.02);
-                        }
-                        GainStage::Uninit | GainStage::Unavailable => {
-                            let fallback_vol =
-                                (sanitize_volume(snap.volume) * rg_linear).clamp(0.0, 1.0);
-                            audio_ref.set_volume(f64::from(fallback_vol));
-                        }
-                    }
-                }
-            }
-        });
-    }
+    spawn_web_replay_gain_hydration(engine, &state_snap, Some(info), *player_state, next_gen);
 
     if !autoplay {
         let _ = engine.audio.pause();

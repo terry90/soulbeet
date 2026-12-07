@@ -7,6 +7,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
 
@@ -57,6 +58,10 @@ class SoulbeetApplication : Application() {
         SoulbeetMediaRepository.shared.setOfflineOnly(snapshot.offlineOnly)
         SoulbeetMediaRepository.shared.setLibrarySecondaryAction(snapshot.librarySecondaryAction)
         SoulbeetMediaRepository.shared.setAudioQualityProfile(snapshot.toQualityProfile())
+        SoulbeetMediaRepository.shared.setReplayGainMode(
+            ReplayGainMode.fromStorageKey(snapshot.replayGainMode),
+        )
+        SoulbeetMediaRepository.shared.setReplayGainPreampDb(snapshot.replayGainPreampDb)
 
         if (!snapshot.isConfigured) {
             SoulbeetCoreProvider.markUnconfigured()

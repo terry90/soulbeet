@@ -213,6 +213,30 @@ impl PlayerState {
         self.source_album_id = None;
     }
 
+    fn clear_album_source_if_mismatched(&mut self, incoming: &PlayerTrack) {
+        if self.source_album_id.is_none() {
+            return;
+        }
+        let incoming_album = incoming
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty());
+        let existing_album = self
+            .queue
+            .first()
+            .and_then(|t| t.album.as_deref())
+            .map(str::trim)
+            .filter(|a| !a.is_empty());
+        let matches = match (existing_album, incoming_album) {
+            (Some(existing), Some(inc)) => existing.eq_ignore_ascii_case(inc),
+            _ => false,
+        };
+        if !matches {
+            self.source_album_id = None;
+        }
+    }
+
     /// Returns `true` when the active queue represents sequential album playback
     /// (used by [`ReplayGainMode::Auto`] to choose album gain over track gain).
     pub fn is_album_context(&self) -> bool {
@@ -470,14 +494,17 @@ impl PlayerState {
             }
             PlayerCommand::EnqueueNext(track) => {
                 if self.queue.is_empty() {
+                    self.source_album_id = None;
                     self.queue.push(track.clone());
                     let keep_status = self.status.clone();
                     self.select_queue_index(0, keep_status, position_secs, duration_secs);
                 } else if self.current_track.is_none() {
+                    self.clear_album_source_if_mismatched(track);
                     self.queue.insert(0, track.clone());
                     let keep_status = self.status.clone();
                     self.select_queue_index(0, keep_status, position_secs, duration_secs);
                 } else {
+                    self.clear_album_source_if_mismatched(track);
                     let insert_at = self
                         .queue_index
                         .map_or(0, |idx| (idx + 1).min(self.queue.len()));
@@ -487,6 +514,11 @@ impl PlayerState {
             }
             PlayerCommand::EnqueueLast(track) => {
                 let was_empty = self.queue.is_empty();
+                if was_empty {
+                    self.source_album_id = None;
+                } else {
+                    self.clear_album_source_if_mismatched(track);
+                }
                 self.queue.push(track.clone());
                 if was_empty || self.current_track.is_none() {
                     let idx = if was_empty { 0 } else { self.queue.len() - 1 };
@@ -1124,15 +1156,15 @@ impl PlayerContext {
         };
         let changed = {
             let s = state.peek();
-            s.source_mix_slug != target_mix || s.source_playlist_id != target_playlist
+            s.source_mix_slug != target_mix
+                || s.source_playlist_id != target_playlist
+                || s.source_album_id.is_some()
         };
         if changed {
             let mut s = state.write();
             s.source_mix_slug = target_mix;
             s.source_playlist_id = target_playlist;
-            if s.source_mix_slug.is_some() || s.source_playlist_id.is_some() {
-                s.source_album_id = None;
-            }
+            s.source_album_id = None;
         }
     }
 
@@ -2070,5 +2102,38 @@ mod tests {
         state.apply_local_command(&PlayerCommand::ClearQueue, &mut pos, &mut dur);
         assert_eq!(state.source_mix_slug, None);
         assert_eq!(state.source_playlist_id, None);
+    }
+
+    #[test]
+    fn enqueueing_different_album_clears_album_source_for_auto_replaygain() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        let mut t1 = track("t1", 180);
+        t1.album = Some("OutRun".to_string());
+        let mut t2 = track("t2", 200);
+        t2.album = Some("OutRun".to_string());
+        let mut other = track("t3", 190);
+        other.album = Some("Discovery".to_string());
+
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![t1.clone()],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.source_album_id = Some("al-outrun".to_string());
+        assert!(state.is_album_context());
+
+        // Enqueueing another track from the same album preserves album context.
+        state.apply_local_command(&PlayerCommand::EnqueueLast(t2), &mut pos, &mut dur);
+        assert_eq!(state.source_album_id.as_deref(), Some("al-outrun"));
+        assert!(state.is_album_context());
+
+        // Enqueueing a track from a different album clears album context.
+        state.apply_local_command(&PlayerCommand::EnqueueNext(other), &mut pos, &mut dur);
+        assert_eq!(state.source_album_id, None);
+        assert!(!state.is_album_context());
     }
 }

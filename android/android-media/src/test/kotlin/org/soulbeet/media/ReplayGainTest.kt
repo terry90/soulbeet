@@ -260,4 +260,18 @@ class ReplayGainTest {
         assertEquals(0.99f, parsed.albumPeak!!, 1e-5f)
         assertTrue(AutoBrowseTree.isAlbumContextFromExtras(extras))
     }
+
+    @Test
+    fun autoBrowseTree_inferAlbumContextRequiresTwoOrMoreTracksFromSameAlbumId() {
+        val a1 = FakeCoreClient.sampleTrack(id = "t1").copy(albumId = "al-1")
+        val a2 = FakeCoreClient.sampleTrack(id = "t2").copy(albumId = "al-1")
+        val b1 = FakeCoreClient.sampleTrack(id = "t3").copy(albumId = "al-2")
+        val noAlbum = FakeCoreClient.sampleTrack(id = "t4").copy(albumId = null)
+
+        assertFalse(AutoBrowseTree.inferAlbumContext(emptyList()))
+        assertFalse(AutoBrowseTree.inferAlbumContext(listOf(a1)))
+        assertTrue(AutoBrowseTree.inferAlbumContext(listOf(a1, a2)))
+        assertFalse(AutoBrowseTree.inferAlbumContext(listOf(a1, b1)))
+        assertFalse(AutoBrowseTree.inferAlbumContext(listOf(noAlbum, noAlbum)))
+    }
 }

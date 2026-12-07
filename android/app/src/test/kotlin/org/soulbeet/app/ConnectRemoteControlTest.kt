@@ -1128,6 +1128,7 @@ class ConnectRemoteControlTest {
             sourceLabel: String?,
             shuffle: Boolean?,
             repeatMode: Int?,
+            isAlbumContext: Boolean,
         ) {
             playQueueCalls.add(
                 PlayQueueCall(

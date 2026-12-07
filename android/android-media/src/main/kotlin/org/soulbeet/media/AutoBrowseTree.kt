@@ -364,6 +364,17 @@ object AutoBrowseTree {
         extras?.getBoolean(EXTRA_IS_ALBUM_CONTEXT, false) ?: false
 
     /**
+     * Infers whether a multi-track queue belongs to a single album (used during session restore
+     * and Connect playback handoff so `ReplayGainMode.AUTO` preserves album dynamics).
+     */
+    fun inferAlbumContext(tracks: List<FfiTrack>): Boolean {
+        if (tracks.size < 2) return false
+        val firstAlbumId = tracks.first().albumId?.trim().orEmpty()
+        if (firstAlbumId.isEmpty()) return false
+        return tracks.all { it.albumId?.trim() == firstAlbumId }
+    }
+
+    /**
      * Maps a full [FfiTrack] into a playable [MediaItem] with optional resolved playback [mediaUri].
      */
     fun mapTrack(

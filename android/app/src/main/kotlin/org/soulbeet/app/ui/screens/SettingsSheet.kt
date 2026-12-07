@@ -318,7 +318,9 @@ fun SettingsSheet(
                         value = preampDb,
                         onValueChange = { raw ->
                             val snapped = (raw * 2f).roundToInt() / 2f
-                            onChangeReplayGainPreampDb(snapped)
+                            if (abs(snapped - preampDb) >= 0.01f) {
+                                onChangeReplayGainPreampDb(snapped)
+                            }
                         },
                         valueRange = ReplayGainCalculator.MIN_PREAMP_DB..ReplayGainCalculator.MAX_PREAMP_DB,
                         steps = 23,

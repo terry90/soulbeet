@@ -806,6 +806,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink = DefaultAudioSink.Builder(context)
+                // Keep DefaultRenderersFactory's `enableFloatOutput` (default false) so 24/32-bit
+                // PCM routes through Media3's ToInt16PcmAudioProcessor into `audioProcessorChain`
+                // instead of bypassing custom AudioProcessors on Media3 1.5.1.
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioProcessors(arrayOf(replayGainAudioProcessor))
