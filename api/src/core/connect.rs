@@ -594,6 +594,11 @@ impl ConnectHub {
                             entry.pause_ack_since_ms = None;
                         }
                     }
+                    if entry.awaiting_pause_ack {
+                        // Suppress stale in-flight playing frame while awaiting pause ack so
+                        // stored state and sibling pickers never flash two playing devices.
+                        return true;
+                    }
                 }
                 entry.device.snapshot = Some(snapshot.clone());
                 snapshot.is_playing && !entry.awaiting_pause_ack
@@ -2370,5 +2375,96 @@ mod tests {
         assert_eq!(row, 50);
         assert_eq!(win.queue_tracks[row].song_id, "s550");
         assert_eq!(win.remote_index_for_track_row(row + 1), 551);
+    }
+
+    #[tokio::test]
+    async fn stale_playing_update_while_awaiting_pause_ack_is_suppressed_until_pause_ack() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (desk_conn, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (_, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+
+        let now_ms = ConnectHub::now_ms();
+        let mut playing_snap = sample_snapshot("song-a", true);
+        playing_snap.updated_at_ms = now_ms;
+        playing_snap.updated_at_unix = now_ms / 1000;
+
+        hub.update_state(&alice, "desk-1", playing_snap.clone())
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Transfer desk-1 -> phone-1 arms awaiting_pause_ack on desk-1 and marks desk-1 paused.
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "phone-1",
+                playing_snap.clone(),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Stale in-flight UpdateState { is_playing: true } while awaiting_pause_ack == true
+        // must NOT overwrite stored snapshot with is_playing = true or broadcast PlaybackUpdated.
+        let mut stale_snap = playing_snap.clone();
+        stale_snap.updated_at_ms = now_ms + 250;
+        hub.update_state(&alice, "desk-1", stale_snap).await;
+
+        let devices = hub.devices_for(&alice).await;
+        let desk = devices.iter().find(|d| d.device_id == "desk-1").unwrap();
+        let phone = devices.iter().find(|d| d.device_id == "phone-1").unwrap();
+        assert!(!desk.is_active);
+        assert!(
+            !desk.snapshot.as_ref().unwrap().is_playing,
+            "stored snapshot for desk-1 must stay paused while awaiting_pause_ack"
+        );
+        assert!(phone.is_active);
+        assert!(phone.snapshot.as_ref().unwrap().is_playing);
+        assert!(
+            recv_for(&mut phone_rx, "phone-1").is_empty(),
+            "stale is_playing=true frame must not broadcast PlaybackUpdated to siblings"
+        );
+        assert!(
+            recv_for(&mut desk_rx, "desk-1").is_empty(),
+            "stale is_playing=true frame must not broadcast PlaybackUpdated to sender"
+        );
+
+        // Subsequent pause ack (is_playing: false) clears awaiting_pause_ack and broadcasts normally.
+        let mut paused_ack = sample_snapshot("song-a", false);
+        paused_ack.position_ms = 12_500;
+        paused_ack.updated_at_ms = now_ms + 400;
+        paused_ack.updated_at_unix = (now_ms + 400) / 1000;
+        hub.update_state(&alice, "desk-1", paused_ack).await;
+
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::PlaybackUpdated {
+                device_id,
+                snapshot,
+            } if device_id == "desk-1" && !snapshot.is_playing && snapshot.position_ms == 12_500
+        )));
+
+        // Once pause ack cleared awaiting_pause_ack, a subsequent play promotes desk-1 cleanly.
+        let mut resumed = sample_snapshot("song-a", true);
+        resumed.updated_at_ms = now_ms + 600;
+        resumed.updated_at_unix = (now_ms + 600) / 1000;
+        hub.update_state(&alice, "desk-1", resumed).await;
+
+        let devices = hub.devices_for(&alice).await;
+        let desk = devices.iter().find(|d| d.device_id == "desk-1").unwrap();
+        assert!(desk.is_active);
+        assert!(desk.snapshot.as_ref().unwrap().is_playing);
     }
 }

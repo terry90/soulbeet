@@ -3331,7 +3331,9 @@ impl DesktopStudio {
                 publish_connect_now = false;
                 let clamped = vol.clamp(0.0, 1.0);
                 self.send_mpv(MpvCommand::SetVolume(clamped));
-                self.send_mpv(MpvCommand::SetMute(false));
+                if clamped > 0.0 {
+                    self.send_mpv(MpvCommand::SetMute(false));
+                }
                 if let Ok(mut mc) = self.media_controls.peek().lock() {
                     mc.update_volume(clamped);
                 }
@@ -3595,11 +3597,15 @@ impl DesktopStudio {
 
             const DISCONNECT_UNAVAILABLE_AFTER: Duration = Duration::from_secs(5);
             let mut disconnected_since: Option<tokio::time::Instant> = None;
+            let mut was_connected = false;
 
             let apply_state = |studio: &mut DesktopStudio,
                                    player: PlayerContext,
                                    snap: &client_core::connect::ConnectState,
-                                   disconnected_since: &mut Option<tokio::time::Instant>| {
+                                   disconnected_since: &mut Option<tokio::time::Instant>,
+                                   was_connected: &mut bool| {
+                let became_connected = snap.connected && !*was_connected;
+                *was_connected = snap.connected;
                 if studio.sync_status.peek().connect_online != snap.connected {
                     studio.sync_status.write().connect_online = snap.connected;
                 }
@@ -3679,10 +3685,20 @@ impl DesktopStudio {
                         );
                     }
                 }
+
+                if became_connected {
+                    studio.publish_local_connect_snapshot(player);
+                }
             };
 
             let initial_state = state_rx.borrow_and_update().clone();
-            apply_state(&mut studio, player, &initial_state, &mut disconnected_since);
+            apply_state(
+                &mut studio,
+                player,
+                &initial_state,
+                &mut disconnected_since,
+                &mut was_connected,
+            );
 
             loop {
                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
@@ -3704,7 +3720,13 @@ impl DesktopStudio {
                             break;
                         }
                         let snap = state_rx.borrow_and_update().clone();
-                        apply_state(&mut studio, player, &snap, &mut disconnected_since);
+                        apply_state(
+                            &mut studio,
+                            player,
+                            &snap,
+                            &mut disconnected_since,
+                            &mut was_connected,
+                        );
                     }
                     ev_res = event_rx.recv() => {
                         match ev_res {
@@ -5513,16 +5535,39 @@ impl DesktopStudio {
         if self.controlled_device_id.peek().is_some() {
             return;
         }
+        self.publish_local_connect_snapshot(player);
+    }
+
+    /// Publishes Desktop's own local playback snapshot (using `saved_local_player` when Desktop
+    /// is currently in Remote Control Mode so sibling devices see Desktop's real local session
+    /// on Connect WS connect / reconnect without ever republishing a mirrored remote snapshot).
+    pub fn publish_local_connect_snapshot(&self, player: PlayerContext) {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
         if core.is_offline_only() {
             return;
         }
-        let st = player.state_signal().peek().clone();
-        let pos = *player.position_signal().peek();
-        let dur = *player.duration_signal().peek();
-        let snap = build_connect_snapshot_from_state(&st, pos, dur, Utc::now().timestamp_millis());
+        let now_ms = Utc::now().timestamp_millis();
+        let snap = if self.controlled_device_id.peek().is_some() {
+            if let Some(saved) = self.saved_local_player.peek().as_ref() {
+                build_connect_snapshot_from_state(
+                    &saved.state,
+                    saved.position_secs,
+                    saved.duration_secs,
+                    now_ms,
+                )
+            } else {
+                let mut empty = PlayerState::default();
+                empty.volume = self.config.peek().volume;
+                build_connect_snapshot_from_state(&empty, 0.0, 0.0, now_ms)
+            }
+        } else {
+            let st = player.state_signal().peek().clone();
+            let pos = *player.position_signal().peek();
+            let dur = *player.duration_signal().peek();
+            build_connect_snapshot_from_state(&st, pos, dur, now_ms)
+        };
         spawn(async move {
             let _ = core.connect_update_state(snap).await;
         });
@@ -6761,6 +6806,77 @@ async fn fetch_remote_subsonic_song(
     })
 }
 
+/// Selects up to `max_fetch` unique unresolved song IDs for remote OpenSubsonic hydration,
+/// prioritizing `target_song_id` and its nearest neighbors around `start_index` so large
+/// remote queues never starve the target track behind earlier missing entries.
+fn prioritize_remote_missing_song_ids(
+    song_ids: &[String],
+    is_resolved: impl Fn(&str) -> bool,
+    start_index: Option<usize>,
+    target_song_id: Option<&str>,
+    max_fetch: usize,
+) -> Vec<String> {
+    if song_ids.is_empty() || max_fetch == 0 {
+        return Vec::new();
+    }
+
+    let mut result: Vec<String> = Vec::with_capacity(max_fetch.min(song_ids.len()));
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push_if_missing = |raw: &str| -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || is_resolved(trimmed) || seen.contains(trimmed) {
+            return false;
+        }
+        let owned = trimmed.to_string();
+        seen.insert(owned.clone());
+        result.push(owned);
+        result.len() >= max_fetch
+    };
+
+    let target_trimmed = target_song_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(tid) = target_trimmed {
+        if push_if_missing(tid) {
+            return result;
+        }
+    }
+
+    let anchor_idx = target_trimmed
+        .and_then(|tid| {
+            start_index
+                .filter(|&idx| song_ids.get(idx).map(|s| s.trim()) == Some(tid))
+                .or_else(|| song_ids.iter().position(|s| s.trim() == tid))
+        })
+        .or(start_index);
+
+    if let Some(raw_anchor) = anchor_idx {
+        let anchor = raw_anchor.min(song_ids.len() - 1);
+        if push_if_missing(&song_ids[anchor]) {
+            return result;
+        }
+        let max_offset = anchor.max(song_ids.len() - 1 - anchor);
+        for offset in 1..=max_offset {
+            if let Some(right) = anchor.checked_add(offset).filter(|&i| i < song_ids.len()) {
+                if push_if_missing(&song_ids[right]) {
+                    return result;
+                }
+            }
+            if let Some(left) = anchor.checked_sub(offset) {
+                if push_if_missing(&song_ids[left]) {
+                    return result;
+                }
+            }
+        }
+    } else {
+        for id in song_ids {
+            if push_if_missing(id) {
+                return result;
+            }
+        }
+    }
+
+    result
+}
+
 /// Hydrates `song_ids` into `PlayerTrack`s from local SQLite first, then falls back to
 /// `snapshot.queue_tracks` / snapshot track fields and finally OpenSubsonic `getSong` so
 /// freshly acquired tracks from Web or Android never silently disappear when transferred or queued.
@@ -6769,6 +6885,8 @@ async fn hydrate_connect_tracks(
     core: &SoulbeetCore,
     song_ids: &[String],
     snapshot: Option<&PlaybackSnapshotDto>,
+    start_index: Option<usize>,
+    target_song_id: Option<&str>,
 ) -> Vec<PlayerTrack> {
     if song_ids.is_empty() {
         return Vec::new();
@@ -6819,30 +6937,23 @@ async fn hydrate_connect_tracks(
         }
     }
 
-    let mut remote_missing_ids: Vec<String> = Vec::new();
-    let mut seen_missing: HashSet<&str> = HashSet::new();
-    for id in song_ids {
-        let trimmed = id.trim();
-        if trimmed.is_empty()
-            || local_by_id.contains_key(trimmed)
-            || snap_by_id.contains_key(trimmed)
-        {
-            continue;
-        }
-        if seen_missing.insert(trimmed) {
-            remote_missing_ids.push(trimmed.to_string());
-        }
-    }
+    const MAX_REMOTE_HYDRATE: usize = 25;
+    let remote_missing_ids = prioritize_remote_missing_song_ids(
+        song_ids,
+        |id| local_by_id.contains_key(id) || snap_by_id.contains_key(id),
+        start_index,
+        target_song_id,
+        MAX_REMOTE_HYDRATE,
+    );
 
     let mut remote_by_id: HashMap<String, PlayerTrack> = HashMap::new();
     if !remote_missing_ids.is_empty() && !core.is_offline_only() {
         if let Some(creds) = resolve_navidrome_credentials_for_hydration(studio, core).await {
             let http = studio.http_client.peek().clone();
-            const MAX_REMOTE_HYDRATE: usize = 25;
             const MAX_REMOTE_HYDRATE_CONCURRENCY: usize = 6;
             const REMOTE_HYDRATE_TIMEOUT: Duration = Duration::from_secs(5);
 
-            let mut pending = remote_missing_ids.into_iter().take(MAX_REMOTE_HYDRATE);
+            let mut pending = remote_missing_ids.into_iter();
             let mut join_set: tokio::task::JoinSet<(String, Option<PlayerTrack>)> =
                 tokio::task::JoinSet::new();
 
@@ -6977,7 +7088,8 @@ fn apply_connect_command(
             let my_cmd_gen = cmd_gen_arc.load(Ordering::SeqCst);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
-                let tracks = hydrate_connect_tracks(&mut studio, &core, &song_ids, None).await;
+                let tracks =
+                    hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
                 if tracks.is_empty() {
                     return;
                 }
@@ -7028,7 +7140,8 @@ fn apply_connect_command(
             let my_cmd_gen = cmd_gen_arc.load(Ordering::SeqCst);
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
-                let tracks = hydrate_connect_tracks(&mut studio, &core, &song_ids, None).await;
+                let tracks =
+                    hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
                 if tracks.is_empty() {
                     return;
                 }
@@ -7074,7 +7187,15 @@ fn apply_connect_command(
             let initial_controlled = studio.controlled_device_id.peek().clone();
             spawn(async move {
                 let target_song_id = song_ids.get(start_index).cloned();
-                let queue = hydrate_connect_tracks(&mut studio, &core, &song_ids, None).await;
+                let queue = hydrate_connect_tracks(
+                    &mut studio,
+                    &core,
+                    &song_ids,
+                    None,
+                    Some(start_index),
+                    target_song_id.as_deref(),
+                )
+                .await;
                 if queue.is_empty() {
                     return;
                 }
@@ -7144,8 +7265,15 @@ fn apply_connect_command(
                     .song_id
                     .clone()
                     .or_else(|| source_ids.get(snapshot.queue_index).cloned());
-                let mut queue =
-                    hydrate_connect_tracks(&mut studio, &core, &source_ids, Some(&snapshot)).await;
+                let mut queue = hydrate_connect_tracks(
+                    &mut studio,
+                    &core,
+                    &source_ids,
+                    Some(&snapshot),
+                    Some(snapshot.queue_index),
+                    target_song_id.as_deref(),
+                )
+                .await;
                 if queue.is_empty() {
                     return;
                 }
@@ -9060,5 +9188,43 @@ mod tests {
             ]),
             "Added 3 tracks to your library"
         );
+    }
+
+    #[test]
+    fn prioritize_remote_missing_song_ids_puts_target_and_neighbors_first() {
+        let song_ids: Vec<String> = (0..60).map(|i| format!("song-{i}")).collect();
+        let prioritized = prioritize_remote_missing_song_ids(
+            &song_ids,
+            |_| false,
+            Some(40),
+            Some("song-40"),
+            25,
+        );
+        assert_eq!(prioritized.len(), 25);
+        assert_eq!(prioritized[0], "song-40");
+        assert_eq!(prioritized[1], "song-41");
+        assert_eq!(prioritized[2], "song-39");
+        assert_eq!(prioritized[3], "song-42");
+        assert_eq!(prioritized[4], "song-38");
+
+        // Works with start_index alone (no explicit target_song_id) and skips resolved neighbors.
+        let resolved: HashSet<&str> = ["song-41", "song-39"].into_iter().collect();
+        let prioritized_no_target = prioritize_remote_missing_song_ids(
+            &song_ids,
+            |id| resolved.contains(id),
+            Some(40),
+            None,
+            25,
+        );
+        assert_eq!(prioritized_no_target.len(), 25);
+        assert_eq!(prioritized_no_target[0], "song-40");
+        assert_eq!(prioritized_no_target[1], "song-42");
+        assert_eq!(prioritized_no_target[2], "song-38");
+
+        // Without start_index or target_song_id, preserves sequential queue order up to cap.
+        let sequential = prioritize_remote_missing_song_ids(&song_ids, |_| false, None, None, 25);
+        assert_eq!(sequential.len(), 25);
+        assert_eq!(sequential[0], "song-0");
+        assert_eq!(sequential[24], "song-24");
     }
 }

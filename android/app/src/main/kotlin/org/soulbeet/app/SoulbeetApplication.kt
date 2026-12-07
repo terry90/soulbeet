@@ -39,7 +39,6 @@ class SoulbeetApplication : Application() {
         connectController = SoulbeetConnectController(
             appContext = applicationContext,
             appScope = appScope,
-            prefsStore = preferencesStore,
             mediaBridge = mediaBridge,
             mediaRepository = SoulbeetMediaRepository.shared,
         )

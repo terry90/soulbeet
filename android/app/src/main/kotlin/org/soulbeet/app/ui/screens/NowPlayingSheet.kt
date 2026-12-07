@@ -101,6 +101,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -1355,6 +1356,8 @@ fun ConnectDevicesSheet(
     val selfId = state.config.deviceId
     val controlledDevice = state.controlledDevice
     val hasLocalQueue = state.playback.currentTrackId != null || state.playback.queueTrackIds.isNotEmpty()
+    val hasRemoteQueue = state.isRemoteControlling && state.controlledSnapshot?.hasTransferableContent() == true
+    val canTransfer = hasLocalQueue || hasRemoteQueue
     val hasOtherActive = connect?.activeDeviceId != null && connect.activeDeviceId != selfId
 
     var editingSelfName by remember { mutableStateOf(false) }
@@ -1796,7 +1799,7 @@ fun ConnectDevicesSheet(
                                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                                 )
                                             }
-                                            if (hasLocalQueue) {
+                                            if (!isControlled && canTransfer) {
                                                 Surface(
                                                     onClick = { onTransferTo(dev.deviceId) },
                                                     color = colors.accentSurface,

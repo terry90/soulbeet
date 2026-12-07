@@ -10,6 +10,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -682,7 +683,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         soulbeetApp?.connectController ?: SoulbeetConnectController(
             appContext = appContext,
             appScope = appScope,
-            prefsStore = prefsStore,
             mediaBridge = mediaBridge,
             mediaRepository = SoulbeetMediaRepository.shared,
         )
@@ -740,13 +740,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val libraryTracksGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var activeTrackDetailsJob: Job? = null
     private val activeTrackDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
-    private var remoteDetailsJob: Job? = null
-    private val remoteDetailsGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var remotePositionTickerJob: Job? = null
     private var remoteSnapshotReceivedWallMs: Long? = null
     private var lastRemoteSnapshotKey: String? = null
     private var optimisticRemoteSeek: Pair<Long, Long>? = null
     private var userDismissedRemoteAutoForDeviceId: String? = null
+    private val remoteSnapshotHydrator = RemoteSnapshotHydrator(
+        scope = viewModelScope,
+        ioDispatcher = Dispatchers.IO,
+        coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        isStillControlled = { expectedId -> _controlledDeviceId.value == expectedId },
+        onApplyImmediateQueue = { immediateQueue ->
+            _uiState.update { it.copy(remoteQueueTracks = immediateQueue) }
+        },
+        onClearDetails = {
+            _uiState.update {
+                it.copy(
+                    remoteTrackDetails = null,
+                    remoteDiscoveryInfo = null,
+                    remoteQueueTracks = emptyList(),
+                )
+            }
+        },
+        onApplyHydrated = { trackDetail, discoveryInfo, enrichedQueue ->
+            _uiState.update {
+                it.copy(
+                    remoteTrackDetails = trackDetail,
+                    remoteDiscoveryInfo = discoveryInfo,
+                    remoteQueueTracks = enrichedQueue,
+                )
+            }
+        },
+    )
     private var transferSyncJob: Job? = null
     private val pendingImportedTitles = mutableListOf<String>()
     private var coverArtWarmJob: Job? = null
@@ -1276,9 +1301,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeTrackDetailsJob?.cancel()
             activeTrackDetailsJob = null
             activeTrackDetailsGen.incrementAndGet()
-            remoteDetailsJob?.cancel()
-            remoteDetailsJob = null
-            remoteDetailsGen.incrementAndGet()
+            remoteSnapshotHydrator.clear(clearUiState = false)
             remotePositionTickerJob?.cancel()
             remotePositionTickerJob = null
             _controlledDeviceId.value = null
@@ -2809,9 +2832,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasTrackId = trackId.isNotBlank()
         val hasDiscoveryId = !discoveryTrackId.isNullOrBlank()
-        val prevDeck = _uiState.value.triageDeck
-        val prevPlaybackCtx = if (hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
-            _uiState.value.playback.toTrackActionContext()
+        val prevStateSnapshot = _uiState.value
+        val prevDeck = prevStateSnapshot.triageDeck
+        val prevRemoteTrackDetails = prevStateSnapshot.remoteTrackDetails
+        val prevRemoteDiscoveryInfo = prevStateSnapshot.remoteDiscoveryInfo
+        val prevRemoteQueueTracks = prevStateSnapshot.remoteQueueTracks
+        val prevPlaybackCtx = if (hasTrackId && prevStateSnapshot.playback.currentTrackId == trackId) {
+            prevStateSnapshot.playback.toTrackActionContext()
         } else {
             null
         }
@@ -2819,6 +2846,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Synchronous 0ms optimistic UI update before launching IO/MediaController work.
         hiddenTriageIds.update { it + guardKeys }
         _uiState.update { state ->
+            val updatedRemoteDetails = if (hasTrackId && state.remoteTrackDetails?.id == trackId) {
+                state.remoteTrackDetails.copy(isDiscovery = false)
+            } else {
+                state.remoteTrackDetails
+            }
+            val updatedRemoteDiscovery = if (hasTrackId && state.remoteDiscoveryInfo?.songId == trackId) {
+                null
+            } else {
+                state.remoteDiscoveryInfo
+            }
+            val updatedRemoteQueue = if (hasTrackId && state.remoteQueueTracks.any { it.id == trackId }) {
+                state.remoteQueueTracks.map { t -> if (t.id == trackId) t.copy(isDiscovery = false) else t }
+            } else {
+                state.remoteQueueTracks
+            }
             state.copy(
                 inFlightTriageIds = state.inFlightTriageIds + guardKeys,
                 triageDeck = state.triageDeck.filterNot {
@@ -2830,6 +2872,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.playback
                 },
+                remoteTrackDetails = updatedRemoteDetails,
+                remoteDiscoveryInfo = updatedRemoteDiscovery,
+                remoteQueueTracks = updatedRemoteQueue,
             )
         }
         prevPlaybackCtx?.let { ctx ->
@@ -2879,6 +2924,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             state.playback
                         },
+                        remoteTrackDetails = if (hasTrackId && state.remoteTrackDetails?.id == trackId) {
+                            prevRemoteTrackDetails
+                        } else {
+                            state.remoteTrackDetails
+                        },
+                        remoteDiscoveryInfo = if (hasTrackId && prevRemoteDiscoveryInfo?.songId == trackId) {
+                            prevRemoteDiscoveryInfo
+                        } else {
+                            state.remoteDiscoveryInfo
+                        },
+                        remoteQueueTracks = if (hasTrackId && prevRemoteQueueTracks.any { it.id == trackId }) {
+                            prevRemoteQueueTracks
+                        } else {
+                            state.remoteQueueTracks
+                        },
                     )
                 }
                 if (prevPlaybackCtx != null && hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
@@ -2902,9 +2962,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasTrackId = trackId.isNotBlank()
         val hasDiscoveryId = !discoveryTrackId.isNullOrBlank()
-        val prevDeck = _uiState.value.triageDeck
-        val prevPlaybackCtx = if (hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
-            _uiState.value.playback.toTrackActionContext()
+        val prevStateSnapshot = _uiState.value
+        val prevDeck = prevStateSnapshot.triageDeck
+        val prevRemoteTrackDetails = prevStateSnapshot.remoteTrackDetails
+        val prevRemoteDiscoveryInfo = prevStateSnapshot.remoteDiscoveryInfo
+        val prevRemoteQueueTracks = prevStateSnapshot.remoteQueueTracks
+        val prevPlaybackCtx = if (hasTrackId && prevStateSnapshot.playback.currentTrackId == trackId) {
+            prevStateSnapshot.playback.toTrackActionContext()
         } else {
             null
         }
@@ -2912,16 +2976,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Synchronous 0ms optimistic UI update before launching IO work.
         hiddenTriageIds.update { it + guardKeys }
         _uiState.update { state ->
-            state.copy(
-                inFlightTriageIds = state.inFlightTriageIds + guardKeys,
-                triageDeck = state.triageDeck.filterNot {
+            val remoteUpdated = if (hasTrackId) {
+                applyOptimisticStarToRemoteState(state, trackId, starred = true)
+            } else {
+                state
+            }
+            remoteUpdated.copy(
+                inFlightTriageIds = remoteUpdated.inFlightTriageIds + guardKeys,
+                triageDeck = remoteUpdated.triageDeck.filterNot {
                     (hasDiscoveryId && it.discovery.id == discoveryTrackId) ||
                         (hasTrackId && it.discovery.songId == trackId)
                 },
-                playback = if (hasTrackId && state.playback.currentTrackId == trackId) {
-                    state.playback.copy(isPendingDiscovery = false, isStarred = true)
+                playback = if (hasTrackId && remoteUpdated.playback.currentTrackId == trackId) {
+                    remoteUpdated.playback.copy(isPendingDiscovery = false, isStarred = true)
                 } else {
-                    state.playback
+                    remoteUpdated.playback
                 },
             )
         }
@@ -2967,6 +3036,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             state.playback
                         },
+                        remoteTrackDetails = if (hasTrackId && state.remoteTrackDetails?.id == trackId) {
+                            prevRemoteTrackDetails
+                        } else {
+                            state.remoteTrackDetails
+                        },
+                        remoteDiscoveryInfo = if (hasTrackId && prevRemoteDiscoveryInfo?.songId == trackId) {
+                            prevRemoteDiscoveryInfo
+                        } else {
+                            state.remoteDiscoveryInfo
+                        },
+                        remoteQueueTracks = if (hasTrackId && prevRemoteQueueTracks.any { it.id == trackId }) {
+                            prevRemoteQueueTracks
+                        } else {
+                            state.remoteQueueTracks
+                        },
                     )
                 }
                 if (prevPlaybackCtx != null && hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
@@ -3004,7 +3088,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (hasTrackId) {
-            mediaBridge.removeTrackFromQueue(trackId)
+            val currentState = _uiState.value
+            if (currentState.isRemoteControlling) {
+                val remoteIdx = currentState.controlledSnapshot?.let { snap ->
+                    findRemoteQueueIndexForTrackId(snap, trackId)
+                }
+                if (remoteIdx != null) {
+                    sendRemoteCommand(FfiConnectCommand.RemoveFromQueue(index = remoteIdx))
+                }
+            } else {
+                mediaBridge.removeTrackFromQueue(trackId)
+            }
         }
         undoController.scheduleDrop(
             PendingDropAction(
@@ -3024,6 +3118,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleStarTrack(trackId: String, currentlyStarred: Boolean, discoveryTrackId: String? = null) {
+        val nextStarred = !currentlyStarred
+        val prevState = _uiState.value
+        val prevRemoteTrackDetails = prevState.remoteTrackDetails
+        val prevRemoteDiscoveryInfo = prevState.remoteDiscoveryInfo
+        val prevRemoteQueueTracks = prevState.remoteQueueTracks
+        _uiState.update { state ->
+            applyOptimisticStarToRemoteState(
+                state = state,
+                trackId = trackId,
+                starred = nextStarred,
+            )
+        }
         viewModelScope.launch {
             val handledBySession = if (_uiState.value.playback.currentTrackId == trackId) {
                 mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_STAR_TOGGLE)
@@ -3037,18 +3143,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     FfiOutboxMutation.Star(songId = trackId, discoveryTrackId = discoveryTrackId)
                 }
-                withContext(Dispatchers.IO) {
+                val enqueueResult = withContext(Dispatchers.IO) {
                     runCatching {
                         core.enqueueMutation(mutation)
                         SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
                     }
                 }
+                if (enqueueResult.isFailure) {
+                    _uiState.update { state ->
+                        state.copy(
+                            remoteTrackDetails = if (state.remoteTrackDetails?.id == trackId) {
+                                prevRemoteTrackDetails
+                            } else {
+                                state.remoteTrackDetails
+                            },
+                            remoteDiscoveryInfo = if (prevRemoteDiscoveryInfo?.songId == trackId) {
+                                prevRemoteDiscoveryInfo
+                            } else {
+                                state.remoteDiscoveryInfo
+                            },
+                            remoteQueueTracks = if (prevRemoteQueueTracks.any { it.id == trackId }) {
+                                prevRemoteQueueTracks
+                            } else {
+                                state.remoteQueueTracks
+                            },
+                        )
+                    }
+                    return@launch
+                }
                 if (_uiState.value.playback.currentTrackId == trackId) {
                     _uiState.value.playback.toTrackActionContext()?.let { ctx ->
                         SoulbeetMediaRepository.shared.updateTrackContext(
                             ctx.copy(
-                                isStarred = !currentlyStarred,
-                                isPendingDiscovery = if (!currentlyStarred) false else ctx.isPendingDiscovery,
+                                isStarred = nextStarred,
+                                isPendingDiscovery = if (nextStarred) false else ctx.isPendingDiscovery,
                             ),
                         )
                     }
@@ -3060,9 +3188,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rateTrack(trackId: String, rating: Int, discoveryTrackId: String? = null) {
         val clamped = rating.coerceIn(0, 5)
+        val prevState = _uiState.value
+        val prevRemoteTrackDetails = prevState.remoteTrackDetails
+        val prevRemoteQueueTracks = prevState.remoteQueueTracks
+        _uiState.update { state ->
+            applyOptimisticRatingToRemoteState(
+                state = state,
+                trackId = trackId,
+                rating = clamped,
+            )
+        }
         viewModelScope.launch {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            withContext(Dispatchers.IO) {
+            val enqueueResult = withContext(Dispatchers.IO) {
                 runCatching {
                     core.enqueueMutation(
                         FfiOutboxMutation.Rate(
@@ -3073,6 +3211,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
                 }
+            }
+            if (enqueueResult.isFailure) {
+                _uiState.update { state ->
+                    state.copy(
+                        remoteTrackDetails = if (state.remoteTrackDetails?.id == trackId) {
+                            prevRemoteTrackDetails
+                        } else {
+                            state.remoteTrackDetails
+                        },
+                        remoteQueueTracks = if (prevRemoteQueueTracks.any { it.id == trackId }) {
+                            prevRemoteQueueTracks
+                        } else {
+                            state.remoteQueueTracks
+                        },
+                    )
+                }
+                return@launch
             }
             if (_uiState.value.playback.currentTrackId == trackId) {
                 _uiState.value.playback.toTrackActionContext()?.let { ctx ->
@@ -5291,34 +5446,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Transfers local playback atomically to [targetDeviceId], pauses local ExoPlayer, and enters
-     * Remote Control Mode for [targetDeviceId] so controls follow playback seamlessly.
+     * Transfers playback atomically to [targetDeviceId] and enters Remote Control Mode for
+     * [targetDeviceId]. When already in Remote Control Mode, transfers the controlled remote
+     * device's interpolated snapshot instead of stale local ExoPlayer state; when transferring
+     * from local phone playback, pauses local ExoPlayer only after the transfer send succeeds.
      */
     fun transferPlaybackToDevice(targetDeviceId: String) {
-        val selfId = _uiState.value.config.deviceId
+        val state = _uiState.value
+        val selfId = state.config.deviceId
         if (targetDeviceId.isBlank() || targetDeviceId == selfId) {
             claimActiveConnectDevice()
             return
         }
-        val targetName = _uiState.value.connectState?.devices
+        if (state.isRemoteControlling && state.controlledDeviceId == targetDeviceId) {
+            _uiState.update { it.copy(showConnectSheet = false) }
+            return
+        }
+        val targetName = state.connectState?.devices
             ?.firstOrNull { it.deviceId == targetDeviceId }?.name ?: "remote device"
-        val localPb = _uiState.value.playback
-        val localPosMs = resolveLocalPlaybackPositionMs(
-            bridgeConnected = mediaBridge.isConnected.value,
-            bridgePositionMs = mediaBridge.playbackPositionMs.value,
-            repositoryPositionMs = localPb.positionMs,
+        val source = resolveTransferPlaybackSource(
+            isRemoteControlling = state.isRemoteControlling,
+            controlledSnapshot = state.controlledSnapshot,
+            receivedAtWallMs = remoteSnapshotReceivedWallMs,
+            optimisticRemoteSeek = optimisticRemoteSeek,
+            buildLocalSnapshot = {
+                val localPb = state.playback
+                val localPosMs = resolveLocalPlaybackPositionMs(
+                    bridgeConnected = mediaBridge.isConnected.value,
+                    bridgePositionMs = mediaBridge.playbackPositionMs.value,
+                    repositoryPositionMs = localPb.positionMs,
+                )
+                connectController.buildLocalPlaybackSnapshot(localPb, localPosMs)
+            },
         )
-        val snap = connectController.buildLocalPlaybackSnapshot(localPb, localPosMs)
-        // Pause local ExoPlayer immediately so audio never double-plays during handoff.
-        mediaBridge.pause()
         viewModelScope.launch(Dispatchers.IO) {
             val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            runCatching {
-                core.connectTransferPlaybackTo(targetDeviceId, snap)
-            }.onSuccess {
-                runCatching { core.connectState() }.getOrNull()?.let { st ->
+            executeConnectTransfer(
+                core = core,
+                targetDeviceId = targetDeviceId,
+                source = source,
+                pauseLocalPlayback = {
+                    withContext(Dispatchers.Main) {
+                        mediaBridge.pause()
+                    }
+                },
+                onConnectStateRefreshed = { st ->
                     connectController.updateCachedConnectState(st)
-                }
+                },
+            ).onSuccess {
                 withContext(Dispatchers.Main) {
                     setControlledDeviceInternal(targetDeviceId, clearDismissed = true)
                     _uiState.update { it.copy(showConnectSheet = false) }
@@ -5463,10 +5638,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (nextControlled != null) {
-            hydrateRemoteSnapshotDetails(nextSnap)
+            remoteSnapshotHydrator.onSnapshotUpdate(
+                controlledDeviceId = nextControlled,
+                snapshot = nextSnap,
+                force = nextControlled != prevControlled,
+            )
         } else {
-            remoteDetailsJob?.cancel()
-            remoteDetailsJob = null
+            remoteSnapshotHydrator.clear(clearUiState = false)
         }
         updateRemotePositionTicker()
     }
@@ -5482,27 +5660,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastRemoteSnapshotKey = null
         remoteSnapshotReceivedWallMs = if (deviceId != null) System.currentTimeMillis() else null
 
+        val switchedDevice = deviceId != prevControlled
+        if (switchedDevice) {
+            remoteSnapshotHydrator.clear(clearUiState = false)
+        }
+
         _uiState.update { cur ->
             cur.copy(
                 controlledDeviceId = deviceId,
                 optimisticRemoteVolume = null,
                 optimisticRemoteMuted = null,
-                remoteTrackDetails = if (deviceId == null) null else cur.remoteTrackDetails,
-                remoteDiscoveryInfo = if (deviceId == null) null else cur.remoteDiscoveryInfo,
-                remoteQueueTracks = if (deviceId == null) emptyList() else cur.remoteQueueTracks,
+                remoteTrackDetails = if (deviceId == null || switchedDevice) null else cur.remoteTrackDetails,
+                remoteDiscoveryInfo = if (deviceId == null || switchedDevice) null else cur.remoteDiscoveryInfo,
+                remoteQueueTracks = if (deviceId == null || switchedDevice) emptyList() else cur.remoteQueueTracks,
             )
         }
 
         val newEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
-        if (deviceId != prevControlled || newEffectiveTrackId != prevEffectiveTrackId) {
+        if (switchedDevice || newEffectiveTrackId != prevEffectiveTrackId) {
             if (newEffectiveTrackId != prevEffectiveTrackId) {
                 resetLyricsForEffectiveTrackChange()
             }
             if (deviceId != null) {
-                hydrateRemoteSnapshotDetails(_uiState.value.controlledSnapshot)
+                remoteSnapshotHydrator.onSnapshotUpdate(
+                    controlledDeviceId = deviceId,
+                    snapshot = _uiState.value.controlledSnapshot,
+                    force = true,
+                )
             } else {
-                remoteDetailsJob?.cancel()
-                remoteDetailsJob = null
+                remoteSnapshotHydrator.clear(clearUiState = false)
                 _effectivePlaybackPositionMs.value = mediaBridge.playbackPositionMs.value
             }
             updateRemotePositionTicker()
@@ -5591,100 +5777,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 _effectivePlaybackPositionMs.value = pos
-            }
-        }
-    }
-
-    private fun hydrateRemoteSnapshotDetails(snapshot: FfiPlaybackSnapshot?) {
-        remoteDetailsJob?.cancel()
-        val gen = remoteDetailsGen.incrementAndGet()
-        if (snapshot == null) {
-            _uiState.update {
-                it.copy(
-                    remoteTrackDetails = null,
-                    remoteDiscoveryInfo = null,
-                    remoteQueueTracks = emptyList(),
-                )
-            }
-            return
-        }
-
-        val songId = snapshot.songId
-        val activeRow = activeRemoteQueueRow(snapshot)
-        val hasQueueTracks = snapshot.queueTracks.isNotEmpty()
-        val displaySongIds = if (hasQueueTracks) {
-            snapshot.queueTracks.map { it.songId }
-        } else {
-            snapshot.queueSongIds
-        }
-        val immediateQueue = if (hasQueueTracks) {
-            snapshot.queueTracks.mapIndexed { rowIdx, item ->
-                val isActiveRow = activeRow != null && rowIdx == activeRow
-                val snapMatch = snapshot.takeIf { isActiveRow && it.songId == item.songId }
-                buildFallbackFfiTrack(
-                    songId = item.songId,
-                    title = item.title.takeIf { it.isNotBlank() }
-                        ?: snapMatch?.title?.takeIf { it.isNotBlank() }
-                        ?: "Track",
-                    artist = item.artist.takeIf { it.isNotBlank() } ?: snapMatch?.artist.orEmpty(),
-                    album = item.album.takeIf { it.isNotBlank() } ?: snapMatch?.album.orEmpty(),
-                    coverArtId = item.coverArtId?.takeIf { it.isNotBlank() }
-                        ?: snapMatch?.coverArtId?.takeIf { it.isNotBlank() }
-                        ?: item.songId,
-                    durationMs = item.durationMs.takeIf { it > 0uL } ?: (snapMatch?.durationMs ?: 0uL),
-                    isDiscovery = snapMatch?.isPendingDiscovery ?: false,
-                )
-            }
-        } else {
-            displaySongIds.mapIndexed { rowIdx, id ->
-                val isActiveRow = activeRow != null && rowIdx == activeRow
-                val snapMatch = snapshot.takeIf { isActiveRow && it.songId == id }
-                buildFallbackFfiTrack(
-                    songId = id,
-                    title = snapMatch?.title?.takeIf { it.isNotBlank() } ?: "Track",
-                    artist = snapMatch?.artist.orEmpty(),
-                    album = snapMatch?.album.orEmpty(),
-                    coverArtId = snapMatch?.coverArtId?.takeIf { it.isNotBlank() } ?: id,
-                    durationMs = snapMatch?.durationMs ?: 0uL,
-                    isDiscovery = snapMatch?.isPendingDiscovery ?: false,
-                )
-            }
-        }
-        _uiState.update { it.copy(remoteQueueTracks = immediateQueue) }
-
-        remoteDetailsJob = viewModelScope.launch {
-            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            val (trackDetail, discoveryInfo, enrichedQueue) = withContext(Dispatchers.IO) {
-                val td = songId?.takeIf { it.isNotBlank() }?.let { id ->
-                    runCatching { core.getTrack(id) }.getOrNull()
-                }
-                val disc = songId?.takeIf { it.isNotBlank() }?.let { id ->
-                    runCatching { core.listDiscoveryTriage(pendingOnly = true) }
-                        .getOrDefault(emptyList())
-                        .firstOrNull { it.songId == id }
-                }
-                val hydratedQueue = if (displaySongIds.isNotEmpty()) {
-                    hydrateConnectTracks(
-                        core = core,
-                        songIds = displaySongIds,
-                        fallbackItems = snapshot.queueTracks,
-                        fallbackActiveSnapshot = snapshot,
-                        activeSongId = songId,
-                        activeIndex = activeRow ?: -1,
-                        activeIsPendingDiscovery = snapshot.isPendingDiscovery,
-                    )
-                } else {
-                    emptyList()
-                }
-                Triple(td, disc, hydratedQueue)
-            }
-            if (remoteDetailsGen.get() != gen || _controlledDeviceId.value == null) return@launch
-            _uiState.update {
-                it.copy(
-                    remoteTrackDetails = trackDetail,
-                    remoteDiscoveryInfo = discoveryInfo,
-                    remoteQueueTracks = enrichedQueue,
-                )
             }
         }
     }
@@ -6508,4 +6600,380 @@ internal fun resolveRemoteControlTarget(
     val hasActiveSession = activeSnap?.let { it.isPlaying || !it.songId.isNullOrBlank() } == true
     if (!hasActiveSession) return null
     return activeId
+}
+
+internal fun FfiPlaybackSnapshot.hasTransferableContent(): Boolean =
+    !songId.isNullOrBlank() || queueSongIds.isNotEmpty() || queueTracks.isNotEmpty()
+
+internal data class ResolvedTransferSource(
+    val snapshot: FfiPlaybackSnapshot,
+    val fromLocalPlayback: Boolean,
+)
+
+/**
+ * Resolves the authoritative snapshot to transfer to another Connect device.
+ * When in Remote Control Mode with an active remote snapshot, interpolates the controlled device's
+ * full snapshot (matching Web's `build_transfer_snapshot` and Desktop's `resolve_transfer_snapshot`)
+ * instead of reading stale paused local ExoPlayer state.
+ */
+internal fun resolveTransferPlaybackSource(
+    isRemoteControlling: Boolean,
+    controlledSnapshot: FfiPlaybackSnapshot?,
+    receivedAtWallMs: Long?,
+    optimisticRemoteSeek: Pair<Long, Long>?,
+    nowMs: Long = System.currentTimeMillis(),
+    buildLocalSnapshot: () -> FfiPlaybackSnapshot,
+): ResolvedTransferSource {
+    if (isRemoteControlling && controlledSnapshot != null && controlledSnapshot.hasTransferableContent()) {
+        val interpolatedPosMs = if (optimisticRemoteSeek != null && nowMs - optimisticRemoteSeek.second < 1_500L) {
+            if (controlledSnapshot.isPlaying) {
+                val elapsed = (nowMs - optimisticRemoteSeek.second).coerceAtLeast(0L)
+                val dur = controlledSnapshot.durationMs.toLong().coerceAtLeast(0L)
+                val pos = optimisticRemoteSeek.first + elapsed
+                if (dur > 0L) pos.coerceAtMost(dur) else pos
+            } else {
+                optimisticRemoteSeek.first
+            }
+        } else {
+            interpolateSnapshotPositionMs(
+                snapshot = controlledSnapshot,
+                nowMs = nowMs,
+                receivedAtWallMs = receivedAtWallMs,
+            )
+        }.coerceAtLeast(0L)
+        return ResolvedTransferSource(
+            snapshot = controlledSnapshot.copy(
+                positionMs = interpolatedPosMs.toULong(),
+                updatedAtMs = nowMs,
+                updatedAtUnix = nowMs / 1_000L,
+            ),
+            fromLocalPlayback = false,
+        )
+    }
+    return ResolvedTransferSource(
+        snapshot = buildLocalSnapshot(),
+        fromLocalPlayback = true,
+    )
+}
+
+/**
+ * Executes a Connect playback transfer and pauses local ExoPlayer ONLY after the transfer succeeds
+ * AND only when transferring from local phone playback.
+ */
+internal suspend fun executeConnectTransfer(
+    core: CoreClient,
+    targetDeviceId: String,
+    source: ResolvedTransferSource,
+    pauseLocalPlayback: suspend () -> Unit,
+    onConnectStateRefreshed: (FfiConnectState) -> Unit,
+): Result<Unit> {
+    val result = runCatching {
+        core.connectTransferPlaybackTo(targetDeviceId, source.snapshot)
+    }
+    if (result.isSuccess) {
+        if (source.fromLocalPlayback) {
+            pauseLocalPlayback()
+        }
+        runCatching { core.connectState() }.getOrNull()?.let(onConnectStateRefreshed)
+    }
+    return result
+}
+
+internal data class RemoteHydrationKey(
+    val controlledDeviceId: String,
+    val songId: String?,
+    val queueSongIds: List<String>,
+    val queueTrackIds: List<String>,
+    val queueTracksOffset: UInt,
+    val queueWindowStart: UInt,
+    val isPendingDiscovery: Boolean,
+)
+
+internal fun buildRemoteHydrationKey(
+    controlledDeviceId: String?,
+    snapshot: FfiPlaybackSnapshot?,
+): RemoteHydrationKey? {
+    if (controlledDeviceId == null || snapshot == null) return null
+    return RemoteHydrationKey(
+        controlledDeviceId = controlledDeviceId,
+        songId = snapshot.songId,
+        queueSongIds = snapshot.queueSongIds,
+        queueTrackIds = snapshot.queueTracks.map { it.songId },
+        queueTracksOffset = snapshot.queueTracksOffset,
+        queueWindowStart = snapshot.queueWindowStart,
+        isPendingDiscovery = snapshot.isPendingDiscovery,
+    )
+}
+
+/**
+ * Memoizes remote snapshot hydration by structural queue/track identity so 5-second position ticks
+ * and 25-second keepalives never wipe hydrated `remoteQueueTracks` with un-hydrated stubs or re-hit
+ * local SQLite unnecessarily.
+ */
+internal class RemoteSnapshotHydrator(
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val coreProvider: () -> CoreClient?,
+    private val isStillControlled: (String) -> Boolean,
+    private val onApplyImmediateQueue: (List<FfiTrack>) -> Unit,
+    private val onClearDetails: () -> Unit,
+    private val onApplyHydrated: (FfiTrack?, FfiDiscoveryTrack?, List<FfiTrack>) -> Unit,
+) {
+    private var job: Job? = null
+    private val generation = java.util.concurrent.atomic.AtomicLong(0L)
+    private var lastKey: RemoteHydrationKey? = null
+
+    fun clear(clearUiState: Boolean = false) {
+        lastKey = null
+        job?.cancel()
+        job = null
+        generation.incrementAndGet()
+        if (clearUiState) {
+            onClearDetails()
+        }
+    }
+
+    fun onSnapshotUpdate(
+        controlledDeviceId: String?,
+        snapshot: FfiPlaybackSnapshot?,
+        force: Boolean = false,
+    ): Boolean {
+        if (controlledDeviceId == null) {
+            clear(clearUiState = false)
+            return false
+        }
+        if (snapshot == null) {
+            val hadKey = lastKey != null
+            clear(clearUiState = hadKey || force)
+            return hadKey || force
+        }
+        val nextKey = buildRemoteHydrationKey(controlledDeviceId, snapshot)
+        if (!force && nextKey == lastKey) {
+            return false
+        }
+        lastKey = nextKey
+        job?.cancel()
+        val gen = generation.incrementAndGet()
+
+        val songId = snapshot.songId
+        val activeRow = activeRemoteQueueRow(snapshot)
+        val hasQueueTracks = snapshot.queueTracks.isNotEmpty()
+        val displaySongIds = if (hasQueueTracks) {
+            snapshot.queueTracks.map { it.songId }
+        } else {
+            snapshot.queueSongIds
+        }
+        val immediateQueue = if (hasQueueTracks) {
+            snapshot.queueTracks.mapIndexed { rowIdx, item ->
+                val isActiveRow = activeRow != null && rowIdx == activeRow
+                val snapMatch = snapshot.takeIf { isActiveRow && it.songId == item.songId }
+                buildFallbackFfiTrack(
+                    songId = item.songId,
+                    title = item.title.takeIf { it.isNotBlank() }
+                        ?: snapMatch?.title?.takeIf { it.isNotBlank() }
+                        ?: "Track",
+                    artist = item.artist.takeIf { it.isNotBlank() } ?: snapMatch?.artist.orEmpty(),
+                    album = item.album.takeIf { it.isNotBlank() } ?: snapMatch?.album.orEmpty(),
+                    coverArtId = item.coverArtId?.takeIf { it.isNotBlank() }
+                        ?: snapMatch?.coverArtId?.takeIf { it.isNotBlank() }
+                        ?: item.songId,
+                    durationMs = item.durationMs.takeIf { it > 0uL } ?: (snapMatch?.durationMs ?: 0uL),
+                    isDiscovery = snapMatch?.isPendingDiscovery ?: false,
+                )
+            }
+        } else {
+            displaySongIds.mapIndexed { rowIdx, id ->
+                val isActiveRow = activeRow != null && rowIdx == activeRow
+                val snapMatch = snapshot.takeIf { isActiveRow && it.songId == id }
+                buildFallbackFfiTrack(
+                    songId = id,
+                    title = snapMatch?.title?.takeIf { it.isNotBlank() } ?: "Track",
+                    artist = snapMatch?.artist.orEmpty(),
+                    album = snapMatch?.album.orEmpty(),
+                    coverArtId = snapMatch?.coverArtId?.takeIf { it.isNotBlank() } ?: id,
+                    durationMs = snapMatch?.durationMs ?: 0uL,
+                    isDiscovery = snapMatch?.isPendingDiscovery ?: false,
+                )
+            }
+        }
+        onApplyImmediateQueue(immediateQueue)
+
+        job = scope.launch {
+            val core = coreProvider()
+            if (core == null) {
+                if (generation.get() == gen) {
+                    lastKey = null
+                }
+                return@launch
+            }
+            val (trackDetail, discoveryInfo, enrichedQueue) = withContext(ioDispatcher) {
+                val td = songId?.takeIf { it.isNotBlank() }?.let { id ->
+                    runCatching { core.getTrack(id) }.getOrNull()
+                }
+                val disc = songId?.takeIf { it.isNotBlank() }?.let { id ->
+                    runCatching { core.listDiscoveryTriage(pendingOnly = true) }
+                        .getOrDefault(emptyList())
+                        .firstOrNull { it.songId == id }
+                }
+                val hydratedQueue = if (displaySongIds.isNotEmpty()) {
+                    hydrateConnectTracks(
+                        core = core,
+                        songIds = displaySongIds,
+                        fallbackItems = snapshot.queueTracks,
+                        fallbackActiveSnapshot = snapshot,
+                        activeSongId = songId,
+                        activeIndex = activeRow ?: -1,
+                        activeIsPendingDiscovery = snapshot.isPendingDiscovery,
+                    )
+                } else {
+                    emptyList()
+                }
+                Triple(td, disc, hydratedQueue)
+            }
+            if (generation.get() != gen || !isStillControlled(controlledDeviceId)) return@launch
+            onApplyHydrated(trackDetail, discoveryInfo, enrichedQueue)
+        }
+        return true
+    }
+}
+
+internal fun applyOptimisticStarToRemoteState(
+    state: AppUiState,
+    trackId: String,
+    starred: Boolean,
+): AppUiState {
+    if (trackId.isBlank()) return state
+    val updatedDetails = when {
+        state.remoteTrackDetails?.id == trackId -> state.remoteTrackDetails.copy(
+            starred = starred,
+            isDiscovery = if (starred) false else state.remoteTrackDetails.isDiscovery,
+        )
+        state.remoteTrackDetails == null &&
+            state.isRemoteControlling &&
+            state.controlledSnapshot?.songId == trackId -> {
+            val snap = state.controlledSnapshot!!
+            buildFallbackFfiTrack(
+                songId = trackId,
+                title = snap.title.orEmpty(),
+                artist = snap.artist.orEmpty(),
+                album = snap.album.orEmpty(),
+                coverArtId = snap.coverArtId,
+                durationMs = snap.durationMs,
+                isDiscovery = if (starred) false else snap.isPendingDiscovery,
+            ).copy(starred = starred)
+        }
+        else -> state.remoteTrackDetails
+    }
+    val updatedDiscovery = if (starred && state.remoteDiscoveryInfo?.songId == trackId) {
+        null
+    } else {
+        state.remoteDiscoveryInfo
+    }
+    val hasQueueMatch = state.remoteQueueTracks.any { it.id == trackId }
+    val updatedQueue = if (hasQueueMatch) {
+        state.remoteQueueTracks.map { track ->
+            if (track.id == trackId) {
+                track.copy(
+                    starred = starred,
+                    isDiscovery = if (starred) false else track.isDiscovery,
+                )
+            } else {
+                track
+            }
+        }
+    } else {
+        state.remoteQueueTracks
+    }
+    if (updatedDetails === state.remoteTrackDetails &&
+        updatedDiscovery === state.remoteDiscoveryInfo &&
+        updatedQueue === state.remoteQueueTracks
+    ) {
+        return state
+    }
+    return state.copy(
+        remoteTrackDetails = updatedDetails,
+        remoteDiscoveryInfo = updatedDiscovery,
+        remoteQueueTracks = updatedQueue,
+    )
+}
+
+internal fun applyOptimisticRatingToRemoteState(
+    state: AppUiState,
+    trackId: String,
+    rating: Int,
+): AppUiState {
+    if (trackId.isBlank()) return state
+    val clamped = rating.coerceIn(0, 5).toLong()
+    val updatedDetails = when {
+        state.remoteTrackDetails?.id == trackId -> state.remoteTrackDetails.copy(
+            userRating = clamped,
+        )
+        state.remoteTrackDetails == null &&
+            state.isRemoteControlling &&
+            state.controlledSnapshot?.songId == trackId -> {
+            val snap = state.controlledSnapshot!!
+            buildFallbackFfiTrack(
+                songId = trackId,
+                title = snap.title.orEmpty(),
+                artist = snap.artist.orEmpty(),
+                album = snap.album.orEmpty(),
+                coverArtId = snap.coverArtId,
+                durationMs = snap.durationMs,
+                isDiscovery = snap.isPendingDiscovery,
+            ).copy(userRating = clamped)
+        }
+        else -> state.remoteTrackDetails
+    }
+    val hasQueueMatch = state.remoteQueueTracks.any { it.id == trackId }
+    val updatedQueue = if (hasQueueMatch) {
+        state.remoteQueueTracks.map { track ->
+            if (track.id == trackId) track.copy(userRating = clamped) else track
+        }
+    } else {
+        state.remoteQueueTracks
+    }
+    if (updatedDetails === state.remoteTrackDetails && updatedQueue === state.remoteQueueTracks) {
+        return state
+    }
+    return state.copy(
+        remoteTrackDetails = updatedDetails,
+        remoteQueueTracks = updatedQueue,
+    )
+}
+
+/**
+ * Resolves the true 0-based queue index of [trackId] inside a controlled remote device's
+ * [FfiPlaybackSnapshot], accounting for both `queueTracksOffset` and `queueWindowStart` and
+ * preferring the currently active queue occurrence when duplicates exist.
+ */
+internal fun findRemoteQueueIndexForTrackId(
+    snapshot: FfiPlaybackSnapshot,
+    trackId: String,
+): UInt? {
+    if (trackId.isBlank()) return null
+    if (snapshot.queueTracks.isNotEmpty()) {
+        val activeRow = activeRemoteQueueRow(snapshot)
+        if (activeRow != null && snapshot.queueTracks.getOrNull(activeRow)?.songId == trackId) {
+            return remoteQueueIndexForRow(snapshot, activeRow)
+        }
+        val rowIdx = snapshot.queueTracks.indexOfFirst { it.songId == trackId }
+        if (rowIdx >= 0) {
+            return remoteQueueIndexForRow(snapshot, rowIdx)
+        }
+    }
+    if (snapshot.queueSongIds.isNotEmpty()) {
+        val activeIdIdx = snapshot.queueIndex.toInt()
+        if (activeIdIdx in snapshot.queueSongIds.indices && snapshot.queueSongIds[activeIdIdx] == trackId) {
+            return (snapshot.queueWindowStart.toLong() + activeIdIdx.toLong())
+                .coerceIn(0L, UInt.MAX_VALUE.toLong())
+                .toUInt()
+        }
+        val idIdx = snapshot.queueSongIds.indexOfFirst { it == trackId }
+        if (idIdx >= 0) {
+            return (snapshot.queueWindowStart.toLong() + idIdx.toLong())
+                .coerceIn(0L, UInt.MAX_VALUE.toLong())
+                .toUInt()
+        }
+    }
+    return null
 }
