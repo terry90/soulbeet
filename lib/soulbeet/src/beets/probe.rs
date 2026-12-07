@@ -31,6 +31,12 @@ pub struct ProbeReport {
     pub loaded: Vec<String>,
     pub plugin_errors: Vec<PluginError>,
     pub metadata_sources: Vec<String>,
+    /// Candidate-producing metadata sources that currently incur a non-zero
+    /// `data_source` distance penalty on untagged imports (more than one
+    /// metadata source plugin loaded, with both `match.distance_weights.data_source`
+    /// and the source's `data_source_mismatch_penalty` > 0).
+    #[serde(default)]
+    pub data_source_penalty_sources: Vec<String>,
     /// The base config beets reads under the `-c` overlay, whether or not it exists.
     pub user_config_path: Option<String>,
     /// Absolute, resolved against the cwd the way beets resolves them.
@@ -242,6 +248,29 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
                         "Imports will not be tagged.",
                     ));
                 }
+                if report.metadata_sources.len() > 1
+                    && !report.data_source_penalty_sources.is_empty()
+                {
+                    let penalized = report.data_source_penalty_sources.join(", ");
+                    let all_sources = report.metadata_sources.join(", ");
+                    let mb_snippet = if report
+                        .data_source_penalty_sources
+                        .iter()
+                        .any(|s| s.eq_ignore_ascii_case("musicbrainz"))
+                    {
+                        "\nmusicbrainz:\n  data_source_mismatch_penalty: 0.0"
+                    } else {
+                        ""
+                    };
+                    issues.push(issue(
+                        Degraded,
+                        "data_source mismatch penalty will block auto-imports",
+                        format!(
+                            "Multiple metadata source plugins are enabled ({all_sources}) with a non-zero data_source penalty for {penalized}. Beets penalizes freshly downloaded files without a prior data_source tag, pushing exact matches above strong_rec_thresh into manual review.\nAdd to {}:\nmatch:\n  distance_weights:\n    data_source: 0.0{mb_snippet}",
+                            config.display()
+                        ),
+                    ));
+                }
                 for name in LOGIN_AT_IMPORT {
                     if report.loaded.iter().any(|p| p == name) {
                         issues.push(issue(
@@ -382,6 +411,7 @@ mod tests {
             loaded: vec!["musicbrainz".into()],
             plugin_errors: vec![],
             metadata_sources: sources.iter().map(|s| s.to_string()).collect(),
+            data_source_penalty_sources: vec![],
             user_config_path: Some("/tmp/.config/beets/config.yaml".into()),
             pluginpath: vec![],
             autotag: true,
@@ -420,6 +450,99 @@ mod tests {
         let h = assess_ok(report(&["Acoustid", "MusicBrainz"]));
         assert_eq!(h.level, HealthLevel::Ready);
         assert!(h.issues.is_empty());
+    }
+
+    #[test]
+    fn data_source_penalty_with_multiple_sources_is_degraded() {
+        let mut r = report(&["Acoustid", "MusicBrainz"]);
+        r.loaded = vec!["chroma".into(), "musicbrainz".into()];
+        r.data_source_penalty_sources = vec!["MusicBrainz".into()];
+        let h = assess_ok(r);
+        assert_eq!(h.level, HealthLevel::Degraded);
+        assert_eq!(
+            titles(&h),
+            ["data_source mismatch penalty will block auto-imports"]
+        );
+        let detail = &h.issues[0].detail;
+        assert!(detail.contains("Acoustid, MusicBrainz"), "{detail}");
+        assert!(detail.contains(CFG), "{detail}");
+        assert!(detail.contains("distance_weights:"), "{detail}");
+        assert!(detail.contains("data_source: 0.0"), "{detail}");
+        assert!(
+            detail.contains("data_source_mismatch_penalty: 0.0"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn data_source_penalty_without_musicbrainz_omits_musicbrainz_block() {
+        let mut r = report(&["MusicBrainz", "Discogs"]);
+        r.loaded = vec!["musicbrainz".into(), "discogs".into()];
+        r.data_source_penalty_sources = vec!["Discogs".into()];
+        let h = assess_ok(r);
+        assert_eq!(h.level, HealthLevel::Degraded);
+        let detail = &h.issues[0].detail;
+        assert!(detail.contains("Discogs"), "{detail}");
+        assert!(detail.contains("data_source: 0.0"), "{detail}");
+        assert!(!detail.contains("musicbrainz:"), "{detail}");
+    }
+
+    #[test]
+    fn shipped_beets_config_disables_data_source_penalty() {
+        let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../beets_config.yaml");
+        let raw = std::fs::read_to_string(&config_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", config_path.display()));
+
+        // Minimal indentation-aware YAML path lookup for top-level / nested scalar keys.
+        let mut stack: Vec<(usize, String)> = Vec::new();
+        let mut values: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+                continue;
+            }
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            let Some((key, rest)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let key = key.trim();
+            // Strip inline comments outside quotes.
+            let val = rest.split('#').next().unwrap_or("").trim();
+            while stack.last().is_some_and(|(i, _)| *i >= indent) {
+                stack.pop();
+            }
+            stack.push((indent, key.to_string()));
+            if !val.is_empty() {
+                let path = stack
+                    .iter()
+                    .map(|(_, k)| k.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                values.insert(path, val.to_string());
+            }
+        }
+
+        let ds_weight: f64 = values
+            .get("match.distance_weights.data_source")
+            .expect("match.distance_weights.data_source must be set in beets_config.yaml")
+            .parse()
+            .expect("match.distance_weights.data_source must be numeric");
+        assert_eq!(ds_weight, 0.0);
+
+        let mb_penalty: f64 = values
+            .get("musicbrainz.data_source_mismatch_penalty")
+            .expect("musicbrainz.data_source_mismatch_penalty must be set in beets_config.yaml")
+            .parse()
+            .expect("musicbrainz.data_source_mismatch_penalty must be numeric");
+        assert_eq!(mb_penalty, 0.0);
+
+        let search_limit: u32 = values
+            .get("musicbrainz.search_limit")
+            .expect("musicbrainz.search_limit must be set in beets_config.yaml")
+            .parse()
+            .expect("musicbrainz.search_limit must be an integer");
+        assert_eq!(search_limit, 20);
     }
 
     #[test]

@@ -489,7 +489,7 @@ pub(crate) fn AdminSetupChecklistCard(
                                         "{item.summary}"
                                     }
                                     if let Some(detail) = &item.detail {
-                                        p { class: "text-[11px] text-beet-text-tertiary leading-relaxed p-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
+                                        p { class: "text-[11px] text-beet-text-tertiary leading-relaxed whitespace-pre-wrap break-words p-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
                                             "{detail}"
                                         }
                                     }

@@ -3,7 +3,8 @@
 #
 # Run as `python -P -c <this file> CFG`, with the same env and cwd as beet.
 # Output keys: fatal, loaded, plugin_errors, metadata_sources,
-# user_config_path, pluginpath, autotag, import_hook.
+# data_source_penalty_sources, user_config_path, pluginpath, autotag,
+# import_hook.
 import json
 import logging
 import optparse
@@ -90,6 +91,7 @@ report = {
     "loaded": [],
     "plugin_errors": plugin_errors,
     "metadata_sources": [],
+    "data_source_penalty_sources": [],
     "user_config_path": None,
     "pluginpath": [],
     "autotag": True,
@@ -169,16 +171,14 @@ if "plugins" in locals():
     report["loaded"] = [p.name for p in loaded_plugins]
 
     progress("checking metadata sources")
+    source_plugins = []
     try:
         if "metadata_plugins" in locals():
-            report["metadata_sources"] = [
-                p.data_source
-                for p in metadata_plugins.find_metadata_source_plugins()
-            ]
+            source_plugins = list(metadata_plugins.find_metadata_source_plugins())
+            report["metadata_sources"] = [p.data_source for p in source_plugins]
         else:
-            report["metadata_sources"] = [
-                p.data_source for p in loaded_plugins if hasattr(p, "data_source")
-            ]
+            source_plugins = [p for p in loaded_plugins if hasattr(p, "data_source")]
+            report["metadata_sources"] = [p.data_source for p in source_plugins]
     except BaseException as exc:
         name = plugin_name_from_exc(exc)
         if name:
@@ -186,14 +186,54 @@ if "plugins" in locals():
         # Fall back to already-instantiated plugins so a failing source plugin
         # does not blank out healthy metadata sources.
         sources = []
+        source_plugins = []
         for p in loaded_plugins:
             if not hasattr(p, "data_source"):
                 continue
             try:
                 sources.append(p.data_source)
+                source_plugins.append(p)
             except BaseException as src_exc:
                 record_plugin_error(getattr(p, "name", "unknown"), src_exc)
         report["metadata_sources"] = sources
+
+    # Detect beets 2.11+ data_source mismatch penalties when more than one
+    # MetadataSourcePlugin is loaded (for example chroma + musicbrainz).
+    if report["fatal"] is None and len(source_plugins) > 1:
+        try:
+            ds_weight = float(
+                config["match"]["distance_weights"]["data_source"].as_number()
+            )
+        except confuse.NotFoundError:
+            ds_weight = 0.0
+        except confuse.ConfigError as exc:
+            report["fatal"] = f"configuration error: {exc}"
+            ds_weight = 0.0
+        except BaseException:
+            ds_weight = 0.0
+        if ds_weight > 0.0:
+            penalized = []
+            for p in source_plugins:
+                try:
+                    src = p.data_source
+                except BaseException:
+                    continue
+                if not src or src == "Acoustid":
+                    continue
+                try:
+                    if hasattr(p, "data_source_mismatch_penalty"):
+                        penalty = float(p.data_source_mismatch_penalty)
+                    elif "metadata_plugins" in locals() and hasattr(
+                        metadata_plugins, "get_penalty"
+                    ):
+                        penalty = float(metadata_plugins.get_penalty(src))
+                    else:
+                        penalty = 0.5
+                except BaseException:
+                    penalty = 0.5
+                if penalty > 0.0 and src not in penalized:
+                    penalized.append(src)
+            report["data_source_penalty_sources"] = penalized
 
 # Validate replaygain backend binary availability when replaygain loaded.
 if report["fatal"] is None and "replaygain" in report["loaded"]:
