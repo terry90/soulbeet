@@ -684,6 +684,28 @@ fn default_promote_threshold() -> u8 {
     3
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectRepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectQueueItemDto {
+    pub song_id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub album: String,
+    #[serde(default)]
+    pub cover_art_id: Option<String>,
+    #[serde(default)]
+    pub duration_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectDeviceDto {
     pub device_id: String,
@@ -713,12 +735,76 @@ pub struct PlaybackSnapshotDto {
     #[serde(default)]
     pub queue_song_ids: Vec<String>,
     pub queue_index: usize,
+    /// 0-based index of `queue_song_ids[0]` in the sender's full queue (`0` when not windowed).
+    /// The sender's true active queue index is `queue_window_start + queue_index`.
+    #[serde(default)]
+    pub queue_window_start: usize,
     pub volume: f32,
     #[serde(default)]
     pub is_pending_discovery: bool,
     pub updated_at_unix: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub shuffle: bool,
+    #[serde(default)]
+    pub repeat_mode: ConnectRepeatMode,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub queue_tracks: Vec<ConnectQueueItemDto>,
+    /// 0-based index of `queue_tracks[0]` in the sender's full queue.
+    #[serde(default)]
+    pub queue_tracks_offset: usize,
 }
 
+impl PlaybackSnapshotDto {
+    /// Returns the sender's true 0-based active index in its full queue.
+    pub fn true_queue_index(&self) -> usize {
+        self.queue_window_start.saturating_add(self.queue_index)
+    }
+
+    /// Returns the 0-based row inside `queue_tracks` corresponding to the active track,
+    /// or `None` if the active track falls outside the `queue_tracks` window.
+    pub fn active_queue_track_row(&self) -> Option<usize> {
+        self.true_queue_index()
+            .checked_sub(self.queue_tracks_offset)
+            .filter(|&row| row < self.queue_tracks.len())
+    }
+
+    /// Maps a 0-based row inside `queue_tracks` to the sender's true 0-based queue index
+    /// for remote queue commands (`JumpToQueueIndex`, `RemoveFromQueue`).
+    pub fn remote_index_for_track_row(&self, row: usize) -> usize {
+        self.queue_tracks_offset.saturating_add(row)
+    }
+
+    /// Returns `updated_at_ms` when populated (`> 0`), falling back to `updated_at_unix * 1000`.
+    pub fn effective_updated_at_ms(&self) -> i64 {
+        if self.updated_at_ms > 0 {
+            self.updated_at_ms
+        } else {
+            self.updated_at_unix.saturating_mul(1000)
+        }
+    }
+
+    /// Interpolates the current playback position at `now_ms` (Unix epoch milliseconds).
+    pub fn interpolated_position_ms(&self, now_ms: i64) -> u64 {
+        if !self.is_playing {
+            return self.position_ms;
+        }
+        let elapsed_ms = now_ms
+            .saturating_sub(self.effective_updated_at_ms())
+            .max(0) as u64;
+        let interpolated = self.position_ms.saturating_add(elapsed_ms);
+        if self.duration_ms > 0 {
+            interpolated.min(self.duration_ms)
+        } else {
+            interpolated
+        }
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConnectCommandDto {
@@ -743,8 +829,30 @@ pub enum ConnectCommandDto {
         from_device_id: String,
         snapshot: PlaybackSnapshotDto,
     },
+    SetMute {
+        muted: bool,
+    },
+    SetShuffle {
+        enabled: bool,
+    },
+    SetRepeat {
+        mode: ConnectRepeatMode,
+    },
+    JumpToQueueIndex {
+        index: usize,
+    },
+    EnqueueNext {
+        song_ids: Vec<String>,
+    },
+    EnqueueLast {
+        song_ids: Vec<String>,
+    },
+    RemoveFromQueue {
+        index: usize,
+    },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConnectClientMessageDto {
@@ -762,8 +870,16 @@ pub enum ConnectClientMessageDto {
         command: ConnectCommandDto,
     },
     ClaimActive,
+    RenameDevice {
+        name: String,
+    },
+    TransferTo {
+        target_device_id: String,
+        snapshot: PlaybackSnapshotDto,
+    },
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConnectServerEventDto {
@@ -842,5 +958,93 @@ mod tests {
             resolve_navidrome_base_url("/api/navidrome-proxy", None),
             "/api/navidrome-proxy"
         );
+    }
+
+    #[test]
+    fn connect_2_dtos_wire_compatible_with_shared() {
+        let dto_snap = PlaybackSnapshotDto {
+            song_id: Some("s1".into()),
+            title: Some("Track".into()),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            cover_art_id: Some("cov-1".into()),
+            is_playing: true,
+            position_ms: 12_000,
+            duration_ms: 200_000,
+            queue_song_ids: vec!["s1".into(), "s2".into()],
+            queue_index: 0,
+            queue_window_start: 100,
+            volume: 0.75,
+            is_pending_discovery: false,
+            updated_at_unix: 1_700_000_000,
+            updated_at_ms: 1_700_000_000_250,
+            shuffle: true,
+            repeat_mode: ConnectRepeatMode::All,
+            muted: true,
+            queue_tracks: vec![ConnectQueueItemDto {
+                song_id: "s1".into(),
+                title: "Track".into(),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                cover_art_id: Some("cov-1".into()),
+                duration_ms: 200_000,
+            }],
+            queue_tracks_offset: 100,
+        };
+        assert_eq!(dto_snap.true_queue_index(), 100);
+        assert_eq!(dto_snap.active_queue_track_row(), Some(0));
+        assert_eq!(dto_snap.remote_index_for_track_row(0), 100);
+
+        let msg = ConnectClientMessageDto::TransferTo {
+            target_device_id: "phone-1".into(),
+            snapshot: dto_snap.clone(),
+        };
+        let wire = serde_json::to_string(&msg).unwrap();
+        let parsed: shared::client::ConnectClientMessage = serde_json::from_str(&wire).unwrap();
+        assert!(matches!(
+            parsed,
+            shared::client::ConnectClientMessage::TransferTo { target_device_id, snapshot }
+                if target_device_id == "phone-1"
+                    && snapshot.shuffle
+                    && snapshot.muted
+                    && snapshot.repeat_mode == shared::client::ConnectRepeatMode::All
+                    && snapshot.queue_tracks.len() == 1
+                    && snapshot.queue_window_start == 100
+                    && snapshot.queue_tracks_offset == 100
+                    && snapshot.true_queue_index() == 100
+                    && snapshot.active_queue_track_row() == Some(0)
+        ));
+
+        let rename_wire = serde_json::to_string(&ConnectClientMessageDto::RenameDevice {
+            name: "Studio".into(),
+        })
+        .unwrap();
+        let parsed_rename: shared::client::ConnectClientMessage =
+            serde_json::from_str(&rename_wire).unwrap();
+        assert_eq!(
+            parsed_rename,
+            shared::client::ConnectClientMessage::RenameDevice {
+                name: "Studio".into()
+            }
+        );
+
+        for cmd in [
+            ConnectCommandDto::SetMute { muted: true },
+            ConnectCommandDto::SetShuffle { enabled: true },
+            ConnectCommandDto::SetRepeat {
+                mode: ConnectRepeatMode::One,
+            },
+            ConnectCommandDto::JumpToQueueIndex { index: 2 },
+            ConnectCommandDto::EnqueueNext {
+                song_ids: vec!["a".into()],
+            },
+            ConnectCommandDto::EnqueueLast {
+                song_ids: vec!["b".into()],
+            },
+            ConnectCommandDto::RemoveFromQueue { index: 1 },
+        ] {
+            let json = serde_json::to_string(&cmd).unwrap();
+            let _: shared::client::ConnectCommand = serde_json::from_str(&json).unwrap();
+        }
     }
 }

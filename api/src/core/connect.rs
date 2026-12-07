@@ -19,6 +19,9 @@ use crate::auth::UserId;
 const MAX_DEVICE_ID_CHARS: usize = 128;
 const MAX_DEVICE_NAME_CHARS: usize = 128;
 const MAX_QUEUE_SONG_IDS: usize = 500;
+const MAX_QUEUE_TRACKS: usize = 100;
+const MAX_QUEUE_ITEM_FIELD_CHARS: usize = 256;
+const PAUSE_ACK_WINDOW_MS: i64 = 1_500;
 
 fn cap_chars(s: String, max_chars: usize) -> String {
     let trimmed = s.trim();
@@ -29,14 +32,80 @@ fn cap_chars(s: String, max_chars: usize) -> String {
     }
 }
 
-fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
-    if snapshot.queue_song_ids.len() > MAX_QUEUE_SONG_IDS {
-        snapshot.queue_song_ids.truncate(MAX_QUEUE_SONG_IDS);
+pub(crate) fn sanitize_device_name(name: String) -> Option<String> {
+    let capped = cap_chars(name, MAX_DEVICE_NAME_CHARS);
+    if capped.is_empty() {
+        None
+    } else {
+        Some(capped)
     }
+}
+
+fn sanitize_volume(volume: f32) -> f32 {
+    if volume.is_nan() {
+        1.0
+    } else {
+        volume.clamp(0.0, 1.0)
+    }
+}
+
+fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
+    snapshot.volume = sanitize_volume(snapshot.volume);
     if snapshot.queue_song_ids.is_empty() {
         snapshot.queue_index = 0;
-    } else if snapshot.queue_index >= snapshot.queue_song_ids.len() {
-        snapshot.queue_index = snapshot.queue_song_ids.len() - 1;
+        snapshot.queue_window_start = 0;
+    } else {
+        let clamped_index = snapshot
+            .queue_index
+            .min(snapshot.queue_song_ids.len() - 1);
+        if snapshot.queue_song_ids.len() > MAX_QUEUE_SONG_IDS {
+            let total = snapshot.queue_song_ids.len();
+            let half = MAX_QUEUE_SONG_IDS / 2;
+            let win_start = clamped_index
+                .saturating_sub(half)
+                .min(total - MAX_QUEUE_SONG_IDS);
+            let win_end = win_start + MAX_QUEUE_SONG_IDS;
+            snapshot.queue_song_ids = snapshot.queue_song_ids[win_start..win_end].to_vec();
+            snapshot.queue_window_start =
+                snapshot.queue_window_start.saturating_add(win_start);
+            snapshot.queue_index = clamped_index - win_start;
+        } else {
+            snapshot.queue_index = clamped_index;
+        }
+    }
+    if snapshot.queue_tracks.is_empty() {
+        snapshot.queue_tracks_offset = 0;
+    } else if snapshot.queue_tracks.len() > MAX_QUEUE_TRACKS {
+        let total_tracks = snapshot.queue_tracks.len();
+        let active_local = snapshot
+            .true_queue_index()
+            .checked_sub(snapshot.queue_tracks_offset)
+            .filter(|&row| row < total_tracks);
+        if let Some(local_idx) = active_local {
+            let half = MAX_QUEUE_TRACKS / 2;
+            let track_win_start = local_idx
+                .saturating_sub(half)
+                .min(total_tracks - MAX_QUEUE_TRACKS);
+            let track_win_end = track_win_start + MAX_QUEUE_TRACKS;
+            snapshot.queue_tracks =
+                snapshot.queue_tracks[track_win_start..track_win_end].to_vec();
+            snapshot.queue_tracks_offset = snapshot
+                .queue_tracks_offset
+                .saturating_add(track_win_start);
+        } else {
+            snapshot.queue_tracks.truncate(MAX_QUEUE_TRACKS);
+        }
+    }
+    for item in &mut snapshot.queue_tracks {
+        item.song_id = cap_chars(std::mem::take(&mut item.song_id), MAX_QUEUE_ITEM_FIELD_CHARS);
+        item.title = cap_chars(std::mem::take(&mut item.title), MAX_QUEUE_ITEM_FIELD_CHARS);
+        item.artist = cap_chars(std::mem::take(&mut item.artist), MAX_QUEUE_ITEM_FIELD_CHARS);
+        item.album = cap_chars(std::mem::take(&mut item.album), MAX_QUEUE_ITEM_FIELD_CHARS);
+        item.cover_art_id = item
+            .cover_art_id
+            .take()
+            .map(|s| cap_chars(s, MAX_QUEUE_ITEM_FIELD_CHARS))
+            .filter(|s| !s.is_empty());
     }
     snapshot
 }
@@ -85,10 +154,13 @@ pub(crate) enum KeepaliveCheck {
 struct DeviceEntry {
     device: ConnectDevice,
     conn_id: u64,
-    /// True after another device claimed active playback and sent `Pause` to this device.
-    /// In-flight `UpdateState { is_playing: true }` frames will not auto-promote this device
-    /// back to active until it reports `is_playing: false` or explicitly calls `ClaimActive`.
+    /// True after another device took active playback while this device was playing.
+    /// Stale in-flight `UpdateState { is_playing: true }` frames within the pause handshake
+    /// window will not auto-promote this device back to active until it reports
+    /// `is_playing: false`, sends a fresh play snapshot past the window, or calls `ClaimActive`.
     awaiting_pause_ack: bool,
+    /// Baseline Unix epoch millisecond timestamp when `awaiting_pause_ack` was armed.
+    pause_ack_since_ms: Option<i64>,
 }
 
 /// Maximum concurrent registered devices kept per user in `ConnectHub`.
@@ -236,6 +308,7 @@ impl UserConnectRoom {
                         },
                         conn_id,
                         awaiting_pause_ack: false,
+                        pause_ack_since_ms: None,
                     },
                 );
                 self.refresh_active_flags();
@@ -270,6 +343,10 @@ impl ConnectHub {
 
     fn now_unix() -> i64 {
         chrono::Utc::now().timestamp()
+    }
+
+    fn now_ms() -> i64 {
+        chrono::Utc::now().timestamp_millis()
     }
 
     /// Registers `device_id` in `user`'s room, broadcasts the updated `DeviceList` to existing
@@ -366,6 +443,7 @@ impl ConnectHub {
                 },
                 conn_id,
                 awaiting_pause_ack: false,
+                pause_ack_since_ms: None,
             },
         );
         room.refresh_active_flags();
@@ -468,7 +546,7 @@ impl ConnectHub {
         let Some(room) = rooms.get_mut(user) else {
             return false;
         };
-        Self::apply_state_update(room, device_id, snapshot, Self::now_unix())
+        Self::apply_state_update(room, device_id, snapshot, Self::now_unix(), Self::now_ms())
     }
 
     /// Connection-aware state update: recovers from stale pruning before applying `snapshot`,
@@ -484,11 +562,12 @@ impl ConnectHub {
     ) -> ConnStatus {
         let snapshot = sanitize_snapshot(snapshot);
         let now = Self::now_unix();
+        let now_ms = Self::now_ms();
         let mut rooms = self.rooms.write().await;
         let room = rooms.entry(user.clone()).or_insert_with(UserConnectRoom::new);
         let status = room.ensure_conn(device_id, conn_id, name, platform, now);
         if status != ConnStatus::Superseded {
-            Self::apply_state_update(room, device_id, snapshot, now);
+            Self::apply_state_update(room, device_id, snapshot, now, now_ms);
         }
         status
     }
@@ -498,12 +577,23 @@ impl ConnectHub {
         device_id: &str,
         snapshot: PlaybackSnapshot,
         now: i64,
+        now_ms: i64,
     ) -> bool {
         let can_promote = match room.devices.get_mut(device_id) {
             Some(entry) => {
                 entry.device.last_seen_unix = now;
                 if !snapshot.is_playing {
                     entry.awaiting_pause_ack = false;
+                    entry.pause_ack_since_ms = None;
+                } else if entry.awaiting_pause_ack {
+                    if let Some(since_ms) = entry.pause_ack_since_ms {
+                        if snapshot.effective_updated_at_ms()
+                            > since_ms.saturating_add(PAUSE_ACK_WINDOW_MS)
+                        {
+                            entry.awaiting_pause_ack = false;
+                            entry.pause_ack_since_ms = None;
+                        }
+                    }
                 }
                 entry.device.snapshot = Some(snapshot.clone());
                 snapshot.is_playing && !entry.awaiting_pause_ack
@@ -522,10 +612,27 @@ impl ConnectHub {
 
         if let Some(prev_id) = previous_active {
             if let Some(prev_entry) = room.devices.get_mut(&prev_id) {
+                let prev_was_playing = prev_entry
+                    .device
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.is_playing);
+                let prev_ts = prev_entry
+                    .device
+                    .snapshot
+                    .as_ref()
+                    .map(PlaybackSnapshot::effective_updated_at_ms);
                 if let Some(ref mut prev_snap) = prev_entry.device.snapshot {
                     prev_snap.is_playing = false;
                 }
-                prev_entry.awaiting_pause_ack = true;
+                if prev_was_playing {
+                    prev_entry.awaiting_pause_ack = true;
+                    prev_entry.pause_ack_since_ms =
+                        Some(prev_ts.map_or(now_ms, |ts| now_ms.max(ts)));
+                } else {
+                    prev_entry.awaiting_pause_ack = false;
+                    prev_entry.pause_ack_since_ms = None;
+                }
             }
             room.send_to(
                 &prev_id,
@@ -549,15 +656,15 @@ impl ConnectHub {
 
     /// Transfers active playback to `claiming_device_id`.
     /// If another device was active, marks its snapshot paused (and guards against in-flight
-    /// `UpdateState` frames reclaiming active), sends `Pause` to it and, when it had a snapshot,
-    /// sends `TransferPlayback` to `claiming_device_id`.
+    /// `UpdateState` frames reclaiming active when it was playing), sends `Pause` to it and,
+    /// when it had a snapshot, sends `TransferPlayback` to `claiming_device_id`.
     #[cfg(test)]
     pub(crate) async fn claim_active(&self, user: &UserId, claiming_device_id: &str) -> bool {
         let mut rooms = self.rooms.write().await;
         let Some(room) = rooms.get_mut(user) else {
             return false;
         };
-        Self::apply_claim_active(room, claiming_device_id, Self::now_unix())
+        Self::apply_claim_active(room, claiming_device_id, Self::now_unix(), Self::now_ms())
     }
 
     /// Connection-aware active claim: recovers from stale pruning before claiming active,
@@ -571,11 +678,12 @@ impl ConnectHub {
         platform: DevicePlatform,
     ) -> ConnStatus {
         let now = Self::now_unix();
+        let now_ms = Self::now_ms();
         let mut rooms = self.rooms.write().await;
         let room = rooms.entry(user.clone()).or_insert_with(UserConnectRoom::new);
         let status = room.ensure_conn(claiming_device_id, conn_id, name, platform, now);
         if status != ConnStatus::Superseded {
-            Self::apply_claim_active(room, claiming_device_id, now);
+            Self::apply_claim_active(room, claiming_device_id, now, now_ms);
         }
         status
     }
@@ -584,6 +692,7 @@ impl ConnectHub {
         room: &mut UserConnectRoom,
         claiming_device_id: &str,
         now: i64,
+        now_ms: i64,
     ) -> bool {
         if !room.devices.contains_key(claiming_device_id) {
             return false;
@@ -596,11 +705,28 @@ impl ConnectHub {
 
         if let Some(ref prev_id) = previous_active {
             let prev_snapshot = room.devices.get_mut(prev_id).and_then(|entry| {
+                let prev_was_playing = entry
+                    .device
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.is_playing);
+                let prev_ts = entry
+                    .device
+                    .snapshot
+                    .as_ref()
+                    .map(PlaybackSnapshot::effective_updated_at_ms);
                 let transferred = entry.device.snapshot.clone();
                 if let Some(ref mut snap) = entry.device.snapshot {
                     snap.is_playing = false;
                 }
-                entry.awaiting_pause_ack = true;
+                if prev_was_playing {
+                    entry.awaiting_pause_ack = true;
+                    entry.pause_ack_since_ms =
+                        Some(prev_ts.map_or(now_ms, |ts| now_ms.max(ts)));
+                } else {
+                    entry.awaiting_pause_ack = false;
+                    entry.pause_ack_since_ms = None;
+                }
                 transferred
             });
             room.send_to(
@@ -628,8 +754,181 @@ impl ConnectHub {
         if let Some(entry) = room.devices.get_mut(claiming_device_id) {
             entry.device.last_seen_unix = now;
             entry.awaiting_pause_ack = false;
+            entry.pause_ack_since_ms = None;
         }
         room.refresh_active_flags();
+        room.broadcast_all(room.device_list_event());
+        true
+    }
+
+    /// Connection-aware device rename: recovers from stale pruning before renaming, ignores
+    /// superseded sockets and blank names, updates `name` + `last_seen_unix`, and broadcasts
+    /// `DeviceList`.
+    pub(crate) async fn rename_device_conn(
+        &self,
+        user_id: &UserId,
+        device_id: &str,
+        conn_id: u64,
+        fallback_name: &str,
+        platform: DevicePlatform,
+        new_name: String,
+    ) -> ConnStatus {
+        let now = Self::now_unix();
+        let mut rooms = self.rooms.write().await;
+        let room = rooms
+            .entry(user_id.clone())
+            .or_insert_with(UserConnectRoom::new);
+        let status = room.ensure_conn(device_id, conn_id, fallback_name, platform, now);
+        if status == ConnStatus::Superseded {
+            return status;
+        }
+        let capped = cap_chars(new_name, MAX_DEVICE_NAME_CHARS);
+        if capped.is_empty() {
+            return status;
+        }
+        if let Some(entry) = room.devices.get_mut(device_id) {
+            entry.device.name = capped;
+            entry.device.last_seen_unix = now;
+            room.broadcast_all(room.device_list_event());
+        }
+        status
+    }
+
+    /// Atomically transfers playback from `from_device_id` to `target_device_id`.
+    ///
+    /// - Recovers `from_device_id` via `ensure_conn` and ignores superseded sockets.
+    /// - Rejects self-transfer or transfers to missing targets as a no-op.
+    /// - Marks the sender paused (`awaiting_pause_ack = true` only when it was playing) and stores
+    ///   the sanitized snapshot on the target while promoting `active_device_id` unconditionally
+    ///   (including paused transfers).
+    /// - Sends a targeted `TransferPlayback` command to the target's `conn_id` and broadcasts
+    ///   the updated `DeviceList`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn transfer_to_conn(
+        &self,
+        user_id: &UserId,
+        from_device_id: &str,
+        conn_id: u64,
+        fallback_name: &str,
+        platform: DevicePlatform,
+        target_device_id: &str,
+        snapshot: PlaybackSnapshot,
+    ) -> ConnStatus {
+        let now = Self::now_unix();
+        let now_ms = Self::now_ms();
+        let mut rooms = self.rooms.write().await;
+        let room = rooms
+            .entry(user_id.clone())
+            .or_insert_with(UserConnectRoom::new);
+        let status = room.ensure_conn(from_device_id, conn_id, fallback_name, platform, now);
+        if status == ConnStatus::Superseded {
+            return status;
+        }
+        Self::apply_transfer_to(
+            room,
+            from_device_id,
+            target_device_id,
+            snapshot,
+            now,
+            now_ms,
+        );
+        status
+    }
+
+    fn apply_transfer_to(
+        room: &mut UserConnectRoom,
+        from_device_id: &str,
+        target_device_id: &str,
+        snapshot: PlaybackSnapshot,
+        now: i64,
+        now_ms: i64,
+    ) -> bool {
+        if from_device_id == target_device_id || !room.devices.contains_key(target_device_id) {
+            return false;
+        }
+        let sanitized_snapshot = sanitize_snapshot(snapshot);
+        let other_active = room
+            .active_device_id
+            .clone()
+            .filter(|id| id != from_device_id && id != target_device_id);
+
+        if let Some(sender_entry) = room.devices.get_mut(from_device_id) {
+            sender_entry.device.last_seen_unix = now;
+            let sender_was_playing = sender_entry
+                .device
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.is_playing);
+            let sender_ts = sender_entry
+                .device
+                .snapshot
+                .as_ref()
+                .map(PlaybackSnapshot::effective_updated_at_ms);
+            if sender_was_playing {
+                sender_entry.awaiting_pause_ack = true;
+                sender_entry.pause_ack_since_ms =
+                    Some(sender_ts.map_or(now_ms, |ts| now_ms.max(ts)));
+            } else {
+                sender_entry.awaiting_pause_ack = false;
+                sender_entry.pause_ack_since_ms = None;
+            }
+            if let Some(ref mut sender_snap) = sender_entry.device.snapshot {
+                sender_snap.is_playing = false;
+            }
+        }
+
+        if let Some(ref other_id) = other_active {
+            if let Some(other_entry) = room.devices.get_mut(other_id) {
+                let other_was_playing = other_entry
+                    .device
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.is_playing);
+                let other_ts = other_entry
+                    .device
+                    .snapshot
+                    .as_ref()
+                    .map(PlaybackSnapshot::effective_updated_at_ms);
+                if let Some(ref mut snap) = other_entry.device.snapshot {
+                    snap.is_playing = false;
+                }
+                if other_was_playing {
+                    other_entry.awaiting_pause_ack = true;
+                    other_entry.pause_ack_since_ms =
+                        Some(other_ts.map_or(now_ms, |ts| now_ms.max(ts)));
+                } else {
+                    other_entry.awaiting_pause_ack = false;
+                    other_entry.pause_ack_since_ms = None;
+                }
+            }
+            room.send_to(
+                other_id,
+                ConnectServerEvent::Command {
+                    from_device_id: from_device_id.to_string(),
+                    command: ConnectCommand::Pause,
+                },
+            );
+        }
+
+        if let Some(target_entry) = room.devices.get_mut(target_device_id) {
+            target_entry.awaiting_pause_ack = false;
+            target_entry.pause_ack_since_ms = None;
+            target_entry.device.snapshot = Some(sanitized_snapshot.clone());
+        }
+
+        room.active_device_id = Some(target_device_id.to_string());
+        room.refresh_active_flags();
+
+        room.send_to(
+            target_device_id,
+            ConnectServerEvent::Command {
+                from_device_id: from_device_id.to_string(),
+                command: ConnectCommand::TransferPlayback {
+                    from_device_id: from_device_id.to_string(),
+                    snapshot: sanitized_snapshot,
+                },
+            },
+        );
         room.broadcast_all(room.device_list_event());
         true
     }
@@ -646,12 +945,24 @@ impl ConnectHub {
     ) -> bool {
         Self::sanitize_command(&mut command);
 
+        let now = Self::now_unix();
+        let now_ms = Self::now_ms();
         let mut rooms = self.rooms.write().await;
         let Some(room) = rooms.get_mut(user) else {
             return false;
         };
+        if let ConnectCommand::TransferPlayback { snapshot, .. } = command {
+            return Self::apply_transfer_to(
+                room,
+                from_device_id,
+                target_device_id,
+                snapshot,
+                now,
+                now_ms,
+            );
+        }
         if let Some(sender_entry) = room.devices.get_mut(from_device_id) {
-            sender_entry.device.last_seen_unix = Self::now_unix();
+            sender_entry.device.last_seen_unix = now;
         }
         if !room.devices.contains_key(target_device_id) {
             return false;
@@ -681,11 +992,23 @@ impl ConnectHub {
     ) -> (ConnStatus, bool) {
         Self::sanitize_command(&mut command);
         let now = Self::now_unix();
+        let now_ms = Self::now_ms();
         let mut rooms = self.rooms.write().await;
         let room = rooms.entry(user.clone()).or_insert_with(UserConnectRoom::new);
         let status = room.ensure_conn(from_device_id, conn_id, name, platform, now);
         if status == ConnStatus::Superseded {
             return (status, false);
+        }
+        if let ConnectCommand::TransferPlayback { snapshot, .. } = command {
+            let applied = Self::apply_transfer_to(
+                room,
+                from_device_id,
+                target_device_id,
+                snapshot,
+                now,
+                now_ms,
+            );
+            return (status, applied);
         }
         if !room.devices.contains_key(target_device_id) {
             return (status, false);
@@ -702,18 +1025,35 @@ impl ConnectHub {
 
     fn sanitize_command(command: &mut ConnectCommand) {
         match command {
+            ConnectCommand::SetVolume { volume } => {
+                *volume = sanitize_volume(*volume);
+            }
             ConnectCommand::LoadQueue {
                 song_ids,
                 start_index,
                 ..
             } => {
-                if song_ids.len() > MAX_QUEUE_SONG_IDS {
-                    song_ids.truncate(MAX_QUEUE_SONG_IDS);
-                }
                 if song_ids.is_empty() {
                     *start_index = 0;
-                } else if *start_index >= song_ids.len() {
-                    *start_index = song_ids.len() - 1;
+                } else {
+                    let clamped = (*start_index).min(song_ids.len() - 1);
+                    if song_ids.len() > MAX_QUEUE_SONG_IDS {
+                        let half = MAX_QUEUE_SONG_IDS / 2;
+                        let win_start = clamped
+                            .saturating_sub(half)
+                            .min(song_ids.len() - MAX_QUEUE_SONG_IDS);
+                        *song_ids =
+                            song_ids[win_start..win_start + MAX_QUEUE_SONG_IDS].to_vec();
+                        *start_index = clamped - win_start;
+                    } else {
+                        *start_index = clamped;
+                    }
+                }
+            }
+            ConnectCommand::EnqueueNext { song_ids }
+            | ConnectCommand::EnqueueLast { song_ids } => {
+                if song_ids.len() > MAX_QUEUE_SONG_IDS {
+                    song_ids.truncate(MAX_QUEUE_SONG_IDS);
                 }
             }
             ConnectCommand::TransferPlayback { snapshot, .. } => {
@@ -790,9 +1130,16 @@ mod tests {
             duration_ms: 430_000,
             queue_song_ids: vec![song_id.to_string(), "song-2".to_string()],
             queue_index: 0,
+            queue_window_start: 0,
             volume: 0.85,
             is_pending_discovery: false,
             updated_at_unix: 1_732_560_000,
+            updated_at_ms: 1_732_560_000_250,
+            shuffle: false,
+            repeat_mode: shared::client::ConnectRepeatMode::Off,
+            muted: false,
+            queue_tracks: Vec::new(),
+            queue_tracks_offset: 0,
         }
     }
 
@@ -1344,5 +1691,684 @@ mod tests {
                 .all(|d| d.device_id != "desk-1"),
             "superseded socket must not resurrect after newer socket disconnects"
         );
+    }
+
+    #[tokio::test]
+    async fn rename_device_conn_updates_name_broadcasts_and_guards_empty_and_superseded() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (old_conn, _, _, _old_rx) = hub
+            .register(&alice, "desk-1".into(), "Initial".into(), DevicePlatform::Desktop)
+            .await;
+        let (desk_conn, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Studio".into(), DevicePlatform::Desktop)
+            .await;
+        let (_phone_conn, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Pixel".into(), DevicePlatform::Android)
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Happy path rename updates name and broadcasts DeviceList to all devices.
+        let status = hub
+            .rename_device_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Studio",
+                DevicePlatform::Desktop,
+                "  Living Room Hi-Fi  ".into(),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+
+        let devices = hub.devices_for(&alice).await;
+        let desk = devices.iter().find(|d| d.device_id == "desk-1").unwrap();
+        assert_eq!(desk.name, "Living Room Hi-Fi");
+
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::DeviceList { devices, .. }
+                if devices.iter().any(|d| d.device_id == "desk-1" && d.name == "Living Room Hi-Fi")
+        )));
+        let _ = recv_for(&mut desk_rx, "desk-1");
+
+        // Empty / whitespace-only rename is a no-op and does not broadcast.
+        let status = hub
+            .rename_device_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Living Room Hi-Fi",
+                DevicePlatform::Desktop,
+                "   \t\n ".into(),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        assert!(recv_for(&mut phone_rx, "phone-1").is_empty());
+        assert_eq!(
+            hub.devices_for(&alice)
+                .await
+                .iter()
+                .find(|d| d.device_id == "desk-1")
+                .unwrap()
+                .name,
+            "Living Room Hi-Fi"
+        );
+
+        // Superseded socket cannot rename the device.
+        let status = hub
+            .rename_device_conn(
+                &alice,
+                "desk-1",
+                old_conn,
+                "Initial",
+                DevicePlatform::Desktop,
+                "Hijacked".into(),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Superseded);
+        assert!(recv_for(&mut phone_rx, "phone-1").is_empty());
+        assert_eq!(
+            hub.devices_for(&alice)
+                .await
+                .iter()
+                .find(|d| d.device_id == "desk-1")
+                .unwrap()
+                .name,
+            "Living Room Hi-Fi"
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_to_conn_handles_playing_paused_guards_and_pause_ack_race() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (desk_conn, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (phone_conn, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Desk starts playing.
+        hub.update_state(&alice, "desk-1", sample_snapshot("song-a", true))
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Self-transfer and missing target are no-ops.
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "desk-1",
+                sample_snapshot("song-a", true),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        assert!(recv_for(&mut desk_rx, "desk-1").is_empty());
+
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "ghost-99",
+                sample_snapshot("song-a", true),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        assert!(recv_for(&mut phone_rx, "phone-1").is_empty());
+
+        // Playing transfer desk-1 -> phone-1 switches active_device_id, updates snapshots,
+        // sends TransferPlayback to phone-1, broadcasts DeviceList, and sets awaiting_pause_ack.
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "phone-1",
+                sample_snapshot("song-a", true),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+
+        let devices = hub.devices_for(&alice).await;
+        let desk = devices.iter().find(|d| d.device_id == "desk-1").unwrap();
+        let phone = devices.iter().find(|d| d.device_id == "phone-1").unwrap();
+        assert!(!desk.is_active);
+        assert!(!desk.snapshot.as_ref().unwrap().is_playing);
+        assert!(phone.is_active);
+        assert_eq!(
+            phone.snapshot.as_ref().unwrap().song_id.as_deref(),
+            Some("song-a")
+        );
+        assert!(phone.snapshot.as_ref().unwrap().is_playing);
+
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::Command {
+                from_device_id,
+                command: ConnectCommand::TransferPlayback { from_device_id: inner_from, snapshot }
+            } if from_device_id == "desk-1"
+                && inner_from == "desk-1"
+                && snapshot.song_id.as_deref() == Some("song-a")
+        )));
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::DeviceList {
+                active_device_id: Some(active),
+                ..
+            } if active == "phone-1"
+        )));
+        let _ = recv_for(&mut desk_rx, "desk-1");
+
+        // In-flight UpdateState { is_playing: true } from desk-1 must NOT steal active back
+        // while awaiting_pause_ack is true.
+        hub.update_state(&alice, "desk-1", sample_snapshot("song-a", true))
+            .await;
+        let devices = hub.devices_for(&alice).await;
+        assert!(devices
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        assert!(!devices
+            .iter()
+            .find(|d| d.device_id == "desk-1")
+            .unwrap()
+            .is_active);
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Paused transfer phone-1 -> desk-1 MUST STILL promote desk-1 to active_device_id!
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "phone-1",
+                phone_conn,
+                "Phone",
+                DevicePlatform::Android,
+                "desk-1",
+                sample_snapshot("song-b", false),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+
+        let devices = hub.devices_for(&alice).await;
+        let desk = devices.iter().find(|d| d.device_id == "desk-1").unwrap();
+        let phone = devices.iter().find(|d| d.device_id == "phone-1").unwrap();
+        assert!(desk.is_active, "paused transfer must still promote target");
+        assert!(!phone.is_active);
+        assert!(!desk.snapshot.as_ref().unwrap().is_playing);
+        assert_eq!(
+            desk.snapshot.as_ref().unwrap().song_id.as_deref(),
+            Some("song-b")
+        );
+
+        // Legacy SendCommand(TransferPlayback) also delegates to atomic paused transfer!
+        let (status, applied) = hub
+            .send_command_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "phone-1",
+                ConnectCommand::TransferPlayback {
+                    from_device_id: "spoofed".into(),
+                    snapshot: sample_snapshot("song-c", false),
+                },
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        assert!(applied);
+        let devices = hub.devices_for(&alice).await;
+        assert!(devices
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::Command {
+                from_device_id,
+                command: ConnectCommand::TransferPlayback { from_device_id: inner_from, snapshot }
+            } if from_device_id == "desk-1"
+                && inner_from == "desk-1"
+                && snapshot.song_id.as_deref() == Some("song-c")
+        )));
+    }
+
+    #[test]
+    fn sanitize_snapshot_clamps_volume_truncates_queue_tracks_and_caps_fields() {
+        let mut snap = sample_snapshot("s1", true);
+        snap.volume = f32::NAN;
+        snap.queue_tracks = (0..150)
+            .map(|i| shared::client::ConnectQueueItem {
+                song_id: format!("id-{i}-{}", "x".repeat(300)),
+                title: "t".repeat(300),
+                artist: "a".repeat(300),
+                album: "b".repeat(300),
+                cover_art_id: Some("c".repeat(300)),
+                duration_ms: 180_000,
+            })
+            .collect();
+
+        let sanitized = sanitize_snapshot(snap);
+        assert_eq!(sanitized.volume, 1.0);
+        assert_eq!(sanitized.queue_tracks.len(), MAX_QUEUE_TRACKS);
+        let first = &sanitized.queue_tracks[0];
+        assert_eq!(first.song_id.chars().count(), MAX_QUEUE_ITEM_FIELD_CHARS);
+        assert_eq!(first.title.chars().count(), MAX_QUEUE_ITEM_FIELD_CHARS);
+        assert_eq!(first.artist.chars().count(), MAX_QUEUE_ITEM_FIELD_CHARS);
+        assert_eq!(first.album.chars().count(), MAX_QUEUE_ITEM_FIELD_CHARS);
+        assert_eq!(
+            first.cover_art_id.as_ref().unwrap().chars().count(),
+            MAX_QUEUE_ITEM_FIELD_CHARS
+        );
+
+        let mut high = sample_snapshot("s1", false);
+        high.volume = 2.5;
+        assert_eq!(sanitize_snapshot(high).volume, 1.0);
+
+        let mut low = sample_snapshot("s1", false);
+        low.volume = -0.3;
+        assert_eq!(sanitize_snapshot(low).volume, 0.0);
+    }
+
+    #[test]
+    fn sanitize_command_clamps_volume_and_truncates_enqueue_commands() {
+        let mut nan_vol = ConnectCommand::SetVolume { volume: f32::NAN };
+        ConnectHub::sanitize_command(&mut nan_vol);
+        assert_eq!(nan_vol, ConnectCommand::SetVolume { volume: 1.0 });
+
+        let mut neg_vol = ConnectCommand::SetVolume { volume: -1.0 };
+        ConnectHub::sanitize_command(&mut neg_vol);
+        assert_eq!(neg_vol, ConnectCommand::SetVolume { volume: 0.0 });
+
+        let mut over_vol = ConnectCommand::SetVolume { volume: 1.75 };
+        ConnectHub::sanitize_command(&mut over_vol);
+        assert_eq!(over_vol, ConnectCommand::SetVolume { volume: 1.0 });
+
+        let mut next = ConnectCommand::EnqueueNext {
+            song_ids: (0..700).map(|i| format!("s-{i}")).collect(),
+        };
+        ConnectHub::sanitize_command(&mut next);
+        match next {
+            ConnectCommand::EnqueueNext { song_ids } => {
+                assert_eq!(song_ids.len(), MAX_QUEUE_SONG_IDS);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let mut last = ConnectCommand::EnqueueLast {
+            song_ids: (0..700).map(|i| format!("s-{i}")).collect(),
+        };
+        ConnectHub::sanitize_command(&mut last);
+        match last {
+            ConnectCommand::EnqueueLast { song_ids } => {
+                assert_eq!(song_ids.len(), MAX_QUEUE_SONG_IDS);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn playback_snapshot_interpolated_position_ms_cases() {
+        let mut snap = sample_snapshot("s1", true);
+        snap.position_ms = 20_000;
+        snap.duration_ms = 100_000;
+        snap.updated_at_unix = 1_700_000_000;
+        snap.updated_at_ms = 1_700_000_000_500;
+
+        // Playing advances smoothly
+        assert_eq!(snap.interpolated_position_ms(1_700_000_010_500), 30_000);
+        // Playing clamps at duration_ms
+        assert_eq!(snap.interpolated_position_ms(1_700_000_200_500), 100_000);
+
+        // Paused does not advance
+        snap.is_playing = false;
+        assert_eq!(snap.interpolated_position_ms(1_700_000_050_500), 20_000);
+
+        // Falls back to updated_at_unix * 1000 when updated_at_ms == 0
+        snap.is_playing = true;
+        snap.updated_at_ms = 0;
+        assert_eq!(snap.effective_updated_at_ms(), 1_700_000_000_000);
+        assert_eq!(snap.interpolated_position_ms(1_700_000_005_000), 25_000);
+    }
+
+    #[tokio::test]
+    async fn paused_sender_transfer_to_can_later_play_and_promote_back() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (desk_conn, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (_phone_conn, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Desk is active and PAUSED.
+        hub.update_state(&alice, "desk-1", sample_snapshot("song-a", false))
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Paused desk transfers playback to phone.
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "phone-1",
+                sample_snapshot("song-a", false),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        assert!(hub
+            .devices_for(&alice)
+            .await
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        let _ = recv_for(&mut phone_rx, "phone-1");
+        let _ = recv_for(&mut desk_rx, "desk-1");
+
+        // Later, user presses Play on desk-1 (never emitted an extra pause ack because it was already paused).
+        // Desk MUST promote back to active and send Pause to phone-1.
+        hub.update_state(&alice, "desk-1", sample_snapshot("song-a", true))
+            .await;
+
+        let devices = hub.devices_for(&alice).await;
+        assert!(
+            devices
+                .iter()
+                .find(|d| d.device_id == "desk-1")
+                .unwrap()
+                .is_active,
+            "paused sender must be able to auto-promote when it later presses Play"
+        );
+        assert!(!devices
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::Command {
+                from_device_id,
+                command: ConnectCommand::Pause
+            } if from_device_id == "desk-1"
+        )));
+    }
+
+    #[tokio::test]
+    async fn paused_device_after_claim_active_can_later_play_and_promote_back() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (_, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (_, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Desk is active and PAUSED.
+        hub.update_state(&alice, "desk-1", sample_snapshot("song-a", false))
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Phone claims active playback from paused desk.
+        assert!(hub.claim_active(&alice, "phone-1").await);
+        assert!(hub
+            .devices_for(&alice)
+            .await
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Desk later presses Play without emitting a redundant is_playing:false first.
+        hub.update_state(&alice, "desk-1", sample_snapshot("song-a", true))
+            .await;
+
+        let devices = hub.devices_for(&alice).await;
+        assert!(
+            devices
+                .iter()
+                .find(|d| d.device_id == "desk-1")
+                .unwrap()
+                .is_active,
+            "paused device whose active state was claimed must promote when it later presses Play"
+        );
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::Command {
+                from_device_id,
+                command: ConnectCommand::Pause
+            } if from_device_id == "desk-1"
+        )));
+    }
+
+    #[tokio::test]
+    async fn playing_sender_transfer_to_blocks_stale_play_and_allows_fresh_play_after_window() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (desk_conn, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (_phone_conn, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        let now_ms = ConnectHub::now_ms();
+        let mut playing_snap = sample_snapshot("song-a", true);
+        playing_snap.updated_at_ms = now_ms;
+        playing_snap.updated_at_unix = now_ms / 1000;
+
+        hub.update_state(&alice, "desk-1", playing_snap.clone())
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Playing desk transfers to phone.
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "phone-1",
+                playing_snap.clone(),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Stale in-flight play within the 1500ms handshake window must be ignored.
+        let mut stale_snap = playing_snap.clone();
+        stale_snap.updated_at_ms = now_ms + 500;
+        hub.update_state(&alice, "desk-1", stale_snap).await;
+        assert!(hub
+            .devices_for(&alice)
+            .await
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        assert!(!hub
+            .devices_for(&alice)
+            .await
+            .iter()
+            .find(|d| d.device_id == "desk-1")
+            .unwrap()
+            .is_active);
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // Fresh play past the 1500ms window promotes cleanly even if pause ack was suppressed.
+        let mut fresh_snap = playing_snap;
+        fresh_snap.updated_at_ms = ConnectHub::now_ms() + PAUSE_ACK_WINDOW_MS + 500;
+        fresh_snap.updated_at_unix = fresh_snap.updated_at_ms / 1000;
+        hub.update_state(&alice, "desk-1", fresh_snap).await;
+
+        let devices = hub.devices_for(&alice).await;
+        assert!(devices
+            .iter()
+            .find(|d| d.device_id == "desk-1")
+            .unwrap()
+            .is_active);
+        assert!(!devices
+            .iter()
+            .find(|d| d.device_id == "phone-1")
+            .unwrap()
+            .is_active);
+        let phone_events = recv_for(&mut phone_rx, "phone-1");
+        assert!(phone_events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::Command {
+                from_device_id,
+                command: ConnectCommand::Pause
+            } if from_device_id == "desk-1"
+        )));
+    }
+
+    #[tokio::test]
+    async fn third_paused_active_device_is_not_blocked_after_transfer_to() {
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+
+        let (_, _, _, _web_rx) = hub
+            .register(&alice, "web-1".into(), "Web".into(), DevicePlatform::Web)
+            .await;
+        let (desk_conn, _, _, _desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (_, _, _, mut phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+
+        // web-1 is active and paused.
+        hub.update_state(&alice, "web-1", sample_snapshot("song-w", false))
+            .await;
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // desk-1 transfers to phone-1 while web-1 was the third active (paused) device.
+        let status = hub
+            .transfer_to_conn(
+                &alice,
+                "desk-1",
+                desk_conn,
+                "Desk",
+                DevicePlatform::Desktop,
+                "phone-1",
+                sample_snapshot("song-d", true),
+            )
+            .await;
+        assert_eq!(status, ConnStatus::Active);
+        let _ = recv_for(&mut phone_rx, "phone-1");
+
+        // web-1 later presses Play -> must promote cleanly without waiting for a pause ack.
+        hub.update_state(&alice, "web-1", sample_snapshot("song-w", true))
+            .await;
+        assert!(hub
+            .devices_for(&alice)
+            .await
+            .iter()
+            .find(|d| d.device_id == "web-1")
+            .unwrap()
+            .is_active);
+    }
+
+    #[test]
+    fn sanitize_snapshot_windows_large_queue_preserving_true_index_and_offsets() {
+        let mut snap = sample_snapshot("s550", true);
+        snap.queue_song_ids = (0..600).map(|i| format!("s{i}")).collect();
+        snap.queue_index = 550;
+        snap.queue_window_start = 0;
+        snap.queue_tracks = (500..600)
+            .map(|i| shared::client::ConnectQueueItem {
+                song_id: format!("s{i}"),
+                title: format!("Track {i}"),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                cover_art_id: None,
+                duration_ms: 180_000,
+            })
+            .collect();
+        snap.queue_tracks_offset = 500;
+
+        let sanitized = sanitize_snapshot(snap);
+        assert_eq!(sanitized.queue_song_ids.len(), MAX_QUEUE_SONG_IDS);
+        assert_eq!(sanitized.queue_window_start, 100);
+        assert_eq!(sanitized.queue_index, 450);
+        assert_eq!(sanitized.queue_song_ids[sanitized.queue_index], "s550");
+        assert_eq!(sanitized.true_queue_index(), 550);
+        assert_eq!(sanitized.queue_tracks.len(), 100);
+        assert_eq!(sanitized.queue_tracks_offset, 500);
+        assert_eq!(sanitized.active_queue_track_row(), Some(50));
+        assert_eq!(sanitized.queue_tracks[50].song_id, "s550");
+        assert_eq!(sanitized.remote_index_for_track_row(51), 551);
+
+        // Re-sanitizing an already-windowed snapshot must be idempotent.
+        let re_sanitized = sanitize_snapshot(sanitized.clone());
+        assert_eq!(re_sanitized, sanitized);
+
+        // Unwindowed >100 queue_tracks are also windowed around the active track.
+        let mut big_tracks = sample_snapshot("s550", true);
+        big_tracks.queue_song_ids = (0..600).map(|i| format!("s{i}")).collect();
+        big_tracks.queue_index = 550;
+        big_tracks.queue_tracks = (0..600)
+            .map(|i| shared::client::ConnectQueueItem {
+                song_id: format!("s{i}"),
+                title: format!("Track {i}"),
+                artist: "Artist".into(),
+                album: "Album".into(),
+                cover_art_id: None,
+                duration_ms: 180_000,
+            })
+            .collect();
+        big_tracks.queue_tracks_offset = 0;
+
+        let win = sanitize_snapshot(big_tracks);
+        assert_eq!(win.true_queue_index(), 550);
+        assert_eq!(win.queue_tracks.len(), MAX_QUEUE_TRACKS);
+        assert_eq!(win.queue_tracks_offset, 500);
+        let row = win.active_queue_track_row().unwrap();
+        assert_eq!(row, 50);
+        assert_eq!(win.queue_tracks[row].song_id, "s550");
+        assert_eq!(win.remote_index_for_track_row(row + 1), 551);
     }
 }

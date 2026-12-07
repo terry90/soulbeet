@@ -34,7 +34,7 @@ const BROADCAST_EVENT_CAPACITY: usize = 256;
 type ConnectWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 enum OutboundMessage {
-    Client(ConnectClientMessageDto),
+    Client(Box<ConnectClientMessageDto>),
     Pong(tokio_tungstenite::tungstenite::Bytes),
 }
 
@@ -50,7 +50,7 @@ pub struct ConnectState {
 /// WebSocket client for Soulbeet's `WS /api/ws/connect` multi-device presence and handoff channel.
 pub struct ConnectClient {
     device_id: String,
-    device_name: String,
+    device_name: Arc<RwLock<String>>,
     platform: DevicePlatform,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     state: Arc<RwLock<ConnectState>>,
@@ -74,7 +74,7 @@ impl ConnectClient {
         let (state_tx, _) = watch::channel(ConnectState::default());
         Self {
             device_id,
-            device_name,
+            device_name: Arc::new(RwLock::new(device_name)),
             platform,
             soulbeet_auth,
             state: Arc::new(RwLock::new(ConnectState::default())),
@@ -86,6 +86,10 @@ impl ConnectClient {
             conn_gen: Arc::new(AtomicU64::new(0)),
             connect_op_lock: TokioMutex::new(()),
         }
+    }
+
+    pub async fn device_name(&self) -> String {
+        self.device_name.read().await.clone()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ConnectServerEventDto> {
@@ -115,12 +119,9 @@ impl ConnectClient {
         let heartbeat_interval =
             heartbeat_interval.clamp(MIN_HEARTBEAT_INTERVAL, MAX_HEARTBEAT_INTERVAL);
         let ws_base = http_to_ws_url(soulbeet_base_url, "/api/ws/connect")?;
-        let mut ws_url = Url::parse(&ws_base)?;
-        ws_url
-            .query_pairs_mut()
-            .append_pair("device_id", &self.device_id)
-            .append_pair("name", &self.device_name)
-            .append_pair("platform", self.platform.as_str());
+        let initial_name = self.device_name.read().await.clone();
+        let ws_url =
+            build_connect_ws_url(&ws_base, &self.device_id, &initial_name, self.platform)?;
 
         // Disconnect any previous session and claim a new generation WITHOUT holding the lock across I/O.
         let gen = {
@@ -159,6 +160,9 @@ impl ConnectClient {
         };
 
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let device_id = self.device_id.clone();
+        let device_name = self.device_name.clone();
+        let platform = self.platform;
         let soulbeet_auth = self.soulbeet_auth.clone();
         let state = self.state.clone();
         let state_tx = self.state_tx.clone();
@@ -191,9 +195,22 @@ impl ConnectClient {
                         if *cancel_rx.borrow() || conn_gen.load(Ordering::SeqCst) != gen {
                             break;
                         }
+                        let current_name = device_name.read().await.clone();
+                        let reconnect_url = match build_connect_ws_url(
+                            &ws_base,
+                            &device_id,
+                            &current_name,
+                            platform,
+                        ) {
+                            Ok(u) => u,
+                            Err(err) => {
+                                tracing::warn!("Connect WS reconnect URL build failed: {err}");
+                                break;
+                            }
+                        };
                         let dial_res = tokio::select! {
                             _ = cancel_rx.changed() => break,
-                            res = dial_connect_ws(&ws_url, &soulbeet_auth) => res,
+                            res = dial_connect_ws(&reconnect_url, &soulbeet_auth) => res,
                         };
                         match dial_res {
                             Ok(new_stream) => {
@@ -314,7 +331,8 @@ impl ConnectClient {
                 .clone()
                 .ok_or_else(|| CoreError::WebSocket("connect socket is not connected".to_string()))?
         };
-        tx.try_send(OutboundMessage::Client(msg)).map_err(|e| match e {
+        tx.try_send(OutboundMessage::Client(Box::new(msg)))
+            .map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => {
                 CoreError::WebSocket("connect outbound queue full".to_string())
             }
@@ -345,18 +363,30 @@ impl ConnectClient {
         self.send(ConnectClientMessageDto::ClaimActive).await
     }
 
+    /// Renames this device both locally (for future reconnect registrations) and live over the
+    /// active Connect WebSocket.
+    pub async fn rename_device(&self, name: String) -> CoreResult<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "device name must not be empty".to_string(),
+            ));
+        }
+        let capped: String = trimmed.chars().take(128).collect();
+        *self.device_name.write().await = capped.clone();
+        self.send(ConnectClientMessageDto::RenameDevice { name: capped })
+            .await
+    }
+
     pub async fn transfer_playback_to(
         &self,
         target_device_id: String,
         snapshot: PlaybackSnapshotDto,
     ) -> CoreResult<()> {
-        self.send_command(
+        self.send(ConnectClientMessageDto::TransferTo {
             target_device_id,
-            ConnectCommandDto::TransferPlayback {
-                from_device_id: self.device_id.clone(),
-                snapshot,
-            },
-        )
+            snapshot,
+        })
         .await
     }
 
@@ -515,8 +545,8 @@ async fn run_single_connection(
                     }
                 }
                 OutboundMessage::Client(client_msg) => {
-                    let is_heartbeat = matches!(client_msg, ConnectClientMessageDto::Heartbeat);
-                    let Ok(text) = serde_json::to_string(&client_msg) else {
+                    let is_heartbeat = matches!(*client_msg, ConnectClientMessageDto::Heartbeat);
+                    let Ok(text) = serde_json::to_string(&*client_msg) else {
                         continue;
                     };
                     let send_res = tokio::select! {
@@ -554,7 +584,9 @@ async fn run_single_connection(
             tokio::select! {
                 _ = hb_shutdown_rx.changed() => break,
                 _ = ticker.tick() => {
-                    match hb_out_tx.try_send(OutboundMessage::Client(ConnectClientMessageDto::Heartbeat)) {
+                    match hb_out_tx.try_send(OutboundMessage::Client(Box::new(
+                        ConnectClientMessageDto::Heartbeat,
+                    ))) {
                         Ok(()) => {}
                         Err(mpsc::error::TrySendError::Full(_)) => {
                             tracing::warn!("Connect WS outbound queue full on heartbeat; recycling connection");
@@ -724,6 +756,21 @@ impl Drop for ConnectClient {
     }
 }
 
+fn build_connect_ws_url(
+    ws_base: &str,
+    device_id: &str,
+    device_name: &str,
+    platform: DevicePlatform,
+) -> CoreResult<Url> {
+    let mut ws_url = Url::parse(ws_base)?;
+    ws_url
+        .query_pairs_mut()
+        .append_pair("device_id", device_id)
+        .append_pair("name", device_name)
+        .append_pair("platform", platform.as_str());
+    Ok(ws_url)
+}
+
 pub(crate) fn http_to_ws_url(base_url: &str, path: &str) -> CoreResult<String> {
     let trimmed = base_url.trim_end_matches('/');
     let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
@@ -738,4 +785,164 @@ pub(crate) fn http_to_ws_url(base_url: &str, path: &str) -> CoreResult<String> {
         )));
     };
     Ok(format!("{ws_base}{path}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ConnectRepeatMode;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    fn sample_snapshot(is_playing: bool) -> PlaybackSnapshotDto {
+        PlaybackSnapshotDto {
+            song_id: Some("song-1".into()),
+            title: Some("Song".into()),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            cover_art_id: None,
+            is_playing,
+            position_ms: 10_000,
+            duration_ms: 180_000,
+            queue_song_ids: vec!["song-1".into()],
+            queue_index: 0,
+            queue_window_start: 0,
+            volume: 0.8,
+            is_pending_discovery: false,
+            updated_at_unix: 1_700_000_000,
+            updated_at_ms: 1_700_000_000_250,
+            shuffle: false,
+            repeat_mode: ConnectRepeatMode::Off,
+            muted: false,
+            queue_tracks: Vec::new(),
+            queue_tracks_offset: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_device_updates_stored_name_sends_frame_and_uses_new_name_on_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (seen_names_tx, mut seen_names_rx) = mpsc::unbounded_channel::<String>();
+        let (received_msgs_tx, mut received_msgs_rx) =
+            mpsc::unbounded_channel::<ConnectClientMessageDto>();
+
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let seen_names_tx = seen_names_tx.clone();
+                let mut ws = tokio_tungstenite::accept_hdr_async(
+                    tcp,
+                    move |req: &Request, resp: Response| {
+                        let url = Url::parse(&format!("http://localhost{}", req.uri())).unwrap();
+                        let name = url
+                            .query_pairs()
+                            .find(|(k, _)| k == "name")
+                            .map(|(_, v)| v.into_owned())
+                            .unwrap_or_default();
+                        let _ = seen_names_tx.send(name);
+                        Ok(resp)
+                    },
+                )
+                .await
+                .unwrap();
+
+                if attempt == 0 {
+                    // Read RenameDevice + TransferTo then drop the socket to force reconnect.
+                    let mut got_rename = false;
+                    let mut got_transfer = false;
+                    while let Some(Ok(frame)) = ws.next().await {
+                        if let Message::Text(text) = frame {
+                            if let Ok(msg) = serde_json::from_str::<ConnectClientMessageDto>(&text)
+                            {
+                                if matches!(msg, ConnectClientMessageDto::RenameDevice { .. }) {
+                                    got_rename = true;
+                                }
+                                if matches!(msg, ConnectClientMessageDto::TransferTo { .. }) {
+                                    got_transfer = true;
+                                }
+                                let _ = received_msgs_tx.send(msg);
+                                if got_rename && got_transfer {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let _ = ws.close(None).await;
+                } else {
+                    // Keep second connection alive briefly so client observes it.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        });
+
+        let client = ConnectClient::new(
+            "desk-1".into(),
+            "Initial Desk".into(),
+            DevicePlatform::Desktop,
+            Arc::new(RwLock::new(None)),
+        );
+
+        // Blank rename must be rejected without mutating stored name.
+        assert!(matches!(
+            client.rename_device("   ".into()).await,
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(client.device_name().await, "Initial Desk");
+
+        client
+            .connect(&format!("http://{addr}"), Duration::from_secs(30))
+            .await
+            .unwrap();
+
+        let first_dial_name = tokio::time::timeout(Duration::from_secs(3), seen_names_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_dial_name, "Initial Desk");
+
+        client
+            .rename_device("  Studio Monitor  ".into())
+            .await
+            .unwrap();
+        assert_eq!(client.device_name().await, "Studio Monitor");
+
+        client
+            .transfer_playback_to("phone-1".into(), sample_snapshot(false))
+            .await
+            .unwrap();
+
+        let msg1 = tokio::time::timeout(Duration::from_secs(3), received_msgs_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let msg2 = tokio::time::timeout(Duration::from_secs(3), received_msgs_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            msg1,
+            ConnectClientMessageDto::RenameDevice {
+                name: "Studio Monitor".into()
+            }
+        );
+        assert!(matches!(
+            msg2,
+            ConnectClientMessageDto::TransferTo {
+                target_device_id,
+                snapshot
+            } if target_device_id == "phone-1" && !snapshot.is_playing
+        ));
+
+        // After server drops connection 1, supervisor reconnects with the updated name.
+        let second_dial_name = tokio::time::timeout(Duration::from_secs(5), seen_names_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second_dial_name, "Studio Monitor");
+
+        client.disconnect().await;
+        server.await.unwrap();
+    }
 }

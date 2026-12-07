@@ -1,0 +1,1172 @@
+package org.soulbeet.app
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.core.CoreEventListener
+import org.soulbeet.core.FfiCacheStats
+import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectEvent
+import org.soulbeet.core.FfiConnectQueueItem
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.core.FfiSyncReport
+import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiTransferSnapshot
+import org.soulbeet.core.TransferEventListener
+import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.MediaPlaybackUiState
+import org.soulbeet.media.SoulbeetMediaRepository
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * UI-facing notifications emitted by [SoulbeetConnectController] for any active ViewModel to
+ * observe without coupling Connect background handling to an Activity or ViewModel lifecycle.
+ */
+sealed class ConnectControllerEvent {
+    data class SyncCompleted(val report: FfiSyncReport) : ConnectControllerEvent()
+    data class OutboxDrained(val report: FfiDrainReport) : ConnectControllerEvent()
+    data class TransferImported(val title: String) : ConnectControllerEvent()
+    data class Notice(val message: String, val isError: Boolean = false) : ConnectControllerEvent()
+    data class PlaybackHandedOffLocally(
+        val queueIds: List<String> = emptyList(),
+        val sourceLabel: String? = null,
+    ) : ConnectControllerEvent()
+}
+
+/**
+ * Application-scoped Soulbeet Connect 2.0 & Transfers controller.
+ *
+ * Lives on [SoulbeetApplication] so incoming [FfiConnectCommand]s (Play, Pause, Seek, Volume,
+ * Shuffle, Repeat, Queue edits, LoadQueue, TransferPlayback) and periodic 5-second local playback
+ * snapshots keep running reliably even when `MainActivity` is destroyed or backgrounded while
+ * `SoulbeetMediaLibraryService` is playing.
+ *
+ * Holds only `applicationContext` (never an Activity context) and never retains a strong reference
+ * to `SoulbeetCoreHandle` inside UniFFI callback listeners.
+ */
+class SoulbeetConnectController(
+    private val appContext: Context,
+    private val appScope: CoroutineScope,
+    private val prefsStore: AppPreferencesStore,
+    private val mediaBridge: MediaControllerBridge,
+    private val mediaRepository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared,
+) {
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val _connectState = MutableStateFlow<FfiConnectState?>(null)
+    val connectState: StateFlow<FfiConnectState?> = _connectState.asStateFlow()
+
+    private val _isConnectingConnectWs = MutableStateFlow(false)
+    val isConnectingConnectWs: StateFlow<Boolean> = _isConnectingConnectWs.asStateFlow()
+
+    private val _transferSnapshot = MutableStateFlow<FfiTransferSnapshot?>(null)
+    val transferSnapshot: StateFlow<FfiTransferSnapshot?> = _transferSnapshot.asStateFlow()
+
+    private val _isConnectingTransfersWs = MutableStateFlow(false)
+    val isConnectingTransfersWs: StateFlow<Boolean> = _isConnectingTransfersWs.asStateFlow()
+
+    private val _cacheStats = MutableStateFlow<FfiCacheStats?>(null)
+    val cacheStats: StateFlow<FfiCacheStats?> = _cacheStats.asStateFlow()
+
+    private val _events = MutableSharedFlow<ConnectControllerEvent>(extraBufferCapacity = 32)
+    val events: SharedFlow<ConnectControllerEvent> = _events.asSharedFlow()
+
+    private val attachedCoreLock = Any()
+    private var attachedCoreRef: WeakReference<CoreClient>? = null
+
+    private var connectWsJob: Job? = null
+    private val connectWsGen = AtomicLong(0L)
+    private var connectTransfersWsJob: Job? = null
+    private val connectTransfersWsGen = AtomicLong(0L)
+
+    private var periodicSnapshotJob: Job? = null
+    private var volumeDebounceJob: Job? = null
+    private var snapshotPublishJob: Job? = null
+
+    @Volatile
+    private var lastNonZeroVolumeIndex: Int = -1
+
+    @Volatile
+    private var lastPublishedVolume: Float = -1f
+
+    @Volatile
+    private var lastPublishedMuted: Boolean? = null
+
+    private val volumeReceiverLock = Any()
+    private var volumeReceiverRegistered: Boolean = false
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == ACTION_VOLUME_CHANGED) {
+                val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+                if (streamType != AudioManager.STREAM_MUSIC) return
+            } else if (action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                return
+            }
+            val (vol, muted) = readSystemVolume()
+            if (vol == lastPublishedVolume && muted == lastPublishedMuted) return
+            volumeDebounceJob?.cancel()
+            volumeDebounceJob = appScope.launch {
+                delay(VOLUME_DEBOUNCE_MS)
+                val pb = mediaRepository.playbackState.value
+                if (pb.currentTrackId != null || pb.isPlaying) {
+                    pushPlaybackSnapshotNow()
+                }
+            }
+        }
+    }
+
+    init {
+        registerVolumeObserver()
+        observeLocalPlaybackForConnect()
+    }
+
+    private fun registerVolumeObserver() {
+        synchronized(volumeReceiverLock) {
+            if (volumeReceiverRegistered) return
+            val filter = IntentFilter().apply {
+                addAction(ACTION_VOLUME_CHANGED)
+                addAction(ACTION_STREAM_MUTE_CHANGED)
+            }
+            val registered = runCatching {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    volumeReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+            }.isSuccess
+            if (registered) {
+                volumeReceiverRegistered = true
+            }
+        }
+    }
+
+    private fun unregisterVolumeObserver() {
+        synchronized(volumeReceiverLock) {
+            if (!volumeReceiverRegistered) return
+            volumeReceiverRegistered = false
+            runCatching {
+                appContext.unregisterReceiver(volumeReceiver)
+            }
+        }
+    }
+
+    private fun observeLocalPlaybackForConnect() {
+        // Observe MediaPlaybackUiState changes (track, play/pause, queue, index) and run periodic 5s ticker while playing.
+        appScope.launch {
+            var prevTrackId: String? = null
+            var prevPlaying = false
+            var prevQueueIds: List<String> = emptyList()
+            var prevIndex = -1
+
+            mediaRepository.playbackState.collectLatest { pb ->
+                val trackChanged = pb.currentTrackId != prevTrackId
+                val playChanged = pb.isPlaying != prevPlaying
+                val queueChanged = pb.queueTrackIds != prevQueueIds || pb.currentIndex != prevIndex
+
+                prevTrackId = pb.currentTrackId
+                prevPlaying = pb.isPlaying
+                prevQueueIds = pb.queueTrackIds
+                prevIndex = pb.currentIndex
+
+                if (pb.isPlaying) {
+                    startPeriodicSnapshotPublisher()
+                } else {
+                    stopPeriodicSnapshotPublisher()
+                }
+
+                if (trackChanged || playChanged || queueChanged) {
+                    scheduleSnapshotPublish()
+                }
+            }
+        }
+
+        // Observe MediaControllerBridge triggers (seek, shuffle, repeat, queue edits, timeline updates).
+        appScope.launch {
+            mediaBridge.snapshotTriggerFlow.collect {
+                scheduleSnapshotPublish()
+            }
+        }
+    }
+
+    private fun startPeriodicSnapshotPublisher() {
+        if (periodicSnapshotJob?.isActive == true) return
+        periodicSnapshotJob = appScope.launch {
+            while (isActive) {
+                delay(PERIODIC_SNAPSHOT_INTERVAL_MS)
+                val pb = mediaRepository.playbackState.value
+                if (!pb.isPlaying) break
+                pushPlaybackSnapshotNow()
+            }
+        }
+    }
+
+    private fun stopPeriodicSnapshotPublisher() {
+        periodicSnapshotJob?.cancel()
+        periodicSnapshotJob = null
+    }
+
+    /**
+     * Attaches strong, application-scoped Connect and Transfers listeners to [core].
+     * Safe to invoke repeatedly; skips re-attaching if already bound to the exact same instance.
+     */
+    fun attachCore(core: CoreClient) {
+        registerVolumeObserver()
+        val alreadyAttached = synchronized(attachedCoreLock) {
+            if (attachedCoreRef?.get() === core) {
+                true
+            } else {
+                attachedCoreRef = WeakReference(core)
+                false
+            }
+        }
+        if (alreadyAttached) return
+
+        core.setEventListener(
+            object : CoreEventListener {
+                override fun onConnectStateChanged(state: FfiConnectState) {
+                    val wasConnected = _connectState.value?.connected == true
+                    _connectState.value = state
+                    if (state.connected) {
+                        _isConnectingConnectWs.value = false
+                        if (!wasConnected) {
+                            val pb = mediaRepository.playbackState.value
+                            if (pb.currentTrackId != null) {
+                                scheduleSnapshotPublish(immediate = true)
+                            }
+                        }
+                    }
+                }
+
+                override fun onConnectEvent(event: FfiConnectEvent) {
+                    if (event is FfiConnectEvent.Command) {
+                        appScope.launch {
+                            handleConnectCommand(event.command)
+                        }
+                    }
+                }
+
+                override fun onSyncCompleted(report: FfiSyncReport) {
+                    _events.tryEmit(ConnectControllerEvent.SyncCompleted(report))
+                }
+
+                override fun onOutboxDrained(report: FfiDrainReport) {
+                    _events.tryEmit(ConnectControllerEvent.OutboxDrained(report))
+                }
+
+                override fun onCacheChanged(stats: FfiCacheStats) {
+                    _cacheStats.value = stats
+                }
+            },
+        )
+
+        core.setTransferListener(
+            object : TransferEventListener {
+                override fun onTransfersChanged(snapshot: FfiTransferSnapshot) {
+                    _transferSnapshot.value = snapshot
+                    if (snapshot.connected) {
+                        _isConnectingTransfersWs.value = false
+                    }
+                }
+
+                override fun onTransferImported(item: String, title: String, batchId: String?) {
+                    _events.tryEmit(ConnectControllerEvent.TransferImported(title))
+                }
+            },
+        )
+    }
+
+    /**
+     * Explicitly clears listeners and cancels active WebSocket dial jobs (used on sign-out).
+     */
+    fun detachAndDisconnect(core: CoreClient? = null) {
+        cancelDialJobs()
+        stopPeriodicSnapshotPublisher()
+        volumeDebounceJob?.cancel()
+        volumeDebounceJob = null
+        snapshotPublishJob?.cancel()
+        snapshotPublishJob = null
+        unregisterVolumeObserver()
+        _connectState.value = null
+        _isConnectingConnectWs.value = false
+        _transferSnapshot.value = null
+        _isConnectingTransfersWs.value = false
+        val target = core ?: synchronized(attachedCoreLock) { attachedCoreRef?.get() }
+        synchronized(attachedCoreLock) {
+            if (core == null || attachedCoreRef?.get() === core) {
+                attachedCoreRef = null
+            }
+        }
+        if (target != null) {
+            runCatching { target.clearEventListener() }
+            runCatching { target.clearTransferListener() }
+        }
+    }
+
+    fun cancelDialJobs(clearConnectState: Boolean = false) {
+        connectWsJob?.cancel()
+        connectWsJob = null
+        connectWsGen.incrementAndGet()
+        connectTransfersWsJob?.cancel()
+        connectTransfersWsJob = null
+        connectTransfersWsGen.incrementAndGet()
+        _isConnectingConnectWs.value = false
+        _isConnectingTransfersWs.value = false
+        if (clearConnectState) {
+            _connectState.value = null
+            _transferSnapshot.value = null
+        }
+    }
+
+    fun connectWsIfOnline(
+        core: CoreClient,
+        cfg: PersistedAppConfig,
+        force: Boolean = false,
+    ) {
+        attachCore(core)
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+            _isConnectingConnectWs.value = false
+            _isConnectingTransfersWs.value = false
+            return
+        }
+        val needConnect = force || _connectState.value?.connected != true
+        val needTransfers = force || _transferSnapshot.value?.connected != true
+        if (needConnect) {
+            launchConnectWsDial(core, cfg, force = force)
+        }
+        if (needTransfers) {
+            launchTransfersWsDial(core, cfg, force = force)
+        }
+    }
+
+    fun launchConnectWsDial(
+        core: CoreClient,
+        cfg: PersistedAppConfig,
+        force: Boolean = false,
+    ) {
+        attachCore(core)
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+            _isConnectingConnectWs.value = false
+            return
+        }
+        if (!force && connectWsJob?.isActive == true) {
+            _isConnectingConnectWs.value = true
+            return
+        }
+        connectWsJob?.cancel()
+        val gen = connectWsGen.incrementAndGet()
+        _isConnectingConnectWs.value = true
+        connectWsJob = appScope.launch {
+            try {
+                val result = runCatching { core.connectWs(heartbeatIntervalSecs = 30uL) }
+                if (connectWsGen.get() != gen) return@launch
+                result.onFailure { err ->
+                    android.util.Log.w("SoulbeetConnect", "Failed to connect Soulbeet Connect WebSocket", err)
+                    if (force) {
+                        _events.tryEmit(
+                            ConnectControllerEvent.Notice(
+                                "Could not reconnect to Soulbeet Connect",
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+                val liveState = runCatching { core.connectState() }.getOrNull()
+                if (connectWsGen.get() != gen) return@launch
+                if (liveState != null) {
+                    _connectState.value = liveState
+                    _isConnectingConnectWs.value = false
+                    if (liveState.connected && mediaRepository.playbackState.value.currentTrackId != null) {
+                        pushPlaybackSnapshotNow()
+                    }
+                }
+            } finally {
+                if (connectWsGen.get() == gen) {
+                    _isConnectingConnectWs.value = false
+                }
+            }
+        }
+    }
+
+    fun launchTransfersWsDial(
+        core: CoreClient,
+        cfg: PersistedAppConfig,
+        force: Boolean = false,
+        notifyOnFailure: Boolean = false,
+    ) {
+        attachCore(core)
+        if (core.isOfflineOnly() || cfg.offlineOnly || !cfg.isConfigured) {
+            _isConnectingTransfersWs.value = false
+            return
+        }
+        if (!force && connectTransfersWsJob?.isActive == true) {
+            _isConnectingTransfersWs.value = true
+            return
+        }
+        connectTransfersWsJob?.cancel()
+        val gen = connectTransfersWsGen.incrementAndGet()
+        _isConnectingTransfersWs.value = true
+        connectTransfersWsJob = appScope.launch {
+            try {
+                val result = runCatching { core.connectTransfersWs() }
+                if (connectTransfersWsGen.get() != gen) return@launch
+                result.onFailure { err ->
+                    android.util.Log.w("SoulbeetTransfers", "Failed to connect Transfers WebSocket", err)
+                    if (notifyOnFailure) {
+                        _events.tryEmit(
+                            ConnectControllerEvent.Notice(
+                                "Could not reconnect to Transfers",
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+                val liveTransfers = runCatching { core.transferSnapshot() }.getOrNull()
+                if (connectTransfersWsGen.get() != gen) return@launch
+                if (liveTransfers != null) {
+                    _transferSnapshot.value = liveTransfers
+                    _isConnectingTransfersWs.value = false
+                }
+            } finally {
+                if (connectTransfersWsGen.get() == gen) {
+                    _isConnectingTransfersWs.value = false
+                }
+            }
+        }
+    }
+
+    fun isConnectDialActive(): Boolean = connectWsJob?.isActive == true
+    fun isTransfersDialActive(): Boolean = connectTransfersWsJob?.isActive == true
+
+    fun updateCachedConnectState(state: FfiConnectState?) {
+        _connectState.value = state
+        if (state?.connected == true) {
+            _isConnectingConnectWs.value = false
+        }
+    }
+
+    fun updateCachedTransferSnapshot(snapshot: FfiTransferSnapshot?) {
+        _transferSnapshot.value = snapshot
+        if (snapshot?.connected == true) {
+            _isConnectingTransfersWs.value = false
+        }
+    }
+
+    fun setConnectingConnectWs(connecting: Boolean) {
+        _isConnectingConnectWs.value = connecting
+    }
+
+    fun setConnectingTransfersWs(connecting: Boolean) {
+        _isConnectingTransfersWs.value = connecting
+    }
+
+    // =========================================================================
+    // Snapshot Construction & Publishing
+    // =========================================================================
+
+    fun readSystemVolume(): Pair<Float, Boolean> {
+        val am = audioManager ?: return 1.0f to false
+        return runCatching {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+            val isMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false) ||
+                cur == 0
+            if (cur > 0) {
+                lastNonZeroVolumeIndex = cur
+            }
+            val normalized = (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+            normalized to isMuted
+        }.getOrDefault(1.0f to false)
+    }
+
+    fun buildLocalPlaybackSnapshot(
+        pb: MediaPlaybackUiState = mediaRepository.playbackState.value,
+        positionMs: Long = resolveLocalPlaybackPositionMs(
+            bridgeConnected = mediaBridge.isConnected.value,
+            bridgePositionMs = mediaBridge.playbackPositionMs.value,
+            repositoryPositionMs = pb.positionMs,
+        ),
+    ): FfiPlaybackSnapshot {
+        val (volume, muted) = readSystemVolume()
+        lastPublishedVolume = volume
+        lastPublishedMuted = muted
+
+        return buildPlaybackSnapshotFromState(
+            pb = pb,
+            positionMs = positionMs,
+            bridgeQueueItems = mediaBridge.queueItems.value,
+            volume = volume,
+            muted = muted,
+            shuffle = mediaBridge.shuffleEnabled.value,
+            repeatMode = media3ToConnectRepeatMode(mediaBridge.repeatMode.value),
+        )
+    }
+
+    fun scheduleSnapshotPublish(immediate: Boolean = false) {
+        snapshotPublishJob?.cancel()
+        snapshotPublishJob = appScope.launch {
+            if (!immediate) {
+                delay(SNAPSHOT_COALESCE_MS)
+            }
+            pushPlaybackSnapshotNow()
+        }
+    }
+
+    suspend fun pushPlaybackSnapshotNow() {
+        val core = SoulbeetCoreProvider.getOrNull() ?: return
+        if (core.isOfflineOnly() || _connectState.value?.connected != true) return
+        val snap = buildLocalPlaybackSnapshot()
+        runCatching { core.connectUpdateState(snap) }
+    }
+
+    // =========================================================================
+    // Incoming Connect Command Handling (Background-Resilient)
+    // =========================================================================
+
+    private suspend fun handleConnectCommand(cmd: FfiConnectCommand) {
+        try {
+            when (cmd) {
+                is FfiConnectCommand.Play -> {
+                    mediaBridge.play()
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.Pause -> {
+                    mediaBridge.pause()
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.TogglePlay -> {
+                    mediaBridge.togglePlayPause()
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.Next -> {
+                    mediaBridge.skipNext()
+                }
+                is FfiConnectCommand.Previous -> {
+                    mediaBridge.skipPrevious()
+                }
+                is FfiConnectCommand.Seek -> {
+                    mediaBridge.seekTo(cmd.positionMs.toLong().coerceAtLeast(0L))
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.SetVolume -> {
+                    applyRemoteVolume(cmd.volume)
+                    scheduleSnapshotPublish(immediate = true)
+                }
+                is FfiConnectCommand.SetMute -> {
+                    applyRemoteMute(cmd.muted)
+                    scheduleSnapshotPublish(immediate = true)
+                }
+                is FfiConnectCommand.SetShuffle -> {
+                    mediaBridge.setShuffleEnabled(cmd.enabled)
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.SetRepeat -> {
+                    mediaBridge.setRepeatMode(connectToMedia3RepeatMode(cmd.mode))
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.JumpToQueueIndex -> {
+                    mediaBridge.playQueueIndex(cmd.index.toInt().coerceAtLeast(0))
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.RemoveFromQueue -> {
+                    mediaBridge.removeQueueItemAt(cmd.index.toInt().coerceAtLeast(0))
+                    scheduleSnapshotPublish()
+                }
+                is FfiConnectCommand.EnqueueNext -> {
+                    enqueueRemoteSongs(songIds = cmd.songIds, next = true)
+                }
+                is FfiConnectCommand.EnqueueLast -> {
+                    enqueueRemoteSongs(songIds = cmd.songIds, next = false)
+                }
+                is FfiConnectCommand.LoadQueue -> {
+                    applyIncomingConnectQueue(
+                        songIds = cmd.songIds,
+                        startIndex = cmd.startIndex.toInt(),
+                        startPositionMs = cmd.startPositionMs.toLong(),
+                        autoPlay = cmd.autoplay,
+                        sourceLabel = "Connect",
+                    )
+                }
+                is FfiConnectCommand.TransferPlayback -> {
+                    val snap = cmd.snapshot
+                    val (ids, startIndex) = when {
+                        snap.queueSongIds.isNotEmpty() -> snap.queueSongIds to snap.queueIndex.toInt()
+                        snap.queueTracks.isNotEmpty() -> snap.queueTracks.map { it.songId } to
+                            (activeRemoteQueueRow(snap) ?: 0)
+                        else -> listOfNotNull(snap.songId) to 0
+                    }
+                    val startPositionMs = computeTransferStartPositionMs(snap)
+                    applyIncomingConnectQueue(
+                        songIds = ids,
+                        startIndex = startIndex,
+                        startPositionMs = startPositionMs,
+                        autoPlay = snap.isPlaying,
+                        sourceLabel = "Transferred",
+                        fallbackItems = snap.queueTracks,
+                        fallbackSnapshot = snap,
+                        activeSongId = snap.songId,
+                        activeIsPendingDiscovery = snap.isPendingDiscovery,
+                        shuffle = snap.shuffle,
+                        repeatMode = connectToMedia3RepeatMode(snap.repeatMode),
+                    )
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            android.util.Log.w("SoulbeetConnect", "Failed handling Connect command $cmd", e)
+        }
+    }
+
+    private fun applyRemoteVolume(volume: Float) {
+        val am = audioManager ?: return
+        val clamped = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f
+        runCatching {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetIndex = (clamped * max).roundToInt().coerceIn(0, max)
+            if (targetIndex > 0) {
+                lastNonZeroVolumeIndex = targetIndex
+                val isMuted = runCatching { am.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)
+                if (isMuted) {
+                    runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
+                }
+            }
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, 0)
+        }
+    }
+
+    private fun applyRemoteMute(muted: Boolean) {
+        val am = audioManager ?: return
+        runCatching {
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
+            if (muted) {
+                if (cur > 0) {
+                    lastNonZeroVolumeIndex = cur
+                }
+                val muteResult = runCatching {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                }
+                if (muteResult.isFailure) {
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                }
+            } else {
+                runCatching {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                }
+                val afterUnmute = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (afterUnmute == 0) {
+                    val restore = lastNonZeroVolumeIndex
+                        .takeIf { it in 1..max }
+                        ?: (max * 0.5f).roundToInt().coerceIn(1, max)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, restore, 0)
+                }
+            }
+        }
+    }
+
+    private fun collectKnownRemoteQueueItems(): List<FfiConnectQueueItem> {
+        val state = _connectState.value ?: return emptyList()
+        val seen = LinkedHashMap<String, FfiConnectQueueItem>()
+        state.snapshots.values.forEach { snap ->
+            snap.queueTracks.forEach { item ->
+                if (item.songId.isNotBlank()) seen.putIfAbsent(item.songId, item)
+            }
+            val sid = snap.songId
+            if (!sid.isNullOrBlank() && !seen.containsKey(sid)) {
+                seen[sid] = FfiConnectQueueItem(
+                    songId = sid,
+                    title = snap.title.orEmpty(),
+                    artist = snap.artist.orEmpty(),
+                    album = snap.album.orEmpty(),
+                    coverArtId = snap.coverArtId,
+                    durationMs = snap.durationMs,
+                )
+            }
+        }
+        state.devices.mapNotNull { it.snapshot }.forEach { snap ->
+            snap.queueTracks.forEach { item ->
+                if (item.songId.isNotBlank()) seen.putIfAbsent(item.songId, item)
+            }
+        }
+        return seen.values.toList()
+    }
+
+    private suspend fun enqueueRemoteSongs(songIds: List<String>, next: Boolean) {
+        val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        val core = SoulbeetCoreProvider.awaitOrNull() ?: return
+        val knownFallbacks = collectKnownRemoteQueueItems()
+        val tracks = withContext(Dispatchers.IO) {
+            hydrateConnectTracks(
+                core = core,
+                songIds = cleaned,
+                fallbackItems = knownFallbacks,
+            )
+        }
+        if (tracks.isEmpty()) return
+        val offlineIds = withContext(Dispatchers.IO) {
+            runCatching { core.listOfflineTracks().mapTo(HashSet()) { it.trackId } }
+                .getOrDefault(emptySet())
+        }
+        withContext(Dispatchers.Main) {
+            if (next) {
+                mediaBridge.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
+            } else {
+                mediaBridge.enqueueLast(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
+            }
+        }
+        scheduleSnapshotPublish()
+    }
+
+    private suspend fun applyIncomingConnectQueue(
+        songIds: List<String>,
+        startIndex: Int,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        sourceLabel: String,
+        fallbackItems: List<FfiConnectQueueItem> = emptyList(),
+        fallbackSnapshot: FfiPlaybackSnapshot? = null,
+        activeSongId: String? = null,
+        activeIsPendingDiscovery: Boolean = false,
+        shuffle: Boolean? = null,
+        repeatMode: Int? = null,
+    ) {
+        val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        val core = SoulbeetCoreProvider.awaitOrNull() ?: return
+        val safeStartIdx = startIndex.coerceIn(0, cleaned.lastIndex)
+        val combinedFallbacks = if (fallbackItems.isNotEmpty()) {
+            fallbackItems + collectKnownRemoteQueueItems()
+        } else {
+            collectKnownRemoteQueueItems()
+        }
+        val tracks = withContext(Dispatchers.IO) {
+            hydrateConnectTracks(
+                core = core,
+                songIds = cleaned,
+                fallbackItems = combinedFallbacks,
+                fallbackActiveSnapshot = fallbackSnapshot,
+                activeSongId = activeSongId,
+                activeIndex = safeStartIdx,
+                activeIsPendingDiscovery = activeIsPendingDiscovery,
+            )
+        }
+        if (tracks.isEmpty()) return
+        val offlineIds = withContext(Dispatchers.IO) {
+            runCatching { core.listOfflineTracks().mapTo(HashSet()) { it.trackId } }
+                .getOrDefault(emptySet())
+        }
+        withContext(Dispatchers.Main) {
+            mediaBridge.playQueueAtPosition(
+                tracks = tracks,
+                startIndex = safeStartIdx.coerceIn(0, tracks.lastIndex),
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
+                autoPlay = autoPlay,
+                offlineIds = offlineIds,
+                sourceLabel = sourceLabel,
+                shuffle = shuffle,
+                repeatMode = repeatMode,
+            )
+        }
+        _events.tryEmit(
+            ConnectControllerEvent.PlaybackHandedOffLocally(
+                queueIds = tracks.map { it.id },
+                sourceLabel = sourceLabel,
+            ),
+        )
+        _events.tryEmit(ConnectControllerEvent.Notice("Playback handed off to this phone"))
+        scheduleSnapshotPublish()
+    }
+
+    companion object {
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val PERIODIC_SNAPSHOT_INTERVAL_MS = 5_000L
+        private const val VOLUME_DEBOUNCE_MS = 200L
+        private const val SNAPSHOT_COALESCE_MS = 120L
+        const val MAX_QUEUE_SONG_IDS = 500
+        const val MAX_QUEUE_TRACKS = 100
+    }
+}
+
+internal fun media3ToConnectRepeatMode(repeatMode: Int): FfiConnectRepeatMode =
+    when (repeatMode) {
+        Player.REPEAT_MODE_ALL -> FfiConnectRepeatMode.ALL
+        Player.REPEAT_MODE_ONE -> FfiConnectRepeatMode.ONE
+        else -> FfiConnectRepeatMode.OFF
+    }
+
+internal fun connectToMedia3RepeatMode(mode: FfiConnectRepeatMode): Int =
+    when (mode) {
+        FfiConnectRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+        FfiConnectRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+        FfiConnectRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+    }
+
+internal data class QueueWindowSlice<T>(
+    val items: List<T>,
+    val offset: Int,
+)
+
+/**
+ * Slices a window of up to [maxItems] items around [currentIndex], biasing slightly forward so
+ * sibling devices see recent context plus plenty of Up Next tracks, and returns both the slice and
+ * its 0-based starting offset in [items].
+ */
+internal fun <T> buildQueueWindow(
+    items: List<T>,
+    currentIndex: Int,
+    maxItems: Int,
+): QueueWindowSlice<T> {
+    if (items.isEmpty() || maxItems <= 0) return QueueWindowSlice(emptyList(), 0)
+    if (items.size <= maxItems) return QueueWindowSlice(items, 0)
+    val clampedIdx = currentIndex.coerceIn(0, items.lastIndex)
+    val lookbehind = (maxItems / 5).coerceAtLeast(1)
+    var start = (clampedIdx - lookbehind).coerceAtLeast(0)
+    if (start + maxItems > items.size) {
+        start = (items.size - maxItems).coerceAtLeast(0)
+    }
+    val end = (start + maxItems).coerceAtMost(items.size)
+    return QueueWindowSlice(items.subList(start, end), start)
+}
+
+/**
+ * Slices a window of up to [maxItems] queue items around [currentIndex], biasing slightly forward
+ * so sibling devices see recent context plus plenty of Up Next tracks.
+ */
+internal fun sliceQueueWindow(
+    items: List<FfiConnectQueueItem>,
+    currentIndex: Int,
+    maxItems: Int = SoulbeetConnectController.MAX_QUEUE_TRACKS,
+): List<FfiConnectQueueItem> = buildQueueWindow(items, currentIndex, maxItems).items
+
+/**
+ * Resolves the authoritative local playback position in milliseconds.
+ * Prefers [bridgePositionMs] (including `0L` after seek-to-start or track change) whenever the
+ * MediaController bridge is connected, falling back to [repositoryPositionMs] only when detached.
+ */
+internal fun resolveLocalPlaybackPositionMs(
+    bridgeConnected: Boolean,
+    bridgePositionMs: Long,
+    repositoryPositionMs: Long,
+): Long = if (bridgeConnected && bridgePositionMs >= 0L) {
+    bridgePositionMs
+} else {
+    repositoryPositionMs.coerceAtLeast(0L)
+}
+
+/**
+ * Builds an [FfiPlaybackSnapshot] from local playback state with accurate windowing and offsets
+ * (`queueWindowStart` for `queueSongIds` > 500 and `queueTracksOffset` for `queueTracks` > 100).
+ */
+internal fun buildPlaybackSnapshotFromState(
+    pb: MediaPlaybackUiState,
+    positionMs: Long,
+    bridgeQueueItems: List<FfiConnectQueueItem>,
+    volume: Float,
+    muted: Boolean,
+    shuffle: Boolean,
+    repeatMode: FfiConnectRepeatMode,
+    nowMs: Long = System.currentTimeMillis(),
+): FfiPlaybackSnapshot {
+    val fullQueueIds = if (pb.queueTrackIds.isNotEmpty()) {
+        pb.queueTrackIds
+    } else {
+        bridgeQueueItems.map { it.songId }
+    }
+    val trueIndex = if (fullQueueIds.isEmpty()) {
+        0
+    } else {
+        pb.currentIndex.coerceIn(0, fullQueueIds.lastIndex)
+    }
+
+    val idWindow = buildQueueWindow(
+        items = fullQueueIds,
+        currentIndex = trueIndex,
+        maxItems = SoulbeetConnectController.MAX_QUEUE_SONG_IDS,
+    )
+    val relativeQueueIndex = if (idWindow.items.isEmpty()) {
+        0
+    } else {
+        (trueIndex - idWindow.offset).coerceIn(0, idWindow.items.lastIndex)
+    }
+
+    val (windowedTracks, tracksOffset) = when {
+        bridgeQueueItems.isNotEmpty() -> {
+            val trackWindow = buildQueueWindow(
+                items = bridgeQueueItems,
+                currentIndex = trueIndex,
+                maxItems = SoulbeetConnectController.MAX_QUEUE_TRACKS,
+            )
+            trackWindow.items to trackWindow.offset
+        }
+        !pb.currentTrackId.isNullOrBlank() -> {
+            listOf(
+                FfiConnectQueueItem(
+                    songId = pb.currentTrackId!!,
+                    title = pb.title,
+                    artist = pb.artist,
+                    album = pb.album,
+                    coverArtId = pb.coverArtId,
+                    durationMs = pb.durationMs.coerceAtLeast(0L).toULong(),
+                ),
+            ) to trueIndex
+        }
+        else -> emptyList<FfiConnectQueueItem>() to 0
+    }
+
+    return FfiPlaybackSnapshot(
+        songId = pb.currentTrackId,
+        title = pb.title.takeIf { it.isNotBlank() },
+        artist = pb.artist.takeIf { it.isNotBlank() },
+        album = pb.album.takeIf { it.isNotBlank() },
+        coverArtId = pb.coverArtId,
+        isPlaying = pb.isPlaying,
+        positionMs = positionMs.coerceAtLeast(0L).toULong(),
+        durationMs = pb.durationMs.coerceAtLeast(0L).toULong(),
+        queueSongIds = idWindow.items,
+        queueIndex = relativeQueueIndex.toUInt(),
+        queueWindowStart = idWindow.offset.toUInt(),
+        volume = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f,
+        isPendingDiscovery = pb.isPendingDiscovery,
+        updatedAtUnix = nowMs / 1_000L,
+        updatedAtMs = nowMs,
+        shuffle = shuffle,
+        repeatMode = repeatMode,
+        muted = muted,
+        queueTracks = windowedTracks,
+        queueTracksOffset = tracksOffset.toUInt(),
+    )
+}
+
+/**
+ * Returns the sender's true 0-based active index in its full queue (`queueWindowStart + queueIndex`).
+ */
+internal fun trueQueueIndex(snapshot: FfiPlaybackSnapshot): Int {
+    val sum = snapshot.queueWindowStart.toLong() + snapshot.queueIndex.toLong()
+    return sum.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+}
+
+/**
+ * Returns the 0-based starting offset of the rendered remote queue (`queueTracksOffset` when
+ * rendering `queueTracks`, otherwise `queueWindowStart`).
+ */
+internal fun remoteQueueBaseOffset(snapshot: FfiPlaybackSnapshot): Int =
+    if (snapshot.queueTracks.isNotEmpty()) {
+        snapshot.queueTracksOffset.toInt()
+    } else {
+        snapshot.queueWindowStart.toInt()
+    }
+
+/**
+ * Returns the 0-based active row inside the rendered remote queue (`queueTracks` when non-empty,
+ * otherwise `queueSongIds`), or `null` when the active track falls outside the rendered window.
+ */
+internal fun activeRemoteQueueRow(snapshot: FfiPlaybackSnapshot): Int? {
+    val trueIdx = trueQueueIndex(snapshot)
+    val (baseOffset, size) = if (snapshot.queueTracks.isNotEmpty()) {
+        snapshot.queueTracksOffset.toInt() to snapshot.queueTracks.size
+    } else {
+        snapshot.queueWindowStart.toInt() to snapshot.queueSongIds.size
+    }
+    val row = trueIdx - baseOffset
+    return row.takeIf { it in 0 until size }
+}
+
+/**
+ * Maps a 0-based row in the rendered remote queue to the remote device's true 0-based queue index
+ * for `JumpToQueueIndex` and `RemoveFromQueue`.
+ */
+internal fun remoteQueueIndexForRow(snapshot: FfiPlaybackSnapshot, row: Int): UInt {
+    val safeRow = row.coerceAtLeast(0).toLong()
+    val baseOffset = remoteQueueBaseOffset(snapshot).coerceAtLeast(0).toLong()
+    return (baseOffset + safeRow).coerceAtMost(UInt.MAX_VALUE.toLong()).toUInt()
+}
+
+/**
+ * Computes the interpolated start position in milliseconds for an incoming `TransferPlayback`
+ * snapshot using `updatedAtMs` / `updatedAtUnix` and `isPlaying`, clamped to `durationMs`.
+ */
+internal fun computeTransferStartPositionMs(
+    snapshot: FfiPlaybackSnapshot,
+    nowMs: Long = System.currentTimeMillis(),
+): Long = interpolateSnapshotPositionMs(
+    snapshot = snapshot,
+    nowMs = nowMs,
+)
+
+/**
+ * Smoothly interpolates a remote device's [FfiPlaybackSnapshot] position at [nowMs].
+ * Guards against cross-device wall clock skew by falling back to [receivedAtWallMs] if the
+ * snapshot's reported timestamp differs from local wall clock by more than 5 seconds.
+ */
+internal fun interpolateSnapshotPositionMs(
+    snapshot: FfiPlaybackSnapshot,
+    nowMs: Long,
+    receivedAtWallMs: Long? = null,
+): Long {
+    val basePos = snapshot.positionMs.toLong().coerceAtLeast(0L)
+    val duration = snapshot.durationMs.toLong().coerceAtLeast(0L)
+    if (!snapshot.isPlaying) {
+        return if (duration > 0L) basePos.coerceAtMost(duration) else basePos
+    }
+    val reportedTs = when {
+        snapshot.updatedAtMs > 0L -> snapshot.updatedAtMs
+        snapshot.updatedAtUnix > 0L -> snapshot.updatedAtUnix * 1_000L
+        else -> 0L
+    }
+    val anchorMs = when {
+        reportedTs > 0L && (receivedAtWallMs == null || abs(receivedAtWallMs - reportedTs) <= 5_000L) ->
+            reportedTs
+        receivedAtWallMs != null -> receivedAtWallMs
+        reportedTs > 0L -> reportedTs
+        else -> nowMs
+    }
+    val elapsed = (nowMs - anchorMs).coerceAtLeast(0L)
+    val interpolated = basePos + elapsed
+    return if (duration > 0L) interpolated.coerceAtMost(duration) else interpolated
+}
+
+/**
+ * Hydrates incoming Connect track IDs using local SQLite first, then falling back to
+ * [fallbackItems] (`snapshot.queueTracks`), [fallbackActiveSnapshot], and finally minimal
+ * streamable [FfiTrack] stubs so tracks not yet synced to local SQLite are never silently dropped.
+ */
+internal suspend fun hydrateConnectTracks(
+    core: CoreClient,
+    songIds: List<String>,
+    fallbackItems: List<FfiConnectQueueItem>,
+    fallbackActiveSnapshot: FfiPlaybackSnapshot? = null,
+    activeSongId: String? = null,
+    activeIndex: Int = 0,
+    activeIsPendingDiscovery: Boolean = false,
+): List<FfiTrack> {
+    if (songIds.isEmpty()) return emptyList()
+    val localById = runCatching { core.getTracksByIds(songIds) }
+        .getOrDefault(emptyList())
+        .associateBy { it.id }
+
+    val fallbackById = LinkedHashMap<String, FfiConnectQueueItem>()
+    for (item in fallbackItems) {
+        if (item.songId.isNotBlank()) {
+            fallbackById.putIfAbsent(item.songId, item)
+        }
+    }
+
+    val validActiveIdx = activeIndex.takeIf { it in songIds.indices }
+    return songIds.mapIndexed { idx, id ->
+        val isActiveMatch = validActiveIdx != null && idx == validActiveIdx &&
+            (activeSongId.isNullOrBlank() || activeSongId == id)
+        val local = localById[id]
+        if (local != null) {
+            if (activeIsPendingDiscovery && isActiveMatch && !local.isDiscovery) {
+                local.copy(isDiscovery = true)
+            } else {
+                local
+            }
+        } else {
+            val queueItem = fallbackItems.getOrNull(idx)?.takeIf { it.songId == id }
+                ?: fallbackById[id]
+            val snapMatch = fallbackActiveSnapshot?.takeIf { it.songId == id }
+            when {
+                queueItem != null -> buildFallbackFfiTrack(
+                    songId = id,
+                    title = queueItem.title.ifBlank { snapMatch?.title.orEmpty().ifBlank { "Track" } },
+                    artist = queueItem.artist.ifBlank { snapMatch?.artist.orEmpty() },
+                    album = queueItem.album.ifBlank { snapMatch?.album.orEmpty() },
+                    coverArtId = queueItem.coverArtId?.takeIf { it.isNotBlank() }
+                        ?: snapMatch?.coverArtId?.takeIf { it.isNotBlank() }
+                        ?: id,
+                    durationMs = queueItem.durationMs.takeIf { it > 0uL } ?: (snapMatch?.durationMs ?: 0uL),
+                    isDiscovery = activeIsPendingDiscovery && isActiveMatch,
+                )
+                snapMatch != null -> buildFallbackFfiTrack(
+                    songId = id,
+                    title = snapMatch.title.orEmpty().ifBlank { "Track" },
+                    artist = snapMatch.artist.orEmpty(),
+                    album = snapMatch.album.orEmpty(),
+                    coverArtId = snapMatch.coverArtId?.takeIf { it.isNotBlank() } ?: id,
+                    durationMs = snapMatch.durationMs,
+                    isDiscovery = snapMatch.isPendingDiscovery || (activeIsPendingDiscovery && isActiveMatch),
+                )
+                else -> buildFallbackFfiTrack(
+                    songId = id,
+                    title = "Track",
+                    artist = "",
+                    album = "",
+                    coverArtId = id,
+                    durationMs = 0uL,
+                    isDiscovery = activeIsPendingDiscovery && isActiveMatch,
+                )
+            }
+        }
+    }
+}
+
+internal fun buildFallbackFfiTrack(
+    songId: String,
+    title: String,
+    artist: String,
+    album: String,
+    coverArtId: String?,
+    durationMs: ULong,
+    isDiscovery: Boolean = false,
+): FfiTrack = FfiTrack(
+    id = songId,
+    title = title.ifBlank { "Track" },
+    artistId = null,
+    artistName = artist,
+    albumId = null,
+    albumName = album,
+    trackNumber = null,
+    discNumber = null,
+    durationSecs = (durationMs / 1_000uL).toLong(),
+    year = null,
+    genre = null,
+    bitRate = null,
+    suffix = null,
+    contentType = null,
+    sizeBytes = null,
+    coverArtId = coverArtId?.takeIf { it.isNotBlank() } ?: songId,
+    path = null,
+    starred = false,
+    userRating = 0L,
+    playCount = 0L,
+    lastPlayedAt = null,
+    musicbrainzId = null,
+    isDiscovery = isDiscovery,
+    updatedAt = 0L,
+)

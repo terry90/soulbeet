@@ -734,6 +734,10 @@ impl SoulbeetCore {
         self.connect.claim_active().await
     }
 
+    pub async fn connect_rename_device(&self, name: String) -> CoreResult<()> {
+        self.connect.rename_device(name).await
+    }
+
     pub async fn connect_transfer_playback_to(
         &self,
         target_device_id: String,

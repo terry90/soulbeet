@@ -314,6 +314,9 @@
   .top-1\/2 {
     top: calc(1 / 2 * 100%);
   }
+  .top-2 {
+    top: calc(var(--spacing) * 2);
+  }
   .top-2\.5 {
     top: calc(var(--spacing) * 2.5);
   }
@@ -412,6 +415,9 @@
   }
   .z-50 {
     z-index: 50;
+  }
+  .z-\[60\] {
+    z-index: 60;
   }
   .container {
     width: 100%;
@@ -771,6 +777,9 @@
   .max-h-\[52dvh\] {
     max-height: 52dvh;
   }
+  .max-h-\[60vh\] {
+    max-height: 60vh;
+  }
   .max-h-\[70vh\] {
     max-height: 70vh;
   }
@@ -939,11 +948,11 @@
   .w-56 {
     width: calc(var(--spacing) * 56);
   }
-  .w-72 {
-    width: calc(var(--spacing) * 72);
-  }
   .w-80 {
     width: calc(var(--spacing) * 80);
+  }
+  .w-\[2px\] {
+    width: 2px;
   }
   .w-\[3px\] {
     width: 3px;
@@ -1101,6 +1110,9 @@
   .min-w-\[92px\] {
     min-width: 92px;
   }
+  .min-w-\[200px\] {
+    min-width: 200px;
+  }
   .min-w-\[220px\] {
     min-width: 220px;
   }
@@ -1228,8 +1240,8 @@
   .grid-cols-3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .grid-cols-4 {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+  .grid-cols-5 {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
   .grid-cols-\[auto_1fr\] {
     grid-template-columns: auto 1fr;
@@ -1408,6 +1420,9 @@
   :where(.divide-beet-border-subtle > :not(:last-child)) {
     border-color: var(--color-beet-border-subtle);
   }
+  .self-end {
+    align-self: flex-end;
+  }
   .self-stretch {
     align-self: stretch;
   }
@@ -1471,6 +1486,10 @@
   .rounded-t-\[12px\] {
     border-top-left-radius: 12px;
     border-top-right-radius: 12px;
+  }
+  .rounded-t-\[16px\] {
+    border-top-left-radius: 16px;
+    border-top-right-radius: 16px;
   }
   .rounded-b-\[11px\] {
     border-bottom-right-radius: 11px;
@@ -2079,6 +2098,12 @@
     background-color: color-mix(in srgb, #160a24 70%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-beet-surface-low) 70%, transparent);
+    }
+  }
+  .bg-beet-surface\/50 {
+    background-color: color-mix(in srgb, #1c0d2e 50%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-beet-surface) 50%, transparent);
     }
   }
   .bg-beet-surface\/60 {
@@ -2891,11 +2916,6 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
-  .transition-\[background-color\,border-color\,filter\] {
-    transition-property: background-color,border-color,filter;
-    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
-    transition-duration: var(--tw-duration, var(--default-transition-duration));
-  }
   .transition-\[background-color\,border-color\,opacity\] {
     transition-property: background-color,border-color,opacity;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
@@ -3412,20 +3432,20 @@
         border-color: color-mix(in oklab, var(--color-beet-leaf-solid) 40%, transparent);
       }
     }
+    .hover\:border-beet-leaf-solid\/45:hover {
+      border-color: color-mix(in srgb, #00e58d 45%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:border-beet-leaf-solid\/45:hover {
+        border-color: color-mix(in oklab, var(--color-beet-leaf-solid) 45%, transparent);
+      }
+    }
     .hover\:border-beet-leaf-solid\/50:hover {
       border-color: color-mix(in srgb, #00e58d 50%, transparent);
     }
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:border-beet-leaf-solid\/50:hover {
         border-color: color-mix(in oklab, var(--color-beet-leaf-solid) 50%, transparent);
-      }
-    }
-    .hover\:border-beet-leaf-solid\/55:hover {
-      border-color: color-mix(in srgb, #00e58d 55%, transparent);
-    }
-    @supports (color: color-mix(in lab, red, red)) {
-      .hover\:border-beet-leaf-solid\/55:hover {
-        border-color: color-mix(in oklab, var(--color-beet-leaf-solid) 55%, transparent);
       }
     }
     .hover\:bg-beet-accent-solid:hover {
@@ -3809,6 +3829,9 @@
     }
     .sm\:h-\[176px\] {
       height: 176px;
+    }
+    .sm\:max-h-72 {
+      max-height: calc(var(--spacing) * 72);
     }
     .sm\:min-h-0 {
       min-height: 0px;

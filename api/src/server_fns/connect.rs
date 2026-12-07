@@ -17,7 +17,9 @@ use tower_cookies::Cookies;
 
 #[cfg(feature = "server")]
 use crate::{
-    core::connect::{ConnStatus, ConnectEnvelope, KeepaliveCheck, CONNECT_HUB},
+    core::connect::{
+        sanitize_device_name, ConnStatus, ConnectEnvelope, KeepaliveCheck, CONNECT_HUB,
+    },
     server_fns::{
         download::{origin_allowed_with_proxy, session_still_valid},
         forbidden_error,
@@ -320,6 +322,48 @@ pub async fn connect_ws(
                                         reg.conn_id,
                                         &reg.name,
                                         reg.platform,
+                                    )
+                                    .await;
+                                if status == ConnStatus::Superseded {
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(ConnectClientMessage::RenameDevice { name }) => {
+                            if let Some(ref mut reg) = registered {
+                                let sanitized = sanitize_device_name(name.clone());
+                                let status = CONNECT_HUB
+                                    .rename_device_conn(
+                                        &user,
+                                        &reg.device_id,
+                                        reg.conn_id,
+                                        &reg.name,
+                                        reg.platform,
+                                        name,
+                                    )
+                                    .await;
+                                if status == ConnStatus::Superseded {
+                                    break;
+                                }
+                                if let Some(new_name) = sanitized {
+                                    reg.name = new_name;
+                                }
+                            }
+                        }
+                        Ok(ConnectClientMessage::TransferTo {
+                            target_device_id,
+                            snapshot,
+                        }) => {
+                            if let Some(ref reg) = registered {
+                                let status = CONNECT_HUB
+                                    .transfer_to_conn(
+                                        &user,
+                                        &reg.device_id,
+                                        reg.conn_id,
+                                        &reg.name,
+                                        reg.platform,
+                                        &target_device_id,
+                                        snapshot,
                                     )
                                     .await;
                                 if status == ConnStatus::Superseded {

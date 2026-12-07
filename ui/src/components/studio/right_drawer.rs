@@ -240,16 +240,26 @@ fn QueueTabBody(
     let state = player.snapshot();
     let cur_idx = state.queue_index;
     let is_playing = state.status.is_playing();
+    let is_remote = state.remote_device_id.is_some();
+    let remote_name = state.remote_device_name.clone();
 
     if state.queue.is_empty() {
         return rsx! {
             div { class: "h-full flex flex-col items-center justify-center text-center px-6 py-12 text-beet-text-tertiary space-y-2",
                 IconListMusic { size: 28, class: "text-beet-text-disabled".to_string() }
                 p { class: "text-[14px] font-medium text-beet-text-secondary",
-                    "Queue is empty"
+                    if let Some(ref rname) = remote_name {
+                        "Queue on {rname} is empty"
+                    } else {
+                        "Queue is empty"
+                    }
                 }
                 p { class: "text-[12px]",
-                    "Play a track, mix, or Seed Radio to build your queue."
+                    if let Some(ref rname) = remote_name {
+                        "Play any track, album, or mix to start listening on {rname}."
+                    } else {
+                        "Play a track, mix, or Seed Radio to build your queue."
+                    }
                 }
             }
         };
@@ -288,10 +298,17 @@ fn QueueTabBody(
     rsx! {
         div { class: "p-3 space-y-4",
             div { class: "flex items-center justify-between gap-2 px-1",
-                span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                    "{queue_len} IN QUEUE"
+                div { class: "flex items-center gap-1.5 min-w-0",
+                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary shrink-0",
+                        "{queue_len} IN QUEUE"
+                    }
+                    if let Some(ref rname) = remote_name {
+                        span { class: "px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[10px] font-semibold truncate",
+                            "On {rname}"
+                        }
+                    }
                 }
-                div { class: "flex items-center gap-2",
+                div { class: "flex items-center gap-2 shrink-0",
                     if let Some(save_cb) = on_save_queue_as_playlist {
                         button {
                             r#type: "button",
@@ -301,11 +318,13 @@ fn QueueTabBody(
                             span { "Save" }
                         }
                     }
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
-                        onclick: move |_| player.clear_queue(),
-                        "Clear"
+                    if !is_remote {
+                        button {
+                            r#type: "button",
+                            class: "inline-flex items-center min-h-[36px] px-2.5 rounded-[8px] hover:bg-beet-surface-high text-[12px] font-medium text-beet-text-tertiary hover:text-beet-crimson-text cursor-pointer transition-colors",
+                            onclick: move |_| player.clear_queue(),
+                            "Clear"
+                        }
                     }
                 }
             }
@@ -345,7 +364,7 @@ fn QueueTabBody(
                                 is_playing: false,
                                 queue_len,
                                 queue_snapshot: queue_clone.clone(),
-                                can_reorder: true,
+                                can_reorder: !is_remote,
                                 on_artist_click,
                             }
                         }
@@ -368,7 +387,7 @@ fn QueueTabBody(
                                 is_playing: false,
                                 queue_len,
                                 queue_snapshot: queue_clone.clone(),
-                                can_reorder: true,
+                                can_reorder: !is_remote,
                                 on_artist_click,
                             }
                         }

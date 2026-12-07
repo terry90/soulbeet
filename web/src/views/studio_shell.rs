@@ -3,7 +3,6 @@
 use dioxus::prelude::*;
 use dioxus::router::Navigator;
 use shared::changelog::{changelog, running_version};
-use shared::client::{ConnectClientMessage, ConnectCommand};
 use shared::download::DownloadableItem;
 use shared::recommendation::ContextualMixKind;
 use shared::system::NavidromeStatus;
@@ -19,7 +18,7 @@ use crate::auth::use_auth;
 use crate::shortcuts::use_studio_shortcuts;
 use crate::views::{SettingsTab, SettingsTabRequest, SsoLinkNotice};
 use crate::web_player::{
-    build_connect_snapshot, clear_persisted_web_session, persist_web_session_paused, use_studio,
+    clear_persisted_web_session, is_remote_connect_device_active, use_studio,
     ManualChoiceModalState, PlaylistModalState, WebStudioProvider,
 };
 use crate::Route;
@@ -473,6 +472,7 @@ fn StudioShellContent() -> Element {
                 connect_devices: (studio.connect_devices)(),
                 connect_status: (studio.connect_status)(),
                 local_device_id: (studio.local_device_id)(),
+                controlled_device_id: (studio.controlled_device_id)(),
                 acquiring_in_flight,
                 on_keep: move |track| studio.keep_track(auth, player, track),
                 on_drop: move |track| studio.drop_track(auth, player, track),
@@ -481,28 +481,16 @@ fn StudioShellContent() -> Element {
                 on_start_radio: move |track| studio.start_radio(auth, player, track),
                 on_share: move |track| studio.open_share_track(&track),
                 on_claim_active_device: move |_| {
-                    studio.send_connect(ConnectClientMessage::ClaimActive);
+                    studio.claim_active_device();
+                },
+                on_control_device: move |target_id| {
+                    studio.control_device(target_id);
                 },
                 on_transfer_to_device: move |target_id| {
-                    let has_track = player.current_track().is_some();
-                    let from_id = studio.local_device_id.peek().clone();
-                    let snapshot = build_connect_snapshot(player);
-                    studio.send_connect(ConnectClientMessage::SendCommand {
-                        target_device_id: target_id,
-                        command: ConnectCommand::TransferPlayback {
-                            from_device_id: from_id,
-                            snapshot,
-                        },
-                    });
-                    if player.is_playing() {
-                        player.toggle_play_pause();
-                    }
-                    persist_web_session_paused(player, auth.peek_user_id().as_deref());
-                    if has_track {
-                        studio.show_toast("Playback handed off to remote device");
-                    } else {
-                        studio.show_toast("Switched active device");
-                    }
+                    studio.transfer_to_device(target_id);
+                },
+                on_rename_device: move |name| {
+                    studio.rename_local_device(name);
                 },
             }
 
@@ -954,6 +942,93 @@ fn build_palette_commands(
         },
     ];
 
+    // Dynamic Soulbeet Connect multi-device commands
+    {
+        let devices = studio.connect_devices.read();
+        let local_id = studio.local_device_id.read();
+        let controlled_id = studio.controlled_device_id.read();
+        let remote_active =
+            is_remote_connect_device_active(&devices, &local_id) || controlled_id.is_some();
+
+        if remote_active {
+            cmds.push(PaletteCommand {
+                id: "connect.claim".into(),
+                label: "Connect: Play on this device".into(),
+                subtitle: Some("Pull active playback to this browser tab".into()),
+                category: PaletteCategory::Playback,
+                shortcut: None,
+                keywords: vec![
+                    "connect".into(),
+                    "claim".into(),
+                    "here".into(),
+                    "local".into(),
+                    "device".into(),
+                ],
+            });
+        }
+        if controlled_id.is_some() {
+            cmds.push(PaletteCommand {
+                id: "connect.local".into(),
+                label: "Connect: Return to local control".into(),
+                subtitle: Some("Control this tab without interrupting remote playback".into()),
+                category: PaletteCategory::Playback,
+                shortcut: None,
+                keywords: vec![
+                    "connect".into(),
+                    "local".into(),
+                    "disconnect".into(),
+                    "remote".into(),
+                ],
+            });
+        }
+        for dev in devices.iter().filter(|d| d.device_id != *local_id) {
+            let track_sub = dev
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.title.as_deref().map(str::trim).filter(|t| !t.is_empty()))
+                .map(|title| {
+                    let artist = dev
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.artist.as_deref().map(str::trim).filter(|a| !a.is_empty()));
+                    match artist {
+                        Some(a) => format!("{title} · {a}"),
+                        None => title.to_string(),
+                    }
+                });
+            let name_kw = dev.name.to_ascii_lowercase();
+            cmds.push(PaletteCommand {
+                id: format!("connect.control.{}", dev.device_id),
+                label: format!("Connect: Control {}", dev.name),
+                subtitle: track_sub.or_else(|| Some("Remote control this device".into())),
+                category: PaletteCategory::Playback,
+                shortcut: None,
+                keywords: vec![
+                    "connect".into(),
+                    "control".into(),
+                    "remote".into(),
+                    "device".into(),
+                    name_kw.clone(),
+                ],
+            });
+            cmds.push(PaletteCommand {
+                id: format!("connect.transfer.{}", dev.device_id),
+                label: format!("Connect: Transfer playback to {}", dev.name),
+                subtitle: Some("Hand off current queue and playback".into()),
+                category: PaletteCategory::Playback,
+                shortcut: None,
+                keywords: vec![
+                    "connect".into(),
+                    "transfer".into(),
+                    "send".into(),
+                    "handoff".into(),
+                    "device".into(),
+                    name_kw,
+                ],
+            });
+        }
+    }
+
     if let Some(cur) = player.current_track() {
         if cur.is_discovery {
             cmds.push(PaletteCommand {
@@ -1086,8 +1161,14 @@ fn execute_palette_command(
                 studio.start_radio(auth, player, track);
             }
         }
+        "connect.claim" => studio.claim_active_device(),
+        "connect.local" => studio.control_device(None),
         other => {
-            if let Some(slug) = other.strip_prefix("mix.") {
+            if let Some(dev_id) = other.strip_prefix("connect.control.") {
+                studio.control_device(Some(dev_id.to_string()));
+            } else if let Some(dev_id) = other.strip_prefix("connect.transfer.") {
+                studio.transfer_to_device(dev_id.to_string());
+            } else if let Some(slug) = other.strip_prefix("mix.") {
                 nav.push(Route::MixDetailPage {
                     slug: slug.to_string(),
                 });

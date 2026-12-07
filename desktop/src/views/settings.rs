@@ -1002,6 +1002,14 @@ pub fn SettingsView() -> Element {
         !has_server || offline_only || accept_loading() || accept_saving() || accept_shares().is_none();
     let accept_on = accept_shares().unwrap_or(false);
 
+    // Connect device display name form state
+    let mut device_name_draft = use_signal(|| cfg.device_name.clone());
+    let mut last_synced_device_name = use_signal(|| cfg.device_name.clone());
+    if *last_synced_device_name.peek() != cfg.device_name {
+        last_synced_device_name.set(cfg.device_name.clone());
+        device_name_draft.set(cfg.device_name.clone());
+    }
+
     // Account password change form state
     let mut pw_current = use_signal(String::new);
     let mut pw_next = use_signal(String::new);
@@ -1336,6 +1344,31 @@ pub fn SettingsView() -> Element {
             section { class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-3",
                 h3 { class: "text-[16px] font-semibold text-beet-text-primary",
                     "Local Storage & Connection"
+                }
+                div { class: "flex flex-wrap items-center gap-2 pb-2 border-b border-beet-border-subtle",
+                    div { class: "flex-1 min-w-[200px]",
+                        p { class: "text-[12px] font-medium text-beet-text-secondary mb-1",
+                            "Connect Device Name"
+                        }
+                        input {
+                            r#type: "text",
+                            value: "{device_name_draft}",
+                            placeholder: "Soulbeet Desktop",
+                            class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-tertiary outline-none focus:border-beet-leaf-solid",
+                            oninput: move |evt| device_name_draft.set(evt.value()),
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        disabled: device_name_draft.read().trim().is_empty()
+                            || device_name_draft.read().trim() == cfg.device_name.trim(),
+                        class: "self-end inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                        onclick: move |_| {
+                            let next = device_name_draft.peek().clone();
+                            studio.rename_connect_device(next);
+                        },
+                        "Save Name"
+                    }
                 }
                 dl { class: "space-y-1.5 text-[12px]",
                     div { class: "flex items-center justify-between gap-3",

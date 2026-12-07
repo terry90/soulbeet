@@ -13,13 +13,14 @@ use crate::connect::ConnectState;
 use crate::error::CoreError;
 use crate::models::{
     AudioQualityProfile, AutoBrowseKind, AutoBrowseNode, CachePolicy, CacheStats,
-    ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto, ConnectServerEventDto,
-    DevicePlatform, DrainReport, LibraryStats, LocalAlbum, LocalArtist, LocalDiscoveryTrack,
-    LocalPlaylist, LocalTrack, NavidromeCredentials, OfflineTrackEntry, OutboxMutation, OutboxRow,
-    OutboxSummary, PersistedPlaybackSession, PinRecord, PinTarget, PlaybackSnapshotDto,
-    PlaybackSource, RemoteAlbumDetail, RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist,
-    RemoteCatalogResults, RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport,
-    TrackListQuery, TrackPage, TrackSort, VoiceMatchKind, VoiceMatchResult,
+    ClientBootstrapDto, ClientConfig, ConnectCommandDto, ConnectDeviceDto, ConnectQueueItemDto,
+    ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, DrainReport, LibraryStats,
+    LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials,
+    OfflineTrackEntry, OutboxMutation, OutboxRow, OutboxSummary, PersistedPlaybackSession,
+    PinRecord, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteAlbumDetail,
+    RemoteArtistDetail, RemoteCatalogAlbum, RemoteCatalogArtist, RemoteCatalogResults,
+    RemoteCatalogTrack, SearchResults, SoulbeetAuth, SyncReport, TrackListQuery, TrackPage,
+    TrackSort, VoiceMatchKind, VoiceMatchResult,
 };
 use crate::share::{
     ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient, ShareTargetCheck,
@@ -1297,6 +1298,70 @@ impl From<PersistedPlaybackSession> for FfiPersistedPlaybackSession {
 // Multi-Device Connect WS DTOs
 // ============================================================================
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum FfiConnectRepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl From<FfiConnectRepeatMode> for ConnectRepeatMode {
+    fn from(v: FfiConnectRepeatMode) -> Self {
+        match v {
+            FfiConnectRepeatMode::Off => Self::Off,
+            FfiConnectRepeatMode::All => Self::All,
+            FfiConnectRepeatMode::One => Self::One,
+        }
+    }
+}
+
+impl From<ConnectRepeatMode> for FfiConnectRepeatMode {
+    fn from(v: ConnectRepeatMode) -> Self {
+        match v {
+            ConnectRepeatMode::Off => Self::Off,
+            ConnectRepeatMode::All => Self::All,
+            ConnectRepeatMode::One => Self::One,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiConnectQueueItem {
+    pub song_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub cover_art_id: Option<String>,
+    pub duration_ms: u64,
+}
+
+impl From<FfiConnectQueueItem> for ConnectQueueItemDto {
+    fn from(v: FfiConnectQueueItem) -> Self {
+        Self {
+            song_id: v.song_id,
+            title: v.title,
+            artist: v.artist,
+            album: v.album,
+            cover_art_id: v.cover_art_id,
+            duration_ms: v.duration_ms,
+        }
+    }
+}
+
+impl From<ConnectQueueItemDto> for FfiConnectQueueItem {
+    fn from(v: ConnectQueueItemDto) -> Self {
+        Self {
+            song_id: v.song_id,
+            title: v.title,
+            artist: v.artist,
+            album: v.album,
+            cover_art_id: v.cover_art_id,
+            duration_ms: v.duration_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiPlaybackSnapshot {
     pub song_id: Option<String>,
@@ -1309,9 +1374,16 @@ pub struct FfiPlaybackSnapshot {
     pub duration_ms: u64,
     pub queue_song_ids: Vec<String>,
     pub queue_index: u32,
+    pub queue_window_start: u32,
     pub volume: f32,
     pub is_pending_discovery: bool,
     pub updated_at_unix: i64,
+    pub updated_at_ms: i64,
+    pub shuffle: bool,
+    pub repeat_mode: FfiConnectRepeatMode,
+    pub muted: bool,
+    pub queue_tracks: Vec<FfiConnectQueueItem>,
+    pub queue_tracks_offset: u32,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1339,9 +1411,16 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             duration_ms: v.duration_ms,
             queue_song_ids: v.queue_song_ids,
             queue_index: v.queue_index as usize,
+            queue_window_start: v.queue_window_start as usize,
             volume,
             is_pending_discovery: v.is_pending_discovery,
             updated_at_unix: v.updated_at_unix,
+            updated_at_ms: v.updated_at_ms,
+            shuffle: v.shuffle,
+            repeat_mode: v.repeat_mode.into(),
+            muted: v.muted,
+            queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
+            queue_tracks_offset: v.queue_tracks_offset as usize,
         })
     }
 }
@@ -1359,9 +1438,16 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             duration_ms: v.duration_ms,
             queue_song_ids: v.queue_song_ids,
             queue_index: u32::try_from(v.queue_index).unwrap_or(u32::MAX),
+            queue_window_start: u32::try_from(v.queue_window_start).unwrap_or(u32::MAX),
             volume: v.volume,
             is_pending_discovery: v.is_pending_discovery,
             updated_at_unix: v.updated_at_unix,
+            updated_at_ms: v.updated_at_ms,
+            shuffle: v.shuffle,
+            repeat_mode: v.repeat_mode.into(),
+            muted: v.muted,
+            queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
+            queue_tracks_offset: u32::try_from(v.queue_tracks_offset).unwrap_or(u32::MAX),
         }
     }
 }
@@ -1412,6 +1498,7 @@ impl From<ConnectState> for FfiConnectState {
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum FfiConnectCommand {
     Play,
@@ -1434,6 +1521,27 @@ pub enum FfiConnectCommand {
     TransferPlayback {
         from_device_id: String,
         snapshot: FfiPlaybackSnapshot,
+    },
+    SetMute {
+        muted: bool,
+    },
+    SetShuffle {
+        enabled: bool,
+    },
+    SetRepeat {
+        mode: FfiConnectRepeatMode,
+    },
+    JumpToQueueIndex {
+        index: u32,
+    },
+    EnqueueNext {
+        song_ids: Vec<String>,
+    },
+    EnqueueLast {
+        song_ids: Vec<String>,
+    },
+    RemoveFromQueue {
+        index: u32,
     },
 }
 
@@ -1469,6 +1577,17 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
                 from_device_id,
                 snapshot: snapshot.try_into()?,
             }),
+            FfiConnectCommand::SetMute { muted } => Ok(Self::SetMute { muted }),
+            FfiConnectCommand::SetShuffle { enabled } => Ok(Self::SetShuffle { enabled }),
+            FfiConnectCommand::SetRepeat { mode } => Ok(Self::SetRepeat { mode: mode.into() }),
+            FfiConnectCommand::JumpToQueueIndex { index } => Ok(Self::JumpToQueueIndex {
+                index: index as usize,
+            }),
+            FfiConnectCommand::EnqueueNext { song_ids } => Ok(Self::EnqueueNext { song_ids }),
+            FfiConnectCommand::EnqueueLast { song_ids } => Ok(Self::EnqueueLast { song_ids }),
+            FfiConnectCommand::RemoveFromQueue { index } => Ok(Self::RemoveFromQueue {
+                index: index as usize,
+            }),
         }
     }
 }
@@ -1501,10 +1620,22 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
                 from_device_id,
                 snapshot: snapshot.into(),
             },
+            ConnectCommandDto::SetMute { muted } => Self::SetMute { muted },
+            ConnectCommandDto::SetShuffle { enabled } => Self::SetShuffle { enabled },
+            ConnectCommandDto::SetRepeat { mode } => Self::SetRepeat { mode: mode.into() },
+            ConnectCommandDto::JumpToQueueIndex { index } => Self::JumpToQueueIndex {
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+            },
+            ConnectCommandDto::EnqueueNext { song_ids } => Self::EnqueueNext { song_ids },
+            ConnectCommandDto::EnqueueLast { song_ids } => Self::EnqueueLast { song_ids },
+            ConnectCommandDto::RemoveFromQueue { index } => Self::RemoveFromQueue {
+                index: u32::try_from(index).unwrap_or(u32::MAX),
+            },
         }
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum FfiConnectEvent {
     DeviceList {
@@ -3522,6 +3653,16 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.run_async(async move {
             core.connect_claim_active().await.map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn connect_rename_device(&self, name: String) -> Result<(), FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.connect_rename_device(name)
+                .await
+                .map_err(FfiError::from)
         })
         .await
     }
