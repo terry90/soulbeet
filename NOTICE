@@ -1,0 +1,43 @@
+# Third-Party Notices
+
+Soulbeet's own source code is licensed under the MIT License (see [LICENSE](LICENSE)).
+
+The `:full` container image (`:latest-full`, `:v*-full`, `:full`) bundles additional third-party models and runtime components under their respective licenses to power local Sonic audio analysis, audio decoding, and ReplayGain. The `:light` and `:medium` container images do not bundle the Essentia model weights, `onnxruntime`, or static `ffmpeg`.
+
+## MTG-UPF Essentia Discogs-EffNet Model Weights
+
+- **Component:** `discogs-effnet-bsdynamic-1.onnx` pre-trained music audio embedding weights (installed at `/opt/sonic/models/discogs-effnet-bsdynamic-1.onnx` in `:full`)
+- **Upstream source:** https://essentia.upf.edu/models/feature-extractors/discogs-effnet/
+- **Attribution:** Music Technology Group (MTG), Universitat Pompeu Fabra (UPF), Barcelona
+- **License:** Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC-BY-NC-SA 4.0)
+- **License text:** https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+These model weights are redistributed unmodified for local, non-commercial audio feature extraction inside the `:full` image. Soulbeet's own source code remains licensed under the MIT License. Users requiring a strictly permissive container image without CC-BY-NC-SA 4.0 model weights can run the `:light` (`:latest`) or `:medium` (`:latest-medium`) images, which exclude `/opt/sonic` entirely.
+
+## ONNX Runtime
+
+- **Component:** `onnxruntime` (CPU inference runtime installed in `/opt/sonic` in `:full`)
+- **Copyright:** Microsoft Corporation
+- **License:** MIT License
+- **Upstream source:** https://github.com/microsoft/onnxruntime
+
+### ONNX Runtime Python dependencies
+
+The `/opt/sonic` virtual environment also installs the following transitive Python dependencies required by `onnxruntime`:
+
+- **`flatbuffers`**: Apache License 2.0 (https://github.com/google/flatbuffers)
+- **`packaging`**: Apache License 2.0 or BSD 2-Clause License (https://github.com/pypa/packaging)
+- **`protobuf`**: BSD 3-Clause License (https://github.com/protocolbuffers/protobuf)
+
+## NumPy
+
+- **Component:** `numpy` (numerical array library installed in `/opt/sonic` in `:full`)
+- **Copyright:** NumPy Developers
+- **License:** BSD 3-Clause License
+- **Upstream source:** https://github.com/numpy/numpy
+
+## Static FFmpeg
+
+- **Component:** Static `ffmpeg` and `ffprobe` binaries (installed at `/usr/local/bin/` in `:full`, sourced from `docker.io/mwader/static-ffmpeg`)
+- **License:** GNU General Public License (GPL) / GNU Lesser General Public License (LGPL), depending on enabled codecs and build configuration
+- **Upstream source:** https://github.com/wader/static-ffmpeg and https://ffmpeg.org/legal.html

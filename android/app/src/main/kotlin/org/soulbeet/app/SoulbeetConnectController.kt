@@ -94,6 +94,7 @@ internal interface ConnectPlaybackBridge {
     fun seekTo(positionMs: Long)
     fun setShuffleEnabled(enabled: Boolean)
     fun setRepeatMode(repeatMode: Int)
+    fun setEndlessEnabled(enabled: Boolean)
     fun playQueueIndex(index: Int)
     fun removeQueueItemAt(index: Int)
     fun enqueueNext(
@@ -137,6 +138,7 @@ private class MediaControllerConnectBridge(
     override fun seekTo(positionMs: Long) = delegate.seekTo(positionMs)
     override fun setShuffleEnabled(enabled: Boolean) = delegate.setShuffleEnabled(enabled)
     override fun setRepeatMode(repeatMode: Int) = delegate.setRepeatMode(repeatMode)
+    override fun setEndlessEnabled(enabled: Boolean) = delegate.setEndlessEnabled(enabled)
     override fun playQueueIndex(index: Int) = delegate.playQueueIndex(index)
     override fun removeQueueItemAt(index: Int) = delegate.removeQueueItemAt(index)
     override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
@@ -374,16 +376,19 @@ class SoulbeetConnectController internal constructor(
             var prevPlaying = false
             var prevQueueIds: List<String> = emptyList()
             var prevIndex = -1
+            var prevEndless = mediaRepository.playbackState.value.endlessEnabled
 
             mediaRepository.playbackState.collectLatest { pb ->
                 val trackChanged = pb.currentTrackId != prevTrackId
                 val playChanged = pb.isPlaying != prevPlaying
                 val queueChanged = pb.queueTrackIds != prevQueueIds || pb.currentIndex != prevIndex
+                val endlessChanged = pb.endlessEnabled != prevEndless
 
                 prevTrackId = pb.currentTrackId
                 prevPlaying = pb.isPlaying
                 prevQueueIds = pb.queueTrackIds
                 prevIndex = pb.currentIndex
+                prevEndless = pb.endlessEnabled
 
                 if (pb.isPlaying) {
                     startPeriodicSnapshotPublisher()
@@ -391,7 +396,7 @@ class SoulbeetConnectController internal constructor(
                     stopPeriodicSnapshotPublisher()
                 }
 
-                if (trackChanged || playChanged || queueChanged) {
+                if (trackChanged || playChanged || queueChanged || endlessChanged) {
                     scheduleSnapshotPublish()
                 }
             }
@@ -771,7 +776,19 @@ class SoulbeetConnectController internal constructor(
             muted = muted,
             shuffle = playbackBridge.shuffleEnabled.value,
             repeatMode = media3ToConnectRepeatMode(playbackBridge.repeatMode.value),
+            endless = pb.endlessEnabled,
         )
+    }
+
+    suspend fun sendSetEndless(targetDeviceId: String, enabled: Boolean): Boolean {
+        val core = coreGetProvider() ?: return false
+        if (core.isOfflineOnly()) return false
+        return runCatching {
+            core.connectSendCommand(
+                targetDeviceId = targetDeviceId,
+                command = FfiConnectCommand.SetEndless(enabled = enabled),
+            )
+        }.isSuccess
     }
 
     fun scheduleSnapshotPublish(immediate: Boolean = false) {
@@ -840,6 +857,10 @@ class SoulbeetConnectController internal constructor(
                     playbackBridge.setRepeatMode(connectToMedia3RepeatMode(cmd.mode))
                     scheduleSnapshotPublish()
                 }
+                is FfiConnectCommand.SetEndless -> {
+                    playbackBridge.setEndlessEnabled(cmd.enabled)
+                    scheduleSnapshotPublish()
+                }
                 is FfiConnectCommand.JumpToQueueIndex -> {
                     playbackBridge.playQueueIndex(cmd.index.toInt().coerceAtLeast(0))
                     scheduleSnapshotPublish()
@@ -886,6 +907,7 @@ class SoulbeetConnectController internal constructor(
                         activeIsPendingDiscovery = snap.isPendingDiscovery,
                         shuffle = snap.shuffle,
                         repeatMode = connectToMedia3RepeatMode(snap.repeatMode),
+                        endless = snap.endless,
                         expectedGeneration = generation,
                         isTransfer = true,
                     )
@@ -1011,6 +1033,7 @@ class SoulbeetConnectController internal constructor(
         activeIsPendingDiscovery: Boolean = false,
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
+        endless: Boolean? = null,
         expectedGeneration: Long,
         isTransfer: Boolean,
     ) {
@@ -1058,6 +1081,9 @@ class SoulbeetConnectController internal constructor(
         var applied = false
         withContext(mainDispatcher) {
             if (commandGeneration.get() != expectedGeneration) return@withContext
+            if (endless == false) {
+                playbackBridge.setEndlessEnabled(false)
+            }
             playbackBridge.playQueueAtPosition(
                 tracks = tracks,
                 startIndex = resolvedTrackIndex,
@@ -1069,6 +1095,9 @@ class SoulbeetConnectController internal constructor(
                 repeatMode = repeatMode,
                 isAlbumContext = AutoBrowseTree.inferAlbumContext(tracks),
             )
+            if (endless == true) {
+                playbackBridge.setEndlessEnabled(true)
+            }
             applied = true
         }
         if (!applied || commandGeneration.get() != expectedGeneration) return
@@ -1222,6 +1251,7 @@ internal fun buildPlaybackSnapshotFromState(
     shuffle: Boolean,
     repeatMode: FfiConnectRepeatMode,
     nowMs: Long = System.currentTimeMillis(),
+    endless: Boolean = pb.endlessEnabled,
 ): FfiPlaybackSnapshot {
     val fullQueueIds = if (pb.queueTrackIds.isNotEmpty()) {
         pb.queueTrackIds
@@ -1290,6 +1320,7 @@ internal fun buildPlaybackSnapshotFromState(
         muted = muted,
         queueTracks = windowedTracks,
         queueTracksOffset = tracksOffset.toUInt(),
+        endless = endless,
     )
 }
 

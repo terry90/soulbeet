@@ -171,6 +171,11 @@ impl TransferRegistry {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether any download transfer is currently claimed in flight.
+    pub fn has_active_transfers(&self) -> bool {
+        !self.held().owners.is_empty()
+    }
+
     /// Staging folder names (`BatchRef::destination`) currently owned by any
     /// in-flight transfer batch.
     pub fn active_destinations(&self) -> HashSet<String> {

@@ -62,6 +62,13 @@ class SoulbeetApplication : Application() {
             ReplayGainMode.fromStorageKey(snapshot.replayGainMode),
         )
         SoulbeetMediaRepository.shared.setReplayGainPreampDb(snapshot.replayGainPreampDb)
+        SoulbeetMediaRepository.shared.updateEndlessSettings(
+            enabled = snapshot.endlessEnabled,
+            feel = snapshot.endlessFeel,
+            batchSize = snapshot.endlessBatchSize,
+            triggerRemaining = snapshot.endlessTriggerRemaining,
+            includeDiscovery = snapshot.endlessIncludeDiscovery,
+        )
 
         if (!snapshot.isConfigured) {
             SoulbeetCoreProvider.markUnconfigured()

@@ -590,6 +590,10 @@ impl Library {
                 rg_album_peak: None,
                 rg_track_gain: None,
                 rg_track_peak: None,
+                bpm: 0,
+                original_year: 0,
+                release_year: 0,
+                tags: Default::default(),
             },
             "al1",
         );

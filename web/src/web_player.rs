@@ -26,6 +26,7 @@ use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, ArchivalUpgradeJob, DownloadProgress,
     DownloadableGroup,
 };
+use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::recommendation::{
@@ -736,6 +737,7 @@ pub fn build_mirrored_player_state(
     state.muted = snap.muted;
     state.shuffle = snap.shuffle;
     state.repeat = connect_repeat_to_ui(snap.repeat_mode);
+    state.endless = snap.endless;
 
     let pos_secs = (snap.interpolated_position_ms(now_ms) as f64) / 1000.0;
     let dur_secs = (snap.duration_ms as f64) / 1000.0;
@@ -942,6 +944,8 @@ pub struct PersistedPlayerTrack {
     pub reason_label: Option<String>,
     #[serde(default)]
     pub replay_gain: Option<ReplayGainInfo>,
+    #[serde(default)]
+    pub origin: QueueItemOrigin,
 }
 
 impl From<&PlayerTrack> for PersistedPlayerTrack {
@@ -962,6 +966,7 @@ impl From<&PlayerTrack> for PersistedPlayerTrack {
             is_offline_cached: t.is_offline_cached,
             reason_label: t.reason_label.clone(),
             replay_gain: t.replay_gain,
+            origin: t.origin,
         }
     }
 }
@@ -992,6 +997,7 @@ impl PersistedPlayerTrack {
             is_offline_cached: self.is_offline_cached,
             reason_label: self.reason_label,
             replay_gain: self.replay_gain.and_then(ReplayGainInfo::sanitized),
+            origin: self.origin,
         }
     }
 }
@@ -1362,6 +1368,7 @@ pub struct WebStudioContext {
     pub mixes_valid_until_unix_ms: Signal<Option<i64>>,
     pub mixes_last_local_clock: Signal<Option<(u8, u8)>>,
     pub session_gen: Signal<u64>,
+    pub settings: Option<ui::Settings>,
 }
 
 pub fn use_studio() -> WebStudioContext {
@@ -2107,6 +2114,7 @@ impl WebStudioContext {
             is_offline_cached: false,
             reason_label,
             replay_gain: None,
+            origin: QueueItemOrigin::Manual,
         };
         self.apply_curation_overrides(&mut track);
         track
@@ -2191,9 +2199,96 @@ impl WebStudioContext {
             is_offline_cached: false,
             reason_label: ct.reason.as_ref().map(format_candidate_reason),
             replay_gain: None,
+            origin: QueueItemOrigin::Manual,
         };
         self.apply_curation_overrides(&mut track);
         track
+    }
+
+    pub fn track_from_endless(&self, t: &EndlessTrack) -> PlayerTrack {
+        let cover_id = t
+            .cover_art_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!t.song_id.trim().is_empty()).then_some(t.song_id.as_str()))
+            .map(str::to_string);
+        let cover_art_url = cover_id
+            .as_deref()
+            .map(|cid| web_cover_art_url(cid, 256));
+        let reason_label = (!t.reason_label.trim().is_empty()).then(|| t.reason_label.clone());
+        let mut track = PlayerTrack {
+            id: t.song_id.clone(),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone().filter(|a| !a.trim().is_empty()),
+            cover_art_url,
+            cover_art_id: cover_id,
+            duration_secs: (t.duration > 0).then_some(t.duration as u32),
+            is_discovery: t.is_discovery,
+            discovery_track_id: None,
+            days_remaining: None,
+            starred: t.starred,
+            rating: t.rating.min(5),
+            codec_badge: None,
+            is_offline_cached: false,
+            reason_label,
+            replay_gain: t.replay_gain.and_then(ReplayGainInfo::sanitized),
+            origin: QueueItemOrigin::Endless,
+        };
+        self.normalize_pending_discovery_track(&mut track);
+        self.apply_curation_overrides(&mut track);
+        track
+    }
+
+    /// Toggles Endless continuation on the active player and persists the preference in local mode.
+    pub fn toggle_endless(&mut self, auth: Auth, player: PlayerContext, enabled: bool) {
+        let is_remote = self.controlled_device_id.peek().is_some();
+        player.set_endless(enabled);
+        if is_remote {
+            return;
+        }
+        let settings_opt = self.settings;
+        spawn(async move {
+            let update = api::UpdateUserSettings {
+                endless_enabled: Some(enabled),
+                ..Default::default()
+            };
+            if let Ok(saved) = auth.call(api::update_user_settings(update)).await {
+                if let Some(mut s) = settings_opt {
+                    s.set(saved);
+                }
+            }
+        });
+    }
+
+    /// Updates Endless feel on the active player and persists the preference in local mode.
+    pub fn set_endless_feel(&mut self, auth: Auth, player: PlayerContext, feel: EndlessFeel) {
+        let is_remote = self.controlled_device_id.peek().is_some();
+        player.set_endless_feel(feel);
+        if is_remote {
+            return;
+        }
+        let settings_opt = self.settings;
+        spawn(async move {
+            let update = api::UpdateUserSettings {
+                endless_feel: Some(feel.as_str().to_string()),
+                ..Default::default()
+            };
+            if let Ok(saved) = auth.call(api::update_user_settings(update)).await {
+                if let Some(mut s) = settings_opt {
+                    s.set(saved);
+                }
+            }
+        });
+    }
+
+    /// Strips unplayed Endless tracks after the active track so the player fetches a fresh batch.
+    pub fn refresh_endless(&mut self, player: PlayerContext) {
+        if self.controlled_device_id.peek().is_some() {
+            return;
+        }
+        player.refresh_endless();
     }
 
     pub fn sync_playlist_count(&mut self, playlist_id: &str, count: u32) {
@@ -3354,20 +3449,32 @@ impl WebStudioContext {
                         .owned_tracks
                         .into_iter()
                         .map(|t| {
+                            let cover_id = t
+                                .cover_art_id
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| t.song_id.clone());
                             let cover = nav
                                 .as_ref()
-                                .map(|_| web_cover_art_url(&t.song_id, 256));
+                                .map(|_| web_cover_art_url(&cover_id, 256));
+                            let reason_label = t
+                                .reason_label
+                                .clone()
+                                .filter(|s| !s.trim().is_empty())
+                                .or_else(|| Some(format_candidate_reason(&t.reason)));
                             let mut pt = PlayerTrack {
                                 id: t.song_id.clone(),
                                 title: t.title,
                                 artist: t.artist,
                                 album: t.album,
                                 cover_art_url: cover,
-                                cover_art_id: Some(t.song_id),
+                                cover_art_id: Some(cover_id),
                                 duration_secs: t.duration,
                                 starred: t.starred,
                                 rating: t.rating.unwrap_or(0).min(5),
-                                reason_label: Some(format_candidate_reason(&t.reason)),
+                                reason_label,
+                                replay_gain: t.replay_gain.and_then(ReplayGainInfo::sanitized),
+                                origin: QueueItemOrigin::Manual,
                                 ..Default::default()
                             };
                             studio.apply_curation_overrides(&mut pt);
@@ -3778,6 +3885,7 @@ pub fn build_connect_snapshot_from_parts(
         muted: s.muted,
         queue_tracks,
         queue_tracks_offset,
+        endless: s.endless,
     }
 }
 
@@ -4287,6 +4395,12 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let mixes_valid_until_unix_ms = use_signal(|| None::<i64>);
     let mixes_last_local_clock = use_signal(|| None::<(u8, u8)>);
     let session_gen = use_signal(|| 0u64);
+    let settings_ctx = try_use_context::<ui::Settings>();
+    let mut resume_on_endless_append = use_signal(|| None::<u64>);
+    let mut endless_in_flight = use_signal(|| false);
+    let mut endless_cooldown = use_signal(|| None::<(u64, EndlessFeel, i64)>);
+    let mut endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
+    let mut last_synced_endless_settings = use_signal(|| None::<(bool, EndlessFeel)>);
 
     #[allow(unused_mut)]
     let mut auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
@@ -4378,6 +4492,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         mixes_valid_until_unix_ms,
         mixes_last_local_clock,
         session_gen,
+        settings: settings_ctx,
     });
 
     // Browser HTML5 <audio> engine
@@ -5346,9 +5461,21 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         );
                     }
                 }
+                PlayerCommand::SetEndless(enabled) => {
+                    player_state.write().endless = enabled;
+                    studio.send_connect(ConnectClientMessage::SendCommand {
+                        target_device_id: target_id,
+                        command: ConnectCommand::SetEndless { enabled },
+                    });
+                }
                 PlayerCommand::TrackEnded
                 | PlayerCommand::ClearQueue
-                | PlayerCommand::MoveQueueItem { .. } => {}
+                | PlayerCommand::MoveQueueItem { .. }
+                | PlayerCommand::SetEndlessFeel(_)
+                | PlayerCommand::AppendEndless { .. }
+                | PlayerCommand::RefreshEndless
+                | PlayerCommand::PromoteToManual(_)
+                | PlayerCommand::SetEndlessLoading(_) => {}
             }
             return;
         }
@@ -5376,6 +5503,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 st.queue_index,
             )
         };
+        let (prev_had_next_for_eof, prev_endless_eof_gen) = {
+            let st = player_state.peek();
+            (st.has_next_track(), st.queue_generation)
+        };
 
         let mut pos = *position_secs.peek();
         let mut dur = *duration_secs.peek();
@@ -5384,6 +5515,51 @@ pub fn WebStudioProvider(children: Element) -> Element {
         player_state
             .write()
             .apply_local_command(&cmd, &mut pos, &mut dur);
+
+        // EOF safety net: if a track ended naturally or the user skipped Next at the tail of the
+        // queue while Endless is on and Repeat is off, arm a one-shot auto-advance so the
+        // incoming refill starts immediately.
+        match &cmd {
+            PlayerCommand::TrackEnded | PlayerCommand::Next => {
+                let st = player_state.peek();
+                if !prev_had_next_for_eof
+                    && st.endless
+                    && st.repeat == RepeatMode::Off
+                    && st.status == PlaybackStatus::Paused
+                    && st.current_track.is_some()
+                {
+                    resume_on_endless_append.set(Some(prev_endless_eof_gen));
+                }
+            }
+            PlayerCommand::AppendEndless {
+                tracks,
+                expected_generation,
+            } => {
+                if resume_on_endless_append
+                    .peek()
+                    .is_some_and(|wait_gen| wait_gen == *expected_generation)
+                {
+                    resume_on_endless_append.set(None);
+                    if !tracks.is_empty() {
+                        let _ = player_state
+                            .write()
+                            .advance_after_endless_append(&mut pos, &mut dur);
+                    }
+                }
+            }
+            PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::TogglePlayPause
+            | PlayerCommand::Previous
+            | PlayerCommand::ClearQueue
+            | PlayerCommand::SetEndless(false)
+                if resume_on_endless_append.peek().is_some() =>
+            {
+                resume_on_endless_append.set(None);
+            }
+            _ => {}
+        }
 
         if (pos - prev_pos).abs() > f64::EPSILON {
             position_secs.set(pos);
@@ -5408,6 +5584,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 | PlayerCommand::RemoveTrackFromQueue(_)
                 | PlayerCommand::EnqueueNext(_)
                 | PlayerCommand::EnqueueLast(_)
+                | PlayerCommand::SetEndless(_)
+                | PlayerCommand::AppendEndless { .. }
+                | PlayerCommand::RefreshEndless
+                | PlayerCommand::PromoteToManual(_)
         ) {
             let next = transfer_gen.peek().wrapping_add(1);
             transfer_gen.set(next);
@@ -5551,7 +5731,30 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 PlayerCommand::ClearQueue => {
                     clear_web_audio(engine);
                 }
-                PlayerCommand::MoveQueueItem { .. } => {}
+                PlayerCommand::MoveQueueItem { .. }
+                | PlayerCommand::SetEndless(_)
+                | PlayerCommand::SetEndlessFeel(_)
+                | PlayerCommand::RefreshEndless
+                | PlayerCommand::PromoteToManual(_)
+                | PlayerCommand::SetEndlessLoading(_) => {}
+                PlayerCommand::AppendEndless { .. } => {
+                    if track_changed && next_state.status == PlaybackStatus::Loading {
+                        if let Some(track) = next_state.current_track.as_ref() {
+                            let is_disc = track.is_discovery
+                                || studio.is_pending_discovery_song(&track.id);
+                            start_web_audio_track(
+                                engine,
+                                track,
+                                is_disc,
+                                bootstrap.peek().as_ref().and_then(|b| b.navidrome.as_ref()),
+                                &mut player_state,
+                                studio,
+                                true,
+                                None,
+                            );
+                        }
+                    }
+                }
                 PlayerCommand::LoadQueue { autoplay, .. } => {
                     let initial_seek = engine.pending_transfer_seek.take();
                     if next_state.current_track.is_none() {
@@ -5711,6 +5914,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     | PlayerCommand::MoveQueueItem { .. }
                     | PlayerCommand::RemoveTrackFromQueue(_)
                     | PlayerCommand::ClearQueue
+                    | PlayerCommand::SetEndless(_)
+                    | PlayerCommand::AppendEndless { .. }
+                    | PlayerCommand::RefreshEndless
+                    | PlayerCommand::PromoteToManual(_)
             ) {
                 persist_from_engine(
                     auth,
@@ -5756,6 +5963,213 @@ pub fn WebStudioProvider(children: Element) -> Element {
     }
 
     let player_ctx = PlayerContext::new(player_state, position_secs, duration_secs, dispatcher);
+
+    // Sync `endless_enabled` and `endless_feel` from `UserSettings` into `PlayerState` on load
+    // and whenever `StateDomain::Settings` refreshes user settings.
+    use_effect(move || {
+        let Some(settings) = settings_ctx else {
+            return;
+        };
+        let Some(user_settings) = settings.get() else {
+            return;
+        };
+        let target_enabled = user_settings.endless_enabled;
+        let target_feel = EndlessFeel::from_str_lossy(&user_settings.endless_feel);
+        let pair = (target_enabled, target_feel);
+        if last_synced_endless_settings.peek().as_ref() == Some(&pair) {
+            return;
+        }
+        last_synced_endless_settings.set(Some(pair));
+
+        if controlled_device_id.peek().is_some() {
+            if let Some(ref mut backup) = *local_backup.write() {
+                backup.state.endless = target_enabled;
+                backup.state.endless_feel = target_feel;
+            }
+            return;
+        }
+
+        let (cur_enabled, cur_feel) = {
+            let st = player_state.peek();
+            (st.endless, st.endless_feel)
+        };
+        if cur_enabled != target_enabled {
+            dispatcher.call(PlayerCommand::SetEndless(target_enabled));
+        }
+        if cur_feel != target_feel {
+            dispatcher.call(PlayerCommand::SetEndlessFeel(target_feel));
+        }
+    });
+
+    // Proactive single-flight Endless queue refill when local remaining tracks drop at or below
+    // the configured trigger threshold (default 2). Includes cooldown and empty-result guards
+    // so tiny/empty libraries or transient errors never spin-loop.
+    use_effect(move || {
+        let (
+            endless,
+            endless_feel,
+            repeat,
+            is_remote,
+            offline_only,
+            queue_gen,
+            queue_len,
+            queue_index,
+            remaining,
+            current_track_id,
+            status_eligible,
+        ) = {
+            let st = player_state.read();
+            let waiting_eof = resume_on_endless_append.read().is_some();
+            (
+                st.endless,
+                st.endless_feel,
+                st.repeat,
+                st.remote_device_id.is_some(),
+                st.offline_only,
+                st.queue_generation,
+                st.queue.len(),
+                st.queue_index,
+                st.remaining_tracks_after_current(),
+                st.current_track
+                    .as_ref()
+                    .map(|t| t.id.clone())
+                    .filter(|id| !id.trim().is_empty()),
+                matches!(st.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
+                    || waiting_eof,
+            )
+        };
+        let _ = (queue_len, queue_index);
+        let in_flight = *endless_in_flight.read();
+        let user_settings = settings_ctx.and_then(|s| s.get());
+        let trigger_remaining = user_settings
+            .as_ref()
+            .map(|s| s.endless_trigger_remaining.clamp(1, 10) as usize)
+            .unwrap_or(2);
+        let batch_size = user_settings
+            .as_ref()
+            .map(|s| s.endless_batch_size.clamp(1, 20) as usize)
+            .unwrap_or(5);
+        let include_discovery = user_settings
+            .as_ref()
+            .map(|s| s.endless_include_discovery)
+            .unwrap_or(false);
+
+        if !endless
+            || repeat != RepeatMode::Off
+            || is_remote
+            || offline_only
+            || !status_eligible
+            || in_flight
+            || remaining > trigger_remaining
+            || auth.peek_user_id().is_none()
+        {
+            return;
+        }
+        let Some(cur_id) = current_track_id else {
+            return;
+        };
+
+        if endless_empty_key
+            .peek()
+            .as_ref()
+            .is_some_and(|(g, id, f)| *g == queue_gen && *id == cur_id && *f == endless_feel)
+        {
+            return;
+        }
+        let now_ms = now_epoch_ms();
+        if endless_cooldown
+            .peek()
+            .is_some_and(|(g, f, until)| g == queue_gen && f == endless_feel && now_ms < until)
+        {
+            return;
+        }
+
+        let req = {
+            let st = player_state.peek();
+            let mut recent_played_ids: Vec<String> = Vec::with_capacity(10);
+            recent_played_ids.push(cur_id.clone());
+            for id in &st.recent_played_ids {
+                if recent_played_ids.len() >= 10 {
+                    break;
+                }
+                if !id.trim().is_empty() && !recent_played_ids.contains(id) {
+                    recent_played_ids.push(id.clone());
+                }
+            }
+            let mut exclude_seen: HashSet<String> = HashSet::new();
+            let mut exclude_song_ids: Vec<String> = Vec::new();
+            for id in st
+                .queue
+                .iter()
+                .map(|t| t.id.as_str())
+                .chain(st.session_history_ids.iter().map(String::as_str))
+            {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && exclude_seen.insert(trimmed.to_string()) {
+                    exclude_song_ids.push(trimmed.to_string());
+                }
+            }
+            EndlessRequest {
+                recent_played_ids,
+                recent_skipped_ids: st.recent_skipped_ids.clone(),
+                exclude_song_ids,
+                feel: Some(endless_feel),
+                count: Some(batch_size),
+                include_discovery: Some(include_discovery),
+            }
+        };
+
+        endless_in_flight.set(true);
+        dispatcher.call(PlayerCommand::SetEndlessLoading(true));
+
+        let expected_gen = queue_gen;
+        let cur_id_for_key = cur_id;
+        spawn(async move {
+            let res = auth.call(api::endless_next(req)).await;
+            endless_in_flight.set(false);
+            dispatcher.call(PlayerCommand::SetEndlessLoading(false));
+
+            match res {
+                Ok(resp) => {
+                    let tracks: Vec<PlayerTrack> = resp
+                        .tracks
+                        .iter()
+                        .map(|t| studio.track_from_endless(t))
+                        .collect();
+                    if tracks.is_empty() {
+                        endless_empty_key.set(Some((expected_gen, cur_id_for_key, endless_feel)));
+                        if resume_on_endless_append
+                            .peek()
+                            .is_some_and(|g| g == expected_gen)
+                        {
+                            resume_on_endless_append.set(None);
+                        }
+                    } else {
+                        endless_empty_key.set(None);
+                        endless_cooldown.set(None);
+                        dispatcher.call(PlayerCommand::AppendEndless {
+                            tracks,
+                            expected_generation: expected_gen,
+                        });
+                    }
+                }
+                Err(err) => {
+                    warn!("Endless refill failed: {err}");
+                    endless_cooldown.set(Some((
+                        expected_gen,
+                        endless_feel,
+                        now_epoch_ms() + 15_000,
+                    )));
+                    if resume_on_endless_append
+                        .peek()
+                        .is_some_and(|g| g == expected_gen)
+                    {
+                        resume_on_endless_append.set(None);
+                    }
+                }
+            }
+        });
+    });
 
     // Sync browser Media Session API (`navigator.mediaSession`) for iOS Lock Screen,
     // CarPlay, Android Chrome, and desktop OS media hubs.
@@ -6297,9 +6711,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
     });
 
     // Push state snapshots to Soulbeet Connect on track, status, seek, mute, shuffle, repeat,
-    // or queue changes (strictly skipped while mirroring a controlled remote device!).
+    // endless, or queue changes (strictly skipped while mirroring a controlled remote device!).
     let mut last_pushed_connect_key = use_signal(
-        || None::<(Option<String>, PlaybackStatus, u64, bool, bool, RepeatMode, u64)>,
+        || None::<(Option<String>, PlaybackStatus, u64, bool, bool, RepeatMode, bool, u64)>,
     );
     use_effect(move || {
         let st = player_ctx.snapshot();
@@ -6315,6 +6729,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             st.muted,
             st.shuffle,
             st.repeat,
+            st.endless,
             queue_rev,
         );
         if last_pushed_connect_key.peek().as_ref() == Some(&next_key) {
@@ -7786,6 +8201,7 @@ fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&PlaybackSnap
                 && x.muted == y.muted
                 && x.queue_tracks == y.queue_tracks
                 && x.queue_tracks_offset == y.queue_tracks_offset
+                && x.endless == y.endless
         }
         _ => false,
     }
@@ -8066,6 +8482,9 @@ fn apply_remote_connect_command(
                 player.remove_from_queue(index);
             }
         }
+        ConnectCommand::SetEndless { enabled } => {
+            player.set_endless(enabled);
+        }
         ConnectCommand::EnqueueNext { song_ids } => {
             if song_ids.is_empty() {
                 return;
@@ -8150,6 +8569,9 @@ fn apply_remote_connect_command(
                     break;
                 }
                 player.cycle_repeat();
+            }
+            if player.endless() != snapshot.endless {
+                player.set_endless(snapshot.endless);
             }
 
             let target_secs = (snapshot.interpolated_position_ms(now_epoch_ms()) as f64) / 1000.0;
@@ -8718,6 +9140,7 @@ mod tests {
                 muted: false,
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
+                endless: true,
             }),
         };
         let mut heartbeat_update = base.clone();
@@ -9690,6 +10113,7 @@ mod tests {
             muted: false,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
+            endless: true,
         };
         let desktop_active = ConnectDevice {
             device_id: "desktop-1".into(),
@@ -9841,6 +10265,7 @@ mod tests {
             muted: false,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 100,
+            endless: true,
         };
         assert!(snapshots_visibly_equal(Some(&base), Some(&base)));
 
@@ -9851,5 +10276,47 @@ mod tests {
         let mut diff_tracks_off = base.clone();
         diff_tracks_off.queue_tracks_offset = 120;
         assert!(!snapshots_visibly_equal(Some(&base), Some(&diff_tracks_off)));
+
+        let mut diff_endless = base.clone();
+        diff_endless.endless = false;
+        assert!(!snapshots_visibly_equal(Some(&base), Some(&diff_endless)));
+    }
+
+    #[test]
+    fn persisted_track_and_connect_snapshot_preserve_endless_state() {
+        let mut t = PlayerTrack {
+            id: "s-endless".into(),
+            title: "Endless Song".into(),
+            artist: "Artist".into(),
+            origin: QueueItemOrigin::Endless,
+            reason_label: Some("Sonic match".into()),
+            ..Default::default()
+        };
+        let persisted = PersistedPlayerTrack::from(&t);
+        let json = serde_json::to_string(&persisted).unwrap();
+        let decoded: PersistedPlayerTrack = serde_json::from_str(&json).unwrap();
+        let restored = decoded.into_player_track();
+        assert_eq!(restored.origin, QueueItemOrigin::Endless);
+        assert_eq!(restored.reason_label.as_deref(), Some("Sonic match"));
+
+        t.origin = QueueItemOrigin::Manual;
+        let mut st = PlayerState::default();
+        st.endless = false;
+        st.current_track = Some(t.clone());
+        st.queue = vec![t];
+        st.queue_index = Some(0);
+        let snap = build_connect_snapshot_from_parts(&st, 10.0, 200.0, 1_700_000_000_000);
+        assert!(!snap.endless);
+
+        let dev = ConnectDevice {
+            device_id: "remote-1".into(),
+            name: "Phone".into(),
+            platform: shared::client::DevicePlatform::Android,
+            is_active: true,
+            last_seen_unix: 1_700_000_000,
+            snapshot: Some(snap),
+        };
+        let (mirrored, _, _, _) = build_mirrored_player_state(&dev, None, 1_700_000_000_000);
+        assert!(!mirrored.endless);
     }
 }

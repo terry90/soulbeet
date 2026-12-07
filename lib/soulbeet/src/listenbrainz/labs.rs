@@ -1,7 +1,7 @@
 use crate::polite::{Pace, PoliteClient, RemoteError};
 
 use super::client::encode;
-use super::models::{LabsNeighbour, SimilarTag};
+use super::models::{LabsNeighbour, LabsRecordingNeighbour, SimilarTag};
 
 /// ListenBrainz Labs, which needs no token. A retired similarity algorithm
 /// answers HTTP 400 with an HTML page naming the permitted ones.
@@ -23,6 +23,18 @@ impl LabsClient {
     ) -> Result<Vec<LabsNeighbour>, RemoteError> {
         let path =
             format!("/similar-artists/json?artist_mbids={artist_mbid}&algorithm={algorithm}");
+        Ok(self.http.get(&path).await?.unwrap_or_default())
+    }
+
+    /// Similar recordings in Labs order, unnamed ones included.
+    pub async fn similar_recordings(
+        &self,
+        recording_mbid: &str,
+        algorithm: &str,
+    ) -> Result<Vec<LabsRecordingNeighbour>, RemoteError> {
+        let path = format!(
+            "/similar-recordings/json?recording_mbids={recording_mbid}&algorithm={algorithm}"
+        );
         Ok(self.http.get(&path).await?.unwrap_or_default())
     }
 
@@ -108,5 +120,50 @@ mod tests {
             (tags[0].similar_tag.as_str(), tags[0].count),
             ("desert rock", 50)
         );
+    }
+
+    #[tokio::test]
+    async fn similar_recordings_reads_labs_payload() {
+        let body = r#"[
+            {
+                "recording_mbid": "d201070b-ff15-49ce-877b-f91032617faf",
+                "recording_name": "Where Is My Mind?",
+                "artist_credit_name": "Pixies",
+                "score": 1242
+            },
+            {
+                "recording_mbid": "b39b7227-c271-4ab8-912b-cb1fe2fc0e5e",
+                "recording_name": null,
+                "artist_credit_name": null,
+                "score": 999
+            }
+        ]"#;
+        let (base, seen) = serve(vec![ok(body)]);
+        let labs = LabsClient::new(&base, Pace::immediate()).unwrap();
+        let recs = labs
+            .similar_recordings("9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3", "algo_rec")
+            .await
+            .unwrap();
+        assert_eq!(
+            seen.lock().unwrap()[0].target,
+            "/similar-recordings/json?recording_mbids=9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3&algorithm=algo_rec"
+        );
+        assert_eq!(recs.len(), 2);
+        assert_eq!(
+            (
+                recs[0].recording_mbid.as_str(),
+                recs[0].recording_name.as_deref(),
+                recs[0].artist_credit_name.as_deref(),
+                recs[0].score,
+            ),
+            (
+                "d201070b-ff15-49ce-877b-f91032617faf",
+                Some("Where Is My Mind?"),
+                Some("Pixies"),
+                1242,
+            )
+        );
+        assert_eq!(recs[1].recording_name, None);
+        assert_eq!(recs[1].artist_credit_name, None);
     }
 }

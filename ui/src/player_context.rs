@@ -1,5 +1,9 @@
 use dioxus::prelude::*;
+use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
+
+const MAX_RECENT_ENDLESS_IDS: usize = 10;
+const MAX_SESSION_HISTORY_IDS: usize = 100;
 
 /// Current playback lifecycle status for the active audio backend.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -73,6 +77,7 @@ pub struct PlayerTrack {
     pub is_offline_cached: bool,
     pub reason_label: Option<String>,
     pub replay_gain: Option<ReplayGainInfo>,
+    pub origin: QueueItemOrigin,
 }
 
 /// Platform-agnostic playback commands dispatched from shared UI components
@@ -117,6 +122,15 @@ pub enum PlayerCommand {
     SetOfflineOnly(bool),
     SetReplayGainMode(ReplayGainMode),
     SetReplayGainPreampDb(f32),
+    SetEndless(bool),
+    SetEndlessFeel(EndlessFeel),
+    AppendEndless {
+        tracks: Vec<PlayerTrack>,
+        expected_generation: u64,
+    },
+    RefreshEndless,
+    PromoteToManual(usize),
+    SetEndlessLoading(bool),
 }
 
 /// Reactive playback state shared across navigation shells, player bars, queues,
@@ -138,6 +152,13 @@ pub struct PlayerState {
     pub offline_only: bool,
     pub replay_gain_mode: ReplayGainMode,
     pub replay_gain_preamp_db: f32,
+    pub endless: bool,
+    pub endless_feel: EndlessFeel,
+    pub endless_loading: bool,
+    pub queue_generation: u64,
+    pub recent_played_ids: Vec<String>,
+    pub recent_skipped_ids: Vec<String>,
+    pub session_history_ids: Vec<String>,
     pub active_device_name: Option<String>,
     pub remote_device_id: Option<String>,
     pub remote_device_name: Option<String>,
@@ -170,6 +191,13 @@ impl Default for PlayerState {
             offline_only: false,
             replay_gain_mode: ReplayGainMode::default(),
             replay_gain_preamp_db: 0.0,
+            endless: true,
+            endless_feel: EndlessFeel::Balanced,
+            endless_loading: false,
+            queue_generation: 0,
+            recent_played_ids: Vec::new(),
+            recent_skipped_ids: Vec::new(),
+            session_history_ids: Vec::new(),
             active_device_name: None,
             remote_device_id: None,
             remote_device_name: None,
@@ -228,6 +256,110 @@ impl PlayerState {
         }
     }
 
+    /// Returns the number of tracks remaining after the currently active track,
+    /// accounting for both linear (`queue_index`) and shuffled (`shuffle_order` + `shuffle_cursor`) modes.
+    pub fn remaining_tracks_after_current(&self) -> usize {
+        if self.queue.is_empty() {
+            return 0;
+        }
+        if self.shuffle && !self.shuffle_order.is_empty() {
+            match self.shuffle_cursor {
+                Some(cur) => self.shuffle_order.len().saturating_sub(cur + 1),
+                None => self.shuffle_order.len(),
+            }
+        } else {
+            match self.queue_index {
+                Some(cur) => self.queue.len().saturating_sub(cur + 1),
+                None => self.queue.len(),
+            }
+        }
+    }
+
+    fn bump_queue_generation(&mut self) {
+        self.queue_generation = self.queue_generation.wrapping_add(1);
+    }
+
+    fn record_recent_id(list: &mut Vec<String>, id: &str, max: usize) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        list.retain(|existing| existing != trimmed);
+        list.insert(0, trimmed.to_string());
+        if list.len() > max {
+            list.truncate(max);
+        }
+    }
+
+    fn record_session_id(&mut self, id: &str) {
+        Self::record_recent_id(&mut self.session_history_ids, id, MAX_SESSION_HISTORY_IDS);
+    }
+
+    /// Removes all unplayed `QueueItemOrigin::Endless` tracks after the active track while
+    /// keeping `Manual` tracks and existing `shuffle_order` intact (without reshuffling).
+    fn strip_unplayed_endless_after_current(&mut self) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let had_shuffle_order = self.shuffle && !self.shuffle_order.is_empty();
+        let mut to_remove: Vec<usize> = if had_shuffle_order {
+            let start_pos = self.shuffle_cursor.map_or(0, |c| c + 1);
+            self.shuffle_order
+                .iter()
+                .skip(start_pos)
+                .copied()
+                .filter(|&idx| {
+                    Some(idx) != self.queue_index
+                        && self
+                            .queue
+                            .get(idx)
+                            .is_some_and(|t| t.origin == QueueItemOrigin::Endless)
+                })
+                .collect()
+        } else {
+            self.queue
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, t)| {
+                    let is_after = self.queue_index.is_none_or(|cur| idx > cur);
+                    (is_after
+                        && Some(idx) != self.queue_index
+                        && t.origin == QueueItemOrigin::Endless)
+                        .then_some(idx)
+                })
+                .collect()
+        };
+
+        if to_remove.is_empty() {
+            return;
+        }
+        to_remove.sort_unstable();
+        to_remove.dedup();
+
+        for idx in to_remove.into_iter().rev() {
+            self.queue.remove(idx);
+            if let Some(cur) = self.queue_index {
+                if idx < cur {
+                    self.queue_index = Some(cur - 1);
+                }
+            }
+            if had_shuffle_order {
+                self.shuffle_order.retain(|&i| i != idx);
+                for entry in &mut self.shuffle_order {
+                    if *entry > idx {
+                        *entry -= 1;
+                    }
+                }
+            }
+        }
+
+        if had_shuffle_order {
+            self.shuffle_cursor = self
+                .queue_index
+                .and_then(|q| self.shuffle_order.iter().position(|&i| i == q));
+        }
+    }
+
     fn clear_playback_source(&mut self) {
         self.source_mix_slug = None;
         self.source_playlist_id = None;
@@ -264,30 +396,47 @@ impl PlayerState {
         if self.shuffle {
             return false;
         }
+        if self
+            .current_track
+            .as_ref()
+            .is_some_and(|t| t.origin == QueueItemOrigin::Endless)
+        {
+            return false;
+        }
         if self.source_mix_slug.is_some() || self.source_playlist_id.is_some() {
             return false;
         }
         if self.source_album_id.is_some() {
             return true;
         }
-        if self.queue.len() < 2 {
-            return false;
-        }
-        let Some(first_album) = self
+        let mut manual_tracks = self
             .queue
-            .first()
-            .and_then(|t| t.album.as_deref())
+            .iter()
+            .filter(|t| t.origin == QueueItemOrigin::Manual);
+        let Some(first_track) = manual_tracks.next() else {
+            return false;
+        };
+        let Some(first_album) = first_track
+            .album
+            .as_deref()
             .map(str::trim)
             .filter(|a| !a.is_empty())
         else {
             return false;
         };
-        self.queue.iter().skip(1).all(|t| {
-            t.album
+        let mut manual_count = 1usize;
+        for t in manual_tracks {
+            manual_count += 1;
+            if !t
+                .album
                 .as_deref()
                 .map(str::trim)
                 .is_some_and(|a| a.eq_ignore_ascii_case(first_album))
-        })
+            {
+                return false;
+            }
+        }
+        manual_count >= 2
     }
 
     fn queue_ids_match(&self, tracks: &[PlayerTrack]) -> bool {
@@ -339,11 +488,14 @@ impl PlayerState {
         match command {
             PlayerCommand::PlayTrack(track) => {
                 self.autoplay_blocked = false;
+                self.bump_queue_generation();
+                self.endless_loading = false;
                 self.clear_playback_source();
                 let dur = track.duration_secs.map(f64::from).unwrap_or(0.0);
                 self.queue = vec![track.clone()];
                 self.queue_index = Some(0);
                 self.current_track = Some(track.clone());
+                self.record_session_id(&track.id);
                 *position_secs = 0.0;
                 *duration_secs = dur;
                 self.status = PlaybackStatus::Loading;
@@ -358,11 +510,17 @@ impl PlayerState {
                     self.clear_playback(position_secs, duration_secs);
                     return;
                 }
+                self.bump_queue_generation();
+                self.endless_loading = false;
                 if !self.queue_ids_match(tracks) {
                     self.clear_playback_source();
                 }
                 let idx = (*start_index).min(tracks.len() - 1);
                 self.queue = tracks.clone();
+                for t in tracks {
+                    self.record_session_id(&t.id);
+                }
+                self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, PlaybackStatus::Loading, position_secs, duration_secs);
                 self.sync_shuffle_order();
             }
@@ -376,6 +534,8 @@ impl PlayerState {
                     self.clear_playback(position_secs, duration_secs);
                     return;
                 }
+                self.bump_queue_generation();
+                self.endless_loading = false;
                 if !self.queue_ids_match(tracks) {
                     self.clear_playback_source();
                 }
@@ -386,6 +546,10 @@ impl PlayerState {
                     PlaybackStatus::Paused
                 };
                 self.queue = tracks.clone();
+                for t in tracks {
+                    self.record_session_id(&t.id);
+                }
+                self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
                 self.sync_shuffle_order();
             }
@@ -421,10 +585,42 @@ impl PlayerState {
             }
             PlayerCommand::Next => {
                 self.autoplay_blocked = false;
+                if let Some(cur) = self.current_track.as_ref() {
+                    let track_id = cur.id.clone();
+                    let effective_dur = if *duration_secs > 0.0 {
+                        *duration_secs
+                    } else {
+                        cur.duration_secs.map(f64::from).unwrap_or(0.0)
+                    };
+                    let skip_threshold = effective_dur.min(30.0).min(effective_dur * 0.30);
+                    if effective_dur > 5.0 && *position_secs < skip_threshold {
+                        Self::record_recent_id(
+                            &mut self.recent_skipped_ids,
+                            &track_id,
+                            MAX_RECENT_ENDLESS_IDS,
+                        );
+                    } else {
+                        Self::record_recent_id(
+                            &mut self.recent_played_ids,
+                            &track_id,
+                            MAX_RECENT_ENDLESS_IDS,
+                        );
+                    }
+                    self.record_session_id(&track_id);
+                }
                 self.advance_next(false, position_secs, duration_secs);
             }
             PlayerCommand::TrackEnded => {
                 self.autoplay_blocked = false;
+                if let Some(cur) = self.current_track.as_ref() {
+                    let track_id = cur.id.clone();
+                    Self::record_recent_id(
+                        &mut self.recent_played_ids,
+                        &track_id,
+                        MAX_RECENT_ENDLESS_IDS,
+                    );
+                    self.record_session_id(&track_id);
+                }
                 self.advance_next(true, position_secs, duration_secs);
             }
             PlayerCommand::Previous => {
@@ -540,9 +736,24 @@ impl PlayerState {
                 } else {
                     self.clear_album_source_if_mismatched(track);
                 }
-                self.queue.push(track.clone());
+                let insert_pos = if !was_empty
+                    && self.current_track.is_some()
+                    && track.origin == QueueItemOrigin::Manual
+                {
+                    let upcoming_start = self.queue_index.map_or(0, |idx| idx + 1);
+                    self.queue
+                        .iter()
+                        .enumerate()
+                        .skip(upcoming_start)
+                        .find_map(|(i, t)| (t.origin == QueueItemOrigin::Endless).then_some(i))
+                        .unwrap_or(self.queue.len())
+                } else {
+                    self.queue.len()
+                };
+                self.queue.insert(insert_pos, track.clone());
+                self.record_session_id(&track.id);
                 if was_empty || self.current_track.is_none() {
-                    let idx = if was_empty { 0 } else { self.queue.len() - 1 };
+                    let idx = if was_empty { 0 } else { insert_pos };
                     let keep_status = self.status.clone();
                     self.select_queue_index(idx, keep_status, position_secs, duration_secs);
                 }
@@ -601,6 +812,70 @@ impl PlayerState {
             PlayerCommand::SetReplayGainPreampDb(preamp_db) => {
                 self.replay_gain_preamp_db = sanitize_preamp_db(*preamp_db);
             }
+            PlayerCommand::SetEndless(enabled) => {
+                self.endless = *enabled;
+                if !*enabled {
+                    self.bump_queue_generation();
+                    self.endless_loading = false;
+                    self.strip_unplayed_endless_after_current();
+                }
+            }
+            PlayerCommand::SetEndlessFeel(feel) => {
+                self.endless_feel = *feel;
+            }
+            PlayerCommand::AppendEndless {
+                tracks,
+                expected_generation,
+            } => {
+                if *expected_generation != self.queue_generation || !self.endless {
+                    return;
+                }
+                self.endless_loading = false;
+                if tracks.is_empty() {
+                    return;
+                }
+                let start_len = self.queue.len();
+                for track in tracks {
+                    let mut item = track.clone();
+                    item.origin = QueueItemOrigin::Endless;
+                    self.record_session_id(&item.id);
+                    self.queue.push(item);
+                }
+                if self.shuffle {
+                    if self.shuffle_order.is_empty() {
+                        self.sync_shuffle_order();
+                    } else {
+                        self.shuffle_order.extend(start_len..self.queue.len());
+                    }
+                }
+            }
+            PlayerCommand::RefreshEndless => {
+                self.bump_queue_generation();
+                self.endless_loading = false;
+                self.strip_unplayed_endless_after_current();
+            }
+            PlayerCommand::PromoteToManual(idx) => {
+                if let Some(track) = self.queue.get_mut(*idx) {
+                    track.origin = QueueItemOrigin::Manual;
+                    if self.queue_index == Some(*idx) {
+                        if let Some(ref mut cur) = self.current_track {
+                            cur.origin = QueueItemOrigin::Manual;
+                        }
+                    } else if self.queue_index.is_none_or(|cur| *idx > cur) {
+                        let upcoming_start = self.queue_index.map_or(0, |cur| cur + 1);
+                        if let Some(first_endless) = self.queue[upcoming_start..*idx]
+                            .iter()
+                            .position(|t| t.origin == QueueItemOrigin::Endless)
+                            .map(|offset| upcoming_start + offset)
+                        {
+                            self.move_queue_item(*idx, first_endless);
+                        }
+                    }
+                }
+            }
+            PlayerCommand::SetEndlessLoading(loading) => {
+                self.endless_loading = *loading;
+            }
         }
     }
 
@@ -613,12 +888,29 @@ impl PlayerState {
         self.remove_queue_index(idx, position_secs, duration_secs);
     }
 
+    /// Advances to the next track after an Endless EOF refill without double-recording
+    /// play/skip history for the already-completed track.
+    pub fn advance_after_endless_append(
+        &mut self,
+        position_secs: &mut f64,
+        duration_secs: &mut f64,
+    ) -> bool {
+        if !self.has_next_track() {
+            return false;
+        }
+        self.advance_next(false, position_secs, duration_secs);
+        true
+    }
+
     /// Moves a queued track from `from` to `to` while preserving `queue_index` and
-    /// `shuffle_order` invariants cleanly.
+    /// `shuffle_order` invariants cleanly. Moving an `Endless` track upward so that it lands
+    /// before any `Manual` upcoming track (or into/before the `Up Next` boundary) promotes it
+    /// to `QueueItemOrigin::Manual`.
     pub fn move_queue_item(&mut self, from: usize, to: usize) {
         if from >= self.queue.len() || to >= self.queue.len() || from == to {
             return;
         }
+        let moved_was_endless = self.queue[from].origin == QueueItemOrigin::Endless;
         let track = self.queue.remove(from);
         self.queue.insert(to, track);
 
@@ -632,6 +924,23 @@ impl PlayerState {
             } else {
                 cur
             });
+        }
+
+        if moved_was_endless && to < from {
+            let upcoming_start = self.queue_index.map_or(0, |c| c + 1);
+            let landed_before_manual = self
+                .queue
+                .iter()
+                .skip(to + 1)
+                .any(|t| t.origin == QueueItemOrigin::Manual);
+            if landed_before_manual || to < upcoming_start {
+                self.queue[to].origin = QueueItemOrigin::Manual;
+                if self.queue_index == Some(to) {
+                    if let Some(ref mut cur) = self.current_track {
+                        cur.origin = QueueItemOrigin::Manual;
+                    }
+                }
+            }
         }
 
         if self.shuffle && !self.shuffle_order.is_empty() {
@@ -886,6 +1195,8 @@ impl PlayerState {
     }
 
     fn clear_playback(&mut self, position_secs: &mut f64, duration_secs: &mut f64) {
+        self.bump_queue_generation();
+        self.endless_loading = false;
         self.queue.clear();
         self.queue_index = None;
         self.current_track = None;
@@ -1350,6 +1661,45 @@ impl PlayerContext {
 
     pub fn set_replay_gain_preamp_db(&self, preamp_db: f32) {
         self.dispatch(PlayerCommand::SetReplayGainPreampDb(preamp_db));
+    }
+
+    pub fn endless(&self) -> bool {
+        self.state.read().endless
+    }
+
+    pub fn endless_feel(&self) -> EndlessFeel {
+        self.state.read().endless_feel
+    }
+
+    pub fn endless_loading(&self) -> bool {
+        self.state.read().endless_loading
+    }
+
+    pub fn set_endless(&self, enabled: bool) {
+        self.dispatch(PlayerCommand::SetEndless(enabled));
+    }
+
+    pub fn set_endless_feel(&self, feel: EndlessFeel) {
+        self.dispatch(PlayerCommand::SetEndlessFeel(feel));
+    }
+
+    pub fn refresh_endless(&self) {
+        self.dispatch(PlayerCommand::RefreshEndless);
+    }
+
+    pub fn append_endless(&self, tracks: Vec<PlayerTrack>, expected_generation: u64) {
+        self.dispatch(PlayerCommand::AppendEndless {
+            tracks,
+            expected_generation,
+        });
+    }
+
+    pub fn promote_to_manual(&self, index: usize) {
+        self.dispatch(PlayerCommand::PromoteToManual(index));
+    }
+
+    pub fn set_endless_loading(&self, loading: bool) {
+        self.dispatch(PlayerCommand::SetEndlessLoading(loading));
     }
 }
 
@@ -2197,5 +2547,290 @@ mod tests {
         assert!(!state.has_next_track());
         state.repeat = RepeatMode::All;
         assert!(state.has_next_track());
+    }
+
+    #[test]
+    fn append_endless_preserves_shuffle_order_without_reshuffling() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("m1", 180),
+                    track("m2", 180),
+                    track("m3", 180),
+                    track("m4", 180),
+                ],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        let original_order = state.shuffle_order.clone();
+        let gen = state.queue_generation;
+
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 200), track("e2", 210)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        assert_eq!(state.queue.len(), 6);
+        assert_eq!(state.queue[4].origin, QueueItemOrigin::Endless);
+        assert_eq!(state.queue[5].origin, QueueItemOrigin::Endless);
+        let mut expected_order = original_order;
+        expected_order.extend([4, 5]);
+        assert_eq!(state.shuffle_order, expected_order);
+        assert!(state.session_history_ids.contains(&"e1".to_string()));
+        assert!(state.session_history_ids.contains(&"e2".to_string()));
+    }
+
+    #[test]
+    fn stale_append_endless_with_mismatched_generation_is_discarded() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(&PlayerCommand::PlayTrack(track("a", 180)), &mut pos, &mut dur);
+        let old_gen = state.queue_generation;
+
+        state.apply_local_command(&PlayerCommand::PlayTrack(track("b", 180)), &mut pos, &mut dur);
+        assert_ne!(state.queue_generation, old_gen);
+
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("stale", 200)],
+                expected_generation: old_gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        assert_eq!(state.queue.len(), 1);
+        assert_eq!(state.queue[0].id, "b");
+    }
+
+    #[test]
+    fn set_endless_false_strips_unplayed_endless_while_preserving_manual_tracks() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("m1", 180), track("m2", 180)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 200), track("e2", 210)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.queue.len(), 4);
+
+        let gen_before = state.queue_generation;
+        state.apply_local_command(&PlayerCommand::SetEndless(false), &mut pos, &mut dur);
+        assert!(!state.endless);
+        assert_ne!(state.queue_generation, gen_before);
+        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["m1", "m2"]);
+
+        // Also verify in shuffle mode that shuffle_order drops Endless indices cleanly without reshuffling.
+        state.apply_local_command(&PlayerCommand::SetEndless(true), &mut pos, &mut dur);
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        let before_shuffle = state.shuffle_order.clone();
+        let gen2 = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e3", 200), track("e4", 210)],
+                expected_generation: gen2,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::SetEndless(false), &mut pos, &mut dur);
+        assert_eq!(state.shuffle_order, before_shuffle);
+    }
+
+    #[test]
+    fn move_queue_item_promotes_endless_moved_into_up_next_to_manual() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("cur", 180), track("m1", 180)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 200), track("e2", 200)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.queue[2].origin, QueueItemOrigin::Endless);
+
+        // Move e1 (index 2) above m1 (index 1) -> lands before Manual upcoming track -> promoted.
+        state.apply_local_command(
+            &PlayerCommand::MoveQueueItem { from: 2, to: 1 },
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.queue[1].id, "e1");
+        assert_eq!(state.queue[1].origin, QueueItemOrigin::Manual);
+        assert_eq!(state.queue[2].id, "m1");
+        assert_eq!(state.queue[2].origin, QueueItemOrigin::Manual);
+        assert_eq!(state.queue[3].id, "e2");
+        assert_eq!(state.queue[3].origin, QueueItemOrigin::Endless);
+
+        // Explicit PromoteToManual works on remaining Endless item.
+        state.apply_local_command(&PlayerCommand::PromoteToManual(3), &mut pos, &mut dur);
+        assert_eq!(state.queue[3].origin, QueueItemOrigin::Manual);
+    }
+
+    #[test]
+    fn early_next_records_skip_while_late_next_and_track_ended_record_played() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("t1", 200), track("t2", 200), track("t3", 200)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        // Skip t1 early at 10s (< min(30, 60))
+        pos = 10.0;
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.recent_skipped_ids, vec!["t1"]);
+        assert!(state.recent_played_ids.is_empty());
+
+        // Skip t2 late at 45s (>= 30s threshold) -> recorded as played
+        pos = 45.0;
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.recent_skipped_ids, vec!["t1"]);
+        assert_eq!(state.recent_played_ids, vec!["t2"]);
+
+        // Natural TrackEnded on t3 -> pushed to front of recent_played_ids
+        pos = 200.0;
+        state.apply_local_command(&PlayerCommand::TrackEnded, &mut pos, &mut dur);
+        assert_eq!(state.recent_played_ids, vec!["t3", "t2"]);
+    }
+
+    #[test]
+    fn remaining_tracks_after_current_works_in_linear_and_shuffle_modes() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        assert_eq!(state.remaining_tracks_after_current(), 0);
+
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("a", 180), track("b", 180), track("c", 180)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.remaining_tracks_after_current(), 2);
+
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.remaining_tracks_after_current(), 1);
+
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.remaining_tracks_after_current(), 0);
+
+        // Toggle shuffle when at last linear track puts current at cursor 0, leaving 2 unplayed.
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert_eq!(state.remaining_tracks_after_current(), 2);
+
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.remaining_tracks_after_current(), 1);
+
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.remaining_tracks_after_current(), 0);
+    }
+
+    #[test]
+    fn replaygain_album_context_preserved_for_manual_album_tracks_and_disabled_for_endless() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+
+        let mut a1 = track("a1", 180);
+        a1.album = Some("OutRun".to_string());
+        let mut a2 = track("a2", 200);
+        a2.album = Some("OutRun".to_string());
+
+        let mut e1 = track("e1", 210);
+        e1.album = Some("Discovery".to_string());
+        let mut e2 = track("e2", 190);
+        e2.album = Some("Random Access Memories".to_string());
+
+        // Case 1: Fallback album uniformity (source_album_id == None)
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![a1.clone(), a2.clone()],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.endless = true;
+        assert_eq!(state.source_album_id, None);
+        assert!(state.is_album_context());
+
+        // Appending Endless tracks from other albums must NOT break Album Gain for Manual tracks.
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![e1.clone(), e2.clone()],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert!(state.is_album_context());
+
+        // Advancing to the second Manual track of the album still keeps Album Gain.
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(
+            state.current_track.as_ref().map(|t| t.origin),
+            Some(QueueItemOrigin::Manual)
+        );
+        assert!(state.is_album_context());
+
+        // Advancing onto the first Endless track must switch to Track Gain (is_album_context = false).
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(
+            state.current_track.as_ref().map(|t| t.origin),
+            Some(QueueItemOrigin::Endless)
+        );
+        assert!(!state.is_album_context());
+
+        // Case 2: Explicit source_album_id set; Endless track must still return false.
+        state.source_album_id = Some("al-outrun".to_string());
+        assert!(!state.is_album_context());
+
+        // Returning to a Manual track restores Album Gain.
+        pos = 0.0;
+        state.apply_local_command(&PlayerCommand::Previous, &mut pos, &mut dur);
+        assert_eq!(
+            state.current_track.as_ref().map(|t| t.origin),
+            Some(QueueItemOrigin::Manual)
+        );
+        assert!(state.is_album_context());
     }
 }

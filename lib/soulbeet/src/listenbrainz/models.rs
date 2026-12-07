@@ -363,6 +363,17 @@ pub struct LabsNeighbour {
     pub score: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabsRecordingNeighbour {
+    pub recording_mbid: String,
+    #[serde(default)]
+    pub recording_name: Option<String>,
+    #[serde(default)]
+    pub artist_credit_name: Option<String>,
+    #[serde(default)]
+    pub score: u64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SimilarTag {
     pub similar_tag: String,

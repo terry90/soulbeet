@@ -1,0 +1,2639 @@
+//! Unified Endless continuation and Start Radio engine.
+//!
+//! Scores owned library tracks by blending sonic audio embeddings (`SonicIndex`), music knowledge
+//! graph affinity (ListenBrainz Labs similar recordings/artists + optional Deezer related artists),
+//! rich Navidrome metadata (genres, moods, languages, groupings, BPM, Camelot key, ReplayGain,
+//! release era), and personal taste/freshness, then samples with feel-calibrated softmax and
+//! artist/album cooldowns.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, Utc};
+use rand::Rng;
+use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
+use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+use shared::recommendation::{
+    discovery_name, is_discovery_path, Candidate, CandidateReason, CandidateSet, CultureBucket,
+    SeedRadioRequest, SeedRadioResponse, SeedRadioTrack,
+};
+use shared::replaygain::ReplayGainInfo;
+use soulbeet::deezer::DeezerClient;
+use soulbeet::navidrome::models::NativeBrowseSong;
+#[cfg(test)]
+use soulbeet::navidrome::models::SubsonicSong;
+use soulbeet::navidrome::NavidromeClient;
+use soulbeet::sonic::{bpm_compatibility, CamelotKey, SonicIndex};
+use soulbeet::traits::MusicKnowledge;
+use soulbeet::NavidromeError;
+use sqlx::SqlitePool;
+use tracing::warn;
+use uuid::Uuid;
+
+use crate::auth::UserCtx;
+use crate::core::index::{NavidromeOf, ServerNavidrome};
+use crate::core::library::{navidrome_failure, navidrome_for};
+use crate::core::recommend::{listenbrainz_for, plan_for, DiscoveryServices};
+use crate::core::sonic::SONIC;
+use crate::db::DB;
+use crate::models::discovery_playlist::DiscoveryTrackRow;
+use crate::models::user_settings::UserSettings;
+
+const CATALOG_CACHE_TTL: Duration = Duration::from_secs(45);
+const MAX_CACHED_USERS: usize = 32;
+const GRAPH_TIMEOUT: Duration = Duration::from_millis(800);
+const RADIO_RESOLVE_TIMEOUT: Duration = Duration::from_millis(400);
+const RADIO_GRAPH_TIMEOUT: Duration = Duration::from_millis(450);
+const RADIO_PREFETCH_TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_RECENT_SEEDS: usize = 5;
+const MAX_GRAPH_SEEDS: usize = 3;
+const MAX_DEEZER_SEEDS: usize = 2;
+const MAX_TAG_SEEDS: usize = 3;
+const ARTIST_COOLDOWN_WINDOW: usize = 4;
+const ALBUM_COOLDOWN_WINDOW: usize = 6;
+const MAX_PREFETCH_CANDIDATES: usize = 5;
+
+struct CachedCatalog {
+    songs: Arc<Vec<CatalogSong>>,
+    fetched_at: Instant,
+}
+
+static CATALOG_CACHE: LazyLock<Mutex<HashMap<(String, String), CachedCatalog>>> =
+    LazyLock::new(Default::default);
+
+/// Drops cached Endless catalog snapshots for `user_id`.
+pub(crate) fn invalidate_catalog_cache(user_id: &str) {
+    let mut cache = CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    cache.retain(|(uid, _), _| uid != user_id);
+}
+
+/// Drops all cached Endless catalog snapshots across users.
+pub(crate) fn invalidate_all_catalog_caches() {
+    let mut cache = CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    cache.clear();
+}
+
+/// Normalized owned-library song with all native metadata needed by the Endless scorer.
+#[derive(Debug, Clone)]
+pub(crate) struct CatalogSong {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_key: String,
+    pub album: String,
+    pub album_key: String,
+    pub album_id: Option<String>,
+    pub cover_art_id: Option<String>,
+    pub duration: i64,
+    pub rating: u8,
+    pub starred: bool,
+    pub play_count: u64,
+    pub play_date: Option<DateTime<Utc>>,
+    pub path: String,
+    pub mbz_recording_id: Option<String>,
+    pub mbz_artist_id: Option<String>,
+    pub replay_gain: Option<ReplayGainInfo>,
+    pub rg_track_gain: Option<f32>,
+    pub bpm: Option<f32>,
+    pub camelot_key: Option<CamelotKey>,
+    pub effective_year: u32,
+    pub genres: Vec<String>,
+    pub moods: Vec<String>,
+    pub languages: Vec<String>,
+    pub groupings: Vec<String>,
+    pub track_key: String,
+}
+
+impl CatalogSong {
+    fn from_native_browse(browse: NativeBrowseSong) -> Self {
+        let song = browse.song;
+        let artist = song.artist.clone();
+        let album = song.album.clone();
+        let effective_year = song.effective_year();
+        let replay_gain = song.replay_gain();
+        let camelot_key = song.musical_key().and_then(CamelotKey::parse);
+        let bpm = (song.bpm > 0).then_some(song.bpm as f32);
+
+        let mut genres = Vec::new();
+        if !browse.genre.trim().is_empty() {
+            push_unique_lower(&mut genres, &browse.genre);
+        }
+        for g in &browse.genres {
+            push_unique_lower(&mut genres, &g.name);
+        }
+
+        let mut moods = Vec::new();
+        for m in song.moods() {
+            push_unique_lower(&mut moods, m);
+        }
+
+        let mut languages = Vec::new();
+        for lang in song.languages() {
+            push_unique_lower(&mut languages, lang);
+        }
+
+        let mut groupings = Vec::new();
+        for grp in song.tag_values("grouping") {
+            push_unique_lower(&mut groupings, grp);
+        }
+
+        let mbz_artist_id = song
+            .mbz_artist_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                song.mbz_album_artist_id
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            });
+
+        let artist_key = discovery_name(&artist);
+        let album_key = discovery_name(&album);
+        let track_key = CandidateSet::key(&artist, &song.title);
+        let cover_art_id = (!song.id.is_empty()).then(|| song.id.clone());
+        let album_id = (!song.album_id.is_empty()).then_some(song.album_id);
+
+        Self {
+            id: song.id,
+            title: song.title,
+            artist,
+            artist_key,
+            album,
+            album_key,
+            album_id,
+            cover_art_id,
+            duration: song.duration.round().max(0.0) as i64,
+            rating: song.rating,
+            starred: song.starred,
+            play_count: song.play_count,
+            play_date: song.play_date,
+            path: song.path,
+            mbz_recording_id: song.mbz_recording_id.filter(|s| !s.trim().is_empty()),
+            mbz_artist_id,
+            replay_gain,
+            rg_track_gain: song.rg_track_gain,
+            bpm,
+            camelot_key,
+            effective_year,
+            genres,
+            moods,
+            languages,
+            groupings,
+            track_key,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_subsonic(song: SubsonicSong) -> Self {
+        let artist = song.artist.unwrap_or_default();
+        let album = song.album.unwrap_or_default();
+        let mut genres = Vec::new();
+        if let Some(g) = song.genre.as_deref() {
+            push_unique_lower(&mut genres, g);
+        }
+        for g in &song.genres {
+            push_unique_lower(&mut genres, &g.name);
+        }
+        let play_date = song
+            .played
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+        let rg_track_gain = song.replay_gain.as_ref().and_then(|rg| rg.track_gain);
+        let artist_key = discovery_name(&artist);
+        let album_key = discovery_name(&album);
+        let track_key = CandidateSet::key(&artist, &song.title);
+        let cover_art_id = (!song.id.is_empty()).then(|| song.id.clone());
+
+        Self {
+            id: song.id,
+            title: song.title,
+            artist,
+            artist_key,
+            album,
+            album_key,
+            album_id: song.album_id.filter(|s| !s.trim().is_empty()),
+            cover_art_id,
+            duration: i64::from(song.duration.unwrap_or(0)),
+            rating: song.user_rating.unwrap_or(0),
+            starred: song.starred.is_some(),
+            play_count: u64::from(song.play_count.unwrap_or(0)),
+            play_date,
+            path: song.path.unwrap_or_default(),
+            mbz_recording_id: song.music_brainz_id.filter(|s| !s.trim().is_empty()),
+            mbz_artist_id: None,
+            replay_gain: song.replay_gain,
+            rg_track_gain,
+            bpm: None,
+            camelot_key: None,
+            effective_year: song.year.unwrap_or(0),
+            genres,
+            moods: Vec::new(),
+            languages: Vec::new(),
+            groupings: Vec::new(),
+            track_key,
+        }
+    }
+}
+
+fn push_unique_lower(dest: &mut Vec<String>, raw: &str) {
+    let clean = raw.trim().to_ascii_lowercase();
+    if !clean.is_empty() && !dest.iter().any(|existing| existing == &clean) {
+        dest.push(clean);
+    }
+}
+
+async fn fetch_catalog_native(navi: &NavidromeClient) -> Result<Vec<CatalogSong>, NavidromeError> {
+    match navi.all_browse_songs(false).await {
+        Ok(page) => Ok(page
+            .songs
+            .into_iter()
+            .filter(|s| !s.song.missing)
+            .map(CatalogSong::from_native_browse)
+            .collect()),
+        #[cfg(test)]
+        Err(NavidromeError::Parse(_)) => navi
+            .get_all_songs_with_ratings()
+            .await
+            .map(|songs| songs.into_iter().map(CatalogSong::from_subsonic).collect()),
+        Err(e) => Err(e),
+    }
+}
+
+async fn fetch_catalog_cached(
+    user_id: &str,
+    navi: &NavidromeClient,
+) -> Result<Arc<Vec<CatalogSong>>, NavidromeError> {
+    let key = (user_id.to_string(), navi.base_url().as_str().to_string());
+    let now = Instant::now();
+    {
+        let mut cache = CATALOG_CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = cache.get(&key) {
+            if now.saturating_duration_since(entry.fetched_at) < CATALOG_CACHE_TTL {
+                return Ok(Arc::clone(&entry.songs));
+            }
+        }
+        cache.retain(|_, v| now.saturating_duration_since(v.fetched_at) < CATALOG_CACHE_TTL);
+    }
+
+    let songs = Arc::new(fetch_catalog_native(navi).await?);
+    let mut cache = CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if cache.len() >= MAX_CACHED_USERS && !cache.contains_key(&key) {
+        if let Some(oldest_key) = cache
+            .iter()
+            .min_by_key(|(_, v)| v.fetched_at)
+            .map(|(k, _)| k.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+    }
+    cache.insert(
+        key,
+        CachedCatalog {
+            songs: Arc::clone(&songs),
+            fetched_at: Instant::now(),
+        },
+    );
+    Ok(songs)
+}
+
+/// Returns the set of Navidrome song IDs visible to `ctx`, using the 45-second per-user catalog cache.
+pub(crate) async fn allowed_song_ids_for_user(ctx: &UserCtx) -> Result<HashSet<String>, Failure> {
+    let navi = navidrome_for(&ServerNavidrome, ctx, Stage::LibraryCheck).await?;
+    let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
+        .await
+        .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
+    Ok(catalog.iter().map(|s| s.id.clone()).collect())
+}
+
+/// Live server entry point for `POST /api/endless/next`.
+pub async fn next_tracks(ctx: &UserCtx, req: EndlessRequest) -> Result<EndlessResponse, Failure> {
+    let settings = UserSettings::get_in(&DB, &ctx.user_id)
+        .await
+        .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
+    let (knowledge, deezer) = build_live_knowledge(&settings).await?;
+    next_tracks_in(
+        &ServerNavidrome,
+        &knowledge,
+        deezer.as_ref(),
+        &DB,
+        SONIC.index(),
+        ctx,
+        &settings,
+        &req,
+    )
+    .await
+}
+
+/// Live server entry point for `POST /api/radio/start`.
+pub async fn start_radio(
+    ctx: &UserCtx,
+    req: &SeedRadioRequest,
+) -> Result<SeedRadioResponse, Failure> {
+    let settings = UserSettings::get_in(&DB, &ctx.user_id)
+        .await
+        .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
+    let (knowledge, deezer) = build_live_knowledge(&settings).await?;
+    start_radio_in(
+        &ServerNavidrome,
+        &knowledge,
+        deezer.as_ref(),
+        Some(&DB),
+        SONIC.index(),
+        ctx,
+        &settings,
+        req,
+    )
+    .await
+}
+
+async fn build_live_knowledge(
+    settings: &UserSettings,
+) -> Result<
+    (
+        soulbeet::knowledge::metabrainz::MetaBrainzKnowledge,
+        Option<DeezerClient>,
+    ),
+    Failure,
+> {
+    let services = DiscoveryServices::live();
+    let plan = plan_for(settings);
+    let (lb, _errors) = listenbrainz_for(&services, plan.listenbrainz_token)
+        .await
+        .map_err(|e| {
+            Failure::new(
+                FailureCode::SettingsUnreadable,
+                Stage::Input,
+                RetryAdvice::SameSourceLater,
+                e.to_string(),
+            )
+        })?;
+    let labs = soulbeet::listenbrainz::labs::LabsClient::new(
+        &services.hosts.labs,
+        services.metabrainz_pace,
+    )
+    .map_err(|e| {
+        Failure::new(
+            FailureCode::SettingsUnreadable,
+            Stage::Input,
+            RetryAdvice::SameSourceLater,
+            e.to_string(),
+        )
+    })?;
+    let knowledge = soulbeet::knowledge::metabrainz::MetaBrainzKnowledge::new(
+        lb,
+        labs,
+        services.musicbrainz,
+        services.cache.clone(),
+    );
+    let deezer = if settings.deezer_recommendations {
+        DeezerClient::new(&services.hosts.deezer, services.deezer_pace, services.cache).ok()
+    } else {
+        None
+    };
+    Ok((knowledge, deezer))
+}
+
+#[derive(Default)]
+struct GraphSignals {
+    similar_recording_mbids: HashMap<String, f32>,
+    similar_recording_keys: HashMap<String, f32>,
+    similar_artists: HashMap<String, f32>,
+    related_tags: HashSet<String>,
+}
+
+impl GraphSignals {
+    fn has_graph_edges(&self) -> bool {
+        !self.similar_recording_mbids.is_empty()
+            || !self.similar_recording_keys.is_empty()
+            || !self.similar_artists.is_empty()
+    }
+}
+
+async fn gather_graph_signals(
+    knowledge: &dyn MusicKnowledge,
+    deezer: Option<&DeezerClient>,
+    seed_songs: &[&CatalogSong],
+    skip_similar_artist_key: Option<&str>,
+    timeout: Duration,
+) -> GraphSignals {
+    let mut signals = GraphSignals::default();
+
+    // 1. Similar recordings for recent seeds that have a MusicBrainz recording ID.
+    let rec_futs = seed_songs
+        .iter()
+        .take(MAX_GRAPH_SEEDS)
+        .filter_map(|s| s.mbz_recording_id.as_deref())
+        .map(|mbid| async move {
+            tokio::time::timeout(timeout, knowledge.similar_recordings(mbid, 30))
+                .await
+                .ok()
+                .and_then(|res| res.ok())
+                .unwrap_or_default()
+        });
+
+    // 2. Similar artists for recent seed artists.
+    let mut artist_queries: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen_artist_keys: HashSet<String> = HashSet::new();
+    if let Some(skip_key) = skip_similar_artist_key {
+        if !skip_key.is_empty() {
+            seen_artist_keys.insert(skip_key.to_string());
+        }
+    }
+    for s in seed_songs.iter().take(MAX_GRAPH_SEEDS) {
+        if !s.artist_key.is_empty() && seen_artist_keys.insert(s.artist_key.clone()) {
+            artist_queries.push((s.artist.clone(), s.mbz_artist_id.clone()));
+        }
+    }
+
+    let artist_futs = artist_queries.iter().map(|(name, known_mbid)| async move {
+        let mbid = match known_mbid.clone() {
+            Some(m) => Some(m),
+            None => tokio::time::timeout(timeout, knowledge.resolve_artist(name))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten(),
+        };
+        let Some(mbid) = mbid else {
+            return Vec::new();
+        };
+        tokio::time::timeout(timeout, knowledge.similar_artists(name, &mbid, 12))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    });
+
+    // 3. Optional Deezer related artists.
+    let mut deezer_artists: Vec<String> = artist_queries
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    if deezer_artists.is_empty() {
+        for s in seed_songs.iter().take(MAX_DEEZER_SEEDS) {
+            if !s.artist.trim().is_empty() && !deezer_artists.iter().any(|a| a == &s.artist) {
+                deezer_artists.push(s.artist.clone());
+            }
+        }
+    }
+    let deezer_futs = deezer_artists
+        .iter()
+        .take(MAX_DEEZER_SEEDS)
+        .map(|name| async move {
+            let Some(dz) = deezer else {
+                return Vec::new();
+            };
+            let artist_id = tokio::time::timeout(timeout, dz.artist_id(name))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten();
+            let Some(id) = artist_id else {
+                return Vec::new();
+            };
+            tokio::time::timeout(timeout, dz.artist_related(id))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default()
+        });
+
+    // 4. Related tags for seed genres/moods.
+    let mut seed_tags: Vec<String> = Vec::new();
+    for s in seed_songs.iter().take(MAX_GRAPH_SEEDS) {
+        for g in s.genres.iter().chain(s.moods.iter()) {
+            if seed_tags.len() >= MAX_TAG_SEEDS {
+                break;
+            }
+            if !seed_tags.iter().any(|t| t == g) {
+                seed_tags.push(g.clone());
+            }
+        }
+    }
+    let tag_futs = seed_tags.iter().map(|tag| async move {
+        tokio::time::timeout(timeout, knowledge.related_tags(tag))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    });
+
+    let (rec_results, artist_results, deezer_results, tag_results) = tokio::join!(
+        futures::future::join_all(rec_futs),
+        futures::future::join_all(artist_futs),
+        futures::future::join_all(deezer_futs),
+        futures::future::join_all(tag_futs),
+    );
+
+    for list in rec_results {
+        let max_score = list.iter().map(|r| r.score).max().unwrap_or(1).max(1) as f32;
+        for item in list {
+            let norm = (0.65 + 0.35 * (item.score as f32 / max_score)).clamp(0.65, 1.0);
+            let mbid = item.recording_mbid.trim().to_ascii_lowercase();
+            if !mbid.is_empty() {
+                signals
+                    .similar_recording_mbids
+                    .entry(mbid)
+                    .and_modify(|s| *s = s.max(norm))
+                    .or_insert(norm);
+            }
+            if let (Some(artist), Some(title)) = (
+                item.artist_credit_name.as_deref(),
+                item.recording_name.as_deref(),
+            ) {
+                let key = CandidateSet::key(artist, title);
+                signals
+                    .similar_recording_keys
+                    .entry(key)
+                    .and_modify(|s| *s = s.max(norm))
+                    .or_insert(norm);
+            }
+        }
+    }
+
+    for neighbours in artist_results {
+        for n in neighbours {
+            let key = discovery_name(&n.artist.name);
+            if key.is_empty() {
+                continue;
+            }
+            let score = (n.score as f32).clamp(0.0, 1.0);
+            signals
+                .similar_artists
+                .entry(key)
+                .and_modify(|s| *s = s.max(score))
+                .or_insert(score);
+        }
+    }
+
+    for related in deezer_results {
+        let total = related.len().max(1) as f32;
+        for (rank, artist) in related.into_iter().enumerate() {
+            let key = discovery_name(&artist.name);
+            if key.is_empty() {
+                continue;
+            }
+            let rank_score = (0.85 - 0.40 * (rank as f32 / total)).clamp(0.45, 0.85);
+            signals
+                .similar_artists
+                .entry(key)
+                .and_modify(|s| *s = s.max(rank_score))
+                .or_insert(rank_score);
+        }
+    }
+
+    for related in tag_results {
+        for tag in related {
+            let clean = tag.trim().to_ascii_lowercase();
+            if !clean.is_empty() {
+                signals.related_tags.insert(clean);
+            }
+        }
+    }
+
+    signals
+}
+
+async fn load_pending_discovery_sets(
+    db: Option<&SqlitePool>,
+    user_id: &str,
+) -> (HashSet<String>, HashSet<String>) {
+    let Some(db) = db else {
+        return (HashSet::new(), HashSet::new());
+    };
+    let rows = match DiscoveryTrackRow::pending_for_user_in(db, user_id).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!("Endless could not load pending discovery tracks for {user_id}: {e}");
+            return (HashSet::new(), HashSet::new());
+        }
+    };
+    let mut ids = HashSet::new();
+    let mut keys = HashSet::new();
+    for row in rows {
+        if let Some(song_id) = row.song_id.filter(|s| !s.trim().is_empty()) {
+            ids.insert(song_id);
+        }
+        keys.insert(CandidateSet::key(&row.artist, &row.title));
+    }
+    (ids, keys)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraphKind {
+    Recording,
+    SimilarArtist,
+    SameArtist,
+    None,
+}
+
+#[derive(Debug, Clone)]
+struct ScoredCandidate<'a> {
+    song: &'a CatalogSong,
+    is_discovery: bool,
+    score: f32,
+    reason_label: &'static str,
+    graph_kind: GraphKind,
+    is_recent_played: bool,
+    is_skipped_artist: bool,
+}
+
+struct SeedProfile {
+    v_session: Option<Vec<f32>>,
+    seed_artist_keys: HashSet<String>,
+    seed_bpm: Option<f32>,
+    seed_key: Option<CamelotKey>,
+    seed_energy: Option<f32>,
+    seed_rg_gain: Option<f32>,
+    seed_year: Option<u32>,
+    seed_genres: HashSet<String>,
+    seed_moods: HashSet<String>,
+    seed_languages: HashSet<String>,
+    seed_groupings: HashSet<String>,
+}
+
+fn build_seed_profile(
+    seed_songs: &[&CatalogSong],
+    recent_played_ids: &[String],
+    recent_skipped_ids: &[String],
+    extra_seed_artist: Option<&str>,
+    sonic: &SonicIndex,
+) -> SeedProfile {
+    let v_session = sonic.session_centroid(recent_played_ids, recent_skipped_ids);
+
+    let mut seed_artist_keys = HashSet::new();
+    if let Some(name) = extra_seed_artist {
+        let key = discovery_name(name);
+        if !key.is_empty() {
+            seed_artist_keys.insert(key);
+        }
+    }
+    for s in seed_songs {
+        if !s.artist_key.is_empty() {
+            seed_artist_keys.insert(s.artist_key.clone());
+        }
+    }
+
+    let seed_bpm = seed_songs.iter().find_map(|s| {
+        sonic
+            .get_meta(&s.id)
+            .and_then(|m| m.bpm)
+            .or(s.bpm)
+            .filter(|v| *v > 0.0)
+    });
+    let seed_key = seed_songs.iter().find_map(|s| {
+        sonic
+            .get_meta(&s.id)
+            .and_then(|m| m.camelot_key.as_deref())
+            .and_then(CamelotKey::parse)
+            .or(s.camelot_key)
+    });
+    let seed_energy = seed_songs
+        .iter()
+        .find_map(|s| sonic.get_meta(&s.id).and_then(|m| m.energy));
+    let seed_rg_gain = seed_songs.iter().find_map(|s| s.rg_track_gain);
+    let seed_year = seed_songs
+        .iter()
+        .map(|s| s.effective_year)
+        .find(|&y| y > 0);
+
+    let mut seed_genres = HashSet::new();
+    let mut seed_moods = HashSet::new();
+    let mut seed_languages = HashSet::new();
+    let mut seed_groupings = HashSet::new();
+    for s in seed_songs.iter().take(MAX_GRAPH_SEEDS) {
+        for g in &s.genres {
+            seed_genres.insert(g.clone());
+        }
+        for m in &s.moods {
+            seed_moods.insert(m.clone());
+        }
+        for l in &s.languages {
+            seed_languages.insert(l.clone());
+        }
+        for grp in &s.groupings {
+            seed_groupings.insert(grp.clone());
+        }
+    }
+
+    SeedProfile {
+        v_session,
+        seed_artist_keys,
+        seed_bpm,
+        seed_key,
+        seed_energy,
+        seed_rg_gain,
+        seed_year,
+        seed_genres,
+        seed_moods,
+        seed_languages,
+        seed_groupings,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score_and_select<'a, R: Rng>(
+    catalog: &'a [CatalogSong],
+    pending_discovery_ids: &HashSet<String>,
+    pending_discovery_keys: &HashSet<String>,
+    recent_played_ids: &[String],
+    recent_skipped_ids: &[String],
+    exclude_song_ids: &HashSet<&str>,
+    seed_songs: &[&CatalogSong],
+    extra_seed_artist: Option<&str>,
+    graph: &GraphSignals,
+    sonic: &SonicIndex,
+    feel: EndlessFeel,
+    count: usize,
+    include_discovery: bool,
+    now: DateTime<Utc>,
+    rng: &mut R,
+) -> (Vec<ScoredCandidate<'a>>, bool) {
+    let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
+
+    let recent_played_set: HashSet<&str> = recent_played_ids.iter().map(String::as_str).collect();
+    let recent_skipped_set: HashSet<&str> = recent_skipped_ids.iter().map(String::as_str).collect();
+
+    let skipped_artists: HashSet<String> = recent_skipped_ids
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()))
+        .map(|s| s.artist_key.clone())
+        .filter(|k| !k.is_empty())
+        .collect();
+
+    let profile = build_seed_profile(
+        seed_songs,
+        recent_played_ids,
+        recent_skipped_ids,
+        extra_seed_artist,
+        sonic,
+    );
+
+    let mut used_sonic = false;
+    let mut scored: Vec<ScoredCandidate<'a>> = Vec::with_capacity(catalog.len());
+
+    for song in catalog {
+        // Hard bans (never relaxed).
+        if song.rating == 1 {
+            continue;
+        }
+        if exclude_song_ids.contains(song.id.as_str()) {
+            continue;
+        }
+        if recent_skipped_set.contains(song.id.as_str()) {
+            continue;
+        }
+
+        let is_discovery = pending_discovery_ids.contains(&song.id)
+            || pending_discovery_keys.contains(&song.track_key)
+            || is_discovery_path(&song.path);
+        if is_discovery && !include_discovery {
+            continue;
+        }
+
+        let is_recent_played = recent_played_set.contains(song.id.as_str());
+        let is_skipped_artist =
+            !song.artist_key.is_empty() && skipped_artists.contains(&song.artist_key);
+
+        // 1. Sonic cosine similarity.
+        let sonic_score = profile
+            .v_session
+            .as_deref()
+            .and_then(|q| sonic.cosine_to(q, &song.id))
+            .map(|cos| cos.clamp(0.0, 1.0));
+        if sonic_score.is_some() {
+            used_sonic = true;
+        }
+
+        // 2. Graph affinity.
+        let (graph_score, graph_kind) = score_graph(song, &profile.seed_artist_keys, graph);
+
+        // 3. Genre / mood / language / grouping / related-tag affinity.
+        let (tag_score, mood_matched) = score_tags(song, &profile, graph);
+
+        // 4. Musical flow (BPM, Camelot key, energy/ReplayGain, era).
+        let (flow_score, key_flow_score, bpm_flow_score) = score_flow(song, &profile, sonic);
+
+        // 5. Personal taste & freshness.
+        let (taste_score, is_forgotten_gem, is_favorite) = score_taste(song, now);
+
+        // Auto-renormalized weighted combination.
+        let (w_sonic, w_graph, w_tags, w_flow, w_taste) = if sonic_score.is_some() {
+            (0.42f32, 0.26f32, 0.12f32, 0.10f32, 0.10f32)
+        } else {
+            (0.0f32, 0.48f32, 0.26f32, 0.12f32, 0.14f32)
+        };
+
+        let mut num = 0.0f32;
+        let mut den = 0.0f32;
+        let mut c_sonic = 0.0f32;
+        let mut c_graph = 0.0f32;
+        let mut c_tags = 0.0f32;
+        let mut c_flow = 0.0f32;
+
+        if let Some(v) = sonic_score {
+            c_sonic = w_sonic * v;
+            num += c_sonic;
+            den += w_sonic;
+        }
+        if let Some(v) = graph_score {
+            c_graph = w_graph * v;
+            num += c_graph;
+            den += w_graph;
+        }
+        if let Some(v) = tag_score {
+            c_tags = w_tags * v;
+            num += c_tags;
+            den += w_tags;
+        }
+        if let Some(v) = flow_score {
+            c_flow = w_flow * v;
+            num += c_flow;
+            den += w_flow;
+        }
+        let c_taste = w_taste * taste_score;
+        num += c_taste;
+        den += w_taste;
+
+        let mut total = if den > 0.0 {
+            (num / den).clamp(0.0, 1.0)
+        } else {
+            taste_score
+        };
+
+        if is_skipped_artist {
+            total *= 0.15;
+        }
+
+        let reason_label = pick_reason_label(
+            sonic_score,
+            c_sonic,
+            graph_kind,
+            c_graph,
+            mood_matched,
+            c_tags,
+            key_flow_score,
+            bpm_flow_score,
+            c_flow,
+            is_forgotten_gem,
+            is_favorite,
+            c_taste,
+        );
+
+        scored.push(ScoredCandidate {
+            song,
+            is_discovery,
+            score: total,
+            reason_label,
+            graph_kind,
+            is_recent_played,
+            is_skipped_artist,
+        });
+    }
+
+    scored.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.song.id.cmp(&b.song.id))
+    });
+
+    // Initialize rolling artist & album cooldown windows from recent played seeds.
+    let mut artist_window: VecDeque<String> = VecDeque::new();
+    let mut album_window: VecDeque<String> = VecDeque::new();
+    for s in seed_songs.iter().rev() {
+        if !s.artist_key.is_empty() {
+            push_window(&mut artist_window, s.artist_key.clone(), ARTIST_COOLDOWN_WINDOW);
+        }
+        if !s.album_key.is_empty() {
+            push_window(&mut album_window, s.album_key.clone(), ALBUM_COOLDOWN_WINDOW);
+        }
+    }
+    if let Some(extra) = extra_seed_artist {
+        let key = discovery_name(extra);
+        if !key.is_empty() && !artist_window.iter().any(|a| a == &key) {
+            push_window(&mut artist_window, key, ARTIST_COOLDOWN_WINDOW);
+        }
+    }
+
+    let (top_n, temp) = match feel {
+        EndlessFeel::Tight => (12usize, 0.08f32),
+        EndlessFeel::Balanced => (30usize, 0.20f32),
+        EndlessFeel::Adventurous => (60usize, 0.42f32),
+    };
+
+    let mut chosen: Vec<ScoredCandidate<'a>> = Vec::with_capacity(count);
+    let mut used_indices = vec![false; scored.len()];
+
+    while chosen.len() < count {
+        // Progressive relaxation:
+        // Tier 0: artist cooldown + album cooldown + skip-artist ban + exclude recent played
+        // Tier 1: relax album cooldown
+        // Tier 2: relax artist cooldown (still honor skip-artist ban + exclude recent played)
+        // Tier 3: relax recent played + skip-artist ban (tiny library last resort)
+        let mut picked_idx: Option<usize> = None;
+        for tier in 0..=3u8 {
+            let mut pool: Vec<usize> = Vec::new();
+            for (idx, cand) in scored.iter().enumerate() {
+                if used_indices[idx] {
+                    continue;
+                }
+                if tier < 3 && (cand.is_recent_played || cand.is_skipped_artist) {
+                    continue;
+                }
+                if tier < 2
+                    && !cand.song.artist_key.is_empty()
+                    && artist_window.iter().any(|a| a == &cand.song.artist_key)
+                {
+                    continue;
+                }
+                if tier < 1
+                    && !cand.song.album_key.is_empty()
+                    && album_window.iter().any(|a| a == &cand.song.album_key)
+                {
+                    continue;
+                }
+                pool.push(idx);
+                if pool.len() >= top_n {
+                    break;
+                }
+            }
+
+            if !pool.is_empty() {
+                picked_idx = Some(softmax_sample(&scored, &pool, temp, rng));
+                break;
+            }
+        }
+
+        let Some(idx) = picked_idx else {
+            break;
+        };
+        used_indices[idx] = true;
+        let pick = scored[idx].clone();
+        if !pick.song.artist_key.is_empty() {
+            push_window(
+                &mut artist_window,
+                pick.song.artist_key.clone(),
+                ARTIST_COOLDOWN_WINDOW,
+            );
+        }
+        if !pick.song.album_key.is_empty() {
+            push_window(
+                &mut album_window,
+                pick.song.album_key.clone(),
+                ALBUM_COOLDOWN_WINDOW,
+            );
+        }
+        chosen.push(pick);
+    }
+
+    (chosen, used_sonic)
+}
+
+fn push_window(window: &mut VecDeque<String>, value: String, max_len: usize) {
+    if window.len() >= max_len {
+        window.pop_front();
+    }
+    window.push_back(value);
+}
+
+fn softmax_sample<R: Rng>(
+    scored: &[ScoredCandidate<'_>],
+    pool: &[usize],
+    temp: f32,
+    rng: &mut R,
+) -> usize {
+    if pool.len() == 1 {
+        return pool[0];
+    }
+    let max_score = pool
+        .iter()
+        .map(|&idx| scored[idx].score)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let inv_t = 1.0 / temp.max(1e-4);
+    let mut weights: Vec<f64> = Vec::with_capacity(pool.len());
+    let mut total = 0.0f64;
+    for &idx in pool {
+        let w = f64::from(((scored[idx].score - max_score) * inv_t).exp());
+        total += w;
+        weights.push(w);
+    }
+    if !total.is_finite() || total <= 0.0 {
+        return pool[0];
+    }
+    let mut target = rng.random::<f64>() * total;
+    for (&idx, &w) in pool.iter().zip(weights.iter()) {
+        if target <= w {
+            return idx;
+        }
+        target -= w;
+    }
+    *pool.last().unwrap_or(&pool[0])
+}
+
+fn score_graph(
+    song: &CatalogSong,
+    seed_artist_keys: &HashSet<String>,
+    graph: &GraphSignals,
+) -> (Option<f32>, GraphKind) {
+    if let Some(mbid) = song.mbz_recording_id.as_deref() {
+        if let Some(&s) = graph
+            .similar_recording_mbids
+            .get(&mbid.trim().to_ascii_lowercase())
+        {
+            return (Some(s.clamp(0.0, 1.0)), GraphKind::Recording);
+        }
+    }
+    if let Some(&s) = graph.similar_recording_keys.get(&song.track_key) {
+        return (Some(s.clamp(0.0, 1.0)), GraphKind::Recording);
+    }
+    if let Some(&s) = graph.similar_artists.get(&song.artist_key) {
+        return (Some(s.clamp(0.0, 1.0)), GraphKind::SimilarArtist);
+    }
+    if !song.artist_key.is_empty() && seed_artist_keys.contains(&song.artist_key) {
+        return (Some(0.35), GraphKind::SameArtist);
+    }
+    if graph.has_graph_edges() {
+        (Some(0.0), GraphKind::None)
+    } else {
+        (None, GraphKind::None)
+    }
+}
+
+fn score_tags(
+    song: &CatalogSong,
+    profile: &SeedProfile,
+    graph: &GraphSignals,
+) -> (Option<f32>, bool) {
+    let mut num = 0.0f32;
+    let mut den = 0.0f32;
+    let mut mood_matched = false;
+
+    if !profile.seed_genres.is_empty() && !song.genres.is_empty() {
+        let exact = set_overlap(&song.genres, &profile.seed_genres);
+        let genre_val = if exact > 0.0 {
+            exact
+        } else if song
+            .genres
+            .iter()
+            .any(|g| graph.related_tags.contains(g))
+        {
+            0.55
+        } else {
+            0.0
+        };
+        num += 0.50 * genre_val;
+        den += 0.50;
+    }
+
+    if !profile.seed_moods.is_empty() && !song.moods.is_empty() {
+        let overlap = set_overlap(&song.moods, &profile.seed_moods);
+        let mood_val = if overlap > 0.0 {
+            mood_matched = true;
+            overlap
+        } else if song.moods.iter().any(|m| graph.related_tags.contains(m)) {
+            0.45
+        } else {
+            0.0
+        };
+        num += 0.30 * mood_val;
+        den += 0.30;
+    }
+
+    if !profile.seed_languages.is_empty() && !song.languages.is_empty() {
+        let overlap = set_overlap(&song.languages, &profile.seed_languages);
+        num += 0.10 * overlap;
+        den += 0.10;
+    }
+
+    if !profile.seed_groupings.is_empty() && !song.groupings.is_empty() {
+        let overlap = set_overlap(&song.groupings, &profile.seed_groupings);
+        num += 0.10 * overlap;
+        den += 0.10;
+    }
+
+    if den > 0.0 {
+        (Some((num / den).clamp(0.0, 1.0)), mood_matched)
+    } else {
+        (None, false)
+    }
+}
+
+fn set_overlap(candidate_items: &[String], seed_set: &HashSet<String>) -> f32 {
+    if candidate_items.is_empty() || seed_set.is_empty() {
+        return 0.0;
+    }
+    let matches = candidate_items
+        .iter()
+        .filter(|item| seed_set.contains(*item))
+        .count();
+    if matches == 0 {
+        return 0.0;
+    }
+    let denom = candidate_items.len().min(seed_set.len()).max(1) as f32;
+    (matches as f32 / denom).clamp(0.0, 1.0)
+}
+
+fn score_flow(
+    song: &CatalogSong,
+    profile: &SeedProfile,
+    sonic: &SonicIndex,
+) -> (Option<f32>, f32, f32) {
+    let mut sum = 0.0f32;
+    let mut count = 0u32;
+    let mut key_score = 0.0f32;
+    let mut bpm_score = 0.0f32;
+
+    let cand_meta = sonic.get_meta(&song.id);
+    let cand_bpm = cand_meta
+        .and_then(|m| m.bpm)
+        .or(song.bpm)
+        .filter(|v| *v > 0.0);
+    if let (Some(sb), Some(cb)) = (profile.seed_bpm, cand_bpm) {
+        bpm_score = bpm_compatibility(sb, cb);
+        sum += bpm_score;
+        count += 1;
+    }
+
+    let cand_key = cand_meta
+        .and_then(|m| m.camelot_key.as_deref())
+        .and_then(CamelotKey::parse)
+        .or(song.camelot_key);
+    if let (Some(sk), Some(ck)) = (profile.seed_key, cand_key) {
+        key_score = sk.compatibility(ck);
+        sum += key_score;
+        count += 1;
+    }
+
+    let cand_energy = cand_meta.and_then(|m| m.energy);
+    if let (Some(se), Some(ce)) = (profile.seed_energy, cand_energy) {
+        let energy_compat = (1.0 - (se - ce).abs()).clamp(0.0, 1.0);
+        sum += energy_compat;
+        count += 1;
+    } else if let (Some(srg), Some(crg)) = (profile.seed_rg_gain, song.rg_track_gain) {
+        let diff_db = (srg - crg).abs();
+        let rg_compat = (1.0 - diff_db / 8.0).clamp(0.0, 1.0);
+        sum += rg_compat;
+        count += 1;
+    }
+
+    if let Some(sy) = profile.seed_year {
+        if song.effective_year > 0 {
+            let diff = (sy as i32 - song.effective_year as i32).abs() as f32;
+            let era_compat = (1.0 - diff / 25.0).clamp(0.0, 1.0);
+            sum += era_compat;
+            count += 1;
+        }
+    }
+
+    if count > 0 {
+        (Some((sum / count as f32).clamp(0.0, 1.0)), key_score, bpm_score)
+    } else {
+        (None, 0.0, 0.0)
+    }
+}
+
+fn score_taste(song: &CatalogSong, now: DateTime<Utc>) -> (f32, bool, bool) {
+    let mut score = 0.50f32;
+    let is_favorite = song.starred || song.rating >= 4;
+
+    if song.starred {
+        score += 0.25;
+    }
+    match song.rating {
+        5 => score += 0.30,
+        4 => score += 0.20,
+        2 => score -= 0.30,
+        _ => {}
+    }
+
+    let mut is_forgotten_gem = false;
+    if let Some(played_at) = song.play_date {
+        let age = now.signed_duration_since(played_at);
+        if age < chrono::Duration::hours(24) {
+            score -= 0.50;
+        } else if age < chrono::Duration::days(7) {
+            score -= 0.20;
+        } else if is_favorite && age > chrono::Duration::days(60) {
+            score += 0.20;
+            is_forgotten_gem = true;
+        }
+    }
+
+    (score.clamp(0.0, 1.0), is_forgotten_gem, is_favorite)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_reason_label(
+    sonic_score: Option<f32>,
+    c_sonic: f32,
+    graph_kind: GraphKind,
+    c_graph: f32,
+    mood_matched: bool,
+    c_tags: f32,
+    key_flow_score: f32,
+    bpm_flow_score: f32,
+    c_flow: f32,
+    is_forgotten_gem: bool,
+    is_favorite: bool,
+    c_taste: f32,
+) -> &'static str {
+    let mut best_label = "Similar vibe";
+    let mut best_contrib = -1.0f32;
+
+    if let Some(sv) = sonic_score {
+        if c_sonic > best_contrib && sv >= 0.45 {
+            best_contrib = c_sonic;
+            best_label = if sv >= 0.72 {
+                "Sonic match"
+            } else {
+                "Similar vibe"
+            };
+        }
+    }
+
+    if graph_kind != GraphKind::None && c_graph > best_contrib {
+        best_contrib = c_graph;
+        best_label = match graph_kind {
+            GraphKind::Recording => "Similar vibe",
+            GraphKind::SimilarArtist => "Related artist",
+            GraphKind::SameArtist => "Similar vibe",
+            GraphKind::None => "Similar vibe",
+        };
+    }
+
+    if c_tags > best_contrib {
+        best_contrib = c_tags;
+        best_label = if mood_matched {
+            "Same mood"
+        } else {
+            "Similar vibe"
+        };
+    }
+
+    if c_flow > best_contrib && (key_flow_score >= 0.5 || bpm_flow_score >= 0.5) {
+        best_contrib = c_flow;
+        best_label = if key_flow_score >= bpm_flow_score && key_flow_score >= 0.7 {
+            "Harmonic flow"
+        } else {
+            "Smooth tempo flow"
+        };
+    }
+
+    if c_taste > best_contrib {
+        best_label = if is_forgotten_gem {
+            "Forgotten gem"
+        } else if is_favorite {
+            "From your favorites"
+        } else {
+            "Similar vibe"
+        };
+    }
+
+    best_label
+}
+
+/// Generates the next batch of Endless continuation tracks for `ctx`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn next_tracks_in(
+    navidrome: &dyn NavidromeOf,
+    knowledge: &dyn MusicKnowledge,
+    deezer: Option<&DeezerClient>,
+    db: &SqlitePool,
+    sonic_index: &RwLock<SonicIndex>,
+    ctx: &UserCtx,
+    settings: &UserSettings,
+    req: &EndlessRequest,
+) -> Result<EndlessResponse, Failure> {
+    let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck).await?;
+    let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
+        .await
+        .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
+
+    let (pending_ids, pending_keys) = load_pending_discovery_sets(Some(db), &ctx.user_id).await;
+
+    let feel = req
+        .feel
+        .unwrap_or_else(|| EndlessFeel::from_str_lossy(&settings.endless_feel));
+    let count = req
+        .count
+        .unwrap_or_else(|| settings.endless_batch_size.clamp(1, 20) as usize)
+        .clamp(1, 50);
+    let include_discovery = req
+        .include_discovery
+        .unwrap_or(settings.endless_include_discovery);
+
+    let recent_played: Vec<String> = req
+        .recent_played_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(MAX_RECENT_SEEDS)
+        .collect();
+    let recent_skipped: Vec<String> = req
+        .recent_skipped_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .take(MAX_RECENT_SEEDS)
+        .collect();
+
+    let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
+    let seed_songs: Vec<&CatalogSong> = recent_played
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .collect();
+
+    let graph = gather_graph_signals(knowledge, deezer, &seed_songs, None, GRAPH_TIMEOUT).await;
+
+    let exclude_set: HashSet<&str> = req
+        .exclude_song_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let (selected, used_sonic) = {
+        let sonic_guard = sonic_index.read().unwrap_or_else(|e| e.into_inner());
+        let mut rng = rand::rng();
+        score_and_select(
+            &catalog,
+            &pending_ids,
+            &pending_keys,
+            &recent_played,
+            &recent_skipped,
+            &exclude_set,
+            &seed_songs,
+            None,
+            &graph,
+            &sonic_guard,
+            feel,
+            count,
+            include_discovery,
+            Utc::now(),
+            &mut rng,
+        )
+    };
+
+    let tracks = selected
+        .into_iter()
+        .map(|cand| EndlessTrack {
+            song_id: cand.song.id.clone(),
+            title: cand.song.title.clone(),
+            artist: cand.song.artist.clone(),
+            album: (!cand.song.album.is_empty()).then(|| cand.song.album.clone()),
+            album_id: cand.song.album_id.clone(),
+            cover_art_id: cand.song.cover_art_id.clone(),
+            duration: cand.song.duration,
+            rating: cand.song.rating,
+            starred: cand.song.starred,
+            is_discovery: cand.is_discovery,
+            reason_label: cand.reason_label.to_string(),
+            replay_gain: cand.song.replay_gain,
+            score: cand.score,
+        })
+        .collect();
+
+    Ok(EndlessResponse {
+        tracks,
+        feel,
+        used_sonic,
+    })
+}
+
+/// Unified Start Radio backed by the same Sonic + Graph + rich metadata scorer as Endless.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_radio_in(
+    navidrome: &dyn NavidromeOf,
+    knowledge: &dyn MusicKnowledge,
+    deezer: Option<&DeezerClient>,
+    db: Option<&SqlitePool>,
+    sonic_index: &RwLock<SonicIndex>,
+    ctx: &UserCtx,
+    settings: &UserSettings,
+    req: &SeedRadioRequest,
+) -> Result<SeedRadioResponse, Failure> {
+    let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck).await?;
+    let limit = req.limit.unwrap_or(20).clamp(5, 50);
+
+    let (mut seed_artist, mut seed_track, mut seed_mbid) = (
+        req.seed_artist.clone().filter(|s| !s.trim().is_empty()),
+        req.seed_track.clone().filter(|s| !s.trim().is_empty()),
+        req.seed_artist_mbid.clone().filter(|s| !s.trim().is_empty()),
+    );
+
+    let mut owned_tracks: Vec<SeedRadioTrack> = Vec::new();
+    let mut seed_song_ids: Vec<String> = Vec::new();
+    let mut owned_keys: HashSet<String> = HashSet::new();
+    let mut banned_seed_ids: HashSet<String> = HashSet::new();
+    let mut fetched_seed_song = None;
+
+    if let Some(song_id) = req.seed_song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(song) = navi
+            .get_song(song_id)
+            .await
+            .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?
+        {
+            if seed_artist.is_none() {
+                seed_artist = song.artist.clone();
+            }
+            if seed_track.is_none() {
+                seed_track = Some(song.title.clone());
+            }
+            seed_song_ids.push(song.id.clone());
+            fetched_seed_song = Some(song);
+        }
+    }
+
+    let seed_artist = seed_artist.ok_or_else(|| {
+        Failure::new(
+            FailureCode::InvalidInput,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            "Provide seed_song_id or seed_artist to start Radio",
+        )
+    })?;
+
+    if seed_mbid.is_none() {
+        seed_mbid = tokio::time::timeout(
+            RADIO_RESOLVE_TIMEOUT,
+            knowledge.resolve_artist(&seed_artist),
+        )
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+        .flatten();
+    }
+
+    let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
+        .await
+        .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
+    let (pending_ids, pending_keys) = load_pending_discovery_sets(db, &ctx.user_id).await;
+
+    let library_keys: HashSet<String> = catalog.iter().map(|s| s.track_key.clone()).collect();
+    let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
+    let seed_artist_key = discovery_name(&seed_artist);
+    let include_discovery = settings.endless_include_discovery;
+
+    let is_pending_discovery = |song: &CatalogSong| -> bool {
+        pending_ids.contains(&song.id)
+            || pending_keys.contains(&song.track_key)
+            || is_discovery_path(&song.path)
+    };
+    let is_allowed_seed =
+        |song: &CatalogSong| -> bool { song.rating != 1 && (include_discovery || !is_pending_discovery(song)) };
+
+    // Apply hard rating != 1 guardrail to explicit `seed_song_id` before pushing to `owned_tracks`.
+    if let Some(song) = fetched_seed_song {
+        let catalog_rating_is_one = by_id
+            .get(song.id.as_str())
+            .is_some_and(|c| c.rating == 1);
+        if song.user_rating == Some(1) || catalog_rating_is_one {
+            banned_seed_ids.insert(song.id);
+        } else {
+            let artist_name = song.artist.clone().unwrap_or_default();
+            owned_keys.insert(CandidateSet::key(&artist_name, &song.title));
+            owned_tracks.push(SeedRadioTrack {
+                song_id: song.id.clone(),
+                title: song.title,
+                artist: artist_name.clone(),
+                album: song.album,
+                album_id: song.album_id.filter(|s| !s.trim().is_empty()),
+                cover_art_id: Some(song.id),
+                duration: song.duration,
+                rating: song.user_rating.filter(|&r| r > 0),
+                starred: song.starred.is_some(),
+                replay_gain: song.replay_gain,
+                reason_label: Some("Radio seed".to_string()),
+                reason: CandidateReason::RadioSeed {
+                    seed_artist: artist_name,
+                },
+            });
+        }
+    }
+
+    // If seeded by artist (+ optional track) without seed_song_id, locate best library seed tracks.
+    if seed_song_ids.is_empty() {
+        if let Some(ref track_name) = seed_track {
+            let target_key = CandidateSet::key(&seed_artist, track_name);
+            if let Some(found) = catalog.iter().find(|s| s.track_key == target_key) {
+                if is_allowed_seed(found) {
+                    seed_song_ids.push(found.id.clone());
+                    owned_keys.insert(found.track_key.clone());
+                    owned_tracks.push(catalog_song_to_radio_track(
+                        found,
+                        "Radio seed".to_string(),
+                        CandidateReason::RadioSeed {
+                            seed_artist: seed_artist.clone(),
+                        },
+                    ));
+                } else if found.rating == 1 {
+                    banned_seed_ids.insert(found.id.clone());
+                }
+            }
+        }
+        if seed_song_ids.is_empty() {
+            let mut artist_tracks: Vec<&CatalogSong> = catalog
+                .iter()
+                .filter(|s| s.artist_key == seed_artist_key && is_allowed_seed(s))
+                .collect();
+            artist_tracks.sort_by(|a, b| {
+                b.starred
+                    .cmp(&a.starred)
+                    .then_with(|| b.rating.cmp(&a.rating))
+                    .then_with(|| b.play_count.cmp(&a.play_count))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            for s in artist_tracks.into_iter().take(3) {
+                seed_song_ids.push(s.id.clone());
+            }
+        }
+    }
+
+    let seed_songs: Vec<&CatalogSong> = seed_song_ids
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .collect();
+
+    // Fetch primary seed artist's similar artists (bounded) in parallel with recording/tag/Deezer
+    // signals so `POST /api/radio/start` stays well inside `client-core`'s 1.5s timeout.
+    let (mut graph, primary_neighbours) = tokio::join!(
+        gather_graph_signals(
+            knowledge,
+            deezer,
+            &seed_songs,
+            seed_mbid.as_ref().map(|_| seed_artist_key.as_str()),
+            RADIO_GRAPH_TIMEOUT,
+        ),
+        async {
+            let Some(ref mbid) = seed_mbid else {
+                return Vec::new();
+            };
+            tokio::time::timeout(
+                RADIO_GRAPH_TIMEOUT,
+                knowledge.similar_artists(&seed_artist, mbid, 12),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+        }
+    );
+
+    for neighbour in &primary_neighbours {
+        let n_key = discovery_name(&neighbour.artist.name);
+        if !n_key.is_empty() {
+            let score = (neighbour.score as f32).clamp(0.0, 1.0);
+            graph
+                .similar_artists
+                .entry(n_key)
+                .and_modify(|s| *s = s.max(score))
+                .or_insert(score);
+        }
+    }
+
+    let remaining = limit.saturating_sub(owned_tracks.len());
+    if remaining > 0 {
+        let already_in_radio: HashSet<&str> = owned_tracks
+            .iter()
+            .map(|t| t.song_id.as_str())
+            .chain(banned_seed_ids.iter().map(String::as_str))
+            .collect();
+        let feel = EndlessFeel::from_str_lossy(&settings.endless_feel);
+
+        let (selected, _used_sonic) = {
+            let sonic_guard = sonic_index.read().unwrap_or_else(|e| e.into_inner());
+            let mut rng = rand::rng();
+            score_and_select(
+                &catalog,
+                &pending_ids,
+                &pending_keys,
+                &seed_song_ids,
+                &[],
+                &already_in_radio,
+                &seed_songs,
+                Some(&seed_artist),
+                &graph,
+                &sonic_guard,
+                feel,
+                remaining,
+                include_discovery,
+                Utc::now(),
+                &mut rng,
+            )
+        };
+
+        for cand in selected {
+            if !owned_keys.insert(cand.song.track_key.clone()) {
+                continue;
+            }
+            let reason = if cand.song.artist_key == seed_artist_key {
+                CandidateReason::MoreFromArtist {
+                    artist: seed_artist.clone(),
+                }
+            } else if cand.graph_kind == GraphKind::SimilarArtist {
+                CandidateReason::SimilarArtist {
+                    seed_artist: seed_artist.clone(),
+                    artist: cand.song.artist.clone(),
+                }
+            } else {
+                CandidateReason::RadioSeed {
+                    seed_artist: seed_artist.clone(),
+                }
+            };
+            owned_tracks.push(catalog_song_to_radio_track(
+                cand.song,
+                cand.reason_label.to_string(),
+                reason,
+            ));
+        }
+    }
+
+    // Only fetch remote prefetch candidates when the owned library did not already fill `limit`,
+    // and run them in parallel under a strict 500ms total timeout.
+    let mut prefetch_candidates: Vec<Candidate> = Vec::new();
+    if owned_tracks.len() < limit && !primary_neighbours.is_empty() {
+        let targets: Vec<_> = primary_neighbours
+            .iter()
+            .filter_map(|n| n.artist.mbid.as_deref().map(|mbid| (n, mbid)))
+            .take(MAX_PREFETCH_CANDIDATES)
+            .collect();
+
+        let top_futs = targets.iter().map(|&(neighbour, n_mbid)| async move {
+            let tracks = knowledge
+                .artist_top_tracks(n_mbid, 3)
+                .await
+                .unwrap_or_default();
+            (neighbour, tracks)
+        });
+
+        if let Ok(results) =
+            tokio::time::timeout(RADIO_PREFETCH_TIMEOUT, futures::future::join_all(top_futs)).await
+        {
+            let mut seen_prefetch: HashSet<String> = HashSet::new();
+            for (neighbour, top) in results {
+                if prefetch_candidates.len() >= MAX_PREFETCH_CANDIDATES {
+                    break;
+                }
+                for tr in top {
+                    let key = CandidateSet::key(&tr.artist.name, &tr.title);
+                    if !library_keys.contains(&key)
+                        && !owned_keys.contains(&key)
+                        && seen_prefetch.insert(key)
+                    {
+                        prefetch_candidates.push(Candidate {
+                            artist: tr.artist.name.clone(),
+                            track: tr.title,
+                            album: None,
+                            mbid: tr.mbid,
+                            score: neighbour.score,
+                            signals: vec!["seed_radio_similar".into()],
+                            source: "seed_radio".into(),
+                            artist_listener_count: None,
+                            primary_genre: None,
+                            release_year: None,
+                            artist_mbid: tr.artist.mbid,
+                            reason: Some(CandidateReason::SimilarArtist {
+                                seed_artist: seed_artist.clone(),
+                                artist: tr.artist.name,
+                            }),
+                            culture_bucket: Some(CultureBucket::TasteWildcard),
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let seed_label = match seed_track {
+        Some(track) => format!("{seed_artist} - {track}"),
+        None => seed_artist,
+    };
+
+    Ok(SeedRadioResponse {
+        radio_id: Uuid::new_v4().to_string(),
+        seed_label,
+        owned_tracks,
+        prefetch_candidates,
+    })
+}
+
+fn catalog_song_to_radio_track(
+    song: &CatalogSong,
+    reason_label: String,
+    reason: CandidateReason,
+) -> SeedRadioTrack {
+    SeedRadioTrack {
+        song_id: song.id.clone(),
+        title: song.title.clone(),
+        artist: song.artist.clone(),
+        album: (!song.album.is_empty()).then(|| song.album.clone()),
+        album_id: song.album_id.clone(),
+        cover_art_id: song.cover_art_id.clone(),
+        duration: (song.duration > 0).then_some(song.duration as u32),
+        rating: (song.rating > 0).then_some(song.rating),
+        starred: song.starred,
+        replay_gain: song.replay_gain,
+        reason_label: Some(reason_label),
+        reason,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::UserId;
+    use crate::core::{folder_of, test_ctx};
+    use crate::db::test_db;
+    use crate::services::NavidromeLookupError;
+    use crate::test_navidrome::{subsonic_ok, NavidromeStub};
+    use async_trait::async_trait;
+    use shared::recommendation::{ArtistRef, Neighbour, RecordingFacts, TrackRef, WeightedTag};
+    use soulbeet::knowledge::KnowledgeError;
+    use soulbeet::sonic::SonicTrackEntry;
+    use soulbeet::traits::TagOp;
+
+    struct StubNavidrome(Arc<NavidromeClient>);
+
+    #[async_trait]
+    impl NavidromeOf for StubNavidrome {
+        async fn navidrome_of(
+            &self,
+            _user: &UserId,
+        ) -> Result<Arc<NavidromeClient>, NavidromeLookupError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct StubKnowledge {
+        similar_artists: HashMap<String, Vec<Neighbour>>,
+    }
+
+    impl StubKnowledge {
+        fn empty() -> Self {
+            Self {
+                similar_artists: HashMap::new(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl MusicKnowledge for StubKnowledge {
+        fn name(&self) -> &'static str {
+            "stub"
+        }
+
+        async fn resolve_artist(&self, name: &str) -> Result<Option<String>, KnowledgeError> {
+            Ok(self
+                .similar_artists
+                .contains_key(name)
+                .then(|| format!("mb-{}", discovery_name(name))))
+        }
+
+        async fn similar_artists(
+            &self,
+            seed_name: &str,
+            _seed_mbid: &str,
+            limit: usize,
+        ) -> Result<Vec<Neighbour>, KnowledgeError> {
+            Ok(self
+                .similar_artists
+                .get(seed_name)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .take(limit)
+                .collect())
+        }
+
+        async fn artist_top_tracks(
+            &self,
+            _artist_mbid: &str,
+            _limit: usize,
+        ) -> Result<Vec<TrackRef>, KnowledgeError> {
+            Ok(Vec::new())
+        }
+
+        async fn artist_tags(
+            &self,
+            _: &[String],
+        ) -> Result<HashMap<String, Vec<WeightedTag>>, KnowledgeError> {
+            Ok(HashMap::new())
+        }
+
+        async fn artist_areas(
+            &self,
+            _: &[String],
+        ) -> Result<HashMap<String, Option<String>>, KnowledgeError> {
+            Ok(HashMap::new())
+        }
+
+        async fn artist_popularity(
+            &self,
+            _: &[String],
+        ) -> Result<HashMap<String, u64>, KnowledgeError> {
+            Ok(HashMap::new())
+        }
+
+        async fn popularity_reference(&self) -> Result<u64, KnowledgeError> {
+            Ok(1)
+        }
+
+        async fn related_tags(&self, _: &str) -> Result<Vec<String>, KnowledgeError> {
+            Ok(Vec::new())
+        }
+
+        async fn tag_tracks(&self, _: &str, _: usize) -> Result<Vec<TrackRef>, KnowledgeError> {
+            Ok(Vec::new())
+        }
+
+        async fn multi_tag_tracks(
+            &self,
+            _: &[&str],
+            _: TagOp,
+            _: Option<(u8, u8)>,
+            _: usize,
+        ) -> Result<Vec<TrackRef>, KnowledgeError> {
+            Ok(Vec::new())
+        }
+
+        async fn recordings(
+            &self,
+            _: &[String],
+        ) -> Result<HashMap<String, RecordingFacts>, KnowledgeError> {
+            Ok(HashMap::new())
+        }
+    }
+
+    fn make_song(id: &str, artist: &str, album: &str, title: &str) -> CatalogSong {
+        CatalogSong {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            artist_key: discovery_name(artist),
+            album: album.into(),
+            album_key: discovery_name(album),
+            album_id: Some(format!("alb-{album}")),
+            cover_art_id: Some(id.into()),
+            duration: 210,
+            rating: 0,
+            starred: false,
+            play_count: 0,
+            play_date: None,
+            path: format!("{artist}/{album}/{title}.flac"),
+            mbz_recording_id: None,
+            mbz_artist_id: None,
+            replay_gain: None,
+            rg_track_gain: None,
+            bpm: None,
+            camelot_key: None,
+            effective_year: 2020,
+            genres: vec!["electronic".into()],
+            moods: vec![],
+            languages: vec![],
+            groupings: vec![],
+            track_key: CandidateSet::key(artist, title),
+        }
+    }
+
+    #[test]
+    fn one_star_rating_is_hard_banned_even_in_tiny_library() {
+        let seed = make_song("s-seed", "Artist A", "Alb A", "Seed");
+        let mut hated = make_song("s-hate", "Artist B", "Alb B", "Bad Track");
+        hated.rating = 1;
+        let ok = make_song("s-ok", "Artist C", "Alb C", "Good Track");
+        let catalog = vec![seed, hated, ok];
+
+        let mut rng = rand::rng();
+        let seed_refs = vec![&catalog[0]];
+        let (picked, _) = score_and_select(
+            &catalog,
+            &HashSet::new(),
+            &HashSet::new(),
+            &["s-seed".into()],
+            &[],
+            &HashSet::from(["s-seed"]),
+            &seed_refs,
+            None,
+            &GraphSignals::default(),
+            &SonicIndex::default(),
+            EndlessFeel::Balanced,
+            5,
+            false,
+            Utc::now(),
+            &mut rng,
+        );
+
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].song.id, "s-ok");
+        assert!(!picked.iter().any(|p| p.song.id == "s-hate"));
+    }
+
+    #[test]
+    fn pending_discovery_excluded_by_default_and_included_when_opted_in() {
+        let seed = make_song("s-seed", "Artist A", "Alb A", "Seed");
+        let regular = make_song("s-lib", "Artist B", "Alb B", "Library Track");
+        let mut disc = make_song("s-disc", "Artist C", "Alb C", "Pending Track");
+        disc.path = "Discovery/Balanced/Pending Track.flac".into();
+        let catalog = vec![seed, regular, disc];
+
+        let pending_ids = HashSet::from(["s-disc".to_string()]);
+        let seed_refs = vec![&catalog[0]];
+        let mut rng = rand::rng();
+
+        let (excluded, _) = score_and_select(
+            &catalog,
+            &pending_ids,
+            &HashSet::new(),
+            &["s-seed".into()],
+            &[],
+            &HashSet::from(["s-seed"]),
+            &seed_refs,
+            None,
+            &GraphSignals::default(),
+            &SonicIndex::default(),
+            EndlessFeel::Tight,
+            5,
+            false,
+            Utc::now(),
+            &mut rng,
+        );
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0].song.id, "s-lib");
+        assert!(!excluded[0].is_discovery);
+
+        let (included, _) = score_and_select(
+            &catalog,
+            &pending_ids,
+            &HashSet::new(),
+            &["s-seed".into()],
+            &[],
+            &HashSet::from(["s-seed"]),
+            &seed_refs,
+            None,
+            &GraphSignals::default(),
+            &SonicIndex::default(),
+            EndlessFeel::Tight,
+            5,
+            true,
+            Utc::now(),
+            &mut rng,
+        );
+        assert_eq!(included.len(), 2);
+        let disc_pick = included.iter().find(|p| p.song.id == "s-disc").unwrap();
+        assert!(disc_pick.is_discovery);
+    }
+
+    #[test]
+    fn sonic_similarity_ranks_close_vectors_first_and_skip_repels_skipped_vibe() {
+        let catalog = vec![
+            make_song("s-seed", "Artist A", "Alb A", "Seed"),
+            make_song("s-close", "Artist B", "Alb B", "Close Vibe"),
+            make_song("s-far", "Artist C", "Alb C", "Far Vibe"),
+            make_song("s-skip", "Artist D", "Alb D", "Skipped Track"),
+            make_song("s-skip-other", "Artist D", "Alb D2", "Skipped Artist Track"),
+        ];
+
+        let mut idx = SonicIndex::new(3);
+        idx.upsert(SonicTrackEntry {
+            song_id: "s-seed".into(),
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.75),
+            embedding: vec![1.0, 0.0, 0.0],
+        });
+        idx.upsert(SonicTrackEntry {
+            song_id: "s-close".into(),
+            bpm: Some(123.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.76),
+            embedding: vec![0.98, 0.2, 0.0],
+        });
+        idx.upsert(SonicTrackEntry {
+            song_id: "s-far".into(),
+            bpm: Some(80.0),
+            camelot_key: Some("2B".into()),
+            energy: Some(0.15),
+            embedding: vec![0.0, 0.0, 1.0],
+        });
+        idx.upsert(SonicTrackEntry {
+            song_id: "s-skip".into(),
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.75),
+            embedding: vec![0.0, 1.0, 0.0],
+        });
+        idx.upsert(SonicTrackEntry {
+            song_id: "s-skip-other".into(),
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.75),
+            embedding: vec![0.95, 0.3, 0.0],
+        });
+
+        let seed_refs = vec![&catalog[0]];
+        let mut rng = rand::rng();
+        let (picked, used_sonic) = score_and_select(
+            &catalog,
+            &HashSet::new(),
+            &HashSet::new(),
+            &["s-seed".into()],
+            &["s-skip".into()],
+            &HashSet::from(["s-seed"]),
+            &seed_refs,
+            None,
+            &GraphSignals::default(),
+            &idx,
+            EndlessFeel::Tight,
+            2,
+            false,
+            Utc::now(),
+            &mut rng,
+        );
+
+        assert!(used_sonic);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked[0].song.id, "s-close");
+        assert_eq!(picked[0].reason_label, "Sonic match");
+        // Skipped artist ("Artist D") must be avoided in favor of non-skipped artists.
+        assert!(!picked.iter().any(|p| p.song.id == "s-skip"));
+        assert!(!picked.iter().any(|p| p.song.id == "s-skip-other"));
+    }
+
+    #[test]
+    fn artist_and_album_cooldowns_enforce_variety_and_relax_for_tiny_libraries() {
+        // 6 distinct artists on 6 distinct albums plus extra tracks from Artist A.
+        let mut catalog = vec![
+            make_song("s-0", "Artist A", "Alb A", "Seed"),
+            make_song("s-a2", "Artist A", "Alb A", "Same Artist Same Album"),
+            make_song("s-b1", "Artist B", "Alb B", "Track B1"),
+            make_song("s-b2", "Artist B", "Alb B", "Track B2"),
+            make_song("s-c1", "Artist C", "Alb C", "Track C1"),
+            make_song("s-d1", "Artist D", "Alb D", "Track D1"),
+            make_song("s-e1", "Artist E", "Alb E", "Track E1"),
+        ];
+        // Give Artist B huge rating boost so without cooldowns B1 and B2 would both appear back-to-back.
+        catalog[2].rating = 5;
+        catalog[2].starred = true;
+        catalog[3].rating = 5;
+        catalog[3].starred = true;
+
+        let seed_refs = vec![&catalog[0]];
+        let mut rng = rand::rng();
+        let (picked, _) = score_and_select(
+            &catalog,
+            &HashSet::new(),
+            &HashSet::new(),
+            &["s-0".into()],
+            &[],
+            &HashSet::from(["s-0"]),
+            &seed_refs,
+            None,
+            &GraphSignals::default(),
+            &SonicIndex::default(),
+            EndlessFeel::Tight,
+            4,
+            false,
+            Utc::now(),
+            &mut rng,
+        );
+
+        assert_eq!(picked.len(), 4);
+        let unique_artists: HashSet<&str> =
+            picked.iter().map(|p| p.song.artist.as_str()).collect();
+        assert_eq!(
+            unique_artists.len(),
+            4,
+            "first 4 tracks should all be distinct artists due to 4-track cooldown"
+        );
+        assert!(
+            !unique_artists.contains("Artist A"),
+            "seed artist must sit out the 4-track cooldown"
+        );
+
+        // Tiny library relaxation: only 2 tracks from the same artist -> still fills batch cleanly.
+        let tiny = vec![
+            make_song("t-1", "Solo Act", "EP", "One"),
+            make_song("t-2", "Solo Act", "EP", "Two"),
+            make_song("t-3", "Solo Act", "EP", "Three"),
+        ];
+        let tiny_seeds = vec![&tiny[0]];
+        let (relaxed, _) = score_and_select(
+            &tiny,
+            &HashSet::new(),
+            &HashSet::new(),
+            &["t-1".into()],
+            &[],
+            &HashSet::from(["t-1"]),
+            &tiny_seeds,
+            None,
+            &GraphSignals::default(),
+            &SonicIndex::default(),
+            EndlessFeel::Balanced,
+            2,
+            false,
+            Utc::now(),
+            &mut rng,
+        );
+        assert_eq!(relaxed.len(), 2);
+        assert!(!relaxed.iter().any(|p| p.song.id == "t-1"));
+    }
+
+    #[test]
+    fn adventurous_feel_explores_wider_than_tight_feel() {
+        let mut catalog = vec![make_song("s-seed", "Seed Act", "Seed Alb", "Anchor")];
+        let mut idx = SonicIndex::new(2);
+        idx.upsert(SonicTrackEntry {
+            song_id: "s-seed".into(),
+            bpm: None,
+            camelot_key: None,
+            energy: None,
+            embedding: vec![1.0, 0.0],
+        });
+
+        for i in 1..=50 {
+            let id = format!("s-{i:02}");
+            catalog.push(make_song(
+                &id,
+                &format!("Artist {i}"),
+                &format!("Album {i}"),
+                &format!("Song {i}"),
+            ));
+            // Smoothly decrease cosine from ~0.99 down to ~0.30.
+            let angle = (i as f32) * 0.025;
+            idx.upsert(SonicTrackEntry {
+                song_id: id,
+                bpm: None,
+                camelot_key: None,
+                energy: None,
+                embedding: vec![angle.cos(), angle.sin()],
+            });
+        }
+
+        let seed_refs = vec![&catalog[0]];
+        let exclude = HashSet::from(["s-seed"]);
+        let mut rng = rand::rng();
+
+        let mut tight_seen = HashSet::new();
+        let mut adv_seen = HashSet::new();
+        for _ in 0..40 {
+            let (t, _) = score_and_select(
+                &catalog,
+                &HashSet::new(),
+                &HashSet::new(),
+                &["s-seed".into()],
+                &[],
+                &exclude,
+                &seed_refs,
+                None,
+                &GraphSignals::default(),
+                &idx,
+                EndlessFeel::Tight,
+                1,
+                false,
+                Utc::now(),
+                &mut rng,
+            );
+            tight_seen.insert(t[0].song.id.clone());
+
+            let (a, _) = score_and_select(
+                &catalog,
+                &HashSet::new(),
+                &HashSet::new(),
+                &["s-seed".into()],
+                &[],
+                &exclude,
+                &seed_refs,
+                None,
+                &GraphSignals::default(),
+                &idx,
+                EndlessFeel::Adventurous,
+                1,
+                false,
+                Utc::now(),
+                &mut rng,
+            );
+            adv_seen.insert(a[0].song.id.clone());
+        }
+
+        assert!(
+            adv_seen.len() > tight_seen.len(),
+            "Adventurous ({}) should sample a wider pool than Tight ({})",
+            adv_seen.len(),
+            tight_seen.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn unified_start_radio_uses_sonic_and_graph_and_hydrates_rich_track_fields() {
+        let db = test_db::migrated().await;
+        folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let settings = UserSettings::defaults("alice");
+
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/search3",
+            &[&subsonic_ok(
+                r#""searchResult3":{"song":[
+                    {"id":"s-a1","title":"Pulse","artist":"Seed Band","album":"LP","albumId":"alb-1","duration":200,"userRating":5,"starred":"2026-12-01T00:00:00Z"},
+                    {"id":"s-close","title":"Sonic Twin","artist":"Indie Friend","album":"Twin LP","albumId":"alb-2","duration":215,"userRating":4},
+                    {"id":"s-hate","title":"Skip Me","artist":"Bad Band","album":"Bad LP","albumId":"alb-3","duration":180,"userRating":1},
+                    {"id":"s-disc","title":"Staged Track","artist":"New Act","album":"EP","albumId":"alb-4","duration":190,"path":"Discovery/Balanced/Staged.flac"}
+                ]}"#,
+            )],
+        );
+
+        let mut sonic = SonicIndex::new(2);
+        sonic.upsert(SonicTrackEntry {
+            song_id: "s-a1".into(),
+            bpm: Some(124.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.8),
+            embedding: vec![1.0, 0.0],
+        });
+        sonic.upsert(SonicTrackEntry {
+            song_id: "s-close".into(),
+            bpm: Some(125.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.82),
+            embedding: vec![0.99, 0.1],
+        });
+
+        let mut sim = HashMap::new();
+        sim.insert(
+            "Seed Band".to_string(),
+            vec![Neighbour {
+                artist: ArtistRef {
+                    name: "Indie Friend".into(),
+                    mbid: Some("mb-indie".into()),
+                },
+                score: 0.92,
+            }],
+        );
+        let kb = StubKnowledge {
+            similar_artists: sim,
+        };
+
+        let resp = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&db),
+            &RwLock::new(sonic),
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Seed Band".into()),
+                seed_track: None,
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.seed_label, "Seed Band");
+        // Must exclude 1-star track and pending Discovery/ track by default.
+        assert!(!resp.owned_tracks.iter().any(|t| t.song_id == "s-hate"));
+        assert!(!resp.owned_tracks.iter().any(|t| t.song_id == "s-disc"));
+        let twin = resp
+            .owned_tracks
+            .iter()
+            .find(|t| t.song_id == "s-close")
+            .expect("sonic + graph twin should be selected");
+        assert_eq!(twin.album_id.as_deref(), Some("alb-2"));
+        assert_eq!(twin.cover_art_id.as_deref(), Some("s-close"));
+        assert!(twin.reason_label.is_some());
+    }
+
+    #[tokio::test]
+    async fn next_tracks_in_returns_endless_response_with_pending_discovery_respecting_settings() {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let settings = UserSettings::defaults("alice");
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-1', 's-pending', 'Pending Song', 'Disc Act', 'EP', '/music/alice/Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending')",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        let library_json = subsonic_ok(
+            r#""searchResult3":{"song":[
+                {"id":"s-seed","title":"Anchor","artist":"Act A","album":"LP A","albumId":"a1","duration":200},
+                {"id":"s-next","title":"Flow","artist":"Act B","album":"LP B","albumId":"a2","duration":210},
+                {"id":"s-pending","title":"Pending Song","artist":"Disc Act","album":"EP","albumId":"a3","duration":195}
+            ]}"#,
+        );
+        stub.answer("/rest/search3", &[&library_json]);
+
+        let sonic = RwLock::new(SonicIndex::default());
+        let resp = next_tracks_in(
+            &StubNavidrome(stub.client()),
+            &StubKnowledge::empty(),
+            None,
+            &db,
+            &sonic,
+            &ctx,
+            &settings,
+            &EndlessRequest {
+                recent_played_ids: vec!["s-seed".into()],
+                recent_skipped_ids: vec![],
+                exclude_song_ids: vec!["s-seed".into()],
+                feel: Some(EndlessFeel::Balanced),
+                count: Some(5),
+                include_discovery: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.feel, EndlessFeel::Balanced);
+        assert!(!resp.used_sonic);
+        assert_eq!(resp.tracks.len(), 1);
+        assert_eq!(resp.tracks[0].song_id, "s-next");
+        assert!(!resp.tracks[0].is_discovery);
+    }
+
+    #[tokio::test]
+    async fn start_radio_never_returns_one_star_or_excluded_discovery_on_any_seed_path() {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let ctx = test_ctx("alice");
+        let settings = UserSettings::defaults("alice");
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-seed', 's-disc', 'Staged Track', 'Seed Band', 'EP', '/music/alice/Discovery/Balanced/Staged.flac', ?, 'Balanced', 'Pending')",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/getSong",
+            &[&subsonic_ok(
+                r#""song":{"id":"s-hate","title":"Terrible Song","artist":"Seed Band","album":"Bad LP","albumId":"alb-1","duration":180,"userRating":1}"#,
+            )],
+        );
+        stub.answer(
+            "/rest/search3",
+            &[&subsonic_ok(
+                r#""searchResult3":{"song":[
+                    {"id":"s-hate","title":"Terrible Song","artist":"Seed Band","album":"Bad LP","albumId":"alb-1","duration":180,"userRating":1},
+                    {"id":"s-disc","title":"Staged Track","artist":"Seed Band","album":"EP","albumId":"alb-2","duration":190,"path":"Discovery/Balanced/Staged.flac"},
+                    {"id":"s-good","title":"Great Song","artist":"Seed Band","album":"Good LP","albumId":"alb-3","duration":210,"userRating":5},
+                    {"id":"s-other","title":"Other Good","artist":"Friend Act","album":"Friend LP","albumId":"alb-4","duration":200,"userRating":4}
+                ]}"#,
+            )],
+        );
+
+        let sonic = RwLock::new(SonicIndex::default());
+        let kb = StubKnowledge::empty();
+
+        // 1. Explicit seed_song_id pointing at a 1-star track must NEVER return that track.
+        let by_id = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: Some("s-hate".into()),
+                seed_artist: None,
+                seed_track: None,
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            !by_id.owned_tracks.iter().any(|t| t.song_id == "s-hate"),
+            "1-star seed_song_id must never be pushed into owned_tracks"
+        );
+        assert!(
+            !by_id.owned_tracks.iter().any(|t| t.song_id == "s-disc"),
+            "pending discovery track must be excluded by default"
+        );
+        assert!(by_id.owned_tracks.iter().any(|t| t.song_id == "s-good"));
+
+        // 2. Explicit seed_artist + seed_track pointing at a 1-star track must NEVER return it.
+        let by_artist_track_hated = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Seed Band".into()),
+                seed_track: Some("Terrible Song".into()),
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            !by_artist_track_hated
+                .owned_tracks
+                .iter()
+                .any(|t| t.song_id == "s-hate"),
+            "1-star seed_artist + seed_track must never be pushed into owned_tracks"
+        );
+
+        // 3. Explicit seed_artist + seed_track pointing at a pending discovery track must exclude it
+        //    when include_discovery is false.
+        let by_artist_track_disc = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Seed Band".into()),
+                seed_track: Some("Staged Track".into()),
+                seed_artist_mbid: None,
+                limit: Some(10),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            !by_artist_track_disc
+                .owned_tracks
+                .iter()
+                .any(|t| t.song_id == "s-disc"),
+            "pending discovery seed_artist + seed_track must be excluded when include_discovery is false"
+        );
+    }
+
+    #[tokio::test]
+    async fn start_radio_bounds_slow_knowledge_and_skips_prefetch_when_owned_fills_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SlowKnowledge {
+            top_track_calls: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl MusicKnowledge for SlowKnowledge {
+            fn name(&self) -> &'static str {
+                "slow"
+            }
+            async fn resolve_artist(&self, _: &str) -> Result<Option<String>, KnowledgeError> {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(Some("mb-slow".into()))
+            }
+            async fn similar_artists(
+                &self,
+                _: &str,
+                _: &str,
+                _: usize,
+            ) -> Result<Vec<Neighbour>, KnowledgeError> {
+                Ok(vec![Neighbour {
+                    artist: ArtistRef {
+                        name: "Unowned Friend".into(),
+                        mbid: Some("mb-friend".into()),
+                    },
+                    score: 0.9,
+                }])
+            }
+            async fn artist_top_tracks(
+                &self,
+                _: &str,
+                _: usize,
+            ) -> Result<Vec<TrackRef>, KnowledgeError> {
+                self.top_track_calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(Vec::new())
+            }
+            async fn artist_tags(
+                &self,
+                _: &[String],
+            ) -> Result<HashMap<String, Vec<WeightedTag>>, KnowledgeError> {
+                Ok(HashMap::new())
+            }
+            async fn artist_areas(
+                &self,
+                _: &[String],
+            ) -> Result<HashMap<String, Option<String>>, KnowledgeError> {
+                Ok(HashMap::new())
+            }
+            async fn artist_popularity(
+                &self,
+                _: &[String],
+            ) -> Result<HashMap<String, u64>, KnowledgeError> {
+                Ok(HashMap::new())
+            }
+            async fn popularity_reference(&self) -> Result<u64, KnowledgeError> {
+                Ok(1)
+            }
+            async fn related_tags(&self, _: &str) -> Result<Vec<String>, KnowledgeError> {
+                Ok(Vec::new())
+            }
+            async fn tag_tracks(&self, _: &str, _: usize) -> Result<Vec<TrackRef>, KnowledgeError> {
+                Ok(Vec::new())
+            }
+            async fn multi_tag_tracks(
+                &self,
+                _: &[&str],
+                _: TagOp,
+                _: Option<(u8, u8)>,
+                _: usize,
+            ) -> Result<Vec<TrackRef>, KnowledgeError> {
+                Ok(Vec::new())
+            }
+            async fn recordings(
+                &self,
+                _: &[String],
+            ) -> Result<HashMap<String, RecordingFacts>, KnowledgeError> {
+                Ok(HashMap::new())
+            }
+        }
+
+        let db = test_db::migrated().await;
+        folder_of(&db, "bob").await;
+        let ctx = test_ctx("bob");
+        let settings = UserSettings::defaults("bob");
+
+        let stub = NavidromeStub::start();
+        stub.answer(
+            "/rest/search3",
+            &[&subsonic_ok(
+                r#""searchResult3":{"song":[
+                    {"id":"s1","title":"T1","artist":"Band 1","album":"A1","duration":200},
+                    {"id":"s2","title":"T2","artist":"Band 2","album":"A2","duration":200},
+                    {"id":"s3","title":"T3","artist":"Band 3","album":"A3","duration":200},
+                    {"id":"s4","title":"T4","artist":"Band 4","album":"A4","duration":200},
+                    {"id":"s5","title":"T5","artist":"Band 5","album":"A5","duration":200},
+                    {"id":"s6","title":"T6","artist":"Band 6","album":"A6","duration":200}
+                ]}"#,
+            )],
+        );
+
+        let kb = SlowKnowledge {
+            top_track_calls: AtomicUsize::new(0),
+        };
+        let sonic = RwLock::new(SonicIndex::default());
+        let start = Instant::now();
+        let resp = start_radio_in(
+            &StubNavidrome(stub.client()),
+            &kb,
+            None,
+            Some(&db),
+            &sonic,
+            &ctx,
+            &settings,
+            &SeedRadioRequest {
+                seed_song_id: None,
+                seed_artist: Some("Band 1".into()),
+                seed_track: None,
+                seed_artist_mbid: Some("mb-band1".into()),
+                limit: Some(5),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resp.owned_tracks.len(), 5);
+        assert!(resp.prefetch_candidates.is_empty());
+        assert_eq!(
+            kb.top_track_calls.load(Ordering::SeqCst),
+            0,
+            "prefetch_candidates must be skipped when owned_tracks already fills limit"
+        );
+        assert!(
+            start.elapsed() < Duration::from_millis(1200),
+            "start_radio_in took {:?}, exceeding fast bound",
+            start.elapsed()
+        );
+    }
+}

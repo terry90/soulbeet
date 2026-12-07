@@ -833,6 +833,7 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             muted: false,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
+            endless: false,
         })
         .await
         .unwrap();
@@ -1006,6 +1007,7 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 muted: false,
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
+                endless: false,
             })
             .await
             .unwrap_err();
@@ -1676,6 +1678,101 @@ async fn ffi_sharing_roundtrip_and_error_mapping() {
             .unwrap_err(),
         FfiError::Offline { .. }
     ));
+
+    handle.shutdown().await.unwrap();
+}
+
+#[test]
+fn ffi_connect_endless_snapshot_and_command_roundtrip() {
+    use client_core::models::{ConnectCommandDto, PlaybackSnapshotDto};
+
+    let ffi_snap = FfiPlaybackSnapshot {
+        song_id: Some("song-e1".into()),
+        title: Some("Track".into()),
+        artist: Some("Artist".into()),
+        album: Some("Album".into()),
+        cover_art_id: Some("cov-e1".into()),
+        is_playing: true,
+        position_ms: 42_000,
+        duration_ms: 210_000,
+        queue_song_ids: vec!["song-e1".into()],
+        queue_index: 0,
+        queue_window_start: 0,
+        volume: 0.8,
+        is_pending_discovery: false,
+        updated_at_unix: 1_700_000_000,
+        updated_at_ms: 1_700_000_000_000,
+        shuffle: false,
+        repeat_mode: FfiConnectRepeatMode::Off,
+        muted: false,
+        queue_tracks: Vec::new(),
+        queue_tracks_offset: 0,
+        endless: true,
+    };
+
+    let dto_snap: PlaybackSnapshotDto = ffi_snap.clone().try_into().unwrap();
+    assert!(dto_snap.endless);
+    let back_snap: FfiPlaybackSnapshot = dto_snap.into();
+    assert_eq!(back_snap, ffi_snap);
+
+    let ffi_cmd = FfiConnectCommand::SetEndless { enabled: true };
+    let dto_cmd: ConnectCommandDto = ffi_cmd.clone().try_into().unwrap();
+    assert_eq!(dto_cmd, ConnectCommandDto::SetEndless { enabled: true });
+    let back_cmd: FfiConnectCommand = dto_cmd.into();
+    assert_eq!(back_cmd, ffi_cmd);
+}
+
+#[tokio::test]
+async fn ffi_endless_methods_and_settings_roundtrip() {
+    use client_core::ffi::{FfiEndlessFeel, FfiEndlessRequest, FfiEndlessSettings};
+
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    assert!(!handle.is_sonic_available().await.unwrap());
+
+    let defaults = handle.get_endless_settings().await.unwrap();
+    assert!(defaults.enabled);
+    assert_eq!(defaults.feel, FfiEndlessFeel::Balanced);
+    assert_eq!(defaults.batch_size, 5);
+    assert_eq!(defaults.trigger_remaining, 2);
+    assert!(!defaults.include_discovery);
+
+    let updated = handle
+        .update_endless_settings(FfiEndlessSettings {
+            enabled: false,
+            feel: FfiEndlessFeel::Adventurous,
+            batch_size: 7,
+            trigger_remaining: 3,
+            include_discovery: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(updated.feel, FfiEndlessFeel::Adventurous);
+    assert_eq!(updated.batch_size, 7);
+    assert_eq!(handle.get_endless_settings().await.unwrap(), updated);
+
+    let empty_resp = handle
+        .endless_next(FfiEndlessRequest {
+            recent_played_ids: vec![],
+            recent_skipped_ids: vec![],
+            exclude_song_ids: vec![],
+            feel: Some(FfiEndlessFeel::Tight),
+            count: Some(5),
+            include_discovery: Some(false),
+        })
+        .await
+        .unwrap();
+    assert!(empty_resp.tracks.is_empty());
+    assert_eq!(empty_resp.feel, FfiEndlessFeel::Tight);
+    assert!(!empty_resp.used_sonic);
+
+    let empty_radio = handle
+        .start_radio(None, Some("Unknown Artist".into()), 10)
+        .await
+        .unwrap();
+    assert!(empty_radio.is_empty());
 
     handle.shutdown().await.unwrap();
 }

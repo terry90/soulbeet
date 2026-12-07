@@ -492,6 +492,18 @@ impl ImportQueue {
         &self.shared.folder_locks
     }
 
+    /// Whether any library currently has an active or queued beets import worker.
+    pub fn is_busy(&self) -> bool {
+        let targets = self
+            .shared
+            .targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        targets
+            .values()
+            .any(|entry| entry.running || !entry.queue.is_empty())
+    }
+
     /// A queue that runs a kept import whose library database was locked again by itself after
     /// each of `lock_waits` in turn.
     fn with_lock_waits(deps: Arc<dyn QueueDeps>, lock_waits: Vec<Duration>) -> Self {

@@ -110,6 +110,7 @@ fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
         is_offline_cached: false,
         reason_label: None,
         replay_gain: None,
+        origin: shared::endless::QueueItemOrigin::Manual,
     }
 }
 

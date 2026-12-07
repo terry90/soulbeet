@@ -55,6 +55,7 @@ jobs:
         run: |
           pip-audit --disable-pip --no-deps -r build/requirements-beets.txt
           pip-audit --disable-pip --no-deps -r build/requirements-ytdlp.txt
+          pip-audit --disable-pip --no-deps -r build/requirements-sonic.txt
 
   trivy-fs:
     runs-on: ubuntu-latest

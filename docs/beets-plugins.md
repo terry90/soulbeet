@@ -12,9 +12,11 @@ Soulbeet ships three image tiers. They are strictly additive: `full` is a supers
 | --- | --- | --- | --- |
 | light | `musicbrainz`, `mbtwopass` | baseline | You want the smallest image. Tagging via MusicBrainz only. |
 | medium | light + `chroma` | +~40-60 MB | You want fingerprint matching (AcoustID) to catch files MusicBrainz alone can't match by length. |
-| full | medium + `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`[^rg], plus several zero-cost convenience plugins, and the tools of the YouTube Music download source[^yt] | +~150-200 MB on top of medium, plus ~120 MB (~47 MB compressed) for the YouTube Music tools | You want a complete tagging pipeline: cover art, lyrics, genres, normalization. |
+| full | medium + `mbenrich`, `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`[^rg], plus several zero-cost convenience plugins, the YouTube Music download source tools[^yt], and local Sonic audio analysis (`/opt/sonic`)[^sonic] | +~150-200 MB on top of medium, plus ~120 MB (~47 MB compressed) for YouTube Music tools and ~95 MB for Sonic (`onnxruntime` + `discogs-effnet-bsdynamic-1`) | You want a complete tagging pipeline (cover art, lyrics, genres, normalization), YouTube Music, or local Sonic audio analysis for Endless playback. |
 
 [^yt]: yt-dlp, ytmusicapi and the deno JS runtime, in `/opt/ytdlp`, apart from beets. They do nothing until an admin turns YouTube Music on; see [ytdlp.md](ytdlp.md). The light and medium images do not have them.
+
+[^sonic]: Local Sonic audio analysis (`SONIC=true`): `onnxruntime`, `numpy`, and the MTG-UPF Essentia `discogs-effnet-bsdynamic-1.onnx` model in `/opt/sonic`, completely isolated from beets (`/opt/venv`) and yt-dlp (`/opt/ytdlp`). Powers sonic Endless playback and unified Start Radio with zero idle RAM; see [endless.md](endless.md) and [NOTICE](../NOTICE) for CC-BY-NC-SA 4.0 model weight licensing. The light and medium images set `SONIC=false` and add 0 bytes.
 
 [^rg]: The full tier wires `replaygain: { backend: ffmpeg, overwrite: yes }` in its baked `beets_config.yaml`. Override with care. See "Per-plugin configuration" below.
 
@@ -38,7 +40,7 @@ To stay on releases, use a `:latest` tag or a version tag. Use `:light`, `:mediu
 
 - New install, unsure → start with light (`:latest`). You can switch later without losing data; only the image changes.
 - Library has files where MusicBrainz refuses to match because the track length is off → medium. The `chroma` plugin uses AcoustID fingerprints, which bypass length checks.
-- You want covers embedded, lyrics fetched, normalized loudness, and the kitchen sink → full.
+- You want covers embedded, lyrics fetched, normalized loudness, local Sonic audio analysis for Endless playback, and the kitchen sink -> full.
 
 Switch tiers by editing `image:` (or `SOULBEET_TAG` in `.env`) in your `compose.yaml` and recreating the container:
 
@@ -80,7 +82,9 @@ Active by default in `:full`:
 | `smartplaylist` | Auto-generates m3u files |
 | `inline`, `types`, `ftintitle` | Path/format helpers |
 
-Not a beets plugin, also in `:full` only: the YouTube Music download source's yt-dlp, ytmusicapi and deno (`/opt/ytdlp`), which `build/requirements-ytdlp.txt` pins by hash. The tier files set `YTDLP=true` for full only.
+Not beets plugins, also in `:full` only:
+- The YouTube Music download source's yt-dlp, ytmusicapi and deno (`/opt/ytdlp`), which `build/requirements-ytdlp.txt` pins by hash. The tier files set `YTDLP=true` for full only.
+- The local Sonic audio analysis runtime (`/opt/sonic`): `onnxruntime`, `numpy`, `worker.py`, and `models/discogs-effnet-bsdynamic-1.onnx` (verified by SHA-256 in `build/sonic/model.sha256` and pinned by hash in `build/requirements-sonic.txt`). The tier files set `SONIC=true` for full only (`SONIC=false` on `light` and `medium`, adding 0 bytes). See [endless.md](endless.md) and [NOTICE](../NOTICE).
 
 Available in `:full` but **not** enabled by default (need user config to be useful):
 
@@ -173,11 +177,11 @@ Both `FROM` lines name the same version tag. You'll rebuild this image each time
 
 ## What won't work
 
-The runtime image is distroless: no shell, no apt, no pip, and a read-only filesystem except for `/data` and any mounts you add. That rules out:
+The runtime image is distroless (no shell, no apt, no pip) with `HOME=/tmp` so beets works under non-root UIDs. That rules out:
 
 - **Plugins requiring native libraries the image doesn't ship.** Examples: `keyfinder` (external binary, no Debian package), `bpd` (GStreamer userspace), `convert` on `:light` or `:medium` (needs `ffmpeg`, only in `:full`). Adding these via Option 2 won't help, the missing binary still isn't there.
 - **Plugins requiring extra pip packages, via Option 2.** Use Option 3 (custom image FROM tier) instead.
-- **Plugins writing outside `/data`.** Anything assuming `~/.cache/`, `/tmp/foo`, or arbitrary paths will hit a read-only filesystem error. The `thumbnails` plugin is a known example.
+- **Plugins that expect persistent state outside `/data`.** Anything writing under `/tmp` (including `~/.cache/`, since `HOME=/tmp`) is ephemeral and lost across container restarts, and will fail with a read-only filesystem error if you run the container with `--read-only` without mounting a `/tmp` tmpfs. Plugins that need durable storage outside `/data` (such as `thumbnails`) will not persist state properly.
 - **Python version mismatch.** The venv is pinned to Python 3.11. Wheel-only plugins built against a different cpython ABI won't load.
 
 ## Per-plugin configuration

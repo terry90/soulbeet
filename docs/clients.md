@@ -23,7 +23,9 @@ Global shortcuts are active whenever focus is outside text inputs, editable elem
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+K` / `Cmd+K` | Open or close the Command Palette |
+| `/` | Focus the search input (or navigate to Search) |
 | `Space` | Play / Pause |
+| `ArrowUp` / `ArrowDown` | Volume up / down (5% steps) |
 | `ArrowLeft` / `ArrowRight` | Seek backward / forward 5 seconds |
 | `Shift+ArrowLeft` / `Shift+ArrowRight` | Previous / Next track |
 | `M` | Mute / Unmute |
@@ -31,15 +33,33 @@ Global shortcuts are active whenever focus is outside text inputs, editable elem
 | `1` to `5` | Rate current track (1 to 5 stars) |
 | `P` | Keep (promote) active Discovery track |
 | `X` | Drop current track (5-second undo for pending Discovery tracks, deletion guard preview for library tracks) |
-| `R` | Start Seed Radio from current track |
+| `R` | Start unified Radio from current track |
 | `L` | Toggle Lyrics drawer (synced karaoke lyrics) |
 | `Q` | Toggle Queue drawer |
 | `I` | Toggle Inspector drawer |
-| `Escape` | Close Command Palette or Downloads drawer |
+| `Escape` | Close Command Palette, Downloads drawer, or active right-hand drawer |
+
+### Audio Normalization (ReplayGain) & Web Media Session
+
+- **ReplayGain volume normalization**: Configure `Track`, `Album`, `Auto` (uses album gain when playing an album context and track gain otherwise), or `Off`, plus a preamp offset in dB, under **Settings > Config > Audio & Loudness**. On same-origin streams (including the default built-in `/api/navidrome-proxy`), the Web Studio Player attaches a Web Audio API `GainNode` with smooth 20 ms gain ramps to support positive ReplayGain boosts; on cross-origin streams or suspended audio contexts, it falls back cleanly to `audio.volume`.
+- **Web Media Session API (`navigator.mediaSession`)**: Publishes live track metadata, cover artwork, playback state, and seek position to OS lock screens, notification trays, Bluetooth headsets, and browser hardware media keys (Play, Pause, Previous, Next, Seek Backward/Forward, and Seek To).
+
+### Reactive Real-Time Sync
+
+All clients stay synchronized without manual page refreshes via monotonic server `DomainChanged` invalidation events broadcast over WebSocket (alongside instant optimistic curation patches for stars and ratings). Changes to library tracks, playlists, discovery triage, settings, and contextual mixes (including automatic moment-mix and seasonal boundary rollovers) propagate immediately across open Web, Desktop, and Android sessions.
+
+### Endless Queue & Unified Start Radio
+
+Endless continuous playback is enabled by default in the Web Studio Player, Desktop app, and Android app. Opening the Queue drawer (`Q`) or Queue sheet displays two sections:
+
+- **`Up Next`:** Tracks you explicitly queued (`Manual`).
+- **`Endless`:** Automatically appended continuation tracks with reason chips (`Sonic match`, `Similar vibe`, `Related artist`, `Same mood`, `Harmonic flow`, `Smooth tempo flow`, `Forgotten gem`, `From your favorites`), an ON/OFF toggle, a 3-way feel switcher (`Tight`, `Balanced`, `Adventurous`), and a **Refresh** button.
+
+Dragging or moving an Endless track upward into `Up Next` promotes it to a manual queue item. Skipping a track early steers upcoming picks away from its sonic neighborhood and artist. All **Start Radio** buttons (track menus, album/artist headers, `R`, and Command Palette) use the unified Sonic + Graph engine (`POST /api/radio/start`). See [Endless](endless.md) for full details.
 
 ### Soulbeet Connect
 
-Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue, and playback position between devices from the Connect picker in the player bar.
+Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from the Connect picker in the player bar. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
 
 ### 1-Tap Acquire & Play and On-Keep Archival Upgrade
 
@@ -61,7 +81,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 ### Architecture
 
 - **UI shell**: `dioxus-desktop` window (`1360x860` default, `960x640` minimum) sharing the Refined Midnight Studio components and keyboard shortcuts with the web client.
-- **In-process `client-core`**: local SQLite WAL library mirror, FTS5 instant search, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
+- **In-process `client-core`**: local SQLite WAL library mirror, FTS5 instant search, delta-synced `track_sonic_neighbors` graph (`GET /api/client/sonic-neighbors`) for offline Sonic Endless playback, LRU offline audio/cover-art cache, offline curation/scrobble outbox, and Soulbeet Connect WebSocket.
 - **Audio engine (`libmpv`)**: runs `libmpv2` on a dedicated worker thread with gapless next-track preloading (`gapless-audio=yes`, `prefetch-playlist=yes`), ReplayGain loudness normalization (`Track`, `Album`, or `Off`), and live decoder telemetry (codec, sample rate, format, bitrate).
 - **OS media controls (`souvlaki`)**: integrates with Linux MPRIS2 over D-Bus and Windows SMTC for hardware media keys, lock screen controls, and desktop notifications.
 - **Floating Mini-Player**: frameless, always-on-top `360x110` secondary window with drag handle, artwork, mono codec badge, transport controls, star toggle, context-aware Discovery Keep / Drop buttons, and a seekable progress rail.
@@ -112,7 +132,7 @@ The Android client (`android/`, `minSdk = 26`, `targetSdk = 36`) is a multi-modu
 ### Architecture
 
 - **`:core-bindings`**: cross-compiled `libclient_core.so` JNI libraries (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and generated UniFFI Kotlin bindings (`org.soulbeet.core`).
-- **`:android-media`**: Media3 ExoPlayer playback service (`SoulbeetMediaLibraryService`), Android Auto browse tree (`AutoBrowseTree`), custom actions (`AutoCustomActions`), background sync worker (`OfflineSyncWorker`), scrobble tracking (`ScrobbleTracker`), local cover art provider (`CoverArtContentProvider`), and cache-aware streaming (`SoulbeetDataSourceFactory`).
+- **`:android-media`**: Media3 ExoPlayer playback service (`SoulbeetMediaLibraryService`) with ReplayGain loudness normalization (`Track`, `Album`, `Auto` with album-context detection, or `Off`, plus preamp dB), Android Auto browse tree (`AutoBrowseTree`), custom actions (`AutoCustomActions`), background sync worker (`OfflineSyncWorker`), scrobble tracking (`ScrobbleTracker`), local cover art provider (`CoverArtContentProvider`), and cache-aware streaming (`SoulbeetDataSourceFactory`).
 - **`:app`**: Jetpack Compose phone UI (`Home`, `Discover`, `Search`, `Library`, `NowPlayingSheet`, `OnboardingScreen`, `SettingsSheet`) with 5-second undo drop handling and synced lyrics.
 
 ### Android Auto
@@ -122,18 +142,18 @@ Android Auto exposes a 4-tab media browser (`For You`, `Playlists`, `Library`, `
 - **For You**: pending Discovery triage shortcut, active Moment Mixes, and Seasonal Packs.
 - **Playlists**: synced Navidrome playlists.
 - **Library**: Offline tracks, Recent albums, and A-Z artist buckets (`A-D`, `E-H`, `I-L`, `M-P`, `Q-T`, `U-Z / #`).
-- **Radio**: quick-launch Seed Radio stations.
+- **Radio**: quick-launch unified Start Radio stations powered by the Sonic + Graph engine (online) or synced sonic neighbor graph and local metadata (offline).
 
-Voice search resolves against the local FTS5 index, and the last playback session is persisted in SQLite for automatic resumption on car ignition.
+Voice search resolves against the local FTS5 index, and the last playback session is persisted in SQLite for automatic resumption on car ignition. `SoulbeetMediaLibraryService` runs **headless Endless continuation** directly inside the media service (no phone UI required), querying `/api/endless/next` with a 1.5-second timeout and seamlessly falling back to the local `track_sonic_neighbors` table or local metadata when offline.
 
 ### Offline sync and credential storage
 
-- **Background sync**: `OfflineSyncWorker` (Android WorkManager) drains the offline scrobble/curation outbox, refreshes the local SQLite mirror from Soulbeet and Navidrome, and runs Wi-Fi auto-cache pinning rules (defaulting to `CellularOpus160` on mobile data and `LosslessFlac` on Wi-Fi, configurable in settings).
+- **Background sync**: `OfflineSyncWorker` (Android WorkManager) drains the offline scrobble/curation outbox, refreshes the local SQLite mirror from Soulbeet and Navidrome, delta-syncs compact top-15 sonic neighbor edges into `track_sonic_neighbors` (`GET /api/client/sonic-neighbors?since_version=<v>`) for offline Endless playback, and runs Wi-Fi auto-cache pinning rules (defaulting to `CellularOpus160` on mobile data and `LosslessFlac` on Wi-Fi, configurable in settings).
 - **Encrypted credentials**: session secrets (`auth_token`, `subsonic_token`, `subsonic_salt`) are encrypted with an Android Keystore AES-256-GCM key (`SecretCipher`) before being stored in DataStore Preferences.
 
 ### Building the Android app
 
-Prerequisites: Rust Android targets, `cargo-ndk` (`cargo install cargo-ndk`), Android NDK (auto-discovered from `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/`), and Android SDK (API 35).
+Prerequisites: Rust Android targets, `cargo-ndk` (`cargo install cargo-ndk`), Android NDK (auto-discovered from `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/`), and Android SDK (API 36).
 
 1. Cross-compile `client-core` JNI `.so` libraries and generate the UniFFI Kotlin bindings:
 

@@ -18,13 +18,16 @@ use super::{
 };
 use crate::listenbrainz::client::ListenBrainzClient;
 use crate::listenbrainz::labs::LabsClient;
-use crate::listenbrainz::models::{ArtistTags, RecordingMetadata};
+use crate::listenbrainz::models::{ArtistTags, LabsRecordingNeighbour, RecordingMetadata};
 use crate::musicbrainz::exact_artist;
 use crate::polite::RemoteError;
 use crate::traits::{KnowledgeCache, MusicBrainzLookup, MusicKnowledge, TagOp};
 
 pub const SIMILAR_ARTISTS_ALGORITHM: &str =
     "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30";
+
+pub const SIMILAR_RECORDINGS_ALGORITHM: &str =
+    "session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30";
 
 /// Top tracks kept per artist, whatever limit a caller asks for.
 const TOP_TRACKS_KEPT: usize = 10;
@@ -493,6 +496,38 @@ impl MusicKnowledge for MetaBrainzKnowledge {
             .into_iter()
             .filter_map(|(mbid, f)| Some((mbid, f?)))
             .collect())
+    }
+
+    async fn similar_recordings(
+        &self,
+        recording_mbid: &str,
+        limit: usize,
+    ) -> Result<Vec<LabsRecordingNeighbour>, KnowledgeError> {
+        let mbid = recording_mbid.trim().to_ascii_lowercase();
+        if mbid.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let key = format!("kc1:lb:sim_rec:{mbid}");
+        let stored: Vec<LabsRecordingNeighbour> =
+            cached(self.cache.as_ref(), &key, TTL_RECORDINGS, async {
+                let mut found = self
+                    .labs
+                    .similar_recordings(&mbid, SIMILAR_RECORDINGS_ALGORITHM)
+                    .await
+                    .map_err(|e| match e {
+                        RemoteError::Status { status: 400, .. } => {
+                            KnowledgeError::AlgorithmRetired {
+                                algorithm: SIMILAR_RECORDINGS_ALGORITHM.to_string(),
+                            }
+                        }
+                        other => other.into(),
+                    })?;
+                found.retain(|n| !n.recording_mbid.eq_ignore_ascii_case(&mbid));
+                found.sort_by_key(|b| std::cmp::Reverse(b.score));
+                Ok(found)
+            })
+            .await?;
+        Ok(stored.into_iter().take(limit).collect())
     }
 }
 
@@ -1198,5 +1233,36 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].score, 0.0);
         assert!(!got[0].score.is_nan());
+    }
+
+    #[tokio::test]
+    async fn similar_recordings_caches_with_30_day_ttl_and_excludes_seed() {
+        let seed = "9e2ad5bc-c6f9-40d2-a36f-3122ee2072a3";
+        let payload = format!(
+            r#"[
+                {{"recording_mbid":"{seed}","recording_name":"Karma Police","artist_credit_name":"Radiohead","score":9999}},
+                {{"recording_mbid":"b39b7227-c271-4ab8-912b-cb1fe2fc0e5e","recording_name":"Song 2","artist_credit_name":"Blur","score":999}},
+                {{"recording_mbid":"d201070b-ff15-49ce-877b-f91032617faf","recording_name":"Where Is My Mind?","artist_credit_name":"Pixies","score":1242}}
+            ]"#
+        );
+        let (labs, seen) = serve(vec![ok(&payload)]);
+        let (k, cache) = knowledge(UNUSED, &labs, FakeMusicBrainz::default(), None);
+
+        let first = k.similar_recordings(seed, 2).await.unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].recording_name.as_deref(), Some("Where Is My Mind?"));
+        assert_eq!(first[1].recording_name.as_deref(), Some("Song 2"));
+
+        // Second call hits cache without a second Labs request.
+        let second = k.similar_recordings(seed, 1).await.unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            cache.ttls(),
+            vec![(
+                format!("kc1:lb:sim_rec:{seed}"),
+                Duration::from_secs(30 * 86_400)
+            )]
+        );
     }
 }

@@ -11,8 +11,9 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 
 use crate::cache::CacheManager;
 use crate::db::{
-    get_cursor, now_unix, replace_playlist_tracks_tx, set_cursor, upsert_album_exec,
-    upsert_artist_exec, upsert_discovery_track_tx, upsert_playlist_exec, upsert_track_exec,
+    get_cursor, now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx, set_cursor,
+    upsert_album_exec, upsert_artist_exec, upsert_discovery_track_tx, upsert_playlist_exec,
+    upsert_track_exec,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
@@ -26,6 +27,8 @@ const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
 const CURSOR_GENRES_JSON: &str = "genres_json";
 pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
 pub const CURSOR_MIXES_VALID_UNTIL_MS: &str = "mixes_valid_until_unix_ms";
+pub const CURSOR_SONIC_NEIGHBORS_VERSION: &str = "sonic_neighbors_version";
+pub const CURSOR_SONIC_AVAILABLE: &str = "sonic_available";
 const ALBUM_PAGE_SIZE: usize = 250;
 const ALBUM_DETAIL_CONCURRENCY: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
@@ -105,6 +108,16 @@ impl SyncEngine {
             &self.pool,
             CURSOR_PROMOTE_THRESHOLD,
             &dto.promote_threshold.to_string(),
+        )
+        .await?;
+        set_cursor(
+            &self.pool,
+            CURSOR_SONIC_AVAILABLE,
+            if dto.capabilities.sonic_analysis {
+                "1"
+            } else {
+                "0"
+            },
         )
         .await?;
         Ok(Some(dto))
@@ -691,6 +704,17 @@ impl SyncEngine {
             }
         }
 
+        // 7. Optional Soulbeet offline sonic neighbors graph sync
+        if !cancelled.load(Ordering::Relaxed) {
+            if let Some(base) = self.soulbeet_base_url.as_deref() {
+                if let Err(err) = self.sync_sonic_neighbors(base).await {
+                    report
+                        .warnings
+                        .push(format!("sonic neighbors sync failed: {err}"));
+                }
+            }
+        }
+
         Ok(report)
     }
 
@@ -736,6 +760,17 @@ impl SyncEngine {
                         .execute(&mut *tx)
                         .await?;
                 }
+                sqlx::query(
+                    "DELETE FROM track_sonic_neighbors WHERE song_id = ? OR neighbor_song_id = ?",
+                )
+                .bind(&tid)
+                .bind(&tid)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query("DELETE FROM track_sonic_meta WHERE song_id = ?")
+                    .bind(&tid)
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query("DELETE FROM tracks WHERE id = ?")
                     .bind(&tid)
                     .execute(&mut *tx)
@@ -810,6 +845,18 @@ impl SyncEngine {
         if dangling_pin_res.rows_affected() > 0 {
             pins_removed = true;
         }
+        sqlx::query(
+            r#"
+            DELETE FROM track_sonic_neighbors
+            WHERE song_id NOT IN (SELECT id FROM tracks)
+               OR neighbor_song_id NOT IN (SELECT id FROM tracks)
+            "#,
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM track_sonic_meta WHERE song_id NOT IN (SELECT id FROM tracks)")
+            .execute(&mut *tx)
+            .await?;
 
         tx.commit().await?;
 
@@ -1071,6 +1118,64 @@ impl SyncEngine {
 
         tx.commit().await?;
         Ok(count)
+    }
+
+    async fn sync_sonic_neighbors(&self, base: &str) -> CoreResult<()> {
+        let cur_version = get_cursor(&self.pool, CURSOR_SONIC_NEIGHBORS_VERSION)
+            .await?
+            .and_then(|raw| raw.trim().parse::<u64>().ok());
+
+        let url = format!("{}/api/client/sonic-neighbors", base.trim_end_matches('/'));
+        let mut req = self.http.get(&url);
+        if let Some(version) = cur_version {
+            req = req.query(&[("since_version", version)]);
+        }
+        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
+            let (name, val) = auth.header_name_and_value();
+            req = req.header(name, val);
+        }
+
+        let resp = req.send().await?;
+        let status = resp.status();
+        if matches!(
+            status,
+            reqwest::StatusCode::NOT_FOUND
+                | reqwest::StatusCode::METHOD_NOT_ALLOWED
+                | reqwest::StatusCode::NOT_IMPLEMENTED
+        ) {
+            tracing::debug!(
+                status = status.as_u16(),
+                "server does not support /api/client/sonic-neighbors; skipping offline sonic sync"
+            );
+            return Ok(());
+        }
+        if !status.is_success() {
+            return Err(CoreError::ServerHttp {
+                status: status.as_u16(),
+                body: resp.text().await.unwrap_or_default(),
+            });
+        }
+
+        let payload: shared::endless::SonicNeighborsResponse = resp.json().await?;
+        if payload.available {
+            set_cursor(&self.pool, CURSOR_SONIC_AVAILABLE, "1").await?;
+            let changed = cur_version != Some(payload.version);
+            if changed && !payload.entries.is_empty() {
+                replace_sonic_neighbors_tx(&self.pool, &payload.entries).await?;
+                set_cursor(
+                    &self.pool,
+                    CURSOR_SONIC_NEIGHBORS_VERSION,
+                    &payload.version.to_string(),
+                )
+                .await?;
+            } else if changed && payload.entries.is_empty() && payload.version == 0 {
+                replace_sonic_neighbors_tx(&self.pool, &[]).await?;
+                set_cursor(&self.pool, CURSOR_SONIC_NEIGHBORS_VERSION, "0").await?;
+            }
+        } else {
+            set_cursor(&self.pool, CURSOR_SONIC_AVAILABLE, "0").await?;
+        }
+        Ok(())
     }
 
     /// Syncs Soulbeet's active contextual mixes (including Drive Mix, seasonal packs, and moment
@@ -1707,5 +1812,168 @@ mod tests {
         assert!(!is_discovery_path("Discovery"));
         assert!(!is_discovery_path("Discovery/"));
         assert!(!is_discovery_path(""));
+    }
+
+    #[tokio::test]
+    async fn bootstrap_and_sonic_neighbors_sync_handle_versions_and_404_compat() {
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        use std::sync::Arc;
+
+        use axum::extract::Query;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use serde_json::json;
+        use shared::endless::{SonicNeighborEdge, SonicNeighborsEntry, SonicNeighborsResponse};
+        use tempfile::TempDir;
+        use tokio::net::TcpListener;
+        use tokio::sync::RwLock;
+
+        use crate::cache::CacheManager;
+        use crate::db;
+        use crate::models::{CachePolicy, SoulbeetAuth};
+        use crate::sync::{
+            SyncEngine, CURSOR_SONIC_AVAILABLE, CURSOR_SONIC_NEIGHBORS_VERSION,
+        };
+
+        let mode = Arc::new(AtomicU8::new(0));
+        let mode_clone = mode.clone();
+
+        #[derive(serde::Deserialize)]
+        struct SinceQuery {
+            since_version: Option<u64>,
+        }
+
+        let app = Router::new()
+            .route(
+                "/api/client/bootstrap",
+                get(|| async {
+                    Json(json!({
+                        "user_id": "u1",
+                        "username": "alice",
+                        "is_admin": false,
+                        "navidrome": null,
+                        "capabilities": {
+                            "acquire_and_play": true,
+                            "connect_ws": true,
+                            "lyrics_fetch": true,
+                            "discovery": true,
+                            "multi_listener_guard": true,
+                            "sonic_analysis": true
+                        },
+                        "promote_threshold": 3,
+                        "auto_delete_enabled": false,
+                        "discovery_enabled": true
+                    }))
+                }),
+            )
+            .route(
+                "/api/client/sonic-neighbors",
+                get(move |Query(q): Query<SinceQuery>| {
+                    let mode = mode_clone.clone();
+                    async move {
+                        match mode.load(Ordering::SeqCst) {
+                            // 0: older server returns 404
+                            0 => StatusCode::NOT_FOUND.into_response(),
+                            // 1: returns version 5 with entries (or empty when since_version == 5)
+                            1 => {
+                                let entries = if q.since_version == Some(5) {
+                                    vec![]
+                                } else {
+                                    vec![SonicNeighborsEntry {
+                                        song_id: "s1".into(),
+                                        bpm: Some(120.0),
+                                        camelot_key: Some("8A".into()),
+                                        energy: Some(0.7),
+                                        neighbors: vec![SonicNeighborEdge {
+                                            neighbor_song_id: "s2".into(),
+                                            similarity: 0.92,
+                                        }],
+                                    }]
+                                };
+                                Json(SonicNeighborsResponse {
+                                    version: 5,
+                                    available: true,
+                                    entries,
+                                })
+                                .into_response()
+                            }
+                            // 2: version 0 with empty entries clears local cache
+                            _ => Json(SonicNeighborsResponse {
+                                version: 0,
+                                available: true,
+                                entries: vec![],
+                            })
+                            .into_response(),
+                        }
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let tmp = TempDir::new().unwrap();
+        let pool = db::open_pool(Path::new(":memory:")).await.unwrap();
+        let http = reqwest::Client::new();
+        let auth = Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("tok".into()))));
+        let navi = Arc::new(RwLock::new(None));
+        let cache = CacheManager::new(
+            pool.clone(),
+            http.clone(),
+            tmp.path().join("cache"),
+            tmp.path().join("art"),
+            CachePolicy::default(),
+            navi.clone(),
+        );
+        let engine = SyncEngine::new(pool.clone(), http, Some(base.clone()), auth, navi, cache);
+
+        // Bootstrap persists capabilities.sonic_analysis into CURSOR_SONIC_AVAILABLE.
+        let boot = engine.fetch_bootstrap().await.unwrap().unwrap();
+        assert!(boot.capabilities.sonic_analysis);
+        assert_eq!(
+            db::get_cursor(&pool, CURSOR_SONIC_AVAILABLE).await.unwrap().as_deref(),
+            Some("1")
+        );
+
+        // Mode 0 (404 on older server) is non-fatal.
+        engine.sync_sonic_neighbors(&base).await.unwrap();
+        assert!(!db::has_any_sonic_neighbors(&pool).await.unwrap());
+
+        // Mode 1 (version 5) writes neighbors + updates cursor.
+        mode.store(1, Ordering::SeqCst);
+        engine.sync_sonic_neighbors(&base).await.unwrap();
+        assert!(db::has_any_sonic_neighbors(&pool).await.unwrap());
+        assert_eq!(
+            db::get_cursor(&pool, CURSOR_SONIC_NEIGHBORS_VERSION)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("5")
+        );
+
+        // Repeat sync at version 5 gets empty entries and preserves local table.
+        engine.sync_sonic_neighbors(&base).await.unwrap();
+        assert!(db::has_any_sonic_neighbors(&pool).await.unwrap());
+
+        // Mode 2 (version 0 + empty entries) clears local table and updates version cursor to 0.
+        mode.store(2, Ordering::SeqCst);
+        engine.sync_sonic_neighbors(&base).await.unwrap();
+        assert!(!db::has_any_sonic_neighbors(&pool).await.unwrap());
+        assert_eq!(
+            db::get_cursor(&pool, CURSOR_SONIC_NEIGHBORS_VERSION)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("0")
+        );
+
+        server.abort();
     }
 }

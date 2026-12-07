@@ -22,6 +22,7 @@ use std::time::Duration;
 use crate::backend_error::BackendResult;
 use crate::history::HistoryError;
 use crate::knowledge::{CacheError, KnowledgeError};
+use crate::listenbrainz::models::LabsRecordingNeighbour;
 use crate::musicbrainz::ArtistMatch;
 use crate::MetadataError;
 
@@ -757,6 +758,14 @@ pub trait MusicKnowledge: Send + Sync {
         &self,
         recording_mbids: &[String],
     ) -> std::result::Result<HashMap<String, RecordingFacts>, KnowledgeError>;
+    /// Similar recordings from ListenBrainz Labs collaborative filtering, cached for 30 days.
+    async fn similar_recordings(
+        &self,
+        _recording_mbid: &str,
+        _limit: usize,
+    ) -> std::result::Result<Vec<LabsRecordingNeighbour>, KnowledgeError> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait]

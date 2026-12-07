@@ -26,6 +26,8 @@ pub mod navidrome_library;
 pub mod navidrome_read_failure;
 #[cfg(feature = "server")]
 pub mod revoked_session;
+#[cfg(feature = "server")]
+pub mod track_audio_features;
 pub mod track_share;
 pub mod user;
 pub mod user_profile;

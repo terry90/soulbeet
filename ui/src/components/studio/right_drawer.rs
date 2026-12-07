@@ -2,12 +2,14 @@
 
 use dioxus::prelude::*;
 use shared::client::{DeleteGuardPreview, TrackLyrics};
+use shared::endless::{EndlessFeel, QueueItemOrigin};
 
 use crate::{
     classify_guard_mode, format_discovery_badge, format_duration, protection_kind_label,
     use_player, GuardModalMode, IconCheck, IconChevronDown, IconChevronUp, IconInfo, IconListMusic,
-    IconListPlus, IconMic2, IconPlay, IconRadio, IconShare2, IconShieldAlert, IconSparkles,
-    IconThumbsDown, IconTrash2, IconX, PlayerTrack, StarStrip, StarStripSize,
+    IconListPlus, IconLoader, IconMic2, IconPlay, IconRadio, IconRefreshCw, IconShare2,
+    IconShieldAlert, IconSparkles, IconThumbsDown, IconTrash2, IconX, PlayerTrack, RepeatMode,
+    StarStrip, StarStripSize,
 };
 
 use super::{ArtFallbackKind, CoverImage, LyricsPanel};
@@ -119,6 +121,9 @@ pub fn StudioRightDrawer(
     #[props(default)] on_album_click: Option<EventHandler<String>>,
     #[props(default)] on_save_queue_as_playlist: Option<EventHandler<()>>,
     #[props(default)] on_share: Option<EventHandler<PlayerTrack>>,
+    #[props(default)] on_toggle_endless: Option<EventHandler<bool>>,
+    #[props(default)] on_change_endless_feel: Option<EventHandler<EndlessFeel>>,
+    #[props(default)] on_refresh_endless: Option<EventHandler<()>>,
 ) -> Element {
     // Hooks MUST run unconditionally before any early return (Dioxus 0.7 Rules of Hooks).
     let player = use_player();
@@ -197,6 +202,9 @@ pub fn StudioRightDrawer(
                         QueueTabBody {
                             on_artist_click,
                             on_save_queue_as_playlist,
+                            on_toggle_endless,
+                            on_change_endless_feel,
+                            on_refresh_endless,
                         }
                     },
                     DrawerTab::Lyrics => rsx! {
@@ -235,6 +243,9 @@ pub fn StudioRightDrawer(
 fn QueueTabBody(
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
     #[props(default)] on_save_queue_as_playlist: Option<EventHandler<()>>,
+    #[props(default)] on_toggle_endless: Option<EventHandler<bool>>,
+    #[props(default)] on_change_endless_feel: Option<EventHandler<EndlessFeel>>,
+    #[props(default)] on_refresh_endless: Option<EventHandler<()>>,
 ) -> Element {
     let player = use_player();
     let state = player.snapshot();
@@ -258,7 +269,7 @@ fn QueueTabBody(
                     if let Some(ref rname) = remote_name {
                         "Play any track, album, or mix to start listening on {rname}."
                     } else {
-                        "Play a track, mix, or Seed Radio to build your queue."
+                        "Play a track, mix, or Start Radio to build your queue."
                     }
                 }
             }
@@ -267,23 +278,21 @@ fn QueueTabBody(
 
     let queue_len = state.queue.len();
     let queue_clone = state.queue.clone();
+    let upcoming_start = cur_idx.map_or(0, |ci| ci + 1);
 
     let now_playing_entry = cur_idx.and_then(|i| state.queue.get(i).map(|t| (i, t.clone())));
-    let up_next_entries: Vec<(usize, PlayerTrack)> = match cur_idx {
-        Some(ci) => state
-            .queue
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i > ci)
-            .map(|(i, t)| (i, t.clone()))
-            .collect(),
-        None => state
-            .queue
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (i, t.clone()))
-            .collect(),
-    };
+    let mut manual_up_next_entries: Vec<(usize, PlayerTrack)> = Vec::new();
+    let mut endless_entries: Vec<(usize, PlayerTrack)> = Vec::new();
+    for (i, t) in state.queue.iter().enumerate() {
+        let is_upcoming = cur_idx.is_none_or(|ci| i > ci);
+        if is_upcoming {
+            if t.origin == QueueItemOrigin::Endless {
+                endless_entries.push((i, t.clone()));
+            } else {
+                manual_up_next_entries.push((i, t.clone()));
+            }
+        }
+    }
     let earlier_entries: Vec<(usize, PlayerTrack)> = match cur_idx {
         Some(ci) => state
             .queue
@@ -294,6 +303,11 @@ fn QueueTabBody(
             .collect(),
         None => Vec::new(),
     };
+    let endless_enabled = state.endless;
+    let endless_feel = state.endless_feel;
+    let endless_loading = state.endless_loading;
+    let repeat_active = state.repeat != RepeatMode::Off;
+    let last_manual_upcoming_idx = manual_up_next_entries.last().map(|(i, _)| *i);
 
     rsx! {
         div { class: "p-3 space-y-4",
@@ -349,13 +363,13 @@ fn QueueTabBody(
                 }
             }
 
-            if !up_next_entries.is_empty() {
+            if !manual_up_next_entries.is_empty() {
                 div { class: "space-y-1.5",
                     p { class: "px-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
-                        "Up Next · {up_next_entries.len()}"
+                        "Up Next · {manual_up_next_entries.len()}"
                     }
                     div { class: "space-y-1", role: "list", aria_label: "Up next",
-                        for (idx, item) in up_next_entries {
+                        for (idx, item) in manual_up_next_entries {
                             QueueRowItem {
                                 key: "next-{idx}-{item.id}",
                                 idx,
@@ -365,9 +379,143 @@ fn QueueTabBody(
                                 queue_len,
                                 queue_snapshot: queue_clone.clone(),
                                 can_reorder: !is_remote,
+                                max_move_down_idx: last_manual_upcoming_idx,
                                 on_artist_click,
                             }
                         }
+                    }
+                }
+            }
+
+            // Endless section divider directly below Up Next
+            div { class: "space-y-2 pt-3 border-t border-beet-border-subtle",
+                div { class: "flex items-center justify-between gap-2 px-1",
+                    div { class: "flex items-center gap-1.5 min-w-0",
+                        IconSparkles {
+                            size: 12,
+                            class: if endless_enabled {
+                                "text-beet-leaf-text shrink-0".to_string()
+                            } else {
+                                "text-beet-text-tertiary shrink-0".to_string()
+                            },
+                        }
+                        span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
+                            if endless_entries.is_empty() {
+                                "Endless"
+                            } else {
+                                "Endless · {endless_entries.len()}"
+                            }
+                        }
+                    }
+                    div { class: "flex items-center gap-1.5 shrink-0",
+                        if endless_enabled && !is_remote {
+                            button {
+                                r#type: "button",
+                                aria_label: "Refresh Endless queue",
+                                title: "Refresh Endless picks",
+                                disabled: endless_loading,
+                                class: "min-w-[28px] min-h-[28px] w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
+                                onclick: move |_| {
+                                    if let Some(cb) = on_refresh_endless {
+                                        cb.call(());
+                                    } else {
+                                        player.refresh_endless();
+                                    }
+                                },
+                                IconRefreshCw { size: 12 }
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            role: "switch",
+                            aria_checked: if endless_enabled { "true" } else { "false" },
+                            aria_label: "Toggle Endless playback",
+                            class: if endless_enabled {
+                                "min-h-[26px] px-2.5 py-0.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer transition-colors"
+                            } else {
+                                "min-h-[26px] px-2.5 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-tertiary hover:text-beet-text-primary text-[11px] font-medium cursor-pointer transition-colors"
+                            },
+                            onclick: move |_| {
+                                let next = !endless_enabled;
+                                if let Some(cb) = on_toggle_endless {
+                                    cb.call(next);
+                                } else {
+                                    player.set_endless(next);
+                                }
+                            },
+                            if endless_enabled { "ON" } else { "OFF" }
+                        }
+                    }
+                }
+
+                if endless_enabled && !is_remote {
+                    div {
+                        role: "radiogroup",
+                        aria_label: "Endless feel",
+                        class: "grid grid-cols-3 gap-1 p-0.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
+                        for feel in EndlessFeel::ALL {
+                            {
+                                let selected = endless_feel == feel;
+                                let cls = if selected {
+                                    "bg-beet-surface-high text-beet-text-primary border-beet-border-default font-semibold"
+                                } else {
+                                    "text-beet-text-tertiary hover:text-beet-text-secondary border-transparent font-medium"
+                                };
+                                rsx! {
+                                    button {
+                                        key: "{feel.as_str()}",
+                                        r#type: "button",
+                                        role: "radio",
+                                        aria_checked: if selected { "true" } else { "false" },
+                                        class: "min-h-[26px] py-0.5 px-1.5 rounded-[6px] border text-[11px] transition-colors cursor-pointer {cls}",
+                                        onclick: move |_| {
+                                            if let Some(cb) = on_change_endless_feel {
+                                                cb.call(feel);
+                                            } else {
+                                                player.set_endless_feel(feel);
+                                            }
+                                        },
+                                        "{feel.label()}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if endless_enabled && repeat_active {
+                    p { class: "px-1 text-[11px] text-beet-text-tertiary",
+                        "Paused while Repeat is active"
+                    }
+                }
+
+                if !endless_entries.is_empty() {
+                    div { class: "space-y-1", role: "list", aria_label: "Endless queue",
+                        for (idx, item) in endless_entries {
+                            QueueRowItem {
+                                key: "endless-{idx}-{item.id}",
+                                idx,
+                                item,
+                                is_current: false,
+                                is_playing: false,
+                                queue_len,
+                                queue_snapshot: queue_clone.clone(),
+                                can_reorder: !is_remote,
+                                is_endless_item: true,
+                                min_move_up_idx: upcoming_start,
+                                on_artist_click,
+                            }
+                        }
+                    }
+                }
+
+                if endless_loading {
+                    div { class: "flex items-center gap-2 px-3 py-2 rounded-[8px] bg-beet-surface-low/60 text-[12px] text-beet-text-tertiary",
+                        IconLoader {
+                            size: 13,
+                            class: "animate-spin motion-reduce:animate-none text-beet-leaf-text shrink-0".to_string(),
+                        }
+                        span { "Finding next tracks..." }
                     }
                 }
             }
@@ -407,6 +555,9 @@ fn QueueRowItem(
     queue_len: usize,
     queue_snapshot: Vec<PlayerTrack>,
     can_reorder: bool,
+    #[props(default)] is_endless_item: bool,
+    #[props(default)] min_move_up_idx: usize,
+    #[props(default)] max_move_down_idx: Option<usize>,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
 ) -> Element {
     let player = use_player();
@@ -417,6 +568,15 @@ fn QueueRowItem(
     };
     let artist_for_click = item.artist.clone();
     let queue_for_index = queue_snapshot.clone();
+    let endless_reason = is_endless_item
+        .then(|| {
+            item.reason_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .flatten();
 
     rsx! {
         div {
@@ -478,6 +638,11 @@ fn QueueRowItem(
                         "{item.artist}"
                     }
                 }
+                if let Some(reason) = endless_reason {
+                    span { class: "inline-block mt-1 px-1.5 py-0.5 rounded-[5px] bg-beet-surface-high text-[10px] font-medium text-beet-text-tertiary truncate max-w-full",
+                        "{reason}"
+                    }
+                }
             }
 
             if item.is_discovery {
@@ -489,8 +654,18 @@ fn QueueRowItem(
             }
 
             if can_reorder {
-                div { class: "flex items-center gap-1.5 shrink-0 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-within:opacity-100 transition-opacity",
-                    if idx > 0 {
+                div { class: "flex items-center gap-1 shrink-0 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 focus-within:opacity-100 transition-opacity",
+                    if is_endless_item {
+                        button {
+                            r#type: "button",
+                            aria_label: format!("Add {} to Up Next", item.title),
+                            title: "Add to Up Next",
+                            class: "min-w-[32px] min-h-[32px] w-[32px] h-[32px] [@media(hover:none)]:w-9 [@media(hover:none)]:h-9 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer",
+                            onclick: move |_| player.promote_to_manual(idx),
+                            IconListPlus { size: 12 }
+                        }
+                    }
+                    if idx > min_move_up_idx {
                         button {
                             r#type: "button",
                             aria_label: format!("Move {} up", item.title),
@@ -500,7 +675,9 @@ fn QueueRowItem(
                             IconChevronUp { size: 12 }
                         }
                     }
-                    if idx + 1 < queue_len {
+                    if !is_endless_item
+                        && max_move_down_idx.map_or(idx + 1 < queue_len, |max_idx| idx < max_idx)
+                    {
                         button {
                             r#type: "button",
                             aria_label: format!("Move {} down", item.title),
@@ -906,5 +1083,94 @@ mod tests {
         );
         assert!(!html.contains("role=\"dialog\""), "{html}");
         assert!(!html.contains("aria-modal=\"true\""), "{html}");
+    }
+
+    #[test]
+    fn queue_renders_up_next_and_endless_sections_with_reason_chips() {
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut s = PlayerState::default();
+                let mut e1 = sample_track("e1", "Endless Drift");
+                e1.origin = QueueItemOrigin::Endless;
+                e1.reason_label = Some("Sonic match".into());
+                s.current_track = Some(sample_track("c1", "Now Song"));
+                s.queue = vec![
+                    sample_track("c1", "Now Song"),
+                    sample_track("m1", "Manual Next"),
+                    e1,
+                ];
+                s.queue_index = Some(0);
+                s.status = PlaybackStatus::Playing;
+                s.endless = true;
+                s.endless_loading = true;
+                s.repeat = RepeatMode::All;
+                s
+            });
+            let pos = use_signal(|| 0.0f64);
+            let dur = use_signal(|| 180.0f64);
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    QueueTabBody {}
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Up Next · 1"), "{html}");
+        assert!(html.contains("Endless · 1"), "{html}");
+        assert!(html.contains("Sonic match"), "{html}");
+        assert!(html.contains("Paused while Repeat is active"), "{html}");
+        assert!(html.contains("Finding next tracks..."), "{html}");
+        assert!(html.contains("Tight"), "{html}");
+        assert!(html.contains("Balanced"), "{html}");
+        assert!(html.contains("Adventurous"), "{html}");
+        assert!(
+            !html.contains("Move Manual Next down"),
+            "Last manual upcoming track must not move down past Endless items: {html}"
+        );
+    }
+
+    #[test]
+    fn manual_move_down_stops_at_last_manual_upcoming_track() {
+        let mut dom = VirtualDom::new(|| {
+            let state = use_signal(|| {
+                let mut s = PlayerState::default();
+                let mut e1 = sample_track("e1", "Endless Drift");
+                e1.origin = QueueItemOrigin::Endless;
+                s.current_track = Some(sample_track("c1", "Now Song"));
+                s.queue = vec![
+                    sample_track("c1", "Now Song"),
+                    sample_track("m1", "Manual First"),
+                    sample_track("m2", "Manual Second"),
+                    e1,
+                ];
+                s.queue_index = Some(0);
+                s.status = PlaybackStatus::Playing;
+                s.endless = true;
+                s
+            });
+            let pos = use_signal(|| 0.0f64);
+            let dur = use_signal(|| 180.0f64);
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: pos,
+                    duration_secs: dur,
+                    on_command: move |_: PlayerCommand| {},
+                    QueueTabBody {}
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Move Manual First down"), "{html}");
+        assert!(
+            !html.contains("Move Manual Second down"),
+            "Last manual track must not move down into Endless section: {html}"
+        );
     }
 }

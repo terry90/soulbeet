@@ -178,6 +178,7 @@ fn main() {
             api::ledger::start_server_ledger();
             api::core::playlists::fill::start();
             api::core::index::start();
+            api::core::sonic::start();
             // Reads the unfinished jobs before the router below takes a request.
             api::core::reconcile::start().await;
             api::core::library_import::recover_on_startup().await;

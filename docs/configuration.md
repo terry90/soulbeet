@@ -37,6 +37,11 @@ Running `docker compose up -d` with the root `compose.yaml` launches `soulbeet`,
 | `TRUST_PROXY_AUTH_HEADER` | Optional. Inbound HTTP header name (for example `Remote-User` or `X-Authentik-Username`) trusted for forward-auth proxy sign-in (`POST /api/auth/proxy-login`). Disabled by default and never honored unless `TRUST_PROXY_AUTH_CIDRS` is also explicitly configured. See [sso.md](sso.md#reverse-proxy-header-authentication-and-navidrome-externalized-auth) | disabled |
 | `TRUST_PROXY_AUTH_CIDRS` | Optional. Comma-separated IPv4/IPv6 CIDR allowlist (for example `127.0.0.1/32,172.18.0.0/16,::1/128`) of reverse-proxy peer socket IPs permitted to supply `TRUST_PROXY_AUTH_HEADER`. Any invalid CIDR fails closed and disables inbound proxy header auth | disabled |
 | `MUSICBRAINZ_HOST` | Optional. Override host for MusicBrainz API and web lookups (for example a local MusicBrainz mirror or test double). Leave unset to use the official MusicBrainz servers | `musicbrainz.org` |
+| `SOULBEET_SONIC_WORKERS` | Optional (`:full` image only). Number of concurrent low-priority Python/ONNX workers (`worker.py` sets `os.nice(15)` in-process so low priority applies inside the distroless `:full` container too) used for background Sonic audio analysis (`1` to `4`). Also adjustable live in **Settings > Config > Sonic Audio Analysis** | `1` |
+| `SOULBEET_SONIC_DIR` | Optional (local development override). Directory containing `worker.py`, `models/discogs-effnet-bsdynamic-1.onnx`, and `lib/python3.x/site-packages` | `/opt/sonic` |
+| `SOULBEET_SONIC_MODEL` | Optional (local development override). Explicit path to an ONNX embedding model file overriding `<SOULBEET_SONIC_DIR>/models/discogs-effnet-bsdynamic-1.onnx` | `/opt/sonic/models/discogs-effnet-bsdynamic-1.onnx` |
+| `SOULBEET_PYTHON_BIN` | Optional (local development override). Explicit path to the Python 3.11+ interpreter that runs `worker.py` | `/usr/bin/python3` or `python3` on `PATH` |
+| `SOULBEET_FFMPEG_BIN` | Optional (local development override). Explicit path to the `ffmpeg` binary used by the Sonic worker (also resolves sibling `ffprobe`) | `/usr/local/bin/ffmpeg` or `ffmpeg` on `PATH` |
 | `MCP` | `on` or `off`, in any case, for the OAuth and `/mcp` endpoints MCP clients use; any other value turns them off and logs a warning | `on` (unset) |
 | `PORT` | TCP port Soulbeet's HTTP server listens on | `9765` |
 | `IP` | Bind address for Soulbeet's HTTP server | `0.0.0.0` |
@@ -72,7 +77,36 @@ Usernames are unique without regard to letter case, so `Bob` and `bob` are the s
 
 ## Settings in the web UI
 
-slskd URL and API key are configured through the web UI (Settings > Config) and stored in the database. The ListenBrainz username, the optional token and the Deezer switch are configured per-user in Settings > Library.
+Settings are split by scope and stay synchronized across open clients via reactive real-time `DomainChanged` WebSocket invalidation:
+
+- **Settings > Library**: per-user library folder, Discovery preferences, ListenBrainz username/token, optional Deezer recommendations, auto-delete, YouTube Music policy, and (for admins) Folder Administration.
+- **Settings > Config**: per-user **Audio & Loudness** (ReplayGain volume normalization mode and preamp dB) and **Endless Playback** preferences, plus admin-only slskd/download source connections and **Sonic Audio Analysis** controls (stored in the database).
+
+### Audio & Loudness (ReplayGain)
+
+Under **Settings > Config > Audio & Loudness** (Audio), you can configure client volume normalization using ReplayGain metadata (`Track`, `Album`, `Auto`, or `Off`) and an optional preamp offset in dB. Web and Android clients apply all four modes plus preamp dB; Desktop (`libmpv`) applies `Track`, `Album`, or `Off`. See [clients.md](clients.md) for per-client audio engine details.
+
+### Endless user settings (`user_settings`)
+
+Each user's Endless preferences are stored in `user_settings` and exposed in **Settings > Config > Endless Playback** (as well as quick toggles in the Queue drawer / sheet and Android Settings), with changes propagating reactively to open clients:
+
+| Setting | Description | Allowed values / Default |
+| --- | --- | --- |
+| `endless_enabled` | Enable or disable Endless continuous playback when your queue nears the end | `true` / `false` (default: `true`) |
+| `endless_feel` | How tightly Endless stays near your session's vibe vs. branching out | `tight`, `balanced`, `adventurous` (default: `balanced`) |
+| `endless_batch_size` | Number of tracks appended per Endless refill batch | `1` to `20` (default: `5`) |
+| `endless_trigger_remaining` | Remaining unplayed tracks threshold that triggers the next refill | `1` to `10` (default: `2`) |
+| `endless_include_discovery` | Include pending staged tracks from `Discovery/` folders in Endless picks | `true` / `false` (default: `false`, Library Only) |
+
+### Sonic Audio Analysis admin controls (`:full` image)
+
+In **Settings > Config > Sonic Audio Analysis**, admins can inspect live indexing status (`Idle`, `Indexing`, `Yielding`, `Paused`, or `Unavailable`), track counts (`analyzed_tracks`, `pending_tracks`, `failed_tracks`), active yield reason, and model name (`discogs-effnet-bsdynamic-1`), and issue control actions via `POST /api/system/sonic/control` (using Dioxus 0.7's parameter-wrapped JSON body where the outer `"action"` key is the server function parameter name):
+
+- **Pause / Resume:** Suspend or resume background audio analysis on demand (`{"action": {"action": "pause"}}` or `{"action": {"action": "resume"}}`).
+- **Rescan:** Clear cached `track_audio_features` rows and re-analyze the library (`{"action": {"action": "rescan"}}`).
+- **Workers (`1` to `4`):** Adjust live worker concurrency without restarting the container (`{"action": {"action": "set_workers", "workers": 2}}`).
+
+See [endless.md](endless.md) for details on NAS yielding, idle shutdown, and `/rest/stream` fallback.
 
 ## Download sources
 

@@ -230,8 +230,10 @@ async function main() {
       changelog_seen = ${sqlStr(crateVersion)}
     WHERE id = ${sqlStr(ADMIN_ID)};`,
 
-    // 2. Folder roots + folders (UPSERT avoids ON DELETE CASCADE wiping discovery_tracks on re-seed)
+    // 2. Folder roots + folders (replace any auto-provisioned random-ID folder for admin,
+    //    then UPSERT so re-seeding preserves discovery_tracks instead of firing ON DELETE CASCADE)
     `INSERT OR IGNORE INTO folder_roots (path) VALUES (${sqlStr(MUSIC_ROOT)});`,
+    `DELETE FROM folders WHERE user_id = ${sqlStr(ADMIN_ID)} AND id != ${sqlStr(FOLDER_LIB_ID)};`,
     `INSERT INTO folders (id, user_id, name, path) VALUES
       (${sqlStr(FOLDER_LIB_ID)}, ${sqlStr(ADMIN_ID)}, 'Library', ${sqlStr(libDir)})
      ON CONFLICT(id) DO UPDATE SET

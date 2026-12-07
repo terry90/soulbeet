@@ -137,6 +137,21 @@ pub struct DeezerArtistDetail {
     pub nb_album: Option<u32>,
 }
 
+/// A related artist entry from `/artist/{id}/related`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeezerRelatedArtist {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub picture_medium: Option<String>,
+    #[serde(default)]
+    pub picture_big: Option<String>,
+    #[serde(default)]
+    pub nb_fan: Option<u64>,
+    #[serde(default)]
+    pub nb_album: Option<u32>,
+}
+
 /// An album entry from `/artist/{id}/albums`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeezerArtistAlbum {

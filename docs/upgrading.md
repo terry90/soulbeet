@@ -2,6 +2,16 @@
 
 This page lists what changes on the first start after an upgrade, and what to do where something needs doing.
 
+## Upgrading to Endless playback and local Sonic analysis (`:full`)
+
+-   **Endless continuous playback is ON by default.** Existing users automatically receive default Endless settings (`endless_enabled = true`, `endless_feel = 'balanced'`, `endless_batch_size = 5`, `endless_trigger_remaining = 2`, `endless_include_discovery = false`) via SQLite migration. You can toggle Endless or adjust its feel from the Queue drawer/sheet or **Settings > Config > Endless Playback**.
+-   **Automatic gentle background Sonic backfill on `:full`.** If you upgrade to or switch to the `:latest-full` image, Soulbeet automatically begins indexing your existing Navidrome library into `track_audio_features` in the background using 1 low-priority worker (`nice -n 15`, single-threaded ONNX Runtime):
+    -   **Resumable:** Progress is persisted per track in `soulbeet.db`. Restarting the container resumes right where it left off without re-analyzing already indexed files.
+    -   **Yields automatically:** Background analysis pauses whenever downloads, beets imports, or library import batches are active, then resumes once they finish.
+    -   **Zero idle RAM:** Once the initial backfill completes, all Python/ONNX worker processes shut down completely (0 MB idle worker RAM). Newly imported tracks are indexed automatically right after import.
+    -   **Admin controls:** Monitor progress, Pause/Resume, trigger a Rescan, or raise worker concurrency (up to `4` via **Settings > Config > Sonic Audio Analysis** or `SOULBEET_SONIC_WORKERS`).
+-   **`:light` and `:medium` images stay lean.** No Sonic runtime or model weights are installed on `:light` or `:medium`, no background worker starts, and Endless works immediately using music graph and Navidrome metadata matching. See [endless.md](endless.md) and [NOTICE](../NOTICE).
+
 ## Upgrading to automatic album import mode
 
 -   **`BEETS_ALBUM_MODE` now defaults to `auto`.** Album downloads from the UI now import in beets album mode (using `paths.default`, such as `$track $title`, and matching MusicBrainz releases), while individual track downloads continue to import as singletons (`-s`, using `paths.singleton`). If you previously set `BEETS_ALBUM_MODE=true` solely to get album imports for albums, you can remove it to let single tracks import as singletons (leaving it set to `true` keeps album mode for every UI download). If you want the previous singleton-only behavior for album downloads too, set `BEETS_ALBUM_MODE=false`. See [Album mode](beets.md#album-mode-beets_album_mode).

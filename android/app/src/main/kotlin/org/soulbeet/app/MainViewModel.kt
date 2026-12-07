@@ -68,6 +68,7 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
+import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -96,12 +97,19 @@ import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
+import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.SoulbeetWorkScheduler
+import org.soulbeet.media.endlessFeelToKey
+import org.soulbeet.media.normalizeEndlessFeelKey
+import org.soulbeet.media.parseEndlessFeel
 import java.io.File
 import java.time.LocalTime
 import java.util.concurrent.ConcurrentHashMap
@@ -403,6 +411,13 @@ internal fun resolveActivePlayingPlaylistId(
     }
 }
 
+data class QueueTrack(
+    val index: Int,
+    val track: FfiTrack,
+    val isEndless: Boolean = false,
+    val reasonLabel: String? = null,
+)
+
 data class AppUiState(
     val isBooting: Boolean = true,
     val hasLoadedLibrarySnapshot: Boolean = false,
@@ -479,6 +494,7 @@ data class AppUiState(
     val remoteQueueTracks: List<FfiTrack> = emptyList(),
     val optimisticRemoteVolume: Float? = null,
     val optimisticRemoteMuted: Boolean? = null,
+    val optimisticRemoteEndless: Boolean? = null,
     val showSettingsSheet: Boolean = false,
     val showTransfersSheet: Boolean = false,
     val transferSnapshot: FfiTransferSnapshot? = null,
@@ -579,6 +595,12 @@ data class AppUiState(
                 offlineOnly = config.offlineOnly,
                 librarySecondaryAction = playback.librarySecondaryAction,
                 audioQualityProfile = playback.audioQualityProfile,
+                endlessEnabled = optimisticRemoteEndless ?: (snap?.endless ?: false),
+                endlessFeel = playback.endlessFeel,
+                endlessBatchSize = playback.endlessBatchSize,
+                endlessTriggerRemaining = playback.endlessTriggerRemaining,
+                endlessIncludeDiscovery = playback.endlessIncludeDiscovery,
+                isRemoteControlling = true,
                 lastError = null,
             )
         }
@@ -594,12 +616,37 @@ data class AppUiState(
         } else {
             repeatMode
         }
+    val effectiveEndlessEnabled: Boolean
+        get() = if (isRemoteControlling) {
+            optimisticRemoteEndless ?: (controlledSnapshot?.endless ?: false)
+        } else {
+            playback.endlessEnabled
+        }
     val effectiveTrackDetails: FfiTrack?
         get() = if (isRemoteControlling) remoteTrackDetails else currentTrackDetails
     val effectiveDiscoveryInfo: FfiDiscoveryTrack?
         get() = if (isRemoteControlling) remoteDiscoveryInfo else currentDiscoveryInfo
     val effectiveQueueTracks: List<FfiTrack>
         get() = if (isRemoteControlling) remoteQueueTracks else queueTracks
+    val effectiveQueueEntries: List<QueueTrack>
+        get() {
+            val tracks = effectiveQueueTracks
+            if (isRemoteControlling) {
+                return tracks.mapIndexed { idx, track ->
+                    QueueTrack(index = idx, track = track, isEndless = false, reasonLabel = null)
+                }
+            }
+            val metas = playback.queueTrackMetas
+            return tracks.mapIndexed { idx, track ->
+                val meta = metas.getOrNull(idx)?.takeIf { it.trackId == track.id }
+                QueueTrack(
+                    index = idx,
+                    track = track,
+                    isEndless = meta?.isEndless ?: false,
+                    reasonLabel = meta?.reasonLabel,
+                )
+            }
+        }
     val effectiveRemoteVolume: Float
         get() = (optimisticRemoteVolume?.takeIf { it.isFinite() }
             ?: controlledSnapshot?.volume?.takeIf { it.isFinite() })
@@ -1046,6 +1093,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (core != null) {
                     attachCoreListener(core)
+                    refreshEndlessSettingsFromCore(core)
                     refreshLibrarySnapshot()
                     val activePb = _uiState.value.playback
                     if (!activePb.currentTrackId.isNullOrBlank() &&
@@ -1349,6 +1397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             remotePositionTickerJob?.cancel()
             remotePositionTickerJob = null
             _controlledDeviceId.value = null
+            SoulbeetMediaRepository.shared.setRemoteControlling(false)
             userDismissedRemoteAutoForDeviceId = null
             connectController.cancelDialJobs(clearConnectState = true)
             transferSyncJob?.cancel()
@@ -1611,6 +1660,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun refreshEndlessSettingsFromCore(core: CoreClient) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val settings = runCatching { core.getEndlessSettings() }.getOrNull() ?: return@launch
+            val feelKey = endlessFeelToKey(settings.feel)
+            val batchSize = settings.batchSize.toInt().coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+            val triggerRemaining = settings.triggerRemaining.toInt().coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            )
+            SoulbeetMediaRepository.shared.updateEndlessSettings(
+                enabled = settings.enabled,
+                feel = feelKey,
+                batchSize = batchSize,
+                triggerRemaining = triggerRemaining,
+                includeDiscovery = settings.includeDiscovery,
+            )
+            runCatching {
+                prefsStore.saveEndlessSettings(
+                    enabled = settings.enabled,
+                    feel = feelKey,
+                    batchSize = batchSize,
+                    triggerRemaining = triggerRemaining,
+                    includeDiscovery = settings.includeDiscovery,
+                )
+            }
+        }
+    }
+
+    private fun persistCurrentEndlessSettingsToCore() {
+        val st = SoulbeetMediaRepository.shared.playbackState.value
+        val snapshot = FfiEndlessSettings(
+            enabled = st.endlessEnabled,
+            feel = parseEndlessFeel(st.endlessFeel),
+            batchSize = st.endlessBatchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE).toUInt(),
+            triggerRemaining = st.endlessTriggerRemaining.coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            ).toUInt(),
+            includeDiscovery = st.endlessIncludeDiscovery,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            runCatching { core.updateEndlessSettings(snapshot) }
+        }
+    }
+
+    fun setEndlessEnabled(enabled: Boolean) {
+        if (_uiState.value.isRemoteControlling) {
+            _uiState.update { it.copy(optimisticRemoteEndless = enabled) }
+            sendRemoteCommand(FfiConnectCommand.SetEndless(enabled = enabled))
+            return
+        }
+        SoulbeetMediaRepository.shared.updateEndlessEnabled(enabled)
+        mediaBridge.setEndlessEnabled(enabled)
+        viewModelScope.launch {
+            prefsStore.setEndlessEnabled(enabled)
+        }
+        if (!mediaBridge.isConnected.value) {
+            persistCurrentEndlessSettingsToCore()
+        }
+    }
+
+    fun setEndlessEnabledInSettings(enabled: Boolean) {
+        SoulbeetMediaRepository.shared.updateEndlessEnabled(enabled)
+        mediaBridge.setEndlessEnabled(enabled)
+        viewModelScope.launch {
+            prefsStore.setEndlessEnabled(enabled)
+        }
+        if (!mediaBridge.isConnected.value) {
+            persistCurrentEndlessSettingsToCore()
+        }
+    }
+
+    fun setEndlessFeel(feelKey: String) {
+        val normalized = normalizeEndlessFeelKey(feelKey)
+        SoulbeetMediaRepository.shared.updateEndlessFeel(normalized)
+        mediaBridge.setEndlessFeel(normalized)
+        viewModelScope.launch {
+            prefsStore.setEndlessFeel(normalized)
+        }
+        if (!mediaBridge.isConnected.value) {
+            persistCurrentEndlessSettingsToCore()
+        }
+    }
+
+    fun refreshEndlessQueue() {
+        if (_uiState.value.isRemoteControlling) return
+        mediaBridge.refreshEndless()
+    }
+
+    fun promoteEndlessItem(index: Int) {
+        if (_uiState.value.isRemoteControlling) return
+        mediaBridge.promoteEndlessItem(index)
+    }
+
+    fun setEndlessBatchSize(batchSize: Int) {
+        val clamped = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+        val cur = SoulbeetMediaRepository.shared.playbackState.value
+        SoulbeetMediaRepository.shared.updateEndlessSettings(
+            enabled = cur.endlessEnabled,
+            feel = cur.endlessFeel,
+            batchSize = clamped,
+            triggerRemaining = cur.endlessTriggerRemaining,
+            includeDiscovery = cur.endlessIncludeDiscovery,
+        )
+        viewModelScope.launch {
+            prefsStore.setEndlessBatchSize(clamped)
+        }
+        persistCurrentEndlessSettingsToCore()
+    }
+
+    fun setEndlessTriggerRemaining(triggerRemaining: Int) {
+        val clamped = triggerRemaining.coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING)
+        val cur = SoulbeetMediaRepository.shared.playbackState.value
+        SoulbeetMediaRepository.shared.updateEndlessSettings(
+            enabled = cur.endlessEnabled,
+            feel = cur.endlessFeel,
+            batchSize = cur.endlessBatchSize,
+            triggerRemaining = clamped,
+            includeDiscovery = cur.endlessIncludeDiscovery,
+        )
+        viewModelScope.launch {
+            prefsStore.setEndlessTriggerRemaining(clamped)
+        }
+        persistCurrentEndlessSettingsToCore()
+    }
+
+    fun setEndlessIncludeDiscovery(includeDiscovery: Boolean) {
+        val cur = SoulbeetMediaRepository.shared.playbackState.value
+        SoulbeetMediaRepository.shared.updateEndlessSettings(
+            enabled = cur.endlessEnabled,
+            feel = cur.endlessFeel,
+            batchSize = cur.endlessBatchSize,
+            triggerRemaining = cur.endlessTriggerRemaining,
+            includeDiscovery = includeDiscovery,
+        )
+        viewModelScope.launch {
+            prefsStore.setEndlessIncludeDiscovery(includeDiscovery)
+        }
+        persistCurrentEndlessSettingsToCore()
+    }
+
     fun setCacheMaxAudioBytes(maxBytes: Long) {
         if (maxBytes <= 0L) return
         viewModelScope.launch {
@@ -1686,6 +1877,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (show) {
             viewModelScope.launch { refreshOutboxAndCacheStats() }
+            if (core != null) {
+                refreshEndlessSettingsFromCore(core)
+            }
             loadAcceptShares()
         }
     }
@@ -5701,7 +5895,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state?.snapshots?.get(id) ?: state?.devices?.firstOrNull { it.deviceId == id }?.snapshot
         }
         val snapKey = nextSnap?.let {
-            "${nextControlled}:${it.songId}:${it.isPlaying}:${it.positionMs}:${it.updatedAtMs}:${it.updatedAtUnix}"
+            "${nextControlled}:${it.songId}:${it.isPlaying}:${it.positionMs}:${it.updatedAtMs}:${it.updatedAtUnix}:${it.endless}"
         }
         val snapshotChanged = snapKey != lastRemoteSnapshotKey
         if (snapshotChanged) {
@@ -5712,6 +5906,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (nextControlled != prevControlled) {
             _controlledDeviceId.value = nextControlled
+            SoulbeetMediaRepository.shared.setRemoteControlling(nextControlled != null)
         }
 
         _uiState.update { cur ->
@@ -5722,6 +5917,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isConnectingConnectWs = if (state?.connected == true) false else cur.isConnectingConnectWs,
                 optimisticRemoteVolume = if (clearOptimistic) null else cur.optimisticRemoteVolume,
                 optimisticRemoteMuted = if (clearOptimistic) null else cur.optimisticRemoteMuted,
+                optimisticRemoteEndless = if (clearOptimistic) null else cur.optimisticRemoteEndless,
                 remoteTrackDetails = if (nextControlled == null) null else cur.remoteTrackDetails,
                 remoteDiscoveryInfo = if (nextControlled == null) null else cur.remoteDiscoveryInfo,
                 remoteQueueTracks = if (nextControlled == null) emptyList() else cur.remoteQueueTracks,
@@ -5752,6 +5948,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prevControlled = _controlledDeviceId.value
         val prevEffectiveTrackId = _uiState.value.effectivePlayback.currentTrackId
         _controlledDeviceId.value = deviceId
+        SoulbeetMediaRepository.shared.setRemoteControlling(deviceId != null)
         optimisticRemoteSeek = null
         lastRemoteSnapshotKey = null
         remoteSnapshotReceivedWallMs = if (deviceId != null) System.currentTimeMillis() else null
@@ -5766,6 +5963,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 controlledDeviceId = deviceId,
                 optimisticRemoteVolume = null,
                 optimisticRemoteMuted = null,
+                optimisticRemoteEndless = null,
                 remoteTrackDetails = if (deviceId == null || switchedDevice) null else cur.remoteTrackDetails,
                 remoteDiscoveryInfo = if (deviceId == null || switchedDevice) null else cur.remoteDiscoveryInfo,
                 remoteQueueTracks = if (deviceId == null || switchedDevice) emptyList() else cur.remoteQueueTracks,
@@ -6675,7 +6873,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val byId = runCatching { core.getTracksByIds(queueIds) }
                     .getOrDefault(emptyList())
                     .associateBy { it.id }
-                queueIds.mapNotNull { byId[it] }
+                val bridgeItems = mediaBridge.queueItems.value
+                val bridgeById = bridgeItems.associateBy { it.songId }
+                queueIds.mapIndexed { idx, id ->
+                    byId[id]
+                        ?: bridgeItems.getOrNull(idx)?.takeIf { it.songId == id }?.let { item ->
+                            buildFallbackFfiTrack(
+                                songId = item.songId,
+                                title = item.title,
+                                artist = item.artist,
+                                album = item.album,
+                                coverArtId = item.coverArtId,
+                                durationMs = item.durationMs,
+                            )
+                        }
+                        ?: bridgeById[id]?.let { item ->
+                            buildFallbackFfiTrack(
+                                songId = item.songId,
+                                title = item.title,
+                                artist = item.artist,
+                                album = item.album,
+                                coverArtId = item.coverArtId,
+                                durationMs = item.durationMs,
+                            )
+                        }
+                        ?: buildFallbackFfiTrack(
+                            songId = id,
+                            title = "Track",
+                            artist = "",
+                            album = "",
+                            coverArtId = id,
+                            durationMs = 0uL,
+                        )
+                }
             } else {
                 emptyList()
             }

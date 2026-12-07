@@ -1,6 +1,6 @@
 # Discovery
 
-This page sets up Discovery 2.0, which generates personalized playlists, Seasonal Packs, Moment Mixes, and Seed Radio from what you play and star in Navidrome, and explains how curation, reconciliation, and auto-delete work.
+This page sets up Discovery 2.0, which generates personalized playlists, Seasonal Packs, Moment Mixes, and unified Start Radio from what you play and star in Navidrome, and explains how curation, reconciliation, Endless integration, and auto-delete work.
 
 ## Navidrome configuration
 
@@ -11,7 +11,7 @@ Your Soulbeet folder paths must point to the same physical directories that Navi
 1. Go to **Settings > Library** in the Soulbeet web UI.
 2. Optionally add your **ListenBrainz username**. Soulbeet then reads your ListenBrainz history too. The token is optional: with one, ListenBrainz allows more requests and ranks an artist's top tracks itself.
 3. Optionally turn on **Also use Deezer for recommendations**. This sends the names of artists you play to Deezer, which has not approved this use, so it is off until you turn it on.
-4. **Enable Discovery** on a folder and pick your rolling profiles (Conservative, Balanced, Adventurous).
+4. **Enable Discovery** for your library and pick your rolling profiles (Conservative, Balanced, Adventurous).
 5. Optionally customize playlist names for each profile and set your cultural preferences (home country, preferred languages, and local/international ratio) for Seasonal Packs.
 6. Hit **Generate** to run the first batch.
 
@@ -21,7 +21,7 @@ Discovery starts from the songs you played, starred or rated 4 or 5 stars in Nav
 
 ### Rolling profiles (Conservative, Balanced, Adventurous)
 
-- Discovery creates a `Discovery/` directory inside your chosen folder, with subdirectories per profile (e.g., `Discovery/Balanced/`, `Discovery/Adventurous/`).
+- Discovery creates a `Discovery/` directory inside your personal library folder, with subdirectories per profile (e.g., `Discovery/Balanced/`, `Discovery/Adventurous/`).
 - Tracks are downloaded, imported via beets into the profile subdirectory, and tagged.
 - A smart playlist is created in Navidrome (via the native API) for each profile. It holds the songs of your own `Discovery/<profile>/` folder only, by its path in Navidrome's library, so users who share one library each get their own tracks. To know that path Soulbeet needs the library's root: it learns it from an import, from one of your discovery tracks once Navidrome lists it, or from `NAVIDROME_MUSIC_PATH`. Until then no playlist is made. The playlist auto-updates as Navidrome scans new files. Later runs change that same playlist in place: they set its name from Settings and its library and path filter when either differs, and leave its comment and public flag as you set them in Navidrome. Its id never changes, so players keep it. A new one is made only when Navidrome no longer has it.
 
@@ -47,16 +47,21 @@ Pending discovery tracks can be triaged directly inside the Studio Web Player, D
 
 Tracks acquired via a fast lossy path are recorded in `fast_acquisitions` without scheduling any automatic replacement. Only when you explicitly **Keep**, **Star**, or **Promote** a track does Soulbeet enqueue a low-priority background archival upgrade job (polled every 120 seconds, up to 3 attempts) to search for a lossless FLAC copy on an archival backend (Soulseek by default) and import it with guarded replacement, preserving Navidrome song identity, ratings, and playlist memberships.
 
-### Seed Radio
+### Unified Start Radio & Endless Integration
 
-Start an on-demand Seed Radio queue from any track or artist (or press `R` in the Studio player). Seed Radio blends owned library tracks and fresh candidates with structured provenance reasons (`CandidateReason`) explaining why each track was chosen.
+Start an on-demand radio queue from any track or artist across Web (track menus, album/artist views, shortcut `R`, Command Palette), Desktop, Android, and Android Auto. `POST /api/radio/start` now runs on the unified **Sonic + Graph + Metadata** engine shared with [Endless playback](endless.md):
+
+- On `:full` servers, Start Radio blends local `discogs-effnet-bsdynamic-1` sonic embeddings, BPM/Camelot key flow, ListenBrainz Labs similar recordings and similar artists, optional Deezer related artists, and Navidrome metadata.
+- On `:light` and `:medium` servers, it uses the same Graph + Metadata scoring without sonic embeddings.
+- The standalone free-text artist Seed Radio input box has been removed from the Web Discover view; launch radio directly from any track, album, or artist instead.
+- **Opt-in staged Discovery in Endless:** By default, Endless only queues permanent library tracks (`endless_include_discovery = false`) so unreviewed staged Discovery files do not interrupt regular listening. Enable **Include staged Discovery tracks** in **Settings > Config > Endless Playback** (or **Settings** on Android) to let Endless weave pending Discovery tracks into your continuous playback sessions.
 
 ## How background runs and reconciliation work
 
 - The Soulseek server silently drops searches that contain a phrase on its exclusion list, often a well known artist name or title. A search no peer answers is sent again with wildcards in place of some words ([mcp.md, Known limits](mcp.md#known-limits) says how). A track whose search found nothing in 3 runs in a row is not searched again.
 - After a run imports tracks, Soulbeet starts a Navidrome scan and waits up to two minutes for it. Navidrome lets only admins start one, so for a user whose Navidrome account is not an admin, Soulbeet starts it with another linked account that Navidrome lets start one. When no linked account may, the tracks appear at Navidrome's next own scan (file watcher or scan schedule). [mcp.md, "Navidrome scans"](mcp.md#navidrome-scans) says more.
 - **`song_id` reconciliation**: if a newly imported pending discovery track is not yet linked to its Navidrome `song_id` (for example while Navidrome finishes scanning), Soulbeet reconciles pending tracks against Navidrome's index right after generation scans and lazily whenever triage queues, discovery tracks, or contextual mixes are loaded.
-- Every 6 hours, an automation task syncs ratings, creates playlists if missing, cleans up expired seasonal packs, and regenerates expired discovery batches. A pending track expires only when that cycle's rating sync read it and found it below your promote threshold: when the sync fails, or the promote of a track you rated fails, the track stays until a later cycle. Recommendations for the profiles you selected are refreshed on their own 6-hour cycle, only for users with discovery on and a discovery folder chosen. The cycle starts at a random point in the first 6 hours after Soulbeet starts.
+- Every 6 hours, an automation task syncs ratings, creates playlists if missing, cleans up expired seasonal packs, and regenerates expired discovery batches. A pending track expires only when that cycle's rating sync read it and found it below your promote threshold: when the sync fails, or the promote of a track you rated fails, the track stays until a later cycle. Recommendations for the profiles you selected are refreshed on their own 6-hour cycle, only for users with discovery enabled and a personal library folder configured. The cycle starts at a random point in the first 6 hours after Soulbeet starts.
 
 ## Auto-delete
 

@@ -13,6 +13,10 @@ services:
     # user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "${SOULBEET_PORT:-9765}:9765"
+    # Forward optional uncommented overrides from .env (PUBLIC_URL, REGISTRATION, MCP, etc.) when present.
+    env_file:
+      - path: .env
+        required: false
     environment:
       - DATABASE_URL=sqlite:/data/soulbeet.db
       - DOWNLOAD_PATH=/downloads
@@ -32,6 +36,9 @@ services:
       # Still editable in Settings > Library > Folder Administration.
       # - NAVIDROME_ADMIN_USER=admin
       # - NAVIDROME_ADMIN_PASSWORD=
+      # Optional (:full image only): background worker concurrency for local Sonic audio analysis
+      # used by Endless playback and Start Radio (default: 1, max: 4; yields during downloads/imports).
+      # - SOULBEET_SONIC_WORKERS=1
     volumes:
       # Local disk required (not NFS/SMB): holds soulbeet.db, auto-generated secret.key, and beets libraries
       - ./soulbeet-data:/data

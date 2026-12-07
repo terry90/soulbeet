@@ -5,6 +5,48 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiEndlessFeel
+import java.util.Locale
+
+const val ENDLESS_FEEL_TIGHT: String = "tight"
+const val ENDLESS_FEEL_BALANCED: String = "balanced"
+const val ENDLESS_FEEL_ADVENTUROUS: String = "adventurous"
+
+const val DEFAULT_ENDLESS_BATCH_SIZE: Int = 5
+const val MIN_ENDLESS_BATCH_SIZE: Int = 1
+const val MAX_ENDLESS_BATCH_SIZE: Int = 20
+
+const val DEFAULT_ENDLESS_TRIGGER_REMAINING: Int = 2
+const val MIN_ENDLESS_TRIGGER_REMAINING: Int = 1
+const val MAX_ENDLESS_TRIGGER_REMAINING: Int = 10
+
+fun normalizeEndlessFeelKey(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+    ENDLESS_FEEL_TIGHT -> ENDLESS_FEEL_TIGHT
+    ENDLESS_FEEL_ADVENTUROUS -> ENDLESS_FEEL_ADVENTUROUS
+    else -> ENDLESS_FEEL_BALANCED
+}
+
+fun parseEndlessFeel(raw: String?): FfiEndlessFeel = when (normalizeEndlessFeelKey(raw)) {
+    ENDLESS_FEEL_TIGHT -> FfiEndlessFeel.TIGHT
+    ENDLESS_FEEL_ADVENTUROUS -> FfiEndlessFeel.ADVENTUROUS
+    else -> FfiEndlessFeel.BALANCED
+}
+
+fun endlessFeelToKey(feel: FfiEndlessFeel): String = when (feel) {
+    FfiEndlessFeel.TIGHT -> ENDLESS_FEEL_TIGHT
+    FfiEndlessFeel.BALANCED -> ENDLESS_FEEL_BALANCED
+    FfiEndlessFeel.ADVENTUROUS -> ENDLESS_FEEL_ADVENTUROUS
+}
+
+/**
+ * Per-slot queue metadata mirrored from ExoPlayer's `MediaItem.mediaMetadata.extras` so the
+ * Queue Sheet can partition manual Up Next tracks from Endless tracks and display reason pills.
+ */
+data class QueueTrackMeta(
+    val trackId: String,
+    val isEndless: Boolean = false,
+    val reasonLabel: String? = null,
+)
 
 /**
  * Shared immutable UI & session playback snapshot consumed by both [SoulbeetMediaLibraryService]
@@ -21,6 +63,7 @@ data class MediaPlaybackUiState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val queueTrackIds: List<String> = emptyList(),
+    val queueTrackMetas: List<QueueTrackMeta> = emptyList(),
     val currentIndex: Int = 0,
     val isPendingDiscovery: Boolean = false,
     val isStarred: Boolean = false,
@@ -32,6 +75,13 @@ data class MediaPlaybackUiState(
     val audioQualityProfile: FfiAudioQualityProfile = FfiAudioQualityProfile.CellularOpus160,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val replayGainPreampDb: Float = 0.0f,
+    val endlessEnabled: Boolean = true,
+    val endlessFeel: String = ENDLESS_FEEL_BALANCED,
+    val endlessLoading: Boolean = false,
+    val endlessBatchSize: Int = DEFAULT_ENDLESS_BATCH_SIZE,
+    val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
+    val endlessIncludeDiscovery: Boolean = false,
+    val isRemoteControlling: Boolean = false,
     val lastError: String? = null,
 ) {
     fun toTrackActionContext(): TrackActionContext? {
@@ -68,6 +118,7 @@ class SoulbeetMediaRepository {
         userRating: Int,
         isOfflineCached: Boolean,
         sourceLabel: String?,
+        queueTrackMetas: List<QueueTrackMeta> = emptyList(),
     ) {
         _playbackState.update { prev ->
             prev.copy(
@@ -79,6 +130,7 @@ class SoulbeetMediaRepository {
                 durationMs = durationMs.coerceAtLeast(0L),
                 positionMs = if (prev.currentTrackId == trackId) prev.positionMs else 0L,
                 queueTrackIds = queueTrackIds,
+                queueTrackMetas = queueTrackMetas,
                 currentIndex = currentIndex.coerceAtLeast(0),
                 isPendingDiscovery = isPendingDiscovery,
                 isStarred = isStarred,
@@ -120,13 +172,55 @@ class SoulbeetMediaRepository {
         }
     }
 
-    fun updateQueue(queueTrackIds: List<String>, currentIndex: Int) {
+    fun updateQueue(
+        queueTrackIds: List<String>,
+        currentIndex: Int,
+        queueTrackMetas: List<QueueTrackMeta> = emptyList(),
+    ) {
         _playbackState.update { prev ->
             prev.copy(
                 queueTrackIds = queueTrackIds,
+                queueTrackMetas = queueTrackMetas,
                 currentIndex = currentIndex.coerceAtLeast(0),
             )
         }
+    }
+
+    fun updateEndlessSettings(
+        enabled: Boolean,
+        feel: String,
+        batchSize: Int,
+        triggerRemaining: Int,
+        includeDiscovery: Boolean,
+    ) {
+        _playbackState.update { prev ->
+            prev.copy(
+                endlessEnabled = enabled,
+                endlessFeel = normalizeEndlessFeelKey(feel),
+                endlessBatchSize = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE),
+                endlessTriggerRemaining = triggerRemaining.coerceIn(
+                    MIN_ENDLESS_TRIGGER_REMAINING,
+                    MAX_ENDLESS_TRIGGER_REMAINING,
+                ),
+                endlessIncludeDiscovery = includeDiscovery,
+            )
+        }
+    }
+
+    fun updateEndlessEnabled(enabled: Boolean) {
+        _playbackState.update { it.copy(endlessEnabled = enabled) }
+    }
+
+    fun updateEndlessFeel(feel: String) {
+        _playbackState.update { it.copy(endlessFeel = normalizeEndlessFeelKey(feel)) }
+    }
+
+    fun updateEndlessLoading(loading: Boolean) {
+        _playbackState.update { it.copy(endlessLoading = loading) }
+    }
+
+    fun setRemoteControlling(remoteControlling: Boolean) {
+        _playbackState.update { it.copy(isRemoteControlling = remoteControlling) }
     }
 
     fun setLibrarySecondaryAction(action: LibrarySecondaryAction) {
@@ -171,12 +265,14 @@ class SoulbeetMediaRepository {
                 positionMs = 0L,
                 durationMs = 0L,
                 queueTrackIds = emptyList(),
+                queueTrackMetas = emptyList(),
                 currentIndex = 0,
                 isPendingDiscovery = false,
                 isStarred = false,
                 userRating = 0,
                 isOfflineCached = false,
                 sourceLabel = null,
+                endlessLoading = false,
                 lastError = null,
             )
         }
