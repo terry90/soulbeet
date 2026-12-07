@@ -619,6 +619,7 @@ fn init_importer(id: &str) -> Result<Arc<dyn MusicImporter>, String> {
             let config = &crate::config::CONFIG;
             Ok(Arc::new(BeetsImporter::new(BeetsSettings {
                 config: config.beets_config().clone(),
+                config_overlay: config.beets_config_overlay().map(Path::to_path_buf),
                 beet: config.beet_bin().to_path_buf(),
                 python: config.beets_python().map(Path::to_path_buf),
                 libraries: beets_libraries(config.database_url())?,

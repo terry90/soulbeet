@@ -28,7 +28,8 @@ services:
       # - SLSKD_URL=http://slskd:5030
       # - SLSKD_API_KEY
       # - BEETS_ALBUM_MODE=auto
-      # - BEETS_CONFIG=/config/config.yaml # Needs the ./beets:/config volume below
+      # - BEETS_CONFIG_OVERLAY=/config/override.yaml # Recommended: merges on top of /app/beets_config.yaml
+      # - BEETS_CONFIG=/config/config.yaml # Full replacement for /app/beets_config.yaml (needs ./beets:/config below)
     volumes:
       # Soulbeet's database, secret.key and the beets library databases. Keep it
       # on a local disk: SQLite cannot lock files on most network shares (NFS/SMB).
@@ -38,9 +39,8 @@ services:
       - ${DOWNLOADS_DIR:-./downloads}:/downloads
       # Map your music libraries where beets will move files (must match Navidrome's /music).
       - ${MUSIC_DIR:-./music}:/music
-      # Custom beets config. BEETS_CONFIG replaces the shipped /app/beets_config.yaml,
-      # so start from a copy of it (see README). Leave commented to use the shipped one.
-      # - ./beets:/config
+      # Custom beets config (used with BEETS_CONFIG_OVERLAY or BEETS_CONFIG above; see docs/beets.md).
+      # - ./beets:/config:ro
       # Drop-in pure-Python beets plugins (see docs/beets-plugins.md):
       # - ./my-plugins:/data/beets-plugins:ro
     healthcheck:

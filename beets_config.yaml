@@ -1,3 +1,17 @@
+# Base beets configuration template shipped by Soulbeet.
+#
+# During Docker image builds, the `plugins:` line below is replaced from the
+# active tier manifest in build/tiers/{light,medium,full}.env:
+#   - light:  musicbrainz mbtwopass
+#   - medium: chroma musicbrainz mbtwopass
+#   - full:   chroma musicbrainz mbtwopass fetchart embedart mbenrich lyrics
+#             lastgenre scrub replaygain mbsync the duplicates missing
+#             importadded info smartplaylist inline types ftintitle
+#
+# To customize individual settings (such as `paths:` or `match:`) while keeping
+# all image-tier defaults across upgrades, set BEETS_CONFIG_OVERLAY to a small
+# override YAML file instead of replacing this whole file with BEETS_CONFIG.
+# See docs/beets.md for details.
 plugins: musicbrainz
 # /opt/beets-plugins ships with the image and must come first: /data is a bind
 # mount in every deployment, so anything baked under it is hidden at runtime.

@@ -199,7 +199,7 @@ start_soulbeet() {
   # Scrub ambient prod/OIDC/beets env vars so caller shell settings never interfere
   (cd "$SERVER_DIR" && \
     launch_daemon soulbeet "$LOG_DIR/soulbeet.log" \
-      env -u PUBLIC_URL -u OIDC_ISSUER_URL -u OIDC_CLIENT_ID -u OIDC_CLIENT_SECRET -u OIDC_PROVIDER_NAME -u BEETS_CONFIG \
+      env -u PUBLIC_URL -u OIDC_ISSUER_URL -u OIDC_CLIENT_ID -u OIDC_CLIENT_SECRET -u OIDC_PROVIDER_NAME -u BEETS_CONFIG -u BEETS_CONFIG_OVERLAY \
         IP="$BIND_HOST" \
         PORT="$PORT" \
         DATABASE_URL="sqlite:${DB_PATH}" \

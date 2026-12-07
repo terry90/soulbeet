@@ -186,16 +186,18 @@ The runtime image is distroless (no shell, no apt, no pip) with `HOME=/tmp` so b
 
 ## Per-plugin configuration
 
-All beets plugin config goes in your config file. `BEETS_CONFIG` replaces the shipped `/app/beets_config.yaml`, so start from a copy of it. Point `BEETS_CONFIG` at your file:
+All beets plugin config goes in YAML. The easiest approach is `BEETS_CONFIG_OVERLAY`, which merges your settings on top of the image's baked `/app/beets_config.yaml` so you keep your tier's plugins, `pluginpath`, and `replaygain` defaults across upgrades:
 
 ```yaml
 services:
   soulbeet:
     environment:
-      - BEETS_CONFIG=/config/config.yaml
+      - BEETS_CONFIG_OVERLAY=/config/override.yaml
     volumes:
       - ./beets:/config:ro
 ```
+
+If you need to replace `/app/beets_config.yaml` completely instead (for example to remove default plugins), set `BEETS_CONFIG=/config/config.yaml` starting from a copy extracted from your tier's image (see [docs/beets.md](beets.md#beets-configuration)).
 
 Sensitive values (Discogs token, Last.fm username, Genius API key, AcoustID submit key) live in that YAML. `chmod 600` on the host file is a reasonable baseline. The default AcoustID lookup key shipped with beets is sufficient for `chroma` to work; you only need your own AcoustID key if you want to submit fingerprints back.
 

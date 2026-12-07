@@ -1,5 +1,6 @@
 mod classify;
 mod library;
+mod overlay;
 mod probe;
 mod report;
 mod runner;
@@ -14,6 +15,7 @@ use crate::{
     RegisterOutcome, Relocation, TagEdits,
 };
 use classify::{parse_run_log, Classifier, RunLogAction};
+use overlay::{OverlayCache, OverlayError, OverlayFile, ResolvedConfig};
 use probe::{assess, fingerprint, run_probe, Fingerprint, ProbeFailure, ProbeReport};
 use report::Report;
 pub use report::{
@@ -36,6 +38,8 @@ const NO_PYTHON: &str = "Cannot determine the Python that runs beet. Set BEETS_P
 pub struct BeetsSettings {
     /// The `-c` config file.
     pub config: PathBuf,
+    /// Optional overlay YAML merged on top of `config` (`BEETS_CONFIG_OVERLAY`).
+    pub config_overlay: Option<PathBuf>,
     /// The `beet` executable.
     pub beet: PathBuf,
     /// The interpreter that runs `beet`, for the config check and imports.
@@ -77,8 +81,22 @@ fn timeout_recheck_delay(consecutive_timeouts: u32) -> Duration {
     Duration::from_secs(secs).min(TIMEOUT_RECHECK_MAX)
 }
 
+struct ResolvedSettings {
+    settings: BeetsSettings,
+    _overlay_guard: Option<std::sync::Arc<OverlayFile>>,
+}
+
+impl std::ops::Deref for ResolvedSettings {
+    type Target = BeetsSettings;
+
+    fn deref(&self) -> &Self::Target {
+        &self.settings
+    }
+}
+
 pub struct BeetsImporter {
     settings: BeetsSettings,
+    overlay: OverlayCache,
     state: std::sync::Mutex<HealthState>,
     /// Held for the whole of a config check, so only one runs at a time.
     refresh_gate: tokio::sync::Mutex<()>,
@@ -88,9 +106,36 @@ impl BeetsImporter {
     pub fn new(settings: BeetsSettings) -> Self {
         BeetsImporter {
             settings,
+            overlay: OverlayCache::new(),
             state: Default::default(),
             refresh_gate: Default::default(),
         }
+    }
+
+    async fn resolve_config(&self) -> Result<ResolvedConfig, OverlayError> {
+        match self.settings.config_overlay.as_deref() {
+            Some(overlay) => {
+                self.overlay
+                    .resolve(&self.settings.config, overlay, self.settings.python.as_deref())
+                    .await
+            }
+            None => Ok(ResolvedConfig::direct(self.settings.config.clone())),
+        }
+    }
+
+    async fn resolved_settings(&self) -> Result<ResolvedSettings, String> {
+        let (effective, guard) = self
+            .resolve_config()
+            .await
+            .map_err(|e| e.message())?
+            .into_parts();
+        let mut resolved = self.settings.clone();
+        resolved.config = effective;
+        resolved.config_overlay = None;
+        Ok(ResolvedSettings {
+            settings: resolved,
+            _overlay_guard: guard,
+        })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, HealthState> {
@@ -109,7 +154,11 @@ impl BeetsImporter {
         duplicates: DuplicateRun,
         placement: ImportPlacement,
     ) -> ImportResult {
-        let s = &self.settings;
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => return ImportResult::failed(FailKind::Setup, e),
+        };
+        let s = &s;
         let Some(python) = s.python.as_deref() else {
             return ImportResult::failed(FailKind::Setup, NO_PYTHON.into());
         };
@@ -214,7 +263,11 @@ impl BeetsImporter {
         if sources.is_empty() {
             return ImportResult::nothing_to_import();
         }
-        let s = &self.settings;
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => return ImportResult::failed(FailKind::Setup, e),
+        };
+        let s = &s;
         let Some(python) = s.python.as_deref() else {
             return ImportResult::failed(FailKind::Setup, NO_PYTHON.into());
         };
@@ -298,11 +351,26 @@ impl BeetsImporter {
     /// Registers an existing file in `target`'s beets DB without moving, copying, writing tags,
     /// or deleting duplicates.
     async fn run_register_in_place(&self, target: &Path, file: &Path) -> RegisterOutcome {
-        let s = &self.settings;
-        match library::item_ids_at(s, target, file).await {
-            Ok(ids) if !ids.is_empty() => return RegisterOutcome::AlreadyInLibrary,
-            Ok(_) => {}
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
             Err(e) => return RegisterOutcome::Failed(e),
+        };
+        self.run_register_in_place_with(&s, target, file, true).await
+    }
+
+    async fn run_register_in_place_with(
+        &self,
+        s: &BeetsSettings,
+        target: &Path,
+        file: &Path,
+        check_existing: bool,
+    ) -> RegisterOutcome {
+        if check_existing {
+            match library::item_ids_at(s, target, file).await {
+                Ok(ids) if !ids.is_empty() => return RegisterOutcome::AlreadyInLibrary,
+                Ok(_) => {}
+                Err(e) => return RegisterOutcome::Failed(e),
+            }
         }
         let Some(python) = s.python.as_deref() else {
             return RegisterOutcome::Failed(NO_PYTHON.into());
@@ -371,7 +439,11 @@ impl BeetsImporter {
         choice: &DriverChoice,
         pretend: bool,
     ) -> ImportResult {
-        let s = &self.settings;
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => return ImportResult::failed(FailKind::Setup, e),
+        };
+        let s = &s;
         let Some(python) = s.python.as_deref() else {
             return ImportResult::failed(FailKind::Setup, NO_PYTHON.into());
         };
@@ -495,6 +567,10 @@ fn import_args(
     mode: ImportMode,
     run_log: &Path,
 ) -> Vec<OsString> {
+    debug_assert!(
+        s.config_overlay.is_none(),
+        "caller must resolve config_overlay before invoking beet"
+    );
     let mut args: Vec<OsString> = vec![
         "-v".into(),
         "-c".into(),
@@ -660,11 +736,39 @@ impl MusicImporter for BeetsImporter {
     }
 
     async fn relocate(&self, library: &Path, item_ids: &[u64]) -> Relocation {
-        library::move_items(&self.settings, library, item_ids).await
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => {
+                return Relocation {
+                    now: Vec::new(),
+                    failure: Some(Failure::new(
+                        FailureCode::ImporterBroken,
+                        Stage::Import,
+                        RetryAdvice::NeedsUser,
+                        e,
+                    )),
+                };
+            }
+        };
+        library::move_items(&s, library, item_ids).await
     }
 
     async fn relocate_file(&self, library: &Path, file: &Path) -> Relocation {
-        library::relocate_file(&self.settings, library, file).await
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => {
+                return Relocation {
+                    now: Vec::new(),
+                    failure: Some(Failure::new(
+                        FailureCode::ImporterBroken,
+                        Stage::Retag,
+                        RetryAdvice::NeedsUser,
+                        e,
+                    )),
+                };
+            }
+        };
+        library::relocate_file(&s, library, file).await
     }
 
     fn refused(&self, issue: String) -> ImportResult {
@@ -673,7 +777,11 @@ impl MusicImporter for BeetsImporter {
     }
 
     async fn forget(&self, library: &Path, file: &Path) -> ForgetOutcome {
-        library::forget_item(&self.settings, library, file).await
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => return ForgetOutcome::Failed(e),
+        };
+        library::forget_item(&s, library, file).await
     }
 
     async fn register_in_place(&self, library: &Path, file: &Path) -> RegisterOutcome {
@@ -685,7 +793,8 @@ impl MusicImporter for BeetsImporter {
         library: &Path,
         file: &Path,
     ) -> std::result::Result<Option<BeetsTrackInfo>, String> {
-        library::inspect_file(&self.settings, library, file).await
+        let s = self.resolved_settings().await?;
+        library::inspect_file(&s, library, file).await
     }
 
     async fn modify_tags(
@@ -694,7 +803,15 @@ impl MusicImporter for BeetsImporter {
         file: &Path,
         edits: &TagEdits,
     ) -> std::result::Result<BeetsTrackInfo, Failure> {
-        let ids = library::item_ids_at(&self.settings, library, file)
+        let s = self.resolved_settings().await.map_err(|e| {
+            Failure::new(
+                FailureCode::ImporterBroken,
+                Stage::Retag,
+                RetryAdvice::NeedsUser,
+                e,
+            )
+        })?;
+        let ids = library::item_ids_at(&s, library, file)
             .await
             .map_err(|e| {
                 Failure::new(
@@ -707,7 +824,8 @@ impl MusicImporter for BeetsImporter {
         let id = match ids.as_slice() {
             [id] => *id,
             [] => {
-                if let RegisterOutcome::Failed(e) = self.run_register_in_place(library, file).await
+                if let RegisterOutcome::Failed(e) =
+                    self.run_register_in_place_with(&s, library, file, false).await
                 {
                     return Err(Failure::new(
                         FailureCode::RetagFailed,
@@ -716,7 +834,7 @@ impl MusicImporter for BeetsImporter {
                         format!("Could not register the file in beets before editing tags: {e}"),
                     ));
                 }
-                let ids = library::item_ids_at(&self.settings, library, file)
+                let ids = library::item_ids_at(&s, library, file)
                     .await
                     .map_err(|e| {
                         Failure::new(
@@ -750,7 +868,7 @@ impl MusicImporter for BeetsImporter {
                 ));
             }
         };
-        library::modify_tags_by_id(&self.settings, library, id, file, edits).await
+        library::modify_tags_by_id(&s, library, id, file, edits).await
     }
 
     async fn rematch_in_place(
@@ -768,7 +886,11 @@ impl MusicImporter for BeetsImporter {
     }
 
     async fn prune(&self, library: &Path) -> PruneOutcome {
-        library::prune_items(&self.settings, library).await
+        let s = match self.resolved_settings().await {
+            Ok(s) => s,
+            Err(e) => return PruneOutcome::Failed(e),
+        };
+        library::prune_items(&s, library).await
     }
 
     fn health(&self) -> ImporterHealth {
@@ -788,13 +910,21 @@ impl MusicImporter for BeetsImporter {
         };
 
         let s = &self.settings;
+        let overlay = s.config_overlay.as_deref();
         // Taken before the probe, so an edit made while it runs still reads
         // as a change on the next poll.
-        let before = fingerprint(&s.config, last_report.as_ref()).await;
+        let before = fingerprint(&s.config, overlay, last_report.as_ref()).await;
         let probe_started = Instant::now();
-        let probe = run_probe(s.python.as_deref(), &s.config).await;
+        let probe = match self.resolve_config().await {
+            Ok(effective) => run_probe(s.python.as_deref(), effective.path()).await,
+            Err(OverlayError::NoPython) => Err(ProbeFailure::NoPython),
+            Err(OverlayError::Timeout { elapsed, tail }) => {
+                Err(ProbeFailure::Timeout { elapsed, tail })
+            }
+            Err(OverlayError::Failed(why)) => Err(ProbeFailure::OverlayFailed(why)),
+        };
         let probe_elapsed = probe_started.elapsed();
-        let health = assess(&s.config, &probe);
+        let health = assess(&s.config, overlay, &probe);
         let timed_out = matches!(probe, Err(ProbeFailure::Timeout { .. }));
         if let Err(ProbeFailure::Timeout { elapsed, ref tail }) = probe {
             let attempt = self.state().consecutive_timeouts.saturating_add(1);
@@ -823,7 +953,7 @@ impl MusicImporter for BeetsImporter {
         // A failed check says nothing about which files matter, so the last
         // report keeps naming them.
         let report = probe.ok().or(last_report);
-        let after = fingerprint(&s.config, report.as_ref())
+        let after = fingerprint(&s.config, overlay, report.as_ref())
             .await
             .backdated(&before);
 
@@ -874,7 +1004,15 @@ impl MusicImporter for BeetsImporter {
         }
         match stored {
             None => true,
-            Some(stored) => fingerprint(&self.settings.config, report.as_ref()).await != stored,
+            Some(stored) => {
+                fingerprint(
+                    &self.settings.config,
+                    self.settings.config_overlay.as_deref(),
+                    report.as_ref(),
+                )
+                .await
+                    != stored
+            }
         }
     }
 }
@@ -937,6 +1075,7 @@ mod tests {
         std::fs::write(&config, "plugins: musicbrainz\n").unwrap();
         BeetsSettings {
             config,
+            config_overlay: None,
             beet,
             python,
             libraries: dir.join("libraries"),
@@ -1960,5 +2099,163 @@ assert 20 in lib._albums and new_alb.removed_calls == []
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[tokio::test]
+    async fn importer_resolves_overlay_for_health_import_and_library_ops() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let base = d.join("base.yaml");
+        let overlay = d.join("override.yaml");
+        let seen_probe_cfg = d.join("seen_probe_cfg");
+        let seen_import_cfg = d.join("seen_import_cfg");
+        let seen_beet_cfg = d.join("seen_beet_cfg");
+        let merge_mode = d.join("merge_mode");
+        std::fs::write(&base, "plugins: musicbrainz\n").unwrap();
+        std::fs::write(&overlay, "match:\n  strong_rec_thresh: 0.25\n").unwrap();
+        std::fs::write(&merge_mode, "ok").unwrap();
+
+        let ready = ready_report(&d.display().to_string());
+        // Fake python distinguishes merge.py (6 args: -P -c <script> <base> <overlay> <out>),
+        // probe.py (4 args: -P -c <script> <cfg>), and import.py (args include "--").
+        let python = script(
+            d,
+            "fake_python",
+            &format!(
+                r#"if [ "$#" -eq 6 ] && [ "$4" = "{base}" ]; then
+    if [ "$(cat "{merge_mode}")" = "fail" ]; then
+        echo "configuration error: bad overlay" >&2
+        exit 1
+    fi
+    cat "$4" "$5" > "$6"
+    exit 0
+fi
+if [ "$#" -eq 4 ]; then
+    printf '%s' "$4" > "{seen_probe_cfg}"
+    printf '%s\n' '{ready}'
+    exit 0
+fi
+# import.py invocation: find the arg after -c following --
+prev=""
+after_sep=0
+for arg in "$@"; do
+    if [ "$arg" = "--" ]; then after_sep=1; continue; fi
+    if [ "$after_sep" -eq 1 ] && [ "$prev" = "-c" ]; then
+        printf '%s' "$arg" > "{seen_import_cfg}"
+        break
+    fi
+    prev="$arg"
+done
+echo "Skipping /tmp/dummy."
+"#,
+                base = base.display(),
+                merge_mode = merge_mode.display(),
+                seen_probe_cfg = seen_probe_cfg.display(),
+                seen_import_cfg = seen_import_cfg.display(),
+                ready = ready,
+            ),
+        )
+        .await;
+
+        let beet = script(
+            d,
+            "fake_beet",
+            &format!(
+                r#"prev=""
+for arg in "$@"; do
+    if [ "$prev" = "-c" ]; then
+        printf '%s' "$arg" > "{seen_beet_cfg}"
+        break
+    fi
+    prev="$arg"
+done
+exit 0
+"#,
+                seen_beet_cfg = seen_beet_cfg.display(),
+            ),
+        )
+        .await;
+
+        let importer = BeetsImporter::new(BeetsSettings {
+            config: base.clone(),
+            config_overlay: Some(overlay.clone()),
+            beet,
+            python: Some(python),
+            libraries: d.join("libraries"),
+            limits: SHORT,
+        });
+
+        // Health probe runs against the merged file, reports Overlay fact, and is not stale.
+        let health = importer.refresh_health().await;
+        assert_eq!(health.level, HealthLevel::Ready);
+        assert!(health
+            .facts
+            .contains(&("Config".into(), base.display().to_string())));
+        assert!(health
+            .facts
+            .contains(&("Overlay".into(), overlay.display().to_string())));
+        let probed_cfg = PathBuf::from(std::fs::read_to_string(&seen_probe_cfg).unwrap());
+        assert_ne!(probed_cfg, base);
+        assert!(std::fs::read_to_string(&probed_cfg)
+            .unwrap()
+            .contains("strong_rec_thresh: 0.25"));
+        assert!(!importer.health_stale().await);
+
+        // Import passes the merged config (not raw base).
+        let src = d.join("src");
+        let target = d.join("lib");
+        importer
+            .import(
+                &[&src],
+                &target,
+                ImportMode::Singleton,
+                &DriverChoice::Auto,
+                DuplicateRun::AsConfigured,
+            )
+            .await;
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(&seen_import_cfg).unwrap()),
+            probed_cfg
+        );
+
+        // Library op (inspect_file) also passes the merged config.
+        let db_dir = library::library_folder(&d.join("libraries"), &target);
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::write(db_dir.join(".beets_library.db"), "").unwrap();
+        let _ = importer.inspect_file(&target, &target.join("a.flac")).await;
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(&seen_beet_cfg).unwrap()),
+            probed_cfg
+        );
+
+        // Editing overlay marks health stale and surfaces overlay failure as Broken.
+        std::fs::write(&merge_mode, "fail").unwrap();
+        let tmp = d.join("override.tmp");
+        std::fs::write(&tmp, "broken: [yaml\n").unwrap();
+        std::fs::rename(&tmp, &overlay).unwrap();
+        assert!(importer.health_stale().await);
+
+        let broken = importer.refresh_health().await;
+        assert_eq!(broken.level, HealthLevel::Broken);
+        assert_eq!(broken.issues[0].title, "beets config overlay failed");
+        assert!(broken.issues[0].detail.contains("bad overlay"));
+
+        // Import also refuses/fails cleanly with the overlay error instead of using stale config.
+        let failed = importer
+            .import(
+                &[&src],
+                &target,
+                ImportMode::Singleton,
+                &DriverChoice::Auto,
+                DuplicateRun::AsConfigured,
+            )
+            .await;
+        assert!(matches!(
+            failed.outcome,
+            ImportOutcome::Failed {
+                kind: FailKind::Setup,
+                ref message,
+            } if message.contains("bad overlay")
+        ));
     }
 }

@@ -49,6 +49,7 @@ pub struct ProbeReport {
 #[derive(Debug)]
 pub enum ProbeFailure {
     NoPython,
+    OverlayFailed(String),
     Timeout { elapsed: Duration, tail: String },
     CouldNotRun(String),
     NoReport { exit: Option<i32>, tail: String },
@@ -146,15 +147,28 @@ fn plugin_error_detail(plugin: &str, error: &str, config: &Path) -> String {
     }
 }
 
-pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -> ImporterHealth {
+pub(crate) fn assess(
+    config: &Path,
+    overlay: Option<&Path>,
+    probe: &Result<ProbeReport, ProbeFailure>,
+) -> ImporterHealth {
     use HealthLevel::{Broken, Degraded};
     let mut facts = vec![("Config".to_string(), config.display().to_string())];
+    if let Some(overlay) = overlay {
+        facts.push(("Overlay".to_string(), overlay.display().to_string()));
+    }
+    let hint_target = overlay.unwrap_or(config);
     let mut issues = Vec::new();
     match probe {
         Err(ProbeFailure::NoPython) => issues.push(issue(
             Broken,
             "Cannot determine the Python that runs beet",
             "Set BEETS_PYTHON.",
+        )),
+        Err(ProbeFailure::OverlayFailed(why)) => issues.push(issue(
+            Broken,
+            "beets config overlay failed",
+            why.clone(),
         )),
         Err(ProbeFailure::Timeout { elapsed, tail }) => {
             let last_line = tail
@@ -217,7 +231,13 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
                     {
                         format!(
                             "musicbrainz is listed in plugins: in {}, but failed to load (see plugin error below).",
-                            config.display()
+                            hint_target.display()
+                        )
+                    } else if let Some(ov) = overlay {
+                        format!(
+                            "No metadata source plugin is enabled in the merged config ({} + {}). Keep musicbrainz in plugins:.",
+                            config.display(),
+                            ov.display()
                         )
                     } else {
                         format!(
@@ -238,7 +258,7 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
                     issues.push(issue(
                         Degraded,
                         format!("Plugin {} failed to load", e.plugin),
-                        plugin_error_detail(&e.plugin, &e.error, config),
+                        plugin_error_detail(&e.plugin, &e.error, hint_target),
                     ));
                 }
                 if !report.autotag {
@@ -267,7 +287,7 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
                         "data_source mismatch penalty will block auto-imports",
                         format!(
                             "Multiple metadata source plugins are enabled ({all_sources}) with a non-zero data_source penalty for {penalized}. Beets penalizes freshly downloaded files without a prior data_source tag, pushing exact matches above strong_rec_thresh into manual review.\nAdd to {}:\nmatch:\n  distance_weights:\n    data_source: 0.0{mb_snippet}",
-                            config.display()
+                            hint_target.display()
                         ),
                     ));
                 }
@@ -297,7 +317,7 @@ pub(crate) fn assess(config: &Path, probe: &Result<ProbeReport, ProbeFailure>) -
 
 /// File identity and change times, enough to see an edit or an atomic replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     dev: u64,
     ino: u64,
     len: u64,
@@ -336,12 +356,19 @@ impl Fingerprint {
     }
 }
 
-async fn stamp(path: &Path) -> Option<Stamp> {
+pub(super) async fn stamp(path: &Path) -> Option<Stamp> {
     tokio::fs::metadata(path).await.ok().map(|m| Stamp::of(&m))
 }
 
-pub(crate) async fn fingerprint(config: &Path, report: Option<&ProbeReport>) -> Fingerprint {
+pub(crate) async fn fingerprint(
+    config: &Path,
+    overlay: Option<&Path>,
+    report: Option<&ProbeReport>,
+) -> Fingerprint {
     let mut seen = vec![(config.to_path_buf(), stamp(config).await)];
+    if let Some(overlay) = overlay {
+        seen.push((overlay.to_path_buf(), stamp(overlay).await));
+    }
     let Some(report) = report else {
         return Fingerprint(seen);
     };
@@ -420,7 +447,7 @@ mod tests {
     }
 
     fn assess_ok(r: ProbeReport) -> ImporterHealth {
-        assess(Path::new(CFG), &Ok(r))
+        assess(Path::new(CFG), None, &Ok(r))
     }
 
     fn titles(h: &ImporterHealth) -> Vec<&str> {
@@ -709,7 +736,7 @@ mod tests {
 
     #[test]
     fn no_python_is_broken() {
-        let h = assess(Path::new(CFG), &Err(ProbeFailure::NoPython));
+        let h = assess(Path::new(CFG), None, &Err(ProbeFailure::NoPython));
         assert_eq!(h.level, HealthLevel::Broken);
         assert_eq!(titles(&h), ["Cannot determine the Python that runs beet"]);
         assert_eq!(h.issues[0].detail, "Set BEETS_PYTHON.");
@@ -719,6 +746,7 @@ mod tests {
     fn timeout_is_degraded() {
         let h = assess(
             Path::new(CFG),
+            None,
             &Err(ProbeFailure::Timeout {
                 elapsed: Duration::from_secs(90),
                 tail: String::new(),
@@ -733,6 +761,7 @@ mod tests {
 
         let with_tail = assess(
             Path::new(CFG),
+            None,
             &Err(ProbeFailure::Timeout {
                 elapsed: Duration::from_secs(90),
                 tail: "[probe  0.1s] importing beets\n[probe  4.2s] loading 20 plugins: chroma, musicbrainz\n".into(),
@@ -753,7 +782,7 @@ mod tests {
             exit: Some(1),
             tail: "ImportError: numpy.core.multiarray failed to import".into(),
         };
-        let h = assess(Path::new(CFG), &Err(failure));
+        let h = assess(Path::new(CFG), None, &Err(failure));
         assert_eq!(h.level, HealthLevel::Broken);
         assert_eq!(titles(&h), ["beets config check failed"]);
         assert!(
@@ -767,10 +796,59 @@ mod tests {
     #[test]
     fn could_not_run_is_broken() {
         let failure = ProbeFailure::CouldNotRun("/usr/bin/python3: not found".into());
-        let h = assess(Path::new(CFG), &Err(failure));
+        let h = assess(Path::new(CFG), None, &Err(failure));
         assert_eq!(h.level, HealthLevel::Broken);
         assert_eq!(titles(&h), ["beets config check failed"]);
         assert!(h.issues[0].detail.contains("/usr/bin/python3: not found"));
+    }
+
+    #[test]
+    fn overlay_facts_and_errors_surface_overlay_path() {
+        let overlay = Path::new("/config/override.yaml");
+        let h_ok = assess(Path::new(CFG), Some(overlay), &Ok(report(&["MusicBrainz"])));
+        assert_eq!(h_ok.level, HealthLevel::Ready);
+        assert!(h_ok
+            .facts
+            .contains(&("Overlay".to_string(), "/config/override.yaml".to_string())));
+
+        let h_fail = assess(
+            Path::new(CFG),
+            Some(overlay),
+            &Err(ProbeFailure::OverlayFailed(
+                "configuration error: /config/override.yaml could not be read".into(),
+            )),
+        );
+        assert_eq!(h_fail.level, HealthLevel::Broken);
+        assert_eq!(titles(&h_fail), ["beets config overlay failed"]);
+        assert!(h_fail.issues[0].detail.contains("/config/override.yaml"));
+        assert!(h_fail
+            .facts
+            .contains(&("Overlay".to_string(), "/config/override.yaml".to_string())));
+
+        let h_no_src = assess(Path::new(CFG), Some(overlay), &Ok(report(&[])));
+        assert_eq!(h_no_src.level, HealthLevel::Broken);
+        assert!(h_no_src.issues[0].detail.contains("/config/override.yaml"));
+        assert!(!h_no_src.issues[0].detail.contains("BEETS_CONFIG replaces"));
+    }
+
+    #[tokio::test]
+    async fn fingerprint_tracks_overlay_creation_and_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.yaml");
+        let overlay = dir.path().join("override.yaml");
+        std::fs::write(&config, "plugins: musicbrainz\n").unwrap();
+
+        // Missing overlay still appears in fingerprint so creating it invalidates health.
+        let missing = fingerprint(&config, Some(&overlay), None).await;
+        std::fs::write(&overlay, "match:\n  strong_rec_thresh: 0.2\n").unwrap();
+        let created = fingerprint(&config, Some(&overlay), None).await;
+        assert_ne!(missing, created);
+
+        let tmp = dir.path().join("override.tmp");
+        std::fs::write(&tmp, "match:\n  strong_rec_thresh: 0.35\n").unwrap();
+        std::fs::rename(&tmp, &overlay).unwrap();
+        let updated = fingerprint(&config, Some(&overlay), None).await;
+        assert_ne!(created, updated);
     }
 
     #[test]
@@ -820,17 +898,17 @@ mod tests {
         let mut r = report(&["MusicBrainz"]);
         r.pluginpath = vec![plugins.to_string_lossy().into_owned()];
 
-        let first = fingerprint(&config, Some(&r)).await;
-        assert_eq!(first, fingerprint(&config, Some(&r)).await);
+        let first = fingerprint(&config, None, Some(&r)).await;
+        assert_eq!(first, fingerprint(&config, None, Some(&r)).await);
 
         let tmp = dir.path().join("config.yaml.tmp");
         std::fs::write(&tmp, "plugins: chroma12345\n").unwrap();
         std::fs::rename(&tmp, &config).unwrap();
-        let replaced = fingerprint(&config, Some(&r)).await;
+        let replaced = fingerprint(&config, None, Some(&r)).await;
         assert_ne!(first, replaced);
 
         std::fs::write(plugins.join("x.py"), "").unwrap();
-        assert_ne!(replaced, fingerprint(&config, Some(&r)).await);
+        assert_ne!(replaced, fingerprint(&config, None, Some(&r)).await);
     }
 
     #[tokio::test]
@@ -842,9 +920,9 @@ mod tests {
         let mut r = report(&["MusicBrainz"]);
         r.user_config_path = Some(base.to_string_lossy().into_owned());
 
-        let before = fingerprint(&config, Some(&r)).await;
+        let before = fingerprint(&config, None, Some(&r)).await;
         std::fs::write(&base, "import: {autotag: no}\n").unwrap();
-        assert_ne!(before, fingerprint(&config, Some(&r)).await);
+        assert_ne!(before, fingerprint(&config, None, Some(&r)).await);
     }
 
     #[tokio::test]
@@ -856,15 +934,15 @@ mod tests {
         std::fs::write(&config, "plugins: musicbrainz\n").unwrap();
 
         // Taken before the check knew about the pluginpath.
-        let before = fingerprint(&config, None).await;
+        let before = fingerprint(&config, None, None).await;
         std::fs::write(&config, "plugins: musicbrainz chroma\n").unwrap();
         let mut r = report(&["MusicBrainz"]);
         r.pluginpath = vec![plugins.to_string_lossy().into_owned()];
-        let after = fingerprint(&config, Some(&r)).await;
+        let after = fingerprint(&config, None, Some(&r)).await;
 
         let stored = after.clone().backdated(&before);
         assert_ne!(stored, after);
-        assert_ne!(stored, fingerprint(&config, Some(&r)).await);
+        assert_ne!(stored, fingerprint(&config, None, Some(&r)).await);
         assert_eq!(after.clone().backdated(&after), after);
     }
 

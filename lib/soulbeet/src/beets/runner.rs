@@ -59,6 +59,14 @@ impl RunLimits {
         drain: Duration::from_secs(3),
     };
 
+    /// Merging base + overlay YAML via PyYAML/confuse only parses two small
+    /// files, with extra headroom for cold-start Python startup on slower hosts.
+    pub const OVERLAY_MERGE: RunLimits = RunLimits {
+        idle: Duration::from_secs(30),
+        total: Duration::from_secs(60),
+        drain: Duration::from_secs(1),
+    };
+
     /// `beet ls` or `beet remove` on a library, which has no import to wait for.
     pub const LIBRARY_LS: RunLimits = RunLimits {
         idle: Duration::from_secs(60),

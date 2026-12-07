@@ -800,6 +800,10 @@ async fn run_library(
     program: Program<'_>,
     command: Vec<OsString>,
 ) -> Result<Vec<String>, RunFailure> {
+    debug_assert!(
+        s.config_overlay.is_none(),
+        "caller must resolve config_overlay before invoking beet"
+    );
     let subcommand = command[0].to_string_lossy().into_owned();
     let db = library_db(s, root)
         .await
@@ -890,6 +894,7 @@ mod tests {
         let beet = crate::beets::tests::script(dir.path(), "beet", &script).await;
         let settings = BeetsSettings {
             config: dir.path().join("config.yaml"),
+            config_overlay: None,
             beet,
             python: None,
             libraries: dir.path().join("libraries"),
@@ -928,6 +933,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let settings = BeetsSettings {
             config: dir.join("config.yaml"),
+            config_overlay: None,
             beet: dir.join("beet"),
             python: None,
             libraries: dir.join("libraries"),
@@ -1503,6 +1509,7 @@ mod tests {
         std::fs::write(&root, b"").unwrap();
         let settings = BeetsSettings {
             config: dir.path().join("config.yaml"),
+            config_overlay: None,
             beet: dir.path().join("beet"),
             python: None,
             libraries: dir.path().join("libraries"),
@@ -1522,6 +1529,7 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         let settings = BeetsSettings {
             config: dir.path().join("config.yaml"),
+            config_overlay: None,
             beet: dir.path().join("beet"),
             python: None,
             libraries: dir.path().join("libraries"),
@@ -1547,6 +1555,7 @@ mod tests {
 
         let settings = BeetsSettings {
             config: dir.path().join("config.yaml"),
+            config_overlay: None,
             beet: dir.path().join("beet"),
             python: None,
             libraries: dir.path().join("libraries"),

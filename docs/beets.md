@@ -4,14 +4,54 @@ This page covers how Soulbeet runs beets: the config file, the import flags, ski
 
 ## Beets configuration
 
-Soulbeet uses `beets` to import music. The image ships a ready-to-use config at `/app/beets_config.yaml`, with the `plugins:` line matched to your image tier, so `compose.yaml` does not require extracting or mounting a config file. Setting `BEETS_CONFIG` to another file **replaces** the shipped config (it does not merge with it). If you want to customize beets, copy the shipped file out of the image first (`docker create --name sb docker.io/docccccc/soulbeet:latest && docker cp sb:/app/beets_config.yaml ./beets/config.yaml && docker rm sb`) and edit the copy.
+Soulbeet uses `beets` to import music. Each image tier ships a ready-to-use config at `/app/beets_config.yaml`, with its `plugins:` line matched to that tier, so `compose.yaml` does not require extracting or mounting a config file.
 
+### Customizing settings with an overlay (recommended)
+
+To override specific settings (such as `paths:`, `match.strong_rec_thresh`, or plugin options) while keeping your image tier's plugins and defaults across Soulbeet upgrades, mount a small YAML file and point `BEETS_CONFIG_OVERLAY` at it:
+
+```yaml
+services:
+  soulbeet:
+    environment:
+      - BEETS_CONFIG_OVERLAY=/config/override.yaml
+    volumes:
+      - ./beets:/config:ro
+```
+
+For example, `./beets/override.yaml`:
+
+```yaml
+paths:
+  default: $albumartist/[$year] $album%aunique{}/$track $title
+match:
+  strong_rec_thresh: 0.15
+```
+
+How `BEETS_CONFIG_OVERLAY` merges with `/app/beets_config.yaml` (or `BEETS_CONFIG`):
+-   Nested mappings (`match:`, `musicbrainz:`, `import:`, `replaygain:`, plugin blocks, etc.) are deep-merged, so you only need to write the keys you want to change. Commented-out sections (empty mappings) leave the base section intact.
+-   Inside `paths:`, keys that override an existing rule (including `comp` / `comp:true` and `singleton` / `singleton:true`) are updated in place, so overriding `comp:` does not shadow `comp:true disctotal:2..`. New custom path rules are placed ahead of the default rules in the order you write them.
+-   Lists and scalar values (including `plugins:` and `pluginpath:`) replace the base value when present in the overlay.
+-   Use absolute paths for any filesystem paths inside the overlay (for example `pluginpath:` or `smartplaylist.playlist_dir:`), because the merged config is materialized under `/tmp`.
+-   Changes to the overlay file are picked up automatically on the next health check or import without restarting the container. **Settings > Config > Connections** lists both `Config` and `Overlay` and reports any YAML syntax errors immediately.
+
+### Replacing the entire config (`BEETS_CONFIG`)
+
+Setting `BEETS_CONFIG` to another file **replaces** the shipped `/app/beets_config.yaml` (it does not merge with it). Note that `beets_config.yaml` in the repository root is the pre-build template (`plugins: musicbrainz`); Docker builds template its `plugins:` line from `build/tiers/{light,medium,full}.env`. If you want to replace the entire file, copy the baked config out of the image tag you run (for example `:latest`, `:latest-medium`, or `:latest-full`) first:
+
+```sh
+docker create --name sb docker.io/docccccc/soulbeet:latest-full \
+  && docker cp sb:/app/beets_config.yaml ./beets/config.yaml \
+  && docker rm sb
+```
+
+Important notes for custom configs:
 -   Which plugins each tier installs is listed in [beets-plugins.md](beets-plugins.md). A plugin in `plugins:` that the tier does not install shows as a warning in Settings.
 -   `plugins:` must contain `musicbrainz`. Without a metadata source plugin, Soulbeet marks beets as broken.
--   `include:` is ignored in the file you point `BEETS_CONFIG` at.
--   `mbtwopass` lives in `/opt/beets-plugins`. To keep it, set `pluginpath: [/opt/beets-plugins, /data/beets-plugins]`.
+-   `include:` is ignored in the file you point `BEETS_CONFIG` (or `BEETS_CONFIG_OVERLAY`) at.
+-   `mbtwopass` and `mbenrich` live in `/opt/beets-plugins`. If you replace `pluginpath:`, keep `/opt/beets-plugins` in the list (`pluginpath: [/opt/beets-plugins, /data/beets-plugins]`).
 -   `discogs` needs `discogs.user_token`.
--   For multi-source configs (such as MusicBrainz alongside Discogs), keep `match.distance_weights.data_source: 0.0` so beets does not penalize non-MusicBrainz candidates purely by source.
+-   For multi-source configs (such as MusicBrainz alongside Chroma or Discogs), keep `match.distance_weights.data_source: 0.0` so beets does not penalize non-MusicBrainz candidates purely by source.
 -   Soulbeet passes `--log`, which overrides `import.log`, and `--noincremental` and `--noresume`, which override `import.incremental` and `import.resume`.
 -   `library:` is not used: Soulbeet passes each music folder's own database with `-l` (see [Library databases](#library-databases)).
 
