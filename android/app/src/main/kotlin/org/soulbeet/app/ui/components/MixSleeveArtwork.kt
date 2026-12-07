@@ -774,6 +774,7 @@ fun MixSleeveBackdrop(
                                     textLayoutResult = watermarkLayout,
                                     brush = foilBrush,
                                     topLeft = watermarkTopLeft,
+                                    alpha = 1f,
                                 )
                             }
                         }

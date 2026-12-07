@@ -75,7 +75,7 @@ class MixSleeveAnimationsTest {
     @Test
     fun decadeFoilBrushProducesValidBrushesAcrossSweepAndRestPhases() {
         val decadeMotifs = listOf(MixMotif.DECADE_80S, MixMotif.DECADE_90S, MixMotif.DECADE_2000S)
-        val timestamps = longArrayOf(0L, 500L, 2400L, 4800L, 7000L, 12345L)
+        val timestamps = longArrayOf(0L, 50L, 500L, 2400L, 4800L, 5260L, 5280L, 7000L, 8499L, 8501L, 12345L)
         for (motif in decadeMotifs) {
             for (isSquare in listOf(false, true)) {
                 for (ts in timestamps) {
@@ -88,6 +88,10 @@ class MixSleeveAnimationsTest {
                         elapsedMs = ts,
                     )
                     assertNotNull("Expected non-null foil brush for $motif at $ts", brush)
+                    assertTrue(
+                        "Decade foil brush for $motif at $ts must always be ShaderBrush (never SolidColor) to avoid AndroidTextPaint sticky alpha pops",
+                        brush is androidx.compose.ui.graphics.ShaderBrush,
+                    )
                 }
             }
         }

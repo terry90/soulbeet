@@ -1182,10 +1182,22 @@ private fun makeSeamlessFoilBrush(
     val baseColor = Color(baseR, baseG, baseB, (baseA * 255f).roundToInt().coerceIn(0, 255))
     val cyc = fract(t / period)
     val activeFrac = 0.62f
-    if (cyc >= activeFrac) return SolidColor(baseColor)
-    val u = cyc / activeFrac
-    val env = smoothstep(0.0f, 0.14f, u) * (1f - smoothstep(0.86f, 1.0f, u))
-    if (env <= 0.003f) return SolidColor(baseColor)
+    val u = if (cyc < activeFrac) cyc / activeFrac else 0f
+    val env = if (cyc < activeFrac) {
+        smoothstep(0.0f, 0.14f, u) * (1f - smoothstep(0.86f, 1.0f, u))
+    } else {
+        0f
+    }
+
+    // Always return a linearGradient (never alternating SolidColor <-> ShaderBrush) so
+    // AndroidTextPaint never retains stale SolidColor alpha across shader transitions.
+    if (env <= 0.003f) {
+        return Brush.linearGradient(
+            colorStops = arrayOf(0f to baseColor, 1f to baseColor),
+            start = Offset.Zero,
+            end = Offset(canvasW.coerceAtLeast(1f), 0f),
+        )
+    }
 
     val r = (baseR + (brightR - baseR) * env).roundToInt().coerceIn(0, 255)
     val g = (baseG + (brightG - baseG) * env).roundToInt().coerceIn(0, 255)
@@ -1193,7 +1205,7 @@ private fun makeSeamlessFoilBrush(
     val a = ((baseA + boostA * env).coerceIn(0f, 1f) * 255f).roundToInt()
     val midColor = Color(r, g, b, a)
 
-    val cx = (-0.35f + u * 1.70f) * canvasW
+    val cx = (-0.35f + u * 1.95f) * canvasW
     val hw = (0.24f * canvasW).coerceAtLeast(1f)
     return Brush.linearGradient(
         colorStops = arrayOf(

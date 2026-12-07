@@ -108,7 +108,7 @@
     const gr = Math.round(baseRgb[1] + (brightRgb[1] - baseRgb[1]) * env);
     const b = Math.round(baseRgb[2] + (brightRgb[2] - baseRgb[2]) * env);
     const a = (baseA + boostA * env).toFixed(3);
-    const cx = (-0.35 + u * 1.70) * w;
+    const cx = (-0.35 + u * 1.95) * w;
     const hw = 0.24 * w;
     const g = ctx.createLinearGradient(cx - hw, 0, cx + hw, h * 0.45);
     g.addColorStop(0, baseRgba);
