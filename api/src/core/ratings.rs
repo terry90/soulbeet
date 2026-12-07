@@ -1644,6 +1644,17 @@ mod tests {
         .await;
         assert_eq!(run, vec![]);
         assert_eq!(lib.fake.ratings_set().len(), 1);
+        // Wait for the detached `forget_queued` + `prune` task from the first deletion to finish
+        // removing the empty `alice/A` directory before re-creating `alice/A/x.flac`, so `rmdir`
+        // cannot race between `create_dir_all` and `fs::write`.
+        let album_dir = lib.root.join("music/alice/A");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while album_dir.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("detached forget_queued prune should remove empty alice/A dir");
         // A file at that path again (re-imported) is checked as usual.
         lib.write("alice/A/x.flac", b"audio");
         let run = auto_delete_songs(
