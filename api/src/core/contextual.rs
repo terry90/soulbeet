@@ -17,26 +17,28 @@ use chrono::{Datelike, Timelike, Utc};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::{DiscoveryStatus, DiscoveryTrack};
 use shared::recommendation::{
-    canonical_mix_title, discovery_name, Candidate, CandidateReason, CandidateSet,
-    ContextualMixDefinition, ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary,
-    ContextualMixTrack, CultureBucket, CultureSteering, DiscoveryProfile, MixSelectionRules,
-    MixSortOrder, SeedRadioRequest, SeedRadioResponse, SeedRadioTrack, SetMixEnabledRequest,
-    UpdateCultureProfileRequest, UpsertContextualMixRequest, UserCultureProfile, WeatherCondition,
-    WeatherSnapshot,
+    canonical_mix_title, discovery_name, CandidateReason, CandidateSet, ContextualMixDefinition,
+    ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary, ContextualMixTrack,
+    CultureBucket, CultureSteering, DiscoveryProfile, MixSelectionRules, MixSortOrder,
+    SetMixEnabledRequest, UpdateCultureProfileRequest, UpsertContextualMixRequest,
+    UserCultureProfile, WeatherCondition, WeatherSnapshot,
 };
+#[cfg(test)]
+use shared::recommendation::{SeedRadioRequest, SeedRadioResponse};
 use soulbeet::engine::contextual::MAX_TRACKS_PER_ARTIST;
 use soulbeet::navidrome::models::{NativeBrowseSong, SubsonicNamedGenre, SubsonicSong};
 use soulbeet::navidrome::{filepath_rules, NavidromeClient, PlaylistMeta, SmartPlaylistChange};
-use soulbeet::{MusicKnowledge, NavidromeError};
+#[cfg(test)]
+use soulbeet::MusicKnowledge;
+use soulbeet::NavidromeError;
 use sqlx::SqlitePool;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
 use crate::core::discovery::{expires_at_with_seasonal, parse_profiles, SeasonalExpiryLookup};
 use crate::core::index::NavidromeOf;
-use crate::core::library::{navidrome_failure, navidrome_for, NavidromePlace};
+use crate::core::library::{navidrome_failure, NavidromePlace};
 use crate::models::contextual::{
     ContextualMixDefinitionRow, ContextualMixStateRow, UserCultureProfileRow,
 };
@@ -170,6 +172,7 @@ pub(crate) fn invalidate_library_snapshot_cache(user_id: &str) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     cache.retain(|(uid, _), _| uid != user_id);
+    crate::core::endless::invalidate_catalog_cache(user_id);
 }
 
 /// Drops all cached Navidrome library snapshots across all users (called on global broadcasts).
@@ -178,6 +181,7 @@ pub(crate) fn invalidate_all_library_snapshot_caches() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     cache.clear();
+    crate::core::endless::invalidate_all_catalog_caches();
 }
 
 /// Clears stale `song_id` values on pending discovery tracks when the stored `song_id` no longer
@@ -3419,183 +3423,26 @@ pub(crate) async fn list_triage_queue_in(
 /// 1. Returns matching owned tracks from Navidrome immediately for zero-wait playback.
 /// 2. Queries `MusicKnowledge::similar_artists` + `artist_top_tracks` to produce unowned
 ///    `prefetch_candidates` ready for fast background acquisition.
+#[cfg(test)]
 pub(crate) async fn start_seed_radio_in(
     navidrome: &dyn NavidromeOf,
     knowledge: &dyn MusicKnowledge,
     ctx: &UserCtx,
     req: &SeedRadioRequest,
 ) -> Result<SeedRadioResponse, Failure> {
-    let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck).await?;
-    let limit = req.limit.unwrap_or(20).clamp(5, 50);
-
-    let (mut seed_artist, mut seed_track, mut seed_mbid) = (
-        req.seed_artist.clone().filter(|s| !s.trim().is_empty()),
-        req.seed_track.clone().filter(|s| !s.trim().is_empty()),
-        req.seed_artist_mbid.clone().filter(|s| !s.trim().is_empty()),
-    );
-
-    let mut owned_tracks: Vec<SeedRadioTrack> = Vec::new();
-    let mut owned_keys: HashSet<String> = HashSet::new();
-
-    if let Some(song_id) = req.seed_song_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        if let Some(song) = navi
-            .get_song(song_id)
-            .await
-            .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?
-        {
-            if seed_artist.is_none() {
-                seed_artist = song.artist.clone();
-            }
-            if seed_track.is_none() {
-                seed_track = Some(song.title.clone());
-            }
-            let artist_name = song.artist.clone().unwrap_or_default();
-            owned_keys.insert(CandidateSet::key(&artist_name, &song.title));
-            owned_tracks.push(SeedRadioTrack {
-                song_id: song.id,
-                title: song.title,
-                artist: artist_name.clone(),
-                album: song.album,
-                duration: song.duration,
-                rating: normalized_rating(song.user_rating),
-                starred: song.starred.is_some(),
-                reason: CandidateReason::RadioSeed {
-                    seed_artist: artist_name,
-                },
-            });
-        }
-    }
-
-    let seed_artist = seed_artist.ok_or_else(|| {
-        Failure::new(
-            FailureCode::InvalidInput,
-            Stage::Input,
-            RetryAdvice::NotRetryable,
-            "Provide seed_song_id or seed_artist to start Seed Radio",
-        )
-    })?;
-
-    if seed_mbid.is_none() {
-        seed_mbid = knowledge.resolve_artist(&seed_artist).await.ok().flatten();
-    }
-
-    let all_songs = fetch_library_snapshot_cached(&ctx.user_id, &navi)
-        .await
-        .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
-
-    // Track every song in the user's library so already-owned tracks are never returned as
-    // unowned `prefetch_candidates`.
-    let library_keys: HashSet<String> = all_songs
-        .iter()
-        .map(|s| CandidateSet::key(s.artist.as_deref().unwrap_or(""), &s.title))
-        .collect();
-
-    let seed_artist_key = discovery_name(&seed_artist);
-    for song in all_songs.iter() {
-        if owned_tracks.len() >= 4 {
-            break;
-        }
-        let artist_name = song.artist.as_deref().unwrap_or("");
-        if discovery_name(artist_name) == seed_artist_key {
-            let key = CandidateSet::key(artist_name, &song.title);
-            if owned_keys.insert(key) {
-                owned_tracks.push(SeedRadioTrack {
-                    song_id: song.id.clone(),
-                    title: song.title.clone(),
-                    artist: artist_name.to_string(),
-                    album: song.album.clone(),
-                    duration: song.duration,
-                    rating: normalized_rating(song.user_rating),
-                    starred: song.starred.is_some(),
-                    reason: CandidateReason::MoreFromArtist {
-                        artist: seed_artist.clone(),
-                    },
-                });
-            }
-        }
-    }
-
-    let mut prefetch_candidates: Vec<Candidate> = Vec::new();
-    let mut seen_prefetch: HashSet<String> = HashSet::new();
-
-    if let Some(ref mbid) = seed_mbid {
-        if let Ok(neighbours) = knowledge.similar_artists(&seed_artist, mbid, 12).await {
-            for neighbour in &neighbours {
-                let n_key = discovery_name(&neighbour.artist.name);
-                for song in all_songs.iter() {
-                    if owned_tracks.len() >= limit {
-                        break;
-                    }
-                    let artist_name = song.artist.as_deref().unwrap_or("");
-                    if discovery_name(artist_name) == n_key {
-                        let key = CandidateSet::key(artist_name, &song.title);
-                        if owned_keys.insert(key) {
-                            owned_tracks.push(SeedRadioTrack {
-                                song_id: song.id.clone(),
-                                title: song.title.clone(),
-                                artist: artist_name.to_string(),
-                                album: song.album.clone(),
-                                duration: song.duration,
-                                rating: normalized_rating(song.user_rating),
-                                starred: song.starred.is_some(),
-                                reason: CandidateReason::SimilarArtist {
-                                    seed_artist: seed_artist.clone(),
-                                    artist: artist_name.to_string(),
-                                },
-                            });
-                            break;
-                        }
-                    }
-                }
-
-                if prefetch_candidates.len() < 5 {
-                    if let Some(ref n_mbid) = neighbour.artist.mbid {
-                        if let Ok(top) = knowledge.artist_top_tracks(n_mbid, 3).await {
-                            for tr in top {
-                                let key = CandidateSet::key(&tr.artist.name, &tr.title);
-                                if !library_keys.contains(&key)
-                                    && !owned_keys.contains(&key)
-                                    && seen_prefetch.insert(key)
-                                {
-                                    prefetch_candidates.push(Candidate {
-                                        artist: tr.artist.name.clone(),
-                                        track: tr.title,
-                                        album: None,
-                                        mbid: tr.mbid,
-                                        score: neighbour.score,
-                                        signals: vec!["seed_radio_similar".into()],
-                                        source: "seed_radio".into(),
-                                        artist_listener_count: None,
-                                        primary_genre: None,
-                                        release_year: None,
-                                        artist_mbid: tr.artist.mbid,
-                                        reason: Some(CandidateReason::SimilarArtist {
-                                            seed_artist: seed_artist.clone(),
-                                            artist: tr.artist.name,
-                                        }),
-                                        culture_bucket: Some(CultureBucket::TasteWildcard),
-                                    });
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let seed_label = match seed_track {
-        Some(track) => format!("{seed_artist} — {track}"),
-        None => seed_artist,
-    };
-
-    Ok(SeedRadioResponse {
-        radio_id: Uuid::new_v4().to_string(),
-        seed_label,
-        owned_tracks,
-        prefetch_candidates,
-    })
+    let empty_sonic = std::sync::RwLock::new(soulbeet::sonic::SonicIndex::default());
+    let settings = UserSettings::defaults(&ctx.user_id);
+    crate::core::endless::start_radio_in(
+        navidrome,
+        knowledge,
+        None,
+        None,
+        &empty_sonic,
+        ctx,
+        &settings,
+        req,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -4487,10 +4334,15 @@ mod tests {
             kb.calls.lock().unwrap().as_slice(),
             &[("Seed Artist".to_string(), "mb-seed".to_string(), 12)]
         );
-        assert_eq!(resp.owned_tracks.len(), 3);
         assert_eq!(resp.owned_tracks[0].song_id, "s-seed");
-        assert_eq!(resp.owned_tracks[1].song_id, "s-seed-2");
-        assert_eq!(resp.owned_tracks[2].song_id, "s-n1");
+        let owned_ids: HashSet<&str> = resp
+            .owned_tracks
+            .iter()
+            .map(|t| t.song_id.as_str())
+            .collect();
+        assert!(owned_ids.contains("s-seed-2"));
+        assert!(owned_ids.contains("s-n1"));
+        assert!(resp.owned_tracks[0].reason_label.is_some());
         assert_eq!(resp.prefetch_candidates.len(), 1);
         assert_eq!(resp.prefetch_candidates[0].track, "Brand New Track");
     }

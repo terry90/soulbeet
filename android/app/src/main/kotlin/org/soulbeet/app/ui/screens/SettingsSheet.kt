@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -67,7 +68,14 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SheetNoticeBanner
+import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
+import org.soulbeet.media.ENDLESS_FEEL_BALANCED
+import org.soulbeet.media.ENDLESS_FEEL_TIGHT
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
+import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
@@ -85,6 +93,11 @@ fun SettingsSheet(
     onSelectQualityProfile: (String) -> Unit,
     onSelectReplayGainMode: (String) -> Unit,
     onChangeReplayGainPreampDb: (Float) -> Unit,
+    onToggleEndlessEnabled: (Boolean) -> Unit = {},
+    onSelectEndlessFeel: (String) -> Unit = {},
+    onChangeEndlessBatchSize: (Int) -> Unit = {},
+    onChangeEndlessTriggerRemaining: (Int) -> Unit = {},
+    onToggleEndlessIncludeDiscovery: (Boolean) -> Unit = {},
     onSelectCacheQuota: (Long) -> Unit,
     onClearUnpinnedCache: () -> Unit,
     onToggleAcceptShares: (Boolean) -> Unit,
@@ -344,7 +357,192 @@ fun SettingsSheet(
 
             HorizontalDivider(color = colors.borderSubtle)
 
-            // 3b. Offline Cache Quota & Cleanup
+            // 3b. Endless Playback
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val endlessEnabled = state.playback.endlessEnabled
+                val endlessFeel = state.playback.endlessFeel
+                val endlessBatchSize = state.playback.endlessBatchSize
+                    .coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+                val endlessTriggerRemaining = state.playback.endlessTriggerRemaining
+                    .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING)
+                val endlessIncludeDiscovery = state.playback.endlessIncludeDiscovery
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Filled.AllInclusive, contentDescription = null, tint = colors.leafText)
+                        Column {
+                            Text("Endless Playback", style = type.body, color = colors.textPrimary)
+                            Text(
+                                "Automatically queue similar tracks before playback ends",
+                                style = type.bodySm,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = endlessEnabled,
+                        onCheckedChange = onToggleEndlessEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.leafInk,
+                            checkedTrackColor = colors.leafSolid,
+                            uncheckedThumbColor = colors.textMuted,
+                            uncheckedTrackColor = colors.surface,
+                        ),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Default Feel",
+                        style = type.bodySm,
+                        color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SegmentedOptionChip(
+                            label = "Tight",
+                            selected = endlessFeel == ENDLESS_FEEL_TIGHT,
+                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_TIGHT) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SegmentedOptionChip(
+                            label = "Balanced",
+                            selected = endlessFeel == ENDLESS_FEEL_BALANCED,
+                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_BALANCED) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SegmentedOptionChip(
+                            label = "Adventurous",
+                            selected = endlessFeel == ENDLESS_FEEL_ADVENTUROUS,
+                            onClick = { onSelectEndlessFeel(ENDLESS_FEEL_ADVENTUROUS) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Batch Size",
+                            style = type.bodySm,
+                            color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
+                        )
+                        Text(
+                            text = "$endlessBatchSize tracks",
+                            style = type.monoSm,
+                            color = if (endlessEnabled) colors.textSecondary else colors.textMuted,
+                        )
+                    }
+                    Slider(
+                        value = endlessBatchSize.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = raw.roundToInt().coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+                            if (snapped != endlessBatchSize) {
+                                onChangeEndlessBatchSize(snapped)
+                            }
+                        },
+                        valueRange = MIN_ENDLESS_BATCH_SIZE.toFloat()..MAX_ENDLESS_BATCH_SIZE.toFloat(),
+                        steps = (MAX_ENDLESS_BATCH_SIZE - MIN_ENDLESS_BATCH_SIZE - 1).coerceAtLeast(0),
+                        enabled = endlessEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.leafSolid,
+                            activeTrackColor = colors.leafSolid,
+                            inactiveTrackColor = colors.surface,
+                        ),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Refill Threshold",
+                            style = type.bodySm,
+                            color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
+                        )
+                        Text(
+                            text = "$endlessTriggerRemaining remaining",
+                            style = type.monoSm,
+                            color = if (endlessEnabled) colors.textSecondary else colors.textMuted,
+                        )
+                    }
+                    Slider(
+                        value = endlessTriggerRemaining.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = raw.roundToInt()
+                                .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING)
+                            if (snapped != endlessTriggerRemaining) {
+                                onChangeEndlessTriggerRemaining(snapped)
+                            }
+                        },
+                        valueRange = MIN_ENDLESS_TRIGGER_REMAINING.toFloat()..MAX_ENDLESS_TRIGGER_REMAINING.toFloat(),
+                        steps = (MAX_ENDLESS_TRIGGER_REMAINING - MIN_ENDLESS_TRIGGER_REMAINING - 1).coerceAtLeast(0),
+                        enabled = endlessEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.leafSolid,
+                            activeTrackColor = colors.leafSolid,
+                            inactiveTrackColor = colors.surface,
+                        ),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Include Staged Discovery Tracks",
+                            style = type.bodySm,
+                            color = if (endlessEnabled) colors.textPrimary else colors.textMuted,
+                        )
+                        Text(
+                            text = "Allow unreviewed Discovery tracks in Endless queues",
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = endlessIncludeDiscovery,
+                        onCheckedChange = onToggleEndlessIncludeDiscovery,
+                        enabled = endlessEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.leafInk,
+                            checkedTrackColor = colors.leafSolid,
+                            uncheckedThumbColor = colors.textMuted,
+                            uncheckedTrackColor = colors.surface,
+                        ),
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
+            // 3c. Offline Cache Quota & Cleanup
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val cacheStats = state.cacheStats
                 val usedBytes = cacheStats?.totalAudioBytes?.toLong() ?: 0L

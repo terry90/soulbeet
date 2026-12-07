@@ -282,6 +282,9 @@ fn argument_of(setting: Setting) -> &'static str {
         Setting::DiscoveryLifetimes => "discovery_lifetime_days",
         Setting::DiscoveryPlaylistNames => "discovery_playlist_names",
         Setting::DiscoveryPromoteThreshold => "discovery_promote_threshold",
+        Setting::EndlessFeel => "endless_feel",
+        Setting::EndlessBatchSize => "endless_batch_size",
+        Setting::EndlessTriggerRemaining => "endless_trigger_remaining",
     }
 }
 

@@ -408,6 +408,15 @@ fn DesktopShell() -> Element {
                             save_queue_ids.set(Some(ids));
                         }
                     })),
+                    on_toggle_endless: Some(EventHandler::new(move |enabled| {
+                        studio.toggle_endless(player, enabled);
+                    })),
+                    on_change_endless_feel: Some(EventHandler::new(move |feel| {
+                        studio.set_endless_feel(player, feel);
+                    })),
+                    on_refresh_endless: Some(EventHandler::new(move |_| {
+                        studio.refresh_endless(player);
+                    })),
                 }
             }
 

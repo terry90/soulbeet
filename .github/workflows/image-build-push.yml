@@ -251,24 +251,28 @@ jobs:
           py() { docker run --rm --entrypoint=/usr/bin/python3 "$IMG" "$@"; }
           case "${{ matrix.tier }}" in
             light)
-              # Light must NOT have chroma deps in /opt/venv. The import is
+              # Light must NOT have chroma deps in /opt/venv or /opt/sonic. The import is
               # EXPECTED to fail, so capture output instead of piping the
               # nonzero docker run into grep (pipefail would flag it).
               out=$(py -c "import acoustid" 2>&1 || true)
               grep -q ModuleNotFoundError <<<"$out" \
                 || { echo "FAIL: light tier should not have acoustid"; exit 1; }
+              py -c "import os, sys; sys.exit(0 if not os.path.exists('/opt/sonic') else 1)" \
+                || { echo "FAIL: light tier should not have /opt/sonic"; exit 1; }
               echo "light tier smoke OK"
               ;;
             medium)
-              # Medium must have fpcalc on PATH and pyacoustid in /opt/venv.
+              # Medium must have fpcalc on PATH and pyacoustid in /opt/venv, and must NOT have /opt/sonic.
               docker run --rm --entrypoint=/usr/bin/fpcalc "$IMG" -version
               py -c "import acoustid"
+              py -c "import os, sys; sys.exit(0 if not os.path.exists('/opt/sonic') else 1)" \
+                || { echo "FAIL: medium tier should not have /opt/sonic"; exit 1; }
               echo "medium tier smoke OK"
               ;;
             full)
               # Full must have ffmpeg, Pillow, the replaygain plugin module,
-              # bundled plugins, deno, yt-dlp/ytmusicapi, and must NOT have
-              # PyGObject (Pitfall 2 mitigation).
+              # bundled plugins, deno, yt-dlp/ytmusicapi, the Endless sonic worker
+              # with real ONNX inference, and must NOT have PyGObject (Pitfall 2 mitigation).
               # Capture ffmpeg -version: piping it straight into head -1
               # kills ffmpeg with SIGPIPE, which pipefail turns into failure.
               ffv=$(docker run --rm --entrypoint=/usr/local/bin/ffmpeg "$IMG" -version)
@@ -280,6 +284,9 @@ jobs:
               py -c "import sys; sys.path.insert(0, '/opt/beets-plugins'); import mbenrich, mbtwopass"
               # Run in isolated mode (-I) matching protocol.rs so /opt/venv cannot satisfy yt-dlp deps.
               py -I -c "import sys; sys.path.insert(0, '/opt/ytdlp/lib/python3.11/site-packages'); import yt_dlp, yt_dlp_ejs, ytmusicapi"
+              # Run the Endless sonic worker self-test in isolated mode (-I), verifying real
+              # onnxruntime + discogs-effnet-bsdynamic-1.onnx inference on both amd64 and arm64.
+              py -I /opt/sonic/worker.py --self-test
               out=$(py -c "import gi" 2>&1 || true)
               grep -q ModuleNotFoundError <<<"$out" \
                 || { echo "FAIL: full tier should not have PyGObject"; exit 1; }

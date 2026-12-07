@@ -2,6 +2,7 @@ pub mod auto_browse;
 pub mod cache;
 pub mod connect;
 pub mod db;
+pub mod endless;
 pub mod error;
 pub mod ffi;
 pub mod models;
@@ -12,6 +13,7 @@ pub mod subsonic;
 pub mod sync;
 pub mod transfers;
 
+pub use crate::endless::{EndlessEngine, EndlessSettings};
 pub use crate::share::{
     ShareClient, ShareDirection, ShareHistoryEntry, ShareHistoryPage, ShareRecipient,
     ShareTargetCheck, ShareTrackEntry, ShareTracksRequest, ShareTracksResponse,
@@ -19,6 +21,7 @@ pub use crate::share::{
 pub use crate::transfers::{
     TransferEvent, TransferGroup, TransferItem, TransferSnapshot, TransferState, TransfersClient,
 };
+pub use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 
 uniffi::setup_scaffolding!();
 
@@ -62,6 +65,7 @@ pub struct SoulbeetCore {
     outbox: MutationOutbox,
     search: SearchEngine,
     share: ShareClient,
+    endless: EndlessEngine,
     auto_browse: AutoBrowseEngine,
     connect: Arc<ConnectClient>,
     transfers: Arc<TransfersClient>,
@@ -117,6 +121,12 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
         )?;
+        let endless = EndlessEngine::new(
+            pool.clone(),
+            http.clone(),
+            config.soulbeet_base_url.clone(),
+            soulbeet_auth.clone(),
+        );
         let transfers = Arc::new(TransfersClient::new(
             http,
             config.soulbeet_base_url.clone(),
@@ -143,6 +153,7 @@ impl SoulbeetCore {
             outbox,
             search,
             share,
+            endless,
             auto_browse,
             connect,
             transfers,
@@ -171,6 +182,10 @@ impl SoulbeetCore {
 
     pub fn share_client(&self) -> &ShareClient {
         &self.share
+    }
+
+    pub fn endless_engine(&self) -> &EndlessEngine {
+        &self.endless
     }
 
     pub fn auto_browse(&self) -> &AutoBrowseEngine {
@@ -907,6 +922,44 @@ impl SoulbeetCore {
         self.transfers
             .change_password(current_password, new_password)
             .await
+    }
+
+    // --- Endless Continuation, Radio & Sonic Availability ---
+
+    pub async fn endless_next(&self, req: EndlessRequest) -> CoreResult<EndlessResponse> {
+        self.endless
+            .endless_next(req, self.is_offline_only())
+            .await
+    }
+
+    pub async fn start_radio(
+        &self,
+        seed_song_id: Option<String>,
+        seed_artist: Option<String>,
+        limit: usize,
+    ) -> CoreResult<Vec<EndlessTrack>> {
+        self.endless
+            .start_radio(seed_song_id, seed_artist, limit, self.is_offline_only())
+            .await
+    }
+
+    pub async fn get_endless_settings(&self) -> CoreResult<EndlessSettings> {
+        self.endless
+            .get_endless_settings(self.is_offline_only())
+            .await
+    }
+
+    pub async fn update_endless_settings(
+        &self,
+        settings: EndlessSettings,
+    ) -> CoreResult<EndlessSettings> {
+        self.endless
+            .update_endless_settings(settings, self.is_offline_only())
+            .await
+    }
+
+    pub async fn is_sonic_available(&self) -> CoreResult<bool> {
+        self.endless.is_sonic_available().await
     }
 }
 

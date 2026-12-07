@@ -38,7 +38,7 @@ pub(crate) fn inside(path: &str) -> Option<&Path> {
 /// whose size is `song.size`. A link below the root is refused: Navidrome follows links by
 /// default (conf/configuration.go:608) and lists a linked file as a song of its own
 /// (scanner/walk_dir_tree.go:131-152), so that song is not the file the link leads to.
-pub(super) async fn local_file_in(
+pub(crate) async fn local_file_in(
     db: &SqlitePool,
     song: &NativeSong,
     music_path: Option<&Path>,
@@ -675,6 +675,10 @@ mod tests {
             rg_album_peak: None,
             rg_track_gain: None,
             rg_track_peak: None,
+            bpm: 0,
+            original_year: 0,
+            release_year: 0,
+            tags: Default::default(),
         }
     }
 

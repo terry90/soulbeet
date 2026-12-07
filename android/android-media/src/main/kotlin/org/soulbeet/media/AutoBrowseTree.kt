@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaConstants
 import org.soulbeet.core.FfiAutoBrowseNode
 import org.soulbeet.core.FfiAutoNodeKind
+import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.corebindings.CoreClient
 import java.io.File
@@ -90,6 +91,8 @@ object AutoBrowseTree {
     const val EXTRA_RG_TRACK_PEAK: String = "org.soulbeet.media.extra.RG_TRACK_PEAK"
     const val EXTRA_RG_ALBUM_PEAK: String = "org.soulbeet.media.extra.RG_ALBUM_PEAK"
     const val EXTRA_IS_ALBUM_CONTEXT: String = "org.soulbeet.media.extra.IS_ALBUM_CONTEXT"
+    const val EXTRA_IS_ENDLESS: String = "org.soulbeet.extra.IS_ENDLESS"
+    const val EXTRA_REASON_LABEL: String = "org.soulbeet.extra.REASON_LABEL"
 
     const val EXTRAS_KEY_CONTENT_STYLE_SUPPORTED: String =
         "android.media.browse.CONTENT_STYLE_SUPPORTED"
@@ -363,6 +366,73 @@ object AutoBrowseTree {
     fun isAlbumContextFromExtras(extras: Bundle?): Boolean =
         extras?.getBoolean(EXTRA_IS_ALBUM_CONTEXT, false) ?: false
 
+    fun isEndlessFromExtras(extras: Bundle?): Boolean =
+        extras?.getBoolean(EXTRA_IS_ENDLESS, false) ?: false
+
+    fun reasonLabelFromExtras(extras: Bundle?): String? =
+        extras?.getString(EXTRA_REASON_LABEL)?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Returns a copy of [item] with its Endless marker and optional [reasonLabel] updated in
+     * `mediaMetadata.extras`. Clearing Endless (`isEndless = false`) removes `EXTRA_REASON_LABEL`.
+     */
+    fun withEndlessFlag(
+        item: MediaItem,
+        isEndless: Boolean,
+        reasonLabel: String? = null,
+    ): MediaItem {
+        val nextExtras = Bundle().apply {
+            item.mediaMetadata.extras?.let { putAll(it) }
+            putBoolean(EXTRA_IS_ENDLESS, isEndless)
+            if (isEndless && !reasonLabel.isNullOrBlank()) {
+                putString(EXTRA_REASON_LABEL, reasonLabel.trim())
+            } else if (!isEndless) {
+                remove(EXTRA_REASON_LABEL)
+            }
+        }
+        val nextMeta = item.mediaMetadata.buildUpon()
+            .setExtras(nextExtras)
+            .build()
+        return item.buildUpon()
+            .setMediaMetadata(nextMeta)
+            .build()
+    }
+
+    /**
+     * Converts an [FfiEndlessTrack] into a fallback [FfiTrack] when the track is not yet present
+     * in the local SQLite mirror.
+     */
+    fun endlessTrackToFfiTrack(track: FfiEndlessTrack): FfiTrack = FfiTrack(
+        id = track.songId,
+        title = track.title.ifBlank { "Track" },
+        artistId = null,
+        artistName = track.artist,
+        albumId = track.albumId,
+        albumName = track.album.orEmpty(),
+        trackNumber = null,
+        discNumber = null,
+        durationSecs = track.duration.coerceAtLeast(0L),
+        year = null,
+        genre = null,
+        bitRate = null,
+        suffix = null,
+        contentType = null,
+        sizeBytes = null,
+        coverArtId = track.coverArtId?.takeIf { it.isNotBlank() } ?: track.songId,
+        path = null,
+        starred = track.starred,
+        userRating = track.rating.toLong(),
+        playCount = 0L,
+        lastPlayedAt = null,
+        musicbrainzId = null,
+        isDiscovery = track.isDiscovery,
+        rgTrackGain = track.rgTrackGain,
+        rgAlbumGain = track.rgAlbumGain,
+        rgTrackPeak = track.rgTrackPeak,
+        rgAlbumPeak = track.rgAlbumPeak,
+        updatedAt = 0L,
+    )
+
     /**
      * Infers whether a multi-track queue belongs to a single album (used during session restore
      * and Connect playback handoff so `ReplayGainMode.AUTO` preserves album dynamics).
@@ -385,6 +455,8 @@ object AutoBrowseTree {
         sourceLabel: String? = null,
         isArtCached: Boolean = false,
         isAlbumContext: Boolean = false,
+        isEndless: Boolean = false,
+        reasonLabel: String? = null,
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(EXTRA_IS_DISCOVERY, track.isDiscovery)
@@ -404,6 +476,12 @@ object AutoBrowseTree {
             }
             if (isOfflineCached) {
                 putLong(EXTRAS_KEY_DOWNLOAD_STATUS, EXTRAS_VALUE_DOWNLOAD_STATUS_DOWNLOADED)
+            }
+            if (isEndless) {
+                putBoolean(EXTRA_IS_ENDLESS, true)
+            }
+            if (!reasonLabel.isNullOrBlank()) {
+                putString(EXTRA_REASON_LABEL, reasonLabel.trim())
             }
             putReplayGainExtras(this, track, isAlbumContext = isAlbumContext)
         }

@@ -40,6 +40,11 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessRequest
+import org.soulbeet.core.FfiEndlessResponse
+import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
@@ -764,6 +769,7 @@ class ConnectRemoteControlTest {
                 isPlaying = true,
                 queueSongIds = listOf("", "song-a", "song-b", "song-c"),
                 queueIndex = 3u,
+                endless = true,
             )
             listener.onConnectEvent(
                 FfiConnectEvent.Command(
@@ -778,7 +784,21 @@ class ConnectRemoteControlTest {
 
             assertEquals(2, bridge.playQueueCalls.size)
             assertEquals(2, bridge.playQueueCalls[1].startIndex)
+            assertEquals(listOf(true), bridge.endlessCalls)
             assertEquals("Playback handed off to this phone", notices.last())
+
+            // Transferring again with endless = false must explicitly disable Endless.
+            listener.onConnectEvent(
+                FfiConnectEvent.Command(
+                    fromDeviceId = "desk-1",
+                    command = FfiConnectCommand.TransferPlayback(
+                        fromDeviceId = "desk-1",
+                        snapshot = transferSnap.copy(endless = false),
+                    ),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(listOf(true, false), bridge.endlessCalls)
         } finally {
             eventsJob.cancel()
             controller.detachAndDisconnect(core)
@@ -1016,6 +1036,74 @@ class ConnectRemoteControlTest {
         assertNull(findRemoteQueueIndexForTrackId(snap, "non-existent"))
     }
 
+    @Test
+    fun connectSetEndlessCommandAndSnapshotFlagRoundTrip() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val bridge = FakeConnectPlaybackBridge()
+        val repo = SoulbeetMediaRepository()
+        repo.updateEndlessEnabled(true)
+        val core = StubCoreClient(tracks = emptyMap())
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = controllerScope,
+            playbackBridge = bridge,
+            mediaRepository = repo,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+
+        try {
+            val localSnap = controller.buildLocalPlaybackSnapshot()
+            assertTrue(localSnap.endless)
+
+            controller.attachCore(core)
+            val listener = requireNotNull(core.capturedEventListener)
+            listener.onConnectEvent(
+                FfiConnectEvent.Command(
+                    fromDeviceId = "dev-remote",
+                    command = FfiConnectCommand.SetEndless(enabled = false),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(listOf(false), bridge.endlessCalls)
+
+            val sent = controller.sendSetEndless("dev-remote", true)
+            assertTrue(sent)
+            assertEquals(
+                listOf("dev-remote" to FfiConnectCommand.SetEndless(enabled = true)),
+                core.sentCommands,
+            )
+
+            val remoteSnap = sampleSnapshot(songId = "song-1", endless = true)
+            val state = AppUiState(
+                controlledDeviceId = "dev-remote",
+                connectState = FfiConnectState(
+                    connected = true,
+                    devices = listOf(
+                        FfiConnectDevice(
+                            deviceId = "dev-remote",
+                            name = "Desktop",
+                            platform = FfiDevicePlatform.DESKTOP,
+                            isActive = true,
+                            lastSeenUnix = 1_000L,
+                            snapshot = remoteSnap,
+                        ),
+                    ),
+                    activeDeviceId = "dev-remote",
+                    snapshots = mapOf("dev-remote" to remoteSnap),
+                ),
+            )
+            assertTrue(state.effectiveEndlessEnabled)
+            assertTrue(state.effectivePlayback.endlessEnabled)
+        } finally {
+            controller.detachAndDisconnect(core)
+            controllerScope.cancel()
+        }
+    }
+
     private fun sampleSnapshot(
         songId: String? = "song-1",
         title: String? = "Song",
@@ -1033,6 +1121,7 @@ class ConnectRemoteControlTest {
         queueWindowStart: UInt = 0u,
         queueTracks: List<FfiConnectQueueItem> = emptyList(),
         queueTracksOffset: UInt = 0u,
+        endless: Boolean = false,
     ): FfiPlaybackSnapshot = FfiPlaybackSnapshot(
         songId = songId,
         title = title,
@@ -1054,6 +1143,7 @@ class ConnectRemoteControlTest {
         muted = false,
         queueTracks = queueTracks,
         queueTracksOffset = queueTracksOffset,
+        endless = endless,
     )
 
     private fun sampleTrack(id: String, title: String, artist: String): FfiTrack = FfiTrack(
@@ -1106,6 +1196,7 @@ class ConnectRemoteControlTest {
         var playCount = 0
         var pauseCount = 0
         val playQueueCalls = mutableListOf<PlayQueueCall>()
+        val endlessCalls = mutableListOf<Boolean>()
 
         override fun play() { playCount++ }
         override fun pause() { pauseCount++ }
@@ -1115,6 +1206,7 @@ class ConnectRemoteControlTest {
         override fun seekTo(positionMs: Long) = Unit
         override fun setShuffleEnabled(enabled: Boolean) = Unit
         override fun setRepeatMode(repeatMode: Int) = Unit
+        override fun setEndlessEnabled(enabled: Boolean) { endlessCalls.add(enabled) }
         override fun playQueueIndex(index: Int) = Unit
         override fun removeQueueItemAt(index: Int) = Unit
         override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
@@ -1150,6 +1242,7 @@ class ConnectRemoteControlTest {
         var capturedEventListener: CoreEventListener? = null
         var getTracksByIdsCalls: Int = 0
         val transferredSnapshots = mutableListOf<Pair<String, FfiPlaybackSnapshot>>()
+        val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
 
         override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> {
             getTracksByIdsCalls++
@@ -1171,7 +1264,9 @@ class ConnectRemoteControlTest {
         override fun clearTransferListener() = Unit
         override suspend fun connectClaimActive() = Unit
         override suspend fun connectRenameDevice(name: String) = Unit
-        override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
+        override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) {
+            sentCommands.add(targetDeviceId to command)
+        }
         override suspend fun connectState(): FfiConnectState = FfiConnectState(
             connected = true,
             devices = emptyList(),
@@ -1253,5 +1348,12 @@ class ConnectRemoteControlTest {
         override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = null
         override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
         override suspend fun checkShareTarget(songId: String?, albumId: String?): FfiShareTargetCheck = throw UnsupportedOperationException()
+        override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
+            FfiEndlessResponse(tracks = emptyList(), feel = req.feel ?: FfiEndlessFeel.BALANCED, usedSonic = false)
+        override suspend fun startRadio(seedSongId: String?, seedArtist: String?, limit: UInt): List<FfiEndlessTrack> = emptyList()
+        override suspend fun getEndlessSettings(): FfiEndlessSettings =
+            FfiEndlessSettings(enabled = true, feel = FfiEndlessFeel.BALANCED, batchSize = 5u, triggerRemaining = 2u, includeDiscovery = false)
+        override suspend fun updateEndlessSettings(settings: FfiEndlessSettings): FfiEndlessSettings = settings
+        override suspend fun isSonicAvailable(): Boolean = false
     }
 }

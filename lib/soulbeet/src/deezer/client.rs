@@ -13,8 +13,8 @@ use shared::search_norm::{classify_track_variant, fold_search_text};
 use super::models::{
     AlbumDetailResponse, AlbumTrackItem, ArtistDetailResponse, ArtistHit, DeezerAlbumDetail,
     DeezerAlbumTrack, DeezerArtistAlbum, DeezerArtistDetail, DeezerPlaylist, DeezerPlaylistTrack,
-    DeezerSearchAlbum, DeezerSearchArtist, DeezerSearchTrack, DeezerTrack, Envelope,
-    PlaylistResponse, PlaylistTrackItem, RadioTrack,
+    DeezerRelatedArtist, DeezerSearchAlbum, DeezerSearchArtist, DeezerSearchTrack, DeezerTrack,
+    Envelope, PlaylistResponse, PlaylistTrackItem, RadioTrack,
 };
 use crate::catalog_rank::{
     clean_release_date, dedup_and_order_artist_albums, dedup_artist_top_tracks,
@@ -23,7 +23,7 @@ use crate::catalog_rank::{
 };
 use crate::knowledge::{
     cached, KnowledgeError, TTL_DEEZER_ARTIST, TTL_DEEZER_DETAIL, TTL_DEEZER_RADIO,
-    TTL_DEEZER_SEARCH,
+    TTL_DEEZER_SEARCH, TTL_SIMILAR_ARTISTS,
 };
 use crate::playlist_import::{
     pinned_https_redirect, read_bounded_bytes, MAX_RESPONSE_BYTES,
@@ -516,6 +516,17 @@ impl DeezerClient {
         let key = format!("kc1:deezer:artist_top:{id}:{limit}");
         cached(self.cache.as_ref(), &key, TTL_DEEZER_DETAIL, async {
             self.list(&format!("/artist/{id}/top?limit={limit}")).await
+        })
+        .await
+    }
+
+    pub async fn artist_related(
+        &self,
+        id: u64,
+    ) -> Result<Vec<DeezerRelatedArtist>, KnowledgeError> {
+        let key = format!("kc1:deezer:related:{id}");
+        cached(self.cache.as_ref(), &key, TTL_SIMILAR_ARTISTS, async {
+            self.list(&format!("/artist/{id}/related?limit=40")).await
         })
         .await
     }
@@ -1560,5 +1571,37 @@ mod tests {
         let detail = dz.album_detail(888).await.unwrap().unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), MAX_ALBUM_TRACK_PAGES);
         assert_eq!(detail.tracks.len(), 1 + MAX_ALBUM_TRACK_PAGES);
+    }
+
+    #[tokio::test]
+    async fn artist_related_fetches_and_caches_for_30_days() {
+        let body = r#"{
+            "data": [
+                {"id": 6404, "name": "Justice", "nb_fan": 820584, "nb_album": 49},
+                {"id": 2049, "name": "Cassius", "nb_fan": 120000, "nb_album": 14}
+            ]
+        }"#;
+        let (base, seen) = serve(vec![ok(body)]);
+        let cache = Arc::new(MemoryCache::default());
+        let dz = DeezerClient::new(&base, Pace::immediate(), cache.clone()).unwrap();
+
+        let related = dz.artist_related(27).await.unwrap();
+        assert_eq!(related.len(), 2);
+        assert_eq!(related[0].id, 6404);
+        assert_eq!(related[0].name, "Justice");
+        assert_eq!(related[1].name, "Cassius");
+
+        // Second call serves from cache without hitting Deezer again.
+        let cached_related = dz.artist_related(27).await.unwrap();
+        assert_eq!(cached_related, related);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            seen.lock().unwrap()[0].target,
+            "/artist/27/related?limit=40"
+        );
+        assert_eq!(
+            cache.ttls(),
+            vec![("kc1:deezer:related:27".to_string(), TTL_SIMILAR_ARTISTS)]
+        );
     }
 }

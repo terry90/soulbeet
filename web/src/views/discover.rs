@@ -1,20 +1,19 @@
 //! Discover 2.0 view: Clean Discover header with on-demand refresh & progress,
 //! Active Seasonal Hero with live steering, interactive Fast Triage Deck
 //! (Card Stack & List modes with 5-second Undo), Contextual & Rolling Mixes,
-//! Seed Radio starter, and Taste DNA editor (`UserCultureProfile`).
+//! and Taste DNA editor (`UserCultureProfile`).
 
 use dioxus::prelude::*;
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{
-    ContextualMixKind, CultureSteering, SeedRadioRequest, UpdateCultureProfileRequest,
+    ContextualMixKind, CultureSteering, UpdateCultureProfileRequest,
 };
 use shared::system::NavidromeStatus;
 use ui::{
     format_mix_subtitle, format_mix_title, format_mix_window_badge, friendly_error,
-    normalize_mix_slug, use_player, web_cover_art_url, ArtFallbackKind, CoverImage, IconCheck,
-    IconLoader, IconPause, IconPlay, IconRadio, IconRefreshCw, IconSkipForward, IconSparkles,
-    IconThumbsDown, MixSleeveShelves, PlayerTrack, SeasonalHeroCard, TasteDnaBar, TrackRow,
-    TrackRowState,
+    normalize_mix_slug, use_player, ArtFallbackKind, CoverImage, IconCheck, IconLoader, IconPause,
+    IconPlay, IconRefreshCw, IconSkipForward, IconSparkles, IconThumbsDown, MixSleeveShelves,
+    SeasonalHeroCard, TasteDnaBar, TrackRow, TrackRowState,
 };
 
 use crate::auth::use_auth;
@@ -191,24 +190,6 @@ fn render_taste_dna_skeleton() -> Element {
     }
 }
 
-fn render_seed_radio_skeleton() -> Element {
-    rsx! {
-        section {
-            aria_hidden: "true",
-            class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-4 animate-pulse motion-reduce:animate-none",
-            div { class: "space-y-2",
-                div { class: "h-5 w-36 rounded bg-beet-surface-high" }
-                div { class: "h-3.5 w-full rounded bg-beet-surface-high/70" }
-                div { class: "h-3.5 w-3/5 rounded bg-beet-surface-high/70" }
-            }
-            div { class: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5",
-                div { class: "flex-1 h-10 rounded-full bg-beet-surface-high/70" }
-                div { class: "h-10 w-full sm:w-28 rounded-full bg-beet-surface-high shrink-0" }
-            }
-        }
-    }
-}
-
 #[component]
 pub fn DiscoverPage() -> Element {
     let auth = use_auth();
@@ -341,10 +322,6 @@ pub fn DiscoverPage() -> Element {
             _ => {}
         }
     });
-
-    // Seed Radio form
-    let mut radio_artist = use_signal(String::new);
-    let mut radio_loading = use_signal(|| false);
 
     let cfg_loaded = discovery_cfg.read().is_some();
     let cfg_info = match &*discovery_cfg.read() {
@@ -552,65 +529,6 @@ pub fn DiscoverPage() -> Element {
         });
     };
 
-    let launch_seed_radio = move |evt: FormEvent| {
-        evt.prevent_default();
-        let artist = radio_artist().trim().to_string();
-        if artist.is_empty() || radio_loading() {
-            return;
-        }
-        radio_loading.set(true);
-        let req = SeedRadioRequest {
-            seed_song_id: None,
-            seed_artist: Some(artist.clone()),
-            seed_track: None,
-            seed_artist_mbid: None,
-            limit: Some(25),
-        };
-        spawn(async move {
-            match auth.call(api::start_seed_radio(req)).await {
-                Ok(res) => {
-                    let nav = studio.navidrome_info();
-                    let tracks: Vec<PlayerTrack> = res
-                        .owned_tracks
-                        .into_iter()
-                        .map(|t| {
-                            let cover = nav
-                                .as_ref()
-                                .map(|_| web_cover_art_url(&t.song_id, 256));
-                            let mut pt = PlayerTrack {
-                                id: t.song_id.clone(),
-                                title: t.title,
-                                artist: t.artist,
-                                album: t.album,
-                                cover_art_url: cover,
-                                cover_art_id: Some(t.song_id),
-                                duration_secs: t.duration,
-                                starred: t.starred,
-                                rating: t.rating.unwrap_or(0).min(5),
-                                reason_label: Some(ui::format_candidate_reason(&t.reason)),
-                                ..Default::default()
-                            };
-                            studio.apply_curation_overrides(&mut pt);
-                            pt
-                        })
-                        .collect();
-                    if tracks.is_empty() {
-                        studio.show_toast(format!("No owned tracks matched radio seed “{artist}”"));
-                    } else {
-                        let count = tracks.len();
-                        player.play_queue(tracks, 0);
-                        studio.show_toast(format!("Playing {} radio ({count} tracks)", res.seed_label));
-                        radio_artist.set(String::new());
-                    }
-                }
-                Err(e) => {
-                    studio.show_toast(format!("Seed radio failed: {}", friendly_error(&e)));
-                }
-            }
-            radio_loading.set(false);
-        });
-    };
-
     rsx! {
         div { class: "space-y-8",
             // 0. Discover Header (Refresh Discovery + Last Updated + Settings + Inline Progress)
@@ -728,9 +646,8 @@ pub fn DiscoverPage() -> Element {
                         {render_triage_skeleton(triage_layout())}
                     }
 
-                    div { class: "grid grid-cols-1 lg:grid-cols-2 gap-4",
+                    div { class: "w-full",
                         {render_taste_dna_skeleton()}
-                        {render_seed_radio_skeleton()}
                     }
                 }
             } else {
@@ -1020,20 +937,18 @@ pub fn DiscoverPage() -> Element {
                 }
             }
 
-            // 3. Taste DNA + Seed Radio (2-column desktop studio grid)
-            div { class: "grid grid-cols-1 lg:grid-cols-2 gap-4",
-                // Taste DNA Card + Interactive Culture Profile Editor
-                div { class: "space-y-3",
-                    if !culture_loaded {
-                        {render_taste_dna_skeleton()}
-                    } else {
-                        TasteDnaBar {
-                            profile: culture.clone(),
-                            live_weather_location: live_loc,
-                            on_edit: open_culture_editor,
-                        }
+            // 3. Taste DNA Card + Interactive Culture Profile Editor
+            div { class: "w-full space-y-3",
+                if !culture_loaded {
+                    {render_taste_dna_skeleton()}
+                } else {
+                    TasteDnaBar {
+                        profile: culture.clone(),
+                        live_weather_location: live_loc,
+                        on_edit: open_culture_editor,
+                    }
 
-                        if editing_culture() {
+                    if editing_culture() {
                         div { class: "rounded-[12px] bg-beet-surface-high border border-beet-border-default p-4 space-y-4",
                             div { class: "flex items-center justify-between",
                                 h3 { class: "text-[14px] font-semibold text-beet-text-primary",
@@ -1145,46 +1060,6 @@ pub fn DiscoverPage() -> Element {
                                         span { "Save Taste DNA" }
                                     }
                                 }
-                            }
-                        }
-                    }
-                    }
-                }
-
-                // On-Demand Seed Radio Starter
-                section { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-4 flex flex-col justify-between gap-4",
-                    div { class: "space-y-1.5",
-                        div { class: "flex items-center gap-2 text-beet-accent-text",
-                            IconRadio { size: 17 }
-                            h3 { class: "text-[16px] font-semibold text-beet-text-primary",
-                                "Instant Seed Radio"
-                            }
-                        }
-                        p { class: "text-[13px] text-beet-text-secondary",
-                            "Enter any artist to launch an instant radio station blending owned library matches with similar-artist neighbors."
-                        }
-                    }
-
-                    form {
-                        class: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5",
-                        onsubmit: launch_seed_radio,
-                        input {
-                            r#type: "text",
-                            value: "{radio_artist}",
-                            placeholder: "Artist name (e.g. Daft Punk, Khruangbin…)",
-                            class: "flex-1 min-w-0 h-10 px-3.5 rounded-full bg-beet-sunken border border-beet-border-default focus:border-beet-leaf-solid/60 text-[14px] text-beet-text-primary placeholder:text-beet-text-tertiary",
-                            oninput: move |evt| radio_artist.set(evt.value()),
-                        }
-                        button {
-                            r#type: "submit",
-                            disabled: radio_loading() || radio_artist().trim().is_empty(),
-                            class: "inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer shrink-0",
-                            if radio_loading() {
-                                IconLoader { size: 14 }
-                                span { "Starting…" }
-                            } else {
-                                IconPlay { size: 14, filled: true }
-                                span { "Start Radio" }
                             }
                         }
                     }

@@ -11,6 +11,7 @@ Soulbeet uses `beets` to import music. The image ships a ready-to-use config at 
 -   `include:` is ignored in the file you point `BEETS_CONFIG` at.
 -   `mbtwopass` lives in `/opt/beets-plugins`. To keep it, set `pluginpath: [/opt/beets-plugins, /data/beets-plugins]`.
 -   `discogs` needs `discogs.user_token`.
+-   For multi-source configs (such as MusicBrainz alongside Discogs), keep `match.distance_weights.data_source: 0.0` so beets does not penalize non-MusicBrainz candidates purely by source.
 -   Soulbeet passes `--log`, which overrides `import.log`, and `--noincremental` and `--noresume`, which override `import.incremental` and `import.resume`.
 -   `library:` is not used: Soulbeet passes each music folder's own database with `-l` (see [Library databases](#library-databases)).
 
@@ -24,7 +25,7 @@ Default `beet import` flags used:
 -   `--noresume`: Ignore beets' saved progress from an interrupted run
 -   `-s`: Singleton mode, passed for single-track downloads (omitted for album downloads unless `BEETS_ALBUM_MODE=false`)
 -   `-l [library_path]`: The music folder's library database (see [Library databases](#library-databases))
--   `-d [target_path]`: Import to the specific folder selected in the web UI.
+-   `-d [target_path]`: Import to your personal library folder (or the Discovery profile subdirectory for discovery runs).
 -   `--log [file]`: Where beets writes its import log
 
 ## Skipped imports
@@ -40,15 +41,16 @@ When beets handled the import as one task (one track, or one album folder that b
 
 If you already have music files on disk, you can import them into your personal library in one click from **Settings > Library** (or the import banner on the **Home** page) using **Import Existing Library**.
 
-Three import modes are available:
+Four import modes are available:
 
 -   **Tag & Organize** (recommended): matches albums and tracks against MusicBrainz, writes clean metadata tags, and organizes files into your personal library folder.
 -   **Tag In-Place**: matches against MusicBrainz and updates file tags where they sit, without moving or renaming files.
 -   **Register As-Is**: registers files directly into your folder's beets library database using their existing tags without looking up external metadata or modifying the audio files.
+-   **Enrich In-Place** (`enrich_in_place`, launched via **Enrich Library** in **Settings > Library** or via MCP): re-runs beets in place across both already-indexed and unindexed tracks in your personal library to fill missing genres, cover art, lyrics, and ReplayGain without moving, renaming, or deleting files.
 
 How Soulbeet handles existing libraries safely:
 
--   **Already-indexed files are skipped**: files already tracked in your folder's beets library database are detected and skipped automatically, so re-running an import on a folder that already has indexed music only processes new or untracked files.
+-   **Already-indexed files are skipped during initial imports**: for **Tag & Organize**, **Tag In-Place**, and **Register As-Is**, files already tracked in your folder's beets library database are detected and skipped automatically, so re-running an import only processes new or untracked files. (**Enrich In-Place** intentionally revisits already-indexed tracks to backfill missing metadata.)
 -   **Uncertain matches go to the Match Picker**: any album or track that beets cannot match confidently in quiet mode is surfaced in the **Match Picker** on the **Activity** page, where you can review candidate MusicBrainz releases, pick a match (or paste a MusicBrainz ID/URL), or import it as-is.
 -   **Source files are never deleted on skip or cancel**: skipping an uncertain album, cancelling a running library import, or hitting a tagging error leaves your original files untouched on disk.
 
@@ -58,7 +60,7 @@ Soulbeet ships three image tiers: light (the default, MusicBrainz tagging only),
 
 ## Library databases
 
-Each music folder you configure in Soulbeet has its own beets library database. beets uses it to find duplicates within that folder, and Soulbeet uses it to forget or move a track of that folder when it is deleted or replaced. One beets database cannot hold several music folders, which is why the `library:` setting of a beets config is not used.
+Each user's personal music folder in Soulbeet has its own beets library database. beets uses it to find duplicates within that folder, and Soulbeet uses it to forget or move a track of that folder when it is deleted or replaced. One beets database cannot hold several music folders, which is why the `library:` setting of a beets config is not used.
 
 Soulbeet keeps these databases with its own data: in a `beets-libraries` folder next to the database file `DATABASE_URL` names, at each music folder's path. With `DATABASE_URL=sqlite:/data/soulbeet.db`, the library of `/music/Person1` is `/data/beets-libraries/music/Person1/.beets_library.db`.
 

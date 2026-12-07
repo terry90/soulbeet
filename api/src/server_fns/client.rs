@@ -367,6 +367,7 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
             lyrics_fetch,
             discovery: settings.discovery_enabled,
             multi_listener_guard: true,
+            sonic_analysis: crate::core::sonic::SONIC.is_available(),
         },
         promote_threshold: settings.discovery_promote_threshold,
         auto_delete_enabled: settings.auto_delete_enabled,

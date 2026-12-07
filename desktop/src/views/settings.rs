@@ -10,10 +10,11 @@ use client_core::{
 };
 use dioxus::prelude::*;
 use shared::download::{ImportChoice, MatchCandidate, MatchChoices};
+use shared::endless::EndlessFeel;
 use ui::{
     use_player, IconActivity, IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconLoader,
-    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconTrash2,
-    IconX,
+    IconLogOut, IconPictureInPicture2, IconRefreshCw, IconShare2, IconShieldAlert, IconSparkles,
+    IconTrash2, IconX,
 };
 
 use crate::audio_mpv::ReplayGainMode;
@@ -1017,6 +1018,19 @@ pub fn SettingsView() -> Element {
     let mut pw_saving = use_signal(|| false);
     let mut pw_error = use_signal(|| None::<String>);
 
+    let endless_cfg = cfg.endless_settings();
+    let endless_feel_desc = match endless_cfg.feel {
+        EndlessFeel::Tight => {
+            "Stays close to the active track's sonic texture, tempo, and mood."
+        }
+        EndlessFeel::Balanced => {
+            "Blends similar sonic neighbors with gradual artist and genre drift."
+        }
+        EndlessFeel::Adventurous => {
+            "Branches wider across related artists, tags, and deeper library cuts."
+        }
+    };
+
     rsx! {
         div { class: "p-6 space-y-6 max-w-4xl mx-auto",
             h2 { class: "text-[22px] font-bold tracking-[-0.02em] text-beet-text-primary",
@@ -1087,6 +1101,224 @@ pub fn SettingsView() -> Element {
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Endless Playback Card
+            section {
+                aria_label: "Endless Playback",
+                class: "rounded-[14px] bg-beet-surface border border-beet-border-subtle p-5 space-y-4",
+                div { class: "flex items-center gap-2",
+                    IconSparkles { size: 16, class: "text-beet-leaf-text".to_string() }
+                    div {
+                        h3 { class: "text-[16px] font-semibold text-beet-text-primary",
+                            "Endless Playback"
+                        }
+                        p { class: "text-[12px] text-beet-text-secondary mt-0.5",
+                            "Automatically queues matching library tracks when your Up Next queue runs low."
+                        }
+                    }
+                }
+
+                // Master toggle
+                div { class: "flex flex-wrap items-center justify-between gap-3 pt-1",
+                    div { class: "min-w-0",
+                        p { class: "text-[14px] font-medium text-beet-text-primary",
+                            "Endless Queue Continuation"
+                        }
+                        p { class: "text-[12px] text-beet-text-tertiary",
+                            "Uses online sonic and graph recommendations with automatic offline SQLite fallback."
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "switch",
+                        aria_checked: if endless_cfg.enabled { "true" } else { "false" },
+                        aria_label: "Endless Playback",
+                        class: if endless_cfg.enabled {
+                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
+                        } else {
+                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors"
+                        },
+                        onclick: move |_| {
+                            let mut next = studio.config.peek().endless_settings();
+                            next.enabled = !next.enabled;
+                            studio.update_endless_settings(player, next);
+                        },
+                        if endless_cfg.enabled { "On" } else { "Off" }
+                    }
+                }
+
+                // Default Feel segmented control
+                div {
+                    class: if endless_cfg.enabled {
+                        "flex flex-wrap items-start justify-between gap-3 pt-3 border-t border-beet-border-subtle"
+                    } else {
+                        "flex flex-wrap items-start justify-between gap-3 pt-3 border-t border-beet-border-subtle opacity-55"
+                    },
+                    div { class: "min-w-0",
+                        p { class: "text-[14px] font-medium text-beet-text-primary",
+                            "Default Feel"
+                        }
+                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
+                            "{endless_feel_desc}"
+                        }
+                    }
+                    div {
+                        role: "radiogroup",
+                        aria_label: "Endless feel",
+                        class: "inline-flex items-center gap-1 p-1 rounded-full bg-beet-sunken border border-beet-border-subtle",
+                        for feel in EndlessFeel::ALL {
+                            {
+                                let selected = endless_cfg.feel == feel;
+                                rsx! {
+                                    button {
+                                        key: "endless-feel-{feel.as_str()}",
+                                        r#type: "button",
+                                        role: "radio",
+                                        aria_checked: if selected { "true" } else { "false" },
+                                        class: if selected {
+                                            "h-8 px-3.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[12px] font-semibold cursor-pointer"
+                                        } else {
+                                            "h-8 px-3.5 rounded-full border border-transparent text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer"
+                                        },
+                                        onclick: move |_| {
+                                            let mut next = studio.config.peek().endless_settings();
+                                            if next.feel != feel {
+                                                next.feel = feel;
+                                                studio.update_endless_settings(player, next);
+                                            }
+                                        },
+                                        "{feel.label()}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Batch size & refill trigger
+                div {
+                    class: if endless_cfg.enabled {
+                        "pt-3 border-t border-beet-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4"
+                    } else {
+                        "pt-3 border-t border-beet-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4 opacity-55"
+                    },
+                    div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
+                        div { class: "min-w-0",
+                            p { class: "text-[13px] font-medium text-beet-text-primary",
+                                "Batch Size"
+                            }
+                            p { class: "text-[11px] text-beet-text-tertiary",
+                                "Tracks appended per refill (1 to 20)"
+                            }
+                        }
+                        div { class: "inline-flex items-center gap-1.5 shrink-0",
+                            button {
+                                r#type: "button",
+                                aria_label: "Decrease Endless batch size",
+                                disabled: endless_cfg.batch_size <= 1,
+                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                onclick: move |_| {
+                                    let mut next = studio.config.peek().endless_settings();
+                                    next.batch_size = next.batch_size.saturating_sub(1).clamp(1, 20);
+                                    studio.update_endless_settings(player, next);
+                                },
+                                "-"
+                            }
+                            span { class: "w-7 text-center tabular-nums-mono text-[13px] font-semibold text-beet-text-primary",
+                                "{endless_cfg.batch_size}"
+                            }
+                            button {
+                                r#type: "button",
+                                aria_label: "Increase Endless batch size",
+                                disabled: endless_cfg.batch_size >= 20,
+                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                onclick: move |_| {
+                                    let mut next = studio.config.peek().endless_settings();
+                                    next.batch_size = (next.batch_size + 1).clamp(1, 20);
+                                    studio.update_endless_settings(player, next);
+                                },
+                                "+"
+                            }
+                        }
+                    }
+
+                    div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
+                        div { class: "min-w-0",
+                            p { class: "text-[13px] font-medium text-beet-text-primary",
+                                "Refill Trigger"
+                            }
+                            p { class: "text-[11px] text-beet-text-tertiary",
+                                "Fetch more when tracks left reach (1 to 10)"
+                            }
+                        }
+                        div { class: "inline-flex items-center gap-1.5 shrink-0",
+                            button {
+                                r#type: "button",
+                                aria_label: "Decrease Endless refill trigger",
+                                disabled: endless_cfg.trigger_remaining <= 1,
+                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                onclick: move |_| {
+                                    let mut next = studio.config.peek().endless_settings();
+                                    next.trigger_remaining =
+                                        next.trigger_remaining.saturating_sub(1).clamp(1, 10);
+                                    studio.update_endless_settings(player, next);
+                                },
+                                "-"
+                            }
+                            span { class: "w-7 text-center tabular-nums-mono text-[13px] font-semibold text-beet-text-primary",
+                                "{endless_cfg.trigger_remaining}"
+                            }
+                            button {
+                                r#type: "button",
+                                aria_label: "Increase Endless refill trigger",
+                                disabled: endless_cfg.trigger_remaining >= 10,
+                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                onclick: move |_| {
+                                    let mut next = studio.config.peek().endless_settings();
+                                    next.trigger_remaining =
+                                        (next.trigger_remaining + 1).clamp(1, 10);
+                                    studio.update_endless_settings(player, next);
+                                },
+                                "+"
+                            }
+                        }
+                    }
+                }
+
+                // Include staged Discovery tracks
+                div {
+                    class: if endless_cfg.enabled {
+                        "flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-beet-border-subtle"
+                    } else {
+                        "flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-beet-border-subtle opacity-55"
+                    },
+                    div { class: "min-w-0",
+                        p { class: "text-[14px] font-medium text-beet-text-primary",
+                            "Include Staged Discovery Tracks"
+                        }
+                        p { class: "text-[12px] text-beet-text-tertiary",
+                            "Allow Endless to weave unreviewed Discovery staging tracks into your queue."
+                        }
+                    }
+                    button {
+                        r#type: "button",
+                        role: "switch",
+                        aria_checked: if endless_cfg.include_discovery { "true" } else { "false" },
+                        aria_label: "Include staged Discovery tracks",
+                        class: if endless_cfg.include_discovery {
+                            "h-8 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
+                        } else {
+                            "h-8 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary text-[12px] font-medium cursor-pointer transition-colors"
+                        },
+                        onclick: move |_| {
+                            let mut next = studio.config.peek().endless_settings();
+                            next.include_discovery = !next.include_discovery;
+                            studio.update_endless_settings(player, next);
+                        },
+                        if endless_cfg.include_discovery { "Included" } else { "Library Only" }
                     }
                 }
             }

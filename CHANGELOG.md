@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Endless playback, local Sonic audio analysis, and unified Start Radio
+
+Music now keeps playing seamlessly after your queue finishes, backed by an optional local Sonic audio engine in the `:full` image and offline sonic neighbor sync on native clients.
+
+- **Endless continuous playback**: Endless mode is on by default and keeps your session flowing from the Queue drawer or sheet with an ON/OFF toggle, `Tight`, `Balanced`, and `Adventurous` feel modes, one-tap Refresh, reason chips, drag or move-to-promote into `Up Next`, early-skip steering, and Connect 2.0 `SetEndless` sync.
+- **Local Sonic audio analysis in `:full`**: An isolated `/opt/sonic` Python worker runs `onnxruntime` with `discogs-effnet-bsdynamic-1` alongside BPM, Camelot key, and energy extraction using one low-priority `nice` worker by default that yields during downloads or imports, shuts down on idle with zero idle RAM, indexes newly imported tracks right away, and exposes Pause, Resume, Rescan, and concurrency controls in Settings > Config.
+- **Offline Sonic Endless on native clients**: Desktop, Android, and Android Auto delta-sync compact top-15 sonic neighbor edges from `/api/client/sonic-neighbors` for offline Endless playback and headless car sessions, falling back cleanly to local metadata matching on non-sonic servers.
+- **Unified Start Radio and Discover cleanup**: Every Start Radio action across Web, Desktop, Android, and Android Auto now uses the unified Sonic and Graph engine, and the orphaned free-text Seed Radio artist input box has been removed from Web Discover.
+- **ReplayGain, Web Media Session, and real-time sync**: End-to-end ReplayGain volume normalization (`Track`, `Album`, `Auto`, or `Off` plus preamp dB) now works across Web, Desktop, and Android alongside Web Media Session OS/lockscreen controls and reactive WebSocket domain sync across open clients.
+
+[Endless playback guide](https://github.com/terry90/soulbeet/blob/master/docs/endless.md)
+
 ## 1.0.0 - 2026-11-26
 
 ### Built-in player, Desktop and Android Auto apps, Discovery 2.0, and five download backends

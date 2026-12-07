@@ -11,6 +11,12 @@ pub const TRACK_COUNTS: RangeInclusive<i64> = 1..=50;
 pub const LIFETIME_DAYS: RangeInclusive<i64> = 1..=90;
 /// The rating at which the rating sync promotes a pending discovery track.
 pub const PROMOTE_THRESHOLDS: RangeInclusive<u8> = 1..=5;
+/// Allowed Endless feel choices.
+pub const ENDLESS_FEELS: [&str; 3] = ["tight", "balanced", "adventurous"];
+/// Number of tracks Endless appends per batch.
+pub const ENDLESS_BATCH_SIZES: RangeInclusive<i64> = 1..=20;
+/// Remaining queue tracks threshold that triggers an Endless refill.
+pub const ENDLESS_TRIGGER_REMAININGS: RangeInclusive<i64> = 1..=10;
 
 /// What auto-download does with a backend whose files are lossy only, when no other backend has a
 /// match it would take.
@@ -50,7 +56,7 @@ impl LossyFallback {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "server", derive(sqlx::FromRow))]
 pub struct UserSettings {
     pub user_id: String,
@@ -72,6 +78,63 @@ pub struct UserSettings {
     pub lossy_fallback: LossyFallback,
     pub external_rating_sync_enabled: bool,
     pub accept_shares: bool,
+    #[serde(default = "default_endless_enabled")]
+    pub endless_enabled: bool,
+    #[serde(default = "default_endless_feel")]
+    pub endless_feel: String,
+    #[serde(default = "default_endless_batch_size")]
+    pub endless_batch_size: i64,
+    #[serde(default = "default_endless_trigger_remaining")]
+    pub endless_trigger_remaining: i64,
+    #[serde(default)]
+    pub endless_include_discovery: bool,
+}
+
+fn default_endless_enabled() -> bool {
+    true
+}
+
+fn default_endless_feel() -> String {
+    "balanced".to_string()
+}
+
+fn default_endless_batch_size() -> i64 {
+    5
+}
+
+fn default_endless_trigger_remaining() -> i64 {
+    2
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            user_id: String::new(),
+            last_search_type: None,
+            auto_delete_enabled: false,
+            discovery_promote_threshold: 0,
+            navidrome_banner_dismissed: false,
+            listenbrainz_username: None,
+            listenbrainz_token: None,
+            discovery_enabled: false,
+            discovery_seasonal_enabled: false,
+            discovery_track_count: String::new(),
+            discovery_lifetime_days: String::new(),
+            discovery_profiles: String::new(),
+            discovery_playlist_name: String::new(),
+            discovery_navidrome_playlist_id: None,
+            discovery_last_generated_at: None,
+            deezer_recommendations: false,
+            lossy_fallback: LossyFallback::default(),
+            external_rating_sync_enabled: false,
+            accept_shares: false,
+            endless_enabled: default_endless_enabled(),
+            endless_feel: default_endless_feel(),
+            endless_batch_size: default_endless_batch_size(),
+            endless_trigger_remaining: default_endless_trigger_remaining(),
+            endless_include_discovery: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
@@ -108,6 +171,16 @@ pub struct UpdateUserSettings {
     pub external_rating_sync_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accept_shares: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endless_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endless_feel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endless_batch_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endless_trigger_remaining: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endless_include_discovery: Option<bool>,
 }
 
 #[cfg(feature = "server")]
@@ -151,6 +224,11 @@ impl UserSettings {
             lossy_fallback: LossyFallback::Ask,
             external_rating_sync_enabled: true,
             accept_shares: true,
+            endless_enabled: true,
+            endless_feel: "balanced".to_string(),
+            endless_batch_size: 5,
+            endless_trigger_remaining: 2,
+            endless_include_discovery: false,
         }
     }
 
@@ -205,7 +283,12 @@ impl UserSettings {
             deezer_recommendations,
             lossy_fallback,
             external_rating_sync_enabled,
-            accept_shares
+            accept_shares,
+            endless_enabled,
+            endless_feel,
+            endless_batch_size,
+            endless_trigger_remaining,
+            endless_include_discovery
         );
         if given.is_empty() {
             insert.push(" ON CONFLICT(user_id) DO NOTHING");
@@ -542,5 +625,45 @@ mod tests {
         .await
         .unwrap();
         assert!(s.external_rating_sync_enabled);
+    }
+
+    #[tokio::test]
+    async fn endless_settings_default_and_roundtrip_with_check_constraint() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+        let defaults = UserSettings::get_in(&db, "alice").await.unwrap();
+        assert!(defaults.endless_enabled);
+        assert_eq!(defaults.endless_feel, "balanced");
+        assert_eq!(defaults.endless_batch_size, 5);
+        assert_eq!(defaults.endless_trigger_remaining, 2);
+        assert!(!defaults.endless_include_discovery);
+
+        let updated = UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                endless_enabled: Some(false),
+                endless_feel: Some("adventurous".into()),
+                endless_batch_size: Some(12),
+                endless_trigger_remaining: Some(4),
+                endless_include_discovery: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!updated.endless_enabled);
+        assert_eq!(updated.endless_feel, "adventurous");
+        assert_eq!(updated.endless_batch_size, 12);
+        assert_eq!(updated.endless_trigger_remaining, 4);
+        assert!(updated.endless_include_discovery);
+
+        // SQLite CHECK constraint rejects invalid feel strings.
+        assert!(
+            sqlx::query("UPDATE user_settings SET endless_feel = 'wild' WHERE user_id = 'alice'")
+                .execute(&db)
+                .await
+                .is_err()
+        );
     }
 }

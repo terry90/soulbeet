@@ -36,6 +36,11 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessRequest
+import org.soulbeet.core.FfiEndlessResponse
+import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
@@ -963,5 +968,12 @@ class ShareViewModelTest {
         override suspend fun unpin(target: FfiPinTarget): ULong = 0uL
         override suspend fun voiceSearch(query: String): FfiVoiceMatchResult? = null
         override suspend fun warmCoverArtCache(maxItems: UInt, size: UInt?): UInt = 0u
+        override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
+            FfiEndlessResponse(tracks = emptyList(), feel = req.feel ?: FfiEndlessFeel.BALANCED, usedSonic = false)
+        override suspend fun startRadio(seedSongId: String?, seedArtist: String?, limit: UInt): List<FfiEndlessTrack> = emptyList()
+        override suspend fun getEndlessSettings(): FfiEndlessSettings =
+            FfiEndlessSettings(enabled = true, feel = FfiEndlessFeel.BALANCED, batchSize = 5u, triggerRemaining = 2u, includeDiscovery = false)
+        override suspend fun updateEndlessSettings(settings: FfiEndlessSettings): FfiEndlessSettings = settings
+        override suspend fun isSonicAvailable(): Boolean = false
     }
 }

@@ -7,7 +7,8 @@ use crate::core::playlists::{discovery_key, lock};
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::folder::Folder;
 use crate::models::user_settings::{
-    UpdateUserSettings, UserSettings, LIFETIME_DAYS, PROMOTE_THRESHOLDS, TRACK_COUNTS,
+    UpdateUserSettings, UserSettings, ENDLESS_BATCH_SIZES, ENDLESS_FEELS,
+    ENDLESS_TRIGGER_REMAININGS, LIFETIME_DAYS, PROMOTE_THRESHOLDS, TRACK_COUNTS,
 };
 use serde_json::Value;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -48,6 +49,9 @@ pub(crate) enum Setting {
     DiscoveryLifetimes,
     DiscoveryPlaylistNames,
     DiscoveryPromoteThreshold,
+    EndlessFeel,
+    EndlessBatchSize,
+    EndlessTriggerRemaining,
 }
 
 /// A change `update_in` did not save: why, and the setting it refused, None when the failure is
@@ -151,6 +155,34 @@ pub(crate) fn checked(mut update: UpdateUserSettings) -> Result<UpdateUserSettin
             let (min, max) = (PROMOTE_THRESHOLDS.start(), PROMOTE_THRESHOLDS.end());
             return Err(NotSaved::of(Setting::DiscoveryPromoteThreshold)(refused(
                 format!("The discovery promote threshold must be {min} to {max}, not {n}"),
+            )));
+        }
+    }
+    if let Some(ref feel) = update.endless_feel {
+        let normalized = feel.trim().to_ascii_lowercase();
+        if !ENDLESS_FEELS.contains(&normalized.as_str()) {
+            return Err(NotSaved::of(Setting::EndlessFeel)(refused(format!(
+                "Unknown Endless feel '{feel}': use tight, balanced or adventurous"
+            ))));
+        }
+        update.endless_feel = Some(normalized);
+    }
+    if let Some(n) = update.endless_batch_size {
+        if !ENDLESS_BATCH_SIZES.contains(&n) {
+            let (min, max) = (ENDLESS_BATCH_SIZES.start(), ENDLESS_BATCH_SIZES.end());
+            return Err(NotSaved::of(Setting::EndlessBatchSize)(refused(format!(
+                "Endless batch size must be {min} to {max}, not {n}"
+            ))));
+        }
+    }
+    if let Some(n) = update.endless_trigger_remaining {
+        if !ENDLESS_TRIGGER_REMAININGS.contains(&n) {
+            let (min, max) = (
+                ENDLESS_TRIGGER_REMAININGS.start(),
+                ENDLESS_TRIGGER_REMAININGS.end(),
+            );
+            return Err(NotSaved::of(Setting::EndlessTriggerRemaining)(refused(
+                format!("Endless trigger threshold must be {min} to {max}, not {n}"),
             )));
         }
     }
@@ -801,5 +833,42 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(state.navidrome_playlist_id.as_deref(), Some("pl-active-1"));
+    }
+
+    #[test]
+    fn endless_settings_validation_normalizes_feel_and_enforces_bounds() {
+        let ok = checked(UpdateUserSettings {
+            endless_feel: Some("  Tight ".into()),
+            endless_batch_size: Some(20),
+            endless_trigger_remaining: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(ok.endless_feel.as_deref(), Some("tight"));
+
+        let bad_feel = checked(UpdateUserSettings {
+            endless_feel: Some("chaotic".into()),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(bad_feel.setting, Some(Setting::EndlessFeel));
+
+        for invalid_batch in [0, 21] {
+            let err = checked(UpdateUserSettings {
+                endless_batch_size: Some(invalid_batch),
+                ..Default::default()
+            })
+            .unwrap_err();
+            assert_eq!(err.setting, Some(Setting::EndlessBatchSize));
+        }
+
+        for invalid_trigger in [0, 11] {
+            let err = checked(UpdateUserSettings {
+                endless_trigger_remaining: Some(invalid_trigger),
+                ..Default::default()
+            })
+            .unwrap_err();
+            assert_eq!(err.setting, Some(Setting::EndlessTriggerRemaining));
+        }
     }
 }

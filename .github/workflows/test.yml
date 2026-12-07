@@ -140,6 +140,30 @@ jobs:
       - name: Test the YouTube Music helper
         run: python -m pytest -q lib/soulbeet/tests/ytdlp
 
+  # The Endless sonic analysis worker (mel-spectrogram, BPM, Camelot key, energy, and IPC).
+  sonic-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install ffmpeg for audio decode tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # The image interpreter is 3.11.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install numpy and pytest
+        run: python -m pip install numpy==2.4.6 pytest==8.3.5
+
+      - name: Test the Endless sonic worker
+        run: python -m pytest -q lib/soulbeet/tests/sonic
+
   # The oldest beets the import hook check accepts must run the driver.
   driver-floor:
     runs-on: ubuntu-latest

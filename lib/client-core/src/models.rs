@@ -680,6 +680,8 @@ pub struct ClientBootstrapDto {
     pub username: String,
     pub is_admin: bool,
     pub navidrome: Option<NavidromeCredentials>,
+    #[serde(default)]
+    pub capabilities: shared::client::ServerCapabilities,
     #[serde(default = "default_promote_threshold")]
     pub promote_threshold: u8,
     #[serde(default)]
@@ -764,6 +766,8 @@ pub struct PlaybackSnapshotDto {
     /// 0-based index of `queue_tracks[0]` in the sender's full queue.
     #[serde(default)]
     pub queue_tracks_offset: usize,
+    #[serde(default)]
+    pub endless: bool,
 }
 
 impl PlaybackSnapshotDto {
@@ -857,6 +861,9 @@ pub enum ConnectCommandDto {
     },
     RemoveFromQueue {
         index: usize,
+    },
+    SetEndless {
+        enabled: bool,
     },
 }
 
@@ -998,6 +1005,7 @@ mod tests {
                 duration_ms: 200_000,
             }],
             queue_tracks_offset: 100,
+            endless: true,
         };
         assert_eq!(dto_snap.true_queue_index(), 100);
         assert_eq!(dto_snap.active_queue_track_row(), Some(0));
@@ -1015,6 +1023,7 @@ mod tests {
                 if target_device_id == "phone-1"
                     && snapshot.shuffle
                     && snapshot.muted
+                    && snapshot.endless
                     && snapshot.repeat_mode == shared::client::ConnectRepeatMode::All
                     && snapshot.queue_tracks.len() == 1
                     && snapshot.queue_window_start == 100
@@ -1050,6 +1059,7 @@ mod tests {
                 song_ids: vec!["b".into()],
             },
             ConnectCommandDto::RemoveFromQueue { index: 1 },
+            ConnectCommandDto::SetEndless { enabled: true },
         ] {
             let json = serde_json::to_string(&cmd).unwrap();
             let _: shared::client::ConnectCommand = serde_json::from_str(&json).unwrap();

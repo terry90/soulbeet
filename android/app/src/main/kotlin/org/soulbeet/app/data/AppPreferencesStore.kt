@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -19,10 +20,18 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiNavidromeCredentials
 import org.soulbeet.core.FfiSoulbeetAuth
 import org.soulbeet.core.defaultCachePolicy
+import org.soulbeet.media.DEFAULT_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.DEFAULT_ENDLESS_TRIGGER_REMAINING
+import org.soulbeet.media.ENDLESS_FEEL_BALANCED
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.MAX_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.MAX_ENDLESS_TRIGGER_REMAINING
+import org.soulbeet.media.MIN_ENDLESS_BATCH_SIZE
+import org.soulbeet.media.MIN_ENDLESS_TRIGGER_REMAINING
 import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.ReplayGainCalculator
 import org.soulbeet.media.ReplayGainMode
+import org.soulbeet.media.normalizeEndlessFeelKey
 import java.io.File
 import java.util.UUID
 
@@ -51,6 +60,11 @@ data class PersistedAppConfig(
     val qualityProfileKey: String = OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
     val replayGainMode: String = ReplayGainMode.TRACK.storageKey,
     val replayGainPreampDb: Float = 0.0f,
+    val endlessEnabled: Boolean = true,
+    val endlessFeel: String = ENDLESS_FEEL_BALANCED,
+    val endlessBatchSize: Int = DEFAULT_ENDLESS_BATCH_SIZE,
+    val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
+    val endlessIncludeDiscovery: Boolean = false,
     val cacheMaxAudioBytes: Long? = null,
     val recentSearches: List<String> = emptyList(),
 ) {
@@ -154,6 +168,13 @@ class AppPreferencesStore(private val context: Context) {
             replayGainPreampDb = ReplayGainCalculator.sanitizePreampDb(
                 prefs[KEY_REPLAY_GAIN_PREAMP_DB] ?: 0.0f,
             ),
+            endlessEnabled = prefs[KEY_ENDLESS_ENABLED] ?: true,
+            endlessFeel = normalizeEndlessFeelKey(prefs[KEY_ENDLESS_FEEL]),
+            endlessBatchSize = (prefs[KEY_ENDLESS_BATCH_SIZE] ?: DEFAULT_ENDLESS_BATCH_SIZE)
+                .coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE),
+            endlessTriggerRemaining = (prefs[KEY_ENDLESS_TRIGGER_REMAINING] ?: DEFAULT_ENDLESS_TRIGGER_REMAINING)
+                .coerceIn(MIN_ENDLESS_TRIGGER_REMAINING, MAX_ENDLESS_TRIGGER_REMAINING),
+            endlessIncludeDiscovery = prefs[KEY_ENDLESS_INCLUDE_DISCOVERY] ?: false,
             cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
             recentSearches = recentList,
         )
@@ -283,6 +304,52 @@ class AppPreferencesStore(private val context: Context) {
         dataStore.edit { it[KEY_REPLAY_GAIN_PREAMP_DB] = sanitized }
     }
 
+    suspend fun saveEndlessSettings(
+        enabled: Boolean,
+        feel: String,
+        batchSize: Int,
+        triggerRemaining: Int,
+        includeDiscovery: Boolean,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ENDLESS_ENABLED] = enabled
+            prefs[KEY_ENDLESS_FEEL] = normalizeEndlessFeelKey(feel)
+            prefs[KEY_ENDLESS_BATCH_SIZE] = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+            prefs[KEY_ENDLESS_TRIGGER_REMAINING] = triggerRemaining.coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            )
+            prefs[KEY_ENDLESS_INCLUDE_DISCOVERY] = includeDiscovery
+        }
+    }
+
+    suspend fun setEndlessEnabled(enabled: Boolean) {
+        dataStore.edit { it[KEY_ENDLESS_ENABLED] = enabled }
+    }
+
+    suspend fun setEndlessFeel(feel: String) {
+        dataStore.edit { it[KEY_ENDLESS_FEEL] = normalizeEndlessFeelKey(feel) }
+    }
+
+    suspend fun setEndlessBatchSize(batchSize: Int) {
+        dataStore.edit {
+            it[KEY_ENDLESS_BATCH_SIZE] = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+        }
+    }
+
+    suspend fun setEndlessTriggerRemaining(triggerRemaining: Int) {
+        dataStore.edit {
+            it[KEY_ENDLESS_TRIGGER_REMAINING] = triggerRemaining.coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            )
+        }
+    }
+
+    suspend fun setEndlessIncludeDiscovery(includeDiscovery: Boolean) {
+        dataStore.edit { it[KEY_ENDLESS_INCLUDE_DISCOVERY] = includeDiscovery }
+    }
+
     suspend fun setCacheMaxAudioBytes(maxBytes: Long) {
         if (maxBytes <= 0L) return
         dataStore.edit { it[KEY_CACHE_MAX_AUDIO_BYTES] = maxBytes }
@@ -337,6 +404,11 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_QUALITY_PROFILE = stringPreferencesKey("quality_profile")
         private val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         private val KEY_REPLAY_GAIN_PREAMP_DB = floatPreferencesKey("replay_gain_preamp_db")
+        private val KEY_ENDLESS_ENABLED = booleanPreferencesKey("endless_enabled")
+        private val KEY_ENDLESS_FEEL = stringPreferencesKey("endless_feel")
+        private val KEY_ENDLESS_BATCH_SIZE = intPreferencesKey("endless_batch_size")
+        private val KEY_ENDLESS_TRIGGER_REMAINING = intPreferencesKey("endless_trigger_remaining")
+        private val KEY_ENDLESS_INCLUDE_DISCOVERY = booleanPreferencesKey("endless_include_discovery")
         private val KEY_CACHE_MAX_AUDIO_BYTES = longPreferencesKey("cache_max_audio_bytes")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
 

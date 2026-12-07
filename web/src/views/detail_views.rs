@@ -1675,19 +1675,32 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                             .owned_tracks
                                                             .into_iter()
                                                             .map(|t| {
+                                                                let cover_id = t
+                                                                    .cover_art_id
+                                                                    .clone()
+                                                                    .filter(|s| !s.trim().is_empty())
+                                                                    .unwrap_or_else(|| t.song_id.clone());
                                                                 let cover = nav_info
                                                                     .as_ref()
-                                                                    .map(|_| web_cover_art_url(&t.song_id, 256));
+                                                                    .map(|_| web_cover_art_url(&cover_id, 256));
+                                                                let reason_label = t
+                                                                    .reason_label
+                                                                    .clone()
+                                                                    .filter(|s| !s.trim().is_empty())
+                                                                    .or_else(|| Some(ui::format_candidate_reason(&t.reason)));
                                                                 let mut pt = PlayerTrack {
                                                                     id: t.song_id.clone(),
                                                                     title: t.title,
                                                                     artist: t.artist,
                                                                     album: t.album,
                                                                     cover_art_url: cover,
-                                                                    cover_art_id: Some(t.song_id),
+                                                                    cover_art_id: Some(cover_id),
                                                                     duration_secs: t.duration,
                                                                     starred: t.starred,
                                                                     rating: t.rating.unwrap_or(0).min(5),
+                                                                    reason_label,
+                                                                    replay_gain: t.replay_gain,
+                                                                    origin: shared::endless::QueueItemOrigin::Manual,
                                                                     ..Default::default()
                                                                 };
                                                                 studio.apply_curation_overrides(&mut pt);

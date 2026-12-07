@@ -2483,6 +2483,7 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         muted: false,
         queue_tracks: Vec::new(),
         queue_tracks_offset: 0,
+        endless: false,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated

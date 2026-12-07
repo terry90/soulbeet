@@ -42,3 +42,12 @@ readinessProbe:
   periodSeconds: 10
   timeoutSeconds: 5
 ```
+
+## Sonic Audio Analysis Runtime Diagnostics (`:full` image)
+
+At startup, Soulbeet probes `/opt/sonic` (or the directory set in `SOULBEET_SONIC_DIR`) for `worker.py`, `models/discogs-effnet-bsdynamic-1.onnx`, Python `site-packages`, `python3`, and `ffmpeg`:
+
+- **Client capability flag (`ServerCapabilities.sonic_analysis`):** Returned in `GET /api/client/bootstrap` (`capabilities.sonic_analysis: true` on `:full` builds when the runtime probe succeeds, `false` on `:light` / `:medium`).
+- **Live indexer status (`GET /api/system/sonic`):** Authenticated endpoint returning `SonicIndexStatus` (`available`, `state` in `unavailable` / `idle` / `indexing` / `yielding` / `paused`, `analyzed_tracks`, `total_tracks`, `pending_tracks`, `failed_tracks`, `workers`, `paused`, `yield_reason`, `model_name`, `last_error`).
+- **Admin control (`POST /api/system/sonic/control`):** Admin-only endpoint accepting Dioxus 0.7's parameter-wrapped JSON body (the outer `"action"` key is the server function parameter name): `{"action": {"action": "pause"}}`, `{"action": {"action": "resume"}}`, `{"action": {"action": "rescan"}}`, or `{"action": {"action": "set_workers", "workers": 2}}` (`workers` from `1` to `4`).
+- **Web UI panel:** Admins can view live progress, yield status, errors, and controls under **Settings > Config > Sonic Audio Analysis**. See [endless.md](endless.md) for architecture details.

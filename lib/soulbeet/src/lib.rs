@@ -21,6 +21,7 @@ pub mod playlist_import;
 pub mod polite;
 pub mod process;
 pub mod slskd;
+pub mod sonic;
 pub mod tags;
 #[cfg(test)]
 pub(crate) mod test_http;
@@ -31,6 +32,7 @@ pub mod ytdlp;
 
 pub use backend_error::{BackendError, BackendFault, BackendResult, PeerAsk};
 pub use beets::{duplicate_note, DuplicateNote};
+pub use listenbrainz::models::LabsRecordingNeighbour;
 pub use metadata_error::MetadataError;
 pub use navidrome::{NavidromeClient, NavidromeClientBuilder, NavidromeError};
 pub use traits::{

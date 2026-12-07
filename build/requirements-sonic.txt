@@ -1,0 +1,23 @@
+# The Endless sonic analysis worker's packages, installed in the :full image only, into a tree
+# of their own (/opt/sonic) apart from beets' and yt-dlp's: sonic's pins never touch beets' or
+# yt-dlp's. Installed with --no-deps --require-hashes --only-binary=:all:, so this file is the
+# whole set: CPU-only onnxruntime, numpy, and onnxruntime's runtime dependencies (flatbuffers,
+# packaging, protobuf). Each hash is of a wheel for CPython 3.11 on glibc Linux, amd64 or arm64,
+# or of a pure Python wheel.
+#
+# To update: bump onnxruntime/numpy to a new stable release with cp311 manylinux x86_64 and
+# aarch64 wheels, check onnxruntime's requires_dist on PyPI, and update the wheel hashes below.
+onnxruntime==1.32.0 \
+    --hash=sha256:2303372a85299b6757b0e11e1cbf13e410ddf7e10c37f4b37e99d1c90e7daf7c \
+    --hash=sha256:5a34fc4dfeb5a7b4a74c95dcba1e773d722abda720b474edf1b0c419dc6d163d
+numpy==2.4.6 \
+    --hash=sha256:0ab0a9c4ffb1a6d95ef519fe4247dba8eb6b18ad93999f76b7f657039acabd47 \
+    --hash=sha256:89cd468399cfd2504718f0ba50e410dca55a170b61a02ad92bb18c8a65186e93
+flatbuffers==25.12.19 \
+    --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+protobuf==7.36.2 \
+    --hash=sha256:e11e1f0180583a2af89db6a2ecd9e8dc40aa6d2988ca175bfd0e6d12ea72d74e \
+    --hash=sha256:89f23aa53c24553a2416fd4fd1ec06f74fa42b14b546d8883128813f775bbfd2 \
+    --hash=sha256:bdb3a345d48db958e6ce1f18e508beb0cc981d64f24088427549c866cd039f1e

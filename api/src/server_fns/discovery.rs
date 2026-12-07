@@ -858,31 +858,9 @@ pub async fn list_triage_queue() -> Result<Vec<DiscoveryTrack>, ServerFnError> {
 pub async fn start_seed_radio(
     req: shared::recommendation::SeedRadioRequest,
 ) -> Result<shared::recommendation::SeedRadioResponse, ServerFnError> {
-    let settings = UserSettings::get(&auth.0.user_id)
+    crate::core::endless::start_radio(&auth.0, &req)
         .await
-        .map_err(server_error)?;
-    let services = crate::core::recommend::DiscoveryServices::live();
-    let plan = crate::core::recommend::plan_for(&settings);
-    let (lb, _errors) = crate::core::recommend::listenbrainz_for(&services, plan.listenbrainz_token)
-        .await
-        .map_err(server_error)?;
-    let labs =
-        soulbeet::listenbrainz::labs::LabsClient::new(&services.hosts.labs, services.metabrainz_pace)
-            .map_err(server_error)?;
-    let knowledge = soulbeet::knowledge::metabrainz::MetaBrainzKnowledge::new(
-        lb,
-        labs,
-        services.musicbrainz,
-        services.cache,
-    );
-    crate::core::contextual::start_seed_radio_in(
-        &crate::core::index::ServerNavidrome,
-        &knowledge,
-        &auth.0,
-        &req,
-    )
-    .await
-    .map_err(failure_error)
+        .map_err(failure_error)
 }
 
 /// Discovery as the running server does it: runs in `DISCOVERY_PROGRESS`, the generation in

@@ -1,3 +1,4 @@
+use crate::replaygain::ReplayGainInfo;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt::Display;
@@ -2311,7 +2312,7 @@ pub struct SeedRadioRequest {
 }
 
 /// Owned library track returned immediately by Seed Radio.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeedRadioTrack {
     pub song_id: String,
     pub title: String,
@@ -2319,11 +2320,19 @@ pub struct SeedRadioTrack {
     #[serde(default)]
     pub album: Option<String>,
     #[serde(default)]
+    pub album_id: Option<String>,
+    #[serde(default)]
+    pub cover_art_id: Option<String>,
+    #[serde(default)]
     pub duration: Option<u32>,
     #[serde(default)]
     pub rating: Option<u8>,
     #[serde(default)]
     pub starred: bool,
+    #[serde(default)]
+    pub replay_gain: Option<ReplayGainInfo>,
+    #[serde(default)]
+    pub reason_label: Option<String>,
     pub reason: CandidateReason,
 }
 
@@ -2719,5 +2728,41 @@ mod tests {
         assert!(!is_discovery_path("Discovery"));
         assert!(!is_discovery_path("Discovery/"));
         assert!(!is_discovery_path(""));
+    }
+
+    #[test]
+    fn seed_radio_track_preserves_legacy_deserialization_and_new_fields() {
+        let legacy = r#"{
+            "song_id": "s1",
+            "title": "Digital Love",
+            "artist": "Daft Punk",
+            "album": "Discovery",
+            "duration": 301,
+            "rating": 5,
+            "starred": true,
+            "reason": {"kind": "similar_artist", "seed_artist": "Justice", "artist": "Daft Punk"}
+        }"#;
+        let decoded: SeedRadioTrack = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.song_id, "s1");
+        assert_eq!(decoded.album_id, None);
+        assert_eq!(decoded.cover_art_id, None);
+        assert_eq!(decoded.replay_gain, None);
+        assert_eq!(decoded.reason_label, None);
+
+        let enriched = SeedRadioTrack {
+            album_id: Some("alb-1".into()),
+            cover_art_id: Some("cov-1".into()),
+            replay_gain: Some(ReplayGainInfo {
+                track_gain: Some(-6.4),
+                album_gain: Some(-5.8),
+                track_peak: Some(0.99),
+                album_peak: Some(1.0),
+            }),
+            reason_label: Some("Because you played Justice".into()),
+            ..decoded
+        };
+        let json = serde_json::to_string(&enriched).unwrap();
+        let roundtrip: SeedRadioTrack = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, enriched);
     }
 }

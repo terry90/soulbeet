@@ -19,7 +19,7 @@ For an album, an item that has less than half of its tracks is left out. Items a
 
 ## How a search runs
 
-Auto-download searches the archive next to Soulseek. The manual "Search sources" view and the MCP tools search Soulseek only.
+Auto-download and the manual "Search sources" view search all enabled backends, including the Internet Archive when enabled. The MCP tools and the archival FLAC upgrade worker search Soulseek only.
 
 One search sends archive.org at most 11 requests, one per second, shared by every user's searches:
 

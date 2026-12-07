@@ -14,6 +14,11 @@ import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiDrainReport
+import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessRequest
+import org.soulbeet.core.FfiEndlessResponse
+import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiLibraryStats
@@ -89,6 +94,16 @@ open class FakeCoreClient : CoreClient {
     var getShareHistoryHandler: (suspend (FfiShareDirection, UInt?, UInt?) -> FfiShareHistoryPage)? = null
     var getAcceptSharesHandler: (suspend () -> Boolean)? = null
     var setAcceptSharesHandler: (suspend (Boolean) -> Boolean)? = null
+    var endlessSettings: FfiEndlessSettings = FfiEndlessSettings(
+        enabled = true,
+        feel = FfiEndlessFeel.BALANCED,
+        batchSize = 5u,
+        triggerRemaining = 2u,
+        includeDiscovery = false,
+    )
+    var sonicAvailableFlag: Boolean = false
+    var endlessNextHandler: (suspend (FfiEndlessRequest) -> FfiEndlessResponse)? = null
+    var startRadioHandler: (suspend (String?, String?, UInt) -> List<FfiEndlessTrack>)? = null
 
     override fun autoRootTabs(): List<FfiAutoBrowseNode> = rootTabs
 
@@ -463,6 +478,31 @@ open class FakeCoreClient : CoreClient {
             acceptSharesFlag = acceptShares
             acceptSharesFlag
         }
+
+    // --- Endless Continuation, Radio & Sonic ---
+
+    override suspend fun endlessNext(req: FfiEndlessRequest): FfiEndlessResponse =
+        endlessNextHandler?.invoke(req) ?: FfiEndlessResponse(
+            tracks = emptyList(),
+            feel = req.feel ?: endlessSettings.feel,
+            usedSonic = sonicAvailableFlag,
+        )
+
+    override suspend fun startRadio(
+        seedSongId: String?,
+        seedArtist: String?,
+        limit: UInt,
+    ): List<FfiEndlessTrack> =
+        startRadioHandler?.invoke(seedSongId, seedArtist, limit) ?: emptyList()
+
+    override suspend fun getEndlessSettings(): FfiEndlessSettings = endlessSettings
+
+    override suspend fun updateEndlessSettings(settings: FfiEndlessSettings): FfiEndlessSettings {
+        endlessSettings = settings
+        return settings
+    }
+
+    override suspend fun isSonicAvailable(): Boolean = sonicAvailableFlag
 
     companion object {
         private val COMBINING_MARKS_REGEX = Regex("\\p{Mn}+")

@@ -828,6 +828,7 @@ async fn end(
             rows
         }
         Ending::Listed(songs) => {
+            let sonic_ids: Vec<String> = songs.iter().map(|s| s.song_id.clone()).collect();
             let rows = indexed(IndexState::Listed);
             let results = import
                 .results
@@ -839,6 +840,7 @@ async fn end(
                 rows: rows.clone(),
                 results,
             });
+            crate::core::sonic::SONIC.enqueue_song_ids(sonic_ids);
             crate::events::notify_user(
                 user,
                 &[
@@ -1182,6 +1184,10 @@ mod tests {
             rg_album_peak: None,
             rg_track_gain: None,
             rg_track_peak: None,
+            bpm: 0,
+            original_year: 0,
+            release_year: 0,
+            tags: Default::default(),
         };
         let item = Path::new("Zzqx Artist/Qzz Album/01 Song Number 1.mp3");
         assert!(is_imported_file(
@@ -1988,6 +1994,10 @@ mod tests {
             rg_album_peak: None,
             rg_track_gain: None,
             rg_track_peak: None,
+            bpm: 0,
+            original_year: 0,
+            release_year: 0,
+            tags: Default::default(),
         };
         let item = Path::new("Zzqx Artist/Qzz Album/01 Song Number 1.mp3");
         assert!(!is_imported_file(&song(""), item, 4));

@@ -446,6 +446,9 @@ fn StudioShellContent() -> Element {
                         }
                     },
                     on_share: move |track| studio.open_share_track(&track),
+                    on_toggle_endless: move |enabled| studio.toggle_endless(auth, player, enabled),
+                    on_change_endless_feel: move |feel| studio.set_endless_feel(auth, player, feel),
+                    on_refresh_endless: move |_| studio.refresh_endless(player),
                 }
             }
 

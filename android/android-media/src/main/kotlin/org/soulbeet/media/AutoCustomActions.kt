@@ -52,11 +52,26 @@ object AutoCustomActions {
     const val ACTION_DISLIKE_SKIP: String = "org.soulbeet.media.action.DISLIKE_SKIP"
     const val ACTION_START_RADIO: String = "org.soulbeet.media.action.START_RADIO"
 
+    const val ACTION_SET_ENDLESS: String = "org.soulbeet.media.action.SET_ENDLESS"
+    const val ACTION_SET_ENDLESS_FEEL: String = "org.soulbeet.media.action.SET_ENDLESS_FEEL"
+    const val ACTION_REFRESH_ENDLESS: String = "org.soulbeet.media.action.REFRESH_ENDLESS"
+    const val ACTION_PROMOTE_ENDLESS_ITEM: String = "org.soulbeet.media.action.PROMOTE_ENDLESS_ITEM"
+
+    const val EXTRA_IS_ENDLESS: String = AutoBrowseTree.EXTRA_IS_ENDLESS
+    const val EXTRA_REASON_LABEL: String = AutoBrowseTree.EXTRA_REASON_LABEL
+    const val EXTRA_ENABLED: String = "org.soulbeet.extra.ENABLED"
+    const val EXTRA_FEEL: String = "org.soulbeet.extra.FEEL"
+    const val EXTRA_INDEX: String = "org.soulbeet.extra.INDEX"
+
     val COMMAND_KEEP_DISCOVERY: SessionCommand = SessionCommand(ACTION_KEEP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_DROP_DISCOVERY: SessionCommand = SessionCommand(ACTION_DROP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_STAR_TOGGLE: SessionCommand = SessionCommand(ACTION_STAR_TOGGLE, Bundle.EMPTY)
     val COMMAND_DISLIKE_SKIP: SessionCommand = SessionCommand(ACTION_DISLIKE_SKIP, Bundle.EMPTY)
     val COMMAND_START_RADIO: SessionCommand = SessionCommand(ACTION_START_RADIO, Bundle.EMPTY)
+    val COMMAND_SET_ENDLESS: SessionCommand = SessionCommand(ACTION_SET_ENDLESS, Bundle.EMPTY)
+    val COMMAND_SET_ENDLESS_FEEL: SessionCommand = SessionCommand(ACTION_SET_ENDLESS_FEEL, Bundle.EMPTY)
+    val COMMAND_REFRESH_ENDLESS: SessionCommand = SessionCommand(ACTION_REFRESH_ENDLESS, Bundle.EMPTY)
+    val COMMAND_PROMOTE_ENDLESS_ITEM: SessionCommand = SessionCommand(ACTION_PROMOTE_ENDLESS_ITEM, Bundle.EMPTY)
 
     val ALL_SESSION_COMMANDS: List<SessionCommand> = listOf(
         COMMAND_KEEP_DISCOVERY,
@@ -64,6 +79,10 @@ object AutoCustomActions {
         COMMAND_STAR_TOGGLE,
         COMMAND_DISLIKE_SKIP,
         COMMAND_START_RADIO,
+        COMMAND_SET_ENDLESS,
+        COMMAND_SET_ENDLESS_FEEL,
+        COMMAND_REFRESH_ENDLESS,
+        COMMAND_PROMOTE_ENDLESS_ITEM,
     )
 
     /**

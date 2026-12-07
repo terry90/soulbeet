@@ -157,6 +157,33 @@ RUN . /tmp/tier.env \
        && python3 -m compileall -q -s /out "$site" ; \
      fi
 
+# --- Endless sonic analysis worker: onnxruntime, numpy, and Discogs-EffNet ONNX model ---
+# Only when the tier sets SONIC=true (full). Installed in its own tree at /opt/sonic, apart
+# from beets' /opt/venv and /opt/ytdlp so numpy/protobuf pins never collide. Same base as
+# beets-builder for the runtime's CPython 3.11. /out is empty for light/medium (0 bytes added).
+FROM python:3.11-slim-bookworm AS sonic-builder
+ARG TIER=light
+COPY build/tiers/${TIER}.env /tmp/tier.env
+COPY build/requirements-sonic.txt /tmp/requirements-sonic.txt
+COPY build/sonic/model.sha256 /tmp/model.sha256
+COPY build/sonic/worker.py /tmp/sonic-worker.py
+RUN . /tmp/tier.env \
+  && mkdir -p /out \
+  && if [ "${SONIC}" = "true" ]; then \
+       site=/out/opt/sonic/lib/python3.11/site-packages \
+       && pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
+            --target "$site" -r /tmp/requirements-sonic.txt \
+       && mkdir -p /out/opt/sonic/models \
+       && python3 -c 'import urllib.request; urllib.request.urlretrieve("https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx", "/out/opt/sonic/models/discogs-effnet-bsdynamic-1.onnx")' \
+       && (cd /out/opt/sonic/models && grep -v '^[[:space:]]*#' /tmp/model.sha256 | grep -v '^[[:space:]]*$' | sha256sum -c -) \
+       && cp /tmp/sonic-worker.py /out/opt/sonic/worker.py \
+       && chmod 0755 /out/opt/sonic/worker.py \
+       && rm -rf "${site:?}/bin" \
+       && find "$site" -type d \( -name tests -o -name test -o -name docs -o -name doc -o -name include \) \
+            -prune -exec rm -rf {} + \
+       && python3 -m compileall -q -s /out /out/opt/sonic ; \
+     fi
+
 # Static ffmpeg binaries (consumed by chroma-native when FFMPEG=true).
 # Declared before chroma-native so the bind-mount forward-reference resolves.
 FROM docker.io/mwader/static-ffmpeg:8.1.2 AS ffmpeg-stage
@@ -219,6 +246,9 @@ COPY --from=beets-builder /opt/venv /opt/venv
 
 # The YouTube Music helper's packages and deno at /opt/ytdlp when TIER=full; nothing otherwise.
 COPY --from=ytdlp-builder /out/ /
+
+# The Endless sonic worker, onnxruntime, and Discogs-EffNet model at /opt/sonic when TIER=full; nothing otherwise.
+COPY --from=sonic-builder /out/ /
 
 # Working directory
 WORKDIR /app

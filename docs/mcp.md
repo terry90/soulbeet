@@ -22,7 +22,7 @@ Through Soulbeet, an MCP client can:
 - create, rename and edit your static and smart playlists, rate and star songs and albums;
 - run discovery, keep or remove discovery tracks, and run your rating sync;
 - change some of your settings;
-- find duplicates, inspect library tracks, move tracks/albums between folders, re-tag or re-match via beets, and delete music; moving, re-tagging and deleting only work once you switch file management on for that app (see [Deleting music](#deleting-music)).
+- find duplicates, inspect library tracks, share tracks or albums with household members (`share_tracks`), migrate retired legacy folders (`migrate_legacy_folders`, admin-only), re-tag or re-match via beets (`retag_tracks`), and delete music (`delete_tracks`); track sharing is additive and needs no extra switch, while removing migrated sources, re-tagging, and deleting only work once you switch file management on for that app (see [Deleting music](#deleting-music)).
 
 Long work goes on in Soulbeet after the chat ends: a batch of downloads keeps running, imports finish, and a playlist asked for with the batch keeps filling. In a new chat the assistant finds earlier work with `list_batches`.
 
@@ -267,7 +267,7 @@ Without the switch, `preview_delete_tracks`, `delete_tracks`, `retag_tracks` (`d
 Some changes are refused to every app, whether or not its deletion switch is on, because they would let a later sync delete files without a preview:
 
 - turning auto-delete on: "Only you can turn auto-delete on, in Soulbeet's Settings: it deletes the files of songs you rate 1 star at every rating sync";
-- changing the discovery folder or the promote threshold;
+- changing the discovery promote threshold;
 - rating a song 1 star: "A connected app may not rate a song 1 star: while auto-delete is on, now or once it is turned on, the rating sync deletes the files of songs rated 1 star without a preview. Rate it 1 star yourself in Navidrome, or delete it with preview_delete_tracks and delete_tracks.";
 - rating a pending discovery track at all (clearing a rating is allowed).
 
@@ -352,7 +352,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 - `set_rating`: sets the user's own rating of a song or album; a 1-star song rating and any rating of a pending discovery track other than clearing it are refused.
 - `set_star`: stars or unstars a song or album.
-- `update_settings`: turns auto-delete off, toggles `accept_shares`, and changes discovery's on/off, profiles, track counts, lifetimes and playlist names.
+- `update_settings`: turns auto-delete off, toggles `accept_shares`, and changes discovery's on/off, seasonal mixes (`discovery_seasonal_enabled`), profiles, track counts, lifetimes and playlist names.
 
 ### Discovery
 
@@ -390,11 +390,11 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 ### Existing library import
 
-- `scan_unimported_files`: read-only scan of the user's personal library folder (or a validated external `source_path`) against the folder's beets database, returning counts and a sample of unimported album folders and loose audio files.
-- `start_library_import`: starts a persistent background import batch in `tag_and_organize`, `tag_in_place`, or `register_as_is` mode (`tag_and_organize` and `tag_in_place` require the file-management switch; `register_as_is` does not). Never deletes source files; supports `request_key` for idempotency.
+- `scan_unimported_files`: read-only scan of the user's personal library folder (or a validated external `source_path`) against the folder's beets database, returning counts and a sample of unimported album folders and loose audio files, plus `enrich_total_units`, `enrich_album_units`, `enrich_singleton_units`, and `enrich_total_files` when scanning in place for `enrich_in_place` mode.
+- `start_library_import`: starts a persistent background import or enrichment batch in `tag_and_organize`, `tag_in_place`, `register_as_is`, or `enrich_in_place` mode (`enrich_in_place` re-runs beets in place across already-indexed and unindexed tracks in your personal library to backfill genres, artwork, lyrics, and ReplayGain without moving, renaming, or deleting files; `tag_and_organize`, `tag_in_place`, and `enrich_in_place` require the file-management switch, while `register_as_is` does not). Never deletes source files; supports `request_key` for idempotency.
 - `get_library_import`: shows a library import batch (the caller's latest batch when `batch_id` is omitted) with progress counters and a paginated, status-filtered list of items and Match Picker choices.
-- `resolve_library_import_item`: resolves a `needs_decision` or `failed` library import item (`auto`, `as_is` with optional `tag_overrides`, `candidate`, `musicbrainz`, or `dismiss`). Non-dismiss actions on `tag_and_organize` / `tag_in_place` batches and any `tag_overrides` require the file-management switch; `dismiss` and `register_as_is` do not.
-- `control_library_import`: pauses, resumes, or cancels a library import batch (`action`: `pause`, `resume`, or `cancel`) without modifying or deleting source files. Resuming a `tag_and_organize` or `tag_in_place` batch requires the file-management switch; `pause`, `cancel`, and resuming `register_as_is` do not.
+- `resolve_library_import_item`: resolves a `needs_decision` or `failed` library import item (`auto`, `as_is` with optional `tag_overrides`, `candidate`, `musicbrainz`, or `dismiss`). Non-dismiss actions on `tag_and_organize`, `tag_in_place`, or `enrich_in_place` batches and any `tag_overrides` require the file-management switch; `dismiss` and `register_as_is` do not.
+- `control_library_import`: pauses, resumes, or cancels a library import batch (`action`: `pause`, `resume`, or `cancel`) without modifying or deleting source files. Resuming a `tag_and_organize`, `tag_in_place`, or `enrich_in_place` batch requires the file-management switch; `pause`, `cancel`, and resuming `register_as_is` do not.
 
 ## Limits
 
@@ -523,7 +523,7 @@ The ones you are most likely to see:
 | `unknown_handle` | `input` | An id that names nothing this user may use: a job, batch, search, candidate, folder, song, album, discovery track, confirmation token or connected app. Another user's id reads the same. | Get the id again from the tool that lists it. |
 | `expired_handle` | `input`, `import`, `delete` | The id was valid but is no longer usable: a search older than 24 hours, a confirmation token used or older than 10 minutes, a replacement consent past its 24 hours, a discovery track no longer pending. | Start again from the step that gave it: a new search or a new preview. |
 | `permission_not_granted` | `input`, `delete`, `share`, `retag` | The app may not do this: file management is off for it (user action `enable_deletion`), admin library access is off (`allow_admin`), or no app may make the change: auto-delete on (`enable_auto_delete`), the promote threshold (`change_discovery_settings`), a 1-star song rating or a rating of a pending discovery track (`rate_in_navidrome`). | Do what the user action says: tick Allow managing library files or Admin library access in Settings > Users > Connected apps, change the setting in Settings > Library, or rate in Navidrome. |
-| `folder_required` | `input` | There is no folder to download into: no `folder_id` and no default folder, no library folder at all, or no discovery folder. User action `add_folder` when one is missing. | Add a folder or choose a default in Settings > Library, or a discovery folder in Settings > Library > Discovery. |
+| `folder_required` | `input` | There is no personal library folder configured to download or import into. User action `add_folder` when one is missing. | Set your library folder in Settings > Library. |
 | `no_listening_data` | `input` | Discovery found nothing played or starred in Navidrome, and no ListenBrainz history, every history having answered. User action `listen_in_navidrome`. | Play or star music in Navidrome, then run discovery again. |
 | `rate_limited` | `input`, `source_search`, `enqueue`, `transfer` | Too many tool calls from this app, 3 source searches already waiting for this user, or 200 unfinished app jobs for this user; or YouTube rate-limited this server, which holds every YouTube Music download for an hour (`retry_after_seconds` says how long is left); or GD Studio refused a download's call for too many requests. | Wait; `retry_after_seconds` says how long where it is known. |
 | `metadata_unavailable` | `metadata`, `input` | MusicBrainz did not answer or answered with an error. At stage `input`, a discovery run had no listening data to start from while a listening history such as ListenBrainz failed; the message names it. | Try again later. |
@@ -637,10 +637,10 @@ A failure only a person can fix carries a `user_action` with a code, what to do 
 | `configure_navidrome` | "Set NAVIDROME_URL to the address of your Navidrome server", "Make Navidrome's music folder readable by Soulbeet at Navidrome's library path, or set NAVIDROME_MUSIC_PATH to where Soulbeet sees Navidrome's default library", or "Give every Navidrome account linked to Soulbeet access to this track's library, so Soulbeet can read their ratings of it" | "Soulbeet's environment", or "Navidrome's user settings" |
 | `enable_deletion` | "Allow managing library files for this app" | "Settings > Users > Connected apps" |
 | `enable_indexing` | "Sign in to Soulbeet once as a Navidrome admin, enable Navidrome's file watcher, or set a scan schedule" | "Soulbeet sign-in or Navidrome" |
-| `add_folder` | "Add a library folder", or "Choose a discovery folder" | "Settings > Library", or "Settings > Library > Discovery" |
+| `add_folder` | "Set your library folder" | "Settings > Library" |
 | `rate_in_navidrome` | "Rate the song 1 star yourself in Navidrome", or "Rate the song yourself in Navidrome" | "Navidrome" |
 | `enable_auto_delete` | "Turn on auto-delete yourself" | "Soulbeet Settings > Library" |
-| `change_discovery_settings` | "Change the discovery promote threshold yourself", or "Change the discovery folder yourself" | "Soulbeet Settings > Library" (the threshold), or "Soulbeet Settings > Library > Discovery" (the folder) |
+| `change_discovery_settings` | "Change the discovery promote threshold yourself" | "Soulbeet Settings > Library" |
 | `listen_in_navidrome` | "Play or star music in Navidrome" | "Navidrome" |
 
 ## Failure causes
@@ -678,7 +678,7 @@ Downloads and imports:
 
 Ratings, discovery and playlists:
 
-22. A connected app's rating is refused when it could lead to a deletion later, whatever its switch and your settings: a 1-star song rating, and any rating of a pending discovery track other than clearing it. No app can change the discovery folder or the promote threshold. While you have pending discovery tracks, a rating also needs Soulbeet to find the song's file, and is refused when it cannot (the music folder or `NAVIDROME_MUSIC_PATH` is wrong).
+22. A connected app's rating is refused when it could lead to a deletion later, whatever its switch and your settings: a 1-star song rating, and any rating of a pending discovery track other than clearing it. No app can change the discovery promote threshold. While you have pending discovery tracks, a rating also needs Soulbeet to find the song's file, and is refused when it cannot (the music folder or `NAVIDROME_MUSIC_PATH` is wrong).
 23. Navidrome's scanner can give a newly staged discovery file the id and rating of a missing library song. An app's earlier 5-star rating of that song then reads as the track's, and the next sync, yours or the 6-hourly one, promotes the track and replaces any earlier copy as Soulbeet's own deletion, outside the app's daily limit. This is rare and not closed.
 24. A batch whose playlist could not begin, and whose removal then failed, shows in `list_batches` until it is pruned, 30 days after it was made.
 

@@ -17,12 +17,12 @@ use client_core::models::{
     ConnectServerEventDto, DevicePlatform as CoreDevicePlatform, LocalAlbum, LocalArtist,
     LocalDiscoveryTrack, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
     PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
-    RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery, TrackSort,
+    RemoteCatalogTrack, SoulbeetAuth, SyncReport, TrackListQuery,
 };
 use client_core::subsonic::SubsonicSong;
 use client_core::{
-    ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest, ShareTracksResponse,
-    SoulbeetCore, TransferEvent, TransferSnapshot,
+    EndlessSettings, ShareDirection, ShareHistoryPage, ShareRecipient, ShareTracksRequest,
+    ShareTracksResponse, SoulbeetCore, TransferEvent, TransferSnapshot,
 };
 use directories::ProjectDirs;
 use dioxus::prelude::*;
@@ -38,6 +38,7 @@ use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
     AcquireAndPlayResponse, AcquireAndPlayStage, ImportChoice, MatchChoices,
 };
+use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
 use shared::recommendation::{ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -314,6 +315,16 @@ pub struct DesktopConfig {
     pub cache_dir: Option<PathBuf>,
     #[serde(default)]
     pub cover_art_dir: Option<PathBuf>,
+    #[serde(default = "default_endless_enabled")]
+    pub endless_enabled: bool,
+    #[serde(default)]
+    pub endless_feel: EndlessFeel,
+    #[serde(default = "default_endless_batch_size")]
+    pub endless_batch_size: u32,
+    #[serde(default = "default_endless_trigger_remaining")]
+    pub endless_trigger_remaining: u32,
+    #[serde(default)]
+    pub endless_include_discovery: bool,
 }
 
 fn default_device_id() -> String {
@@ -338,6 +349,18 @@ fn default_volume() -> f32 {
     0.85
 }
 
+fn default_endless_enabled() -> bool {
+    true
+}
+
+fn default_endless_batch_size() -> u32 {
+    5
+}
+
+fn default_endless_trigger_remaining() -> u32 {
+    2
+}
+
 impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
@@ -355,11 +378,37 @@ impl Default for DesktopConfig {
             db_path: None,
             cache_dir: None,
             cover_art_dir: None,
+            endless_enabled: default_endless_enabled(),
+            endless_feel: EndlessFeel::Balanced,
+            endless_batch_size: default_endless_batch_size(),
+            endless_trigger_remaining: default_endless_trigger_remaining(),
+            endless_include_discovery: false,
         }
     }
 }
 
 impl DesktopConfig {
+    /// Returns the sanitized cached Endless playback settings.
+    pub fn endless_settings(&self) -> EndlessSettings {
+        EndlessSettings {
+            enabled: self.endless_enabled,
+            feel: self.endless_feel,
+            batch_size: self.endless_batch_size,
+            trigger_remaining: self.endless_trigger_remaining,
+            include_discovery: self.endless_include_discovery,
+        }
+        .sanitized()
+    }
+
+    /// Updates cached Endless playback preferences on this config.
+    pub fn apply_endless_settings(&mut self, settings: &EndlessSettings) {
+        let clean = settings.clone().sanitized();
+        self.endless_enabled = clean.enabled;
+        self.endless_feel = clean.feel;
+        self.endless_batch_size = clean.batch_size;
+        self.endless_trigger_remaining = clean.trigger_remaining;
+        self.endless_include_discovery = clean.include_discovery;
+    }
     /// Returns true once the user has configured either Navidrome directly or a Soulbeet server.
     pub fn is_configured(&self) -> bool {
         let has_navidrome = self
@@ -897,6 +946,7 @@ pub fn local_track_to_player_track(
             album_peak: track.rg_album_peak,
         }
         .sanitized(),
+        origin: QueueItemOrigin::Manual,
     }
 }
 
@@ -945,6 +995,59 @@ pub fn discovery_to_player_track(
             }
             .sanitized()
         }),
+        origin: QueueItemOrigin::Manual,
+    }
+}
+
+/// Converts an `EndlessTrack` returned by `SoulbeetCore::endless_next` or `start_radio`
+/// into a shared UI `PlayerTrack`, hydrating cover art URLs, offline cache badges, and any
+/// staged discovery metadata.
+pub fn endless_track_to_player_track(
+    track: &EndlessTrack,
+    origin: QueueItemOrigin,
+    cached_ids: &HashSet<String>,
+    discovery_by_song: &HashMap<String, LocalDiscoveryTrack>,
+) -> PlayerTrack {
+    let cover_art_id = track
+        .cover_art_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| (!track.song_id.trim().is_empty()).then(|| track.song_id.clone()));
+    let disc = discovery_by_song.get(&track.song_id);
+    let is_discovery =
+        track.is_discovery || disc.is_some_and(|d| d.status.eq_ignore_ascii_case("pending"));
+    let days_remaining = disc.and_then(compute_discovery_days_remaining);
+    let reason_label = (!track.reason_label.trim().is_empty())
+        .then(|| track.reason_label.clone())
+        .or_else(|| disc.and_then(|d| extract_reason_label(d.reason_json.as_deref())));
+
+    PlayerTrack {
+        id: track.song_id.clone(),
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        cover_art_url: desktop_cover_art_url(cover_art_id.as_deref()),
+        cover_art_id,
+        duration_secs: u32::try_from(track.duration.max(0)).ok().filter(|&d| d > 0),
+        is_discovery,
+        discovery_track_id: disc.map(|d| d.id.clone()),
+        days_remaining,
+        starred: track.starred,
+        rating: track.rating.min(5),
+        codec_badge: None,
+        is_offline_cached: cached_ids.contains(&track.song_id),
+        reason_label,
+        replay_gain: track
+            .replay_gain
+            .and_then(shared::replaygain::ReplayGainInfo::sanitized),
+        origin,
     }
 }
 
@@ -1355,22 +1458,6 @@ pub async fn load_all_matching_library_tracks(
         .unwrap_or_default()
 }
 
-pub async fn load_library_tracks(core: &SoulbeetCore, offline_only: bool) -> Vec<PlayerTrack> {
-    let query = TrackListQuery {
-        query: None,
-        sort: TrackSort::Artist,
-        ascending: true,
-        offline_only,
-        starred_only: false,
-        limit: 250,
-        offset: 0,
-    };
-    load_library_tracks_page(core, &query)
-        .await
-        .map(|p| p.tracks)
-        .unwrap_or_default()
-}
-
 pub async fn load_tracks_for_album(core: &SoulbeetCore, album_id: &str) -> Vec<PlayerTrack> {
     let cached_ids = load_cached_track_ids(core).await;
     let disc_map = load_pending_discovery_map(core).await;
@@ -1583,6 +1670,7 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         shuffle: s.shuffle,
         repeat_mode: core_repeat_to_shared(s.repeat_mode),
         muted: s.muted,
+        endless: s.endless,
         queue_tracks: s
             .queue_tracks
             .iter()
@@ -1619,6 +1707,7 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         shuffle: s.shuffle,
         repeat_mode: shared_repeat_to_core(s.repeat_mode),
         muted: s.muted,
+        endless: s.endless,
         queue_tracks: s
             .queue_tracks
             .iter()
@@ -1737,6 +1826,7 @@ pub fn build_connect_snapshot_from_state(
         shuffle: st.shuffle,
         repeat_mode: ui_repeat_to_core(st.repeat),
         muted: st.muted,
+        endless: st.endless,
         queue_tracks,
         queue_tracks_offset,
     }
@@ -1852,6 +1942,7 @@ fn connect_queue_item_to_player_track(
         cover_art_id: cover_id,
         duration_secs: (duration_ms > 0).then_some((duration_ms / 1000) as u32),
         is_discovery,
+        origin: QueueItemOrigin::Manual,
         ..Default::default()
     }
 }
@@ -2016,6 +2107,7 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.shuffle == sy.shuffle
                             && sx.repeat_mode == sy.repeat_mode
                             && sx.muted == sy.muted
+                            && sx.endless == sy.endless
                             && sx.queue_tracks == sy.queue_tracks
                             && sx.queue_tracks_offset == sy.queue_tracks_offset
                             && (!sx.is_playing || sx.updated_at_ms == sy.updated_at_ms)
@@ -2096,6 +2188,11 @@ pub struct DesktopStudio {
     pub transfers_gen: Signal<Arc<AtomicU64>>,
     pub transfers_supervisor_running: Signal<Arc<AtomicBool>>,
     pub volume_debounce_gen: Signal<Arc<AtomicU64>>,
+    pub endless_in_flight: Signal<bool>,
+    pub endless_retry_after: Signal<Option<Instant>>,
+    pub endless_empty_key: Signal<Option<(u64, String, EndlessFeel)>>,
+    pub resume_on_endless_append: Signal<bool>,
+    pub endless_settings_gen: Signal<Arc<AtomicU64>>,
     pub mini_snapshot_tx: Signal<Arc<watch::Sender<MiniPlayerSnapshot>>>,
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
@@ -3255,20 +3352,46 @@ impl DesktopStudio {
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.apply_offline_only(enabled, player);
             }
-            PlayerCommand::SetReplayGainMode(_) | PlayerCommand::SetReplayGainPreampDb(_) => {}
+            PlayerCommand::SetEndless(enabled) => {
+                player.state_signal().write().endless = enabled;
+                self.update_cached_remote_snapshot(&target_id, |snap| {
+                    snap.endless = enabled;
+                });
+                self.send_remote_connect_command(
+                    target_id,
+                    ConnectCommandDto::SetEndless { enabled },
+                );
+            }
+            PlayerCommand::SetReplayGainMode(_)
+            | PlayerCommand::SetReplayGainPreampDb(_)
+            | PlayerCommand::SetEndlessFeel(_)
+            | PlayerCommand::AppendEndless { .. }
+            | PlayerCommand::RefreshEndless
+            | PlayerCommand::PromoteToManual(_)
+            | PlayerCommand::SetEndlessLoading(_) => {}
         }
     }
 
     /// Applies a `PlayerCommand` strictly to Desktop's local `libmpv` audio engine and local
     /// `PlayerState` (used both in local mode and when executing incoming Connect commands).
     pub fn apply_local_player_command(&mut self, mut player: PlayerContext, cmd: PlayerCommand) {
-        let (prev_track_id, prev_queue_index, prev_status) = {
+        let (
+            prev_track_id,
+            prev_queue_index,
+            prev_status,
+            prev_had_next,
+            prev_queue_gen,
+            prev_queue_len,
+        ) = {
             let st_sig = player.state_signal();
             let st = st_sig.peek();
             (
                 st.current_track.as_ref().map(|t| t.id.clone()),
                 st.queue_index,
                 st.status.clone(),
+                st.has_next_track(),
+                st.queue_generation,
+                st.queue.len(),
             )
         };
 
@@ -3289,42 +3412,63 @@ impl DesktopStudio {
 
         match cmd {
             PlayerCommand::PlayTrack(_) | PlayerCommand::PlayQueue { .. } => {
+                self.resume_on_endless_append.set(false);
+                self.endless_empty_key.set(None);
+                self.endless_retry_after.set(None);
                 if let Some(track) = next_track {
                     self.load_current_track_in_mpv(player, track, false, None);
+                    self.maybe_trigger_endless_refill(player);
                 } else {
                     self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                     self.send_mpv(MpvCommand::Stop);
                 }
             }
             PlayerCommand::LoadQueue { autoplay, .. } => {
+                self.resume_on_endless_append.set(false);
+                self.endless_empty_key.set(None);
+                self.endless_retry_after.set(None);
                 if let Some(track) = next_track {
                     self.load_current_track_in_mpv(player, track, !autoplay, None);
+                    if autoplay {
+                        self.maybe_trigger_endless_refill(player);
+                    }
                 } else {
                     self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                     self.send_mpv(MpvCommand::Stop);
                 }
             }
-            PlayerCommand::TogglePlayPause => match next_state.status {
-                PlaybackStatus::Paused => {
-                    self.send_mpv(MpvCommand::Pause);
-                    if let Ok(mut mc) = self.media_controls.peek().lock() {
-                        mc.update_playback(&PlaybackStatus::Paused, pos);
+            PlayerCommand::TogglePlayPause => {
+                self.resume_on_endless_append.set(false);
+                match next_state.status {
+                    PlaybackStatus::Paused => {
+                        self.send_mpv(MpvCommand::Pause);
+                        if let Ok(mut mc) = self.media_controls.peek().lock() {
+                            mc.update_playback(&PlaybackStatus::Paused, pos);
+                        }
                     }
-                }
-                PlaybackStatus::Playing => {
-                    self.send_mpv(MpvCommand::Play);
-                    if let Ok(mut mc) = self.media_controls.peek().lock() {
-                        mc.update_playback(&PlaybackStatus::Playing, pos);
+                    PlaybackStatus::Playing => {
+                        self.send_mpv(MpvCommand::Play);
+                        if let Ok(mut mc) = self.media_controls.peek().lock() {
+                            mc.update_playback(&PlaybackStatus::Playing, pos);
+                        }
+                        self.maybe_trigger_endless_refill(player);
                     }
-                }
-                PlaybackStatus::Loading => {
-                    if let Some(track) = next_track {
-                        self.load_current_track_in_mpv(player, track, false, None);
+                    PlaybackStatus::Loading => {
+                        if let Some(track) = next_track {
+                            self.load_current_track_in_mpv(player, track, false, None);
+                            self.maybe_trigger_endless_refill(player);
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             PlayerCommand::Next | PlayerCommand::TrackEnded | PlayerCommand::Previous => {
+                let is_forward_advance =
+                    matches!(cmd, PlayerCommand::Next | PlayerCommand::TrackEnded);
+                let is_previous = matches!(cmd, PlayerCommand::Previous);
+                if is_previous {
+                    self.resume_on_endless_append.set(false);
+                }
                 let track_changed = next_track_id != prev_track_id;
                 let restarted_same = next_state.status == PlaybackStatus::Loading
                     && !track_changed
@@ -3339,6 +3483,22 @@ impl DesktopStudio {
                     self.send_mpv(MpvCommand::Pause);
                 } else if pos == 0.0 {
                     self.send_mpv(MpvCommand::Seek(0.0));
+                }
+
+                // EOF safety net: if the last track ended naturally or the user skipped Next at
+                // the tail of the queue with Endless on and Repeat off, arm one-shot resume so
+                // newly appended Endless tracks start playing cleanly.
+                if is_forward_advance
+                    && !prev_had_next
+                    && next_state.endless
+                    && next_state.repeat == RepeatMode::Off
+                    && next_state.status == PlaybackStatus::Paused
+                    && next_state.current_track.is_some()
+                {
+                    self.resume_on_endless_append.set(true);
+                }
+                if !is_previous {
+                    self.maybe_trigger_endless_refill(player);
                 }
             }
             PlayerCommand::Seek(secs) => {
@@ -3370,12 +3530,20 @@ impl DesktopStudio {
             PlayerCommand::ToggleMute => {
                 self.send_mpv(MpvCommand::SetMute(next_state.muted));
             }
-            PlayerCommand::ToggleShuffle
-            | PlayerCommand::CycleRepeat
-            | PlayerCommand::EnqueueNext(_)
+            PlayerCommand::ToggleShuffle => {
+                self.schedule_gapless_prefetch(player);
+                self.maybe_trigger_endless_refill(player);
+            }
+            PlayerCommand::EnqueueNext(_)
             | PlayerCommand::EnqueueLast(_)
             | PlayerCommand::MoveQueueItem { .. } => {
                 self.schedule_gapless_prefetch(player);
+            }
+            PlayerCommand::CycleRepeat => {
+                self.schedule_gapless_prefetch(player);
+                if next_state.repeat == RepeatMode::Off {
+                    self.maybe_trigger_endless_refill(player);
+                }
             }
             PlayerCommand::RemoveFromQueue(idx) => {
                 let active_slot_removed = prev_queue_index == Some(idx);
@@ -3400,6 +3568,7 @@ impl DesktopStudio {
                 } else {
                     self.schedule_gapless_prefetch(player);
                 }
+                self.maybe_trigger_endless_refill(player);
             }
             PlayerCommand::RemoveTrackFromQueue(ref track_id) => {
                 let active_slot_removed =
@@ -3425,8 +3594,11 @@ impl DesktopStudio {
                 } else {
                     self.schedule_gapless_prefetch(player);
                 }
+                self.maybe_trigger_endless_refill(player);
             }
             PlayerCommand::ClearQueue => {
+                self.resume_on_endless_append.set(false);
+                self.endless_empty_key.set(None);
                 self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                 self.send_mpv(MpvCommand::Stop);
                 if let Ok(mut sc) = self.scrobbler.peek().lock() {
@@ -3440,11 +3612,362 @@ impl DesktopStudio {
                 self.apply_offline_only(enabled, player);
             }
             PlayerCommand::SetReplayGainMode(_) | PlayerCommand::SetReplayGainPreampDb(_) => {}
+            PlayerCommand::SetEndless(enabled) => {
+                if enabled {
+                    self.endless_empty_key.set(None);
+                    self.endless_retry_after.set(None);
+                    self.maybe_trigger_endless_refill(player);
+                } else {
+                    self.resume_on_endless_append.set(false);
+                    self.schedule_gapless_prefetch(player);
+                }
+            }
+            PlayerCommand::SetEndlessFeel(_) => {
+                publish_connect_now = false;
+                self.endless_empty_key.set(None);
+                self.endless_retry_after.set(None);
+            }
+            PlayerCommand::AppendEndless {
+                ref tracks,
+                expected_generation,
+            } => {
+                let appended = expected_generation == prev_queue_gen
+                    && next_state.endless
+                    && next_state.queue.len() > prev_queue_len
+                    && !tracks.is_empty();
+                if appended {
+                    if *self.resume_on_endless_append.peek() {
+                        self.resume_on_endless_append.set(false);
+                        let mut adv_pos = *player.position_signal().peek();
+                        let mut adv_dur = *player.duration_signal().peek();
+                        let advanced = {
+                            let mut st_sig = player.state_signal();
+                            let ok = st_sig
+                                .write()
+                                .advance_after_endless_append(&mut adv_pos, &mut adv_dur);
+                            ok
+                        };
+                        if advanced {
+                            player.set_progress(adv_pos, adv_dur);
+                            if let Some(track) = player.state_signal().peek().current_track.clone()
+                            {
+                                self.load_current_track_in_mpv(player, track, false, None);
+                            }
+                        } else {
+                            self.schedule_gapless_prefetch(player);
+                        }
+                    } else {
+                        self.schedule_gapless_prefetch(player);
+                    }
+                } else {
+                    publish_connect_now = false;
+                }
+            }
+            PlayerCommand::RefreshEndless => {
+                self.endless_empty_key.set(None);
+                self.endless_retry_after.set(None);
+                self.schedule_gapless_prefetch(player);
+                self.maybe_trigger_endless_refill(player);
+            }
+            PlayerCommand::PromoteToManual(_) => {
+                self.schedule_gapless_prefetch(player);
+            }
+            PlayerCommand::SetEndlessLoading(_) => {
+                publish_connect_now = false;
+            }
         }
 
         self.push_mini_snapshot(player);
         if publish_connect_now {
             self.publish_connect_snapshot(player);
+        }
+    }
+
+    /// Proactively fetches the next batch of Endless tracks when local queue depth drops at or
+    /// below the configured refill trigger. Runs online with a 1.5s timeout and falls back
+    /// seamlessly to local SQLite sonic neighbors / metadata via `SoulbeetCore::endless_next`.
+    pub fn maybe_trigger_endless_refill(&mut self, player: PlayerContext) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        if self.controlled_device_id.peek().is_some() {
+            return;
+        }
+        if *self.endless_in_flight.peek() {
+            return;
+        }
+        if self
+            .endless_retry_after
+            .peek()
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
+
+        let endless_cfg = self.config.peek().endless_settings();
+        let trigger_remaining = endless_cfg.trigger_remaining as usize;
+        let batch_size = endless_cfg.batch_size as usize;
+        let include_discovery = endless_cfg.include_discovery;
+        let waiting_eof = *self.resume_on_endless_append.peek();
+
+        let (expected_generation, feel, cur_id, req) = {
+            let st_sig = player.state_signal();
+            let st = st_sig.peek();
+            if !st.endless
+                || st.repeat != RepeatMode::Off
+                || st.remote_device_id.is_some()
+                || (!waiting_eof && matches!(st.status, PlaybackStatus::Idle | PlaybackStatus::Error(_)))
+                || st.remaining_tracks_after_current() > trigger_remaining
+            {
+                return;
+            }
+            let Some(cur_track) = st.current_track.as_ref() else {
+                return;
+            };
+            let cur_id = cur_track.id.trim().to_string();
+            if cur_id.is_empty() {
+                return;
+            }
+            if self
+                .endless_empty_key
+                .peek()
+                .as_ref()
+                .is_some_and(|(g, id, f)| {
+                    *g == st.queue_generation && *id == cur_id && *f == st.endless_feel
+                })
+            {
+                return;
+            }
+
+            let mut recent_played_ids: Vec<String> = Vec::with_capacity(10);
+            recent_played_ids.push(cur_id.clone());
+            for id in &st.recent_played_ids {
+                if recent_played_ids.len() >= 10 {
+                    break;
+                }
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && !recent_played_ids.iter().any(|x| x == trimmed) {
+                    recent_played_ids.push(trimmed.to_string());
+                }
+            }
+
+            let mut exclude_seen: HashSet<String> = HashSet::new();
+            let mut exclude_song_ids: Vec<String> = Vec::new();
+            for id in st
+                .queue
+                .iter()
+                .map(|t| t.id.as_str())
+                .chain(st.session_history_ids.iter().map(String::as_str))
+            {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() && exclude_seen.insert(trimmed.to_string()) {
+                    exclude_song_ids.push(trimmed.to_string());
+                }
+            }
+
+            let req = EndlessRequest {
+                recent_played_ids,
+                recent_skipped_ids: st.recent_skipped_ids.clone(),
+                exclude_song_ids,
+                feel: Some(st.endless_feel),
+                count: Some(batch_size),
+                include_discovery: Some(include_discovery),
+            };
+            (st.queue_generation, st.endless_feel, cur_id, req)
+        };
+
+        self.endless_in_flight.set(true);
+        self.apply_local_player_command(player, PlayerCommand::SetEndlessLoading(true));
+
+        let mut studio = *self;
+        spawn(async move {
+            let res = core.endless_next(req).await;
+            let cached_ids = load_cached_track_ids(&core).await;
+            let disc_map = load_pending_discovery_map(&core).await;
+            studio.endless_in_flight.set(false);
+
+            if studio.controlled_device_id.peek().is_some() {
+                if let Some(ref mut saved) = *studio.saved_local_player.write() {
+                    saved.state.endless_loading = false;
+                    if saved.state.queue_generation == expected_generation {
+                        studio.resume_on_endless_append.set(false);
+                    }
+                } else if player.snapshot().queue_generation == expected_generation {
+                    studio.resume_on_endless_append.set(false);
+                }
+                return;
+            }
+
+            let gen_changed = player.snapshot().queue_generation != expected_generation;
+
+            match res {
+                Ok(resp) => {
+                    if gen_changed {
+                        studio.apply_local_player_command(
+                            player,
+                            PlayerCommand::SetEndlessLoading(false),
+                        );
+                        studio.maybe_trigger_endless_refill(player);
+                        return;
+                    }
+                    let tracks: Vec<PlayerTrack> = resp
+                        .tracks
+                        .iter()
+                        .map(|t| {
+                            endless_track_to_player_track(
+                                t,
+                                QueueItemOrigin::Endless,
+                                &cached_ids,
+                                &disc_map,
+                            )
+                        })
+                        .collect();
+                    if tracks.is_empty() {
+                        studio
+                            .endless_empty_key
+                            .set(Some((expected_generation, cur_id, feel)));
+                        if player.snapshot().queue_generation == expected_generation {
+                            studio.resume_on_endless_append.set(false);
+                        }
+                        studio.apply_local_player_command(
+                            player,
+                            PlayerCommand::SetEndlessLoading(false),
+                        );
+                    } else {
+                        studio.endless_empty_key.set(None);
+                        studio.endless_retry_after.set(None);
+                        studio.apply_local_player_command(
+                            player,
+                            PlayerCommand::AppendEndless {
+                                tracks,
+                                expected_generation,
+                            },
+                        );
+                        let after = player.snapshot();
+                        if after.queue_generation != expected_generation
+                            || after.remaining_tracks_after_current() <= trigger_remaining
+                        {
+                            studio.maybe_trigger_endless_refill(player);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("Desktop Endless refill failed: {err}");
+                    if gen_changed {
+                        studio.apply_local_player_command(
+                            player,
+                            PlayerCommand::SetEndlessLoading(false),
+                        );
+                        studio.maybe_trigger_endless_refill(player);
+                    } else {
+                        studio
+                            .endless_retry_after
+                            .set(Some(Instant::now() + Duration::from_secs(15)));
+                        if player.snapshot().queue_generation == expected_generation {
+                            studio.resume_on_endless_append.set(false);
+                        }
+                        studio.apply_local_player_command(
+                            player,
+                            PlayerCommand::SetEndlessLoading(false),
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    /// Toggles Endless continuation on the active player (local or remote over Connect) and
+    /// persists the preference to `DesktopConfig` and `SoulbeetCore` in local mode.
+    pub fn toggle_endless(&mut self, player: PlayerContext, enabled: bool) {
+        let is_remote = self.controlled_device_id.peek().is_some();
+        self.handle_player_command(player, PlayerCommand::SetEndless(enabled));
+        if is_remote {
+            return;
+        }
+        let mut settings = self.config.peek().endless_settings();
+        settings.enabled = enabled;
+        self.persist_endless_settings(settings);
+    }
+
+    /// Updates Endless feel on the active local player and persists the preference.
+    pub fn set_endless_feel(&mut self, player: PlayerContext, feel: EndlessFeel) {
+        if self.controlled_device_id.peek().is_some() {
+            return;
+        }
+        self.handle_player_command(player, PlayerCommand::SetEndlessFeel(feel));
+        let mut settings = self.config.peek().endless_settings();
+        settings.feel = feel;
+        self.persist_endless_settings(settings);
+    }
+
+    /// Strips unplayed Endless tracks after the active track and fetches a fresh batch.
+    pub fn refresh_endless(&mut self, player: PlayerContext) {
+        if self.controlled_device_id.peek().is_some() {
+            return;
+        }
+        self.handle_player_command(player, PlayerCommand::RefreshEndless);
+    }
+
+    /// Updates all Endless preferences from Desktop Settings, syncing active playback state,
+    /// `DesktopConfig` on disk, and `SoulbeetCore` (local cursor + server `/api/settings`).
+    pub fn update_endless_settings(&mut self, player: PlayerContext, settings: EndlessSettings) {
+        let clean = settings.sanitized();
+        let prev = self.config.peek().endless_settings();
+        self.persist_endless_settings(clean.clone());
+
+        if self.controlled_device_id.peek().is_none() {
+            if prev.enabled != clean.enabled {
+                self.apply_local_player_command(player, PlayerCommand::SetEndless(clean.enabled));
+            }
+            if prev.feel != clean.feel {
+                self.apply_local_player_command(player, PlayerCommand::SetEndlessFeel(clean.feel));
+            }
+            if clean.enabled
+                && (prev.trigger_remaining != clean.trigger_remaining
+                    || prev.include_discovery != clean.include_discovery)
+            {
+                self.endless_empty_key.set(None);
+                self.maybe_trigger_endless_refill(player);
+            }
+        } else if let Some(ref mut saved) = *self.saved_local_player.write() {
+            saved.state.endless = clean.enabled;
+            saved.state.endless_feel = clean.feel;
+        }
+    }
+
+    fn persist_endless_settings(&mut self, settings: EndlessSettings) {
+        let clean = settings.sanitized();
+        {
+            let mut cfg = self.config.write();
+            cfg.apply_endless_settings(&clean);
+            let _ = cfg.save_to_disk();
+        }
+        let my_gen = self
+            .endless_settings_gen
+            .peek()
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        let gen_arc = self.endless_settings_gen.peek().clone();
+        if let Some(core) = self.core.peek().clone() {
+            let mut studio = *self;
+            spawn(async move {
+                match core.update_endless_settings(clean).await {
+                    Ok(saved) => {
+                        if gen_arc.load(Ordering::SeqCst) != my_gen {
+                            return;
+                        }
+                        let clean_saved = saved.sanitized();
+                        let mut cfg = studio.config.write();
+                        if cfg.endless_settings() != clean_saved {
+                            cfg.apply_endless_settings(&clean_saved);
+                            let _ = cfg.save_to_disk();
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("Failed to persist Endless settings to core: {err}");
+                    }
+                }
+            });
         }
     }
 
@@ -3520,6 +4043,7 @@ impl DesktopStudio {
                 }
             });
             self.schedule_gapless_prefetch(player);
+            self.maybe_trigger_endless_refill(player);
         }
 
         self.push_mini_snapshot(player);
@@ -4839,28 +5363,58 @@ impl DesktopStudio {
         let Some(core) = self.core.peek().clone() else {
             return;
         };
-        let offline_only = core.is_offline_only();
+        let seed_song_id = (!seed.id.trim().is_empty()).then(|| seed.id.clone());
+        let seed_artist = (!seed.artist.trim().is_empty()).then(|| seed.artist.clone());
+        if seed_song_id.is_none() && seed_artist.is_none() {
+            self.show_notice("Cannot start radio for a track without metadata.");
+            return;
+        }
         let mut studio = *self;
+        studio.show_notice(format!("Building radio from \"{}\"...", seed.title));
         spawn(async move {
-            let all_tracks = load_library_tracks(&core, offline_only).await;
-            let mut radio = vec![seed.clone()];
-            for t in all_tracks {
-                if t.id != seed.id
-                    && (t.artist.eq_ignore_ascii_case(&seed.artist) || radio.len() < 25)
-                {
-                    radio.push(t);
-                    if radio.len() >= 25 {
-                        break;
+            match core.start_radio(seed_song_id, seed_artist, 20).await {
+                Ok(endless_tracks) => {
+                    let cached_ids = load_cached_track_ids(&core).await;
+                    let disc_map = load_pending_discovery_map(&core).await;
+                    let mut radio: Vec<PlayerTrack> = endless_tracks
+                        .iter()
+                        .map(|t| {
+                            endless_track_to_player_track(
+                                t,
+                                QueueItemOrigin::Manual,
+                                &cached_ids,
+                                &disc_map,
+                            )
+                        })
+                        .collect();
+                    if radio.is_empty() && !seed.id.trim().is_empty() {
+                        let mut fallback_seed = seed.clone();
+                        fallback_seed.origin = QueueItemOrigin::Manual;
+                        radio.push(fallback_seed);
+                    }
+                    if radio.is_empty() {
+                        studio.show_notice("No matching library tracks found for radio seed.");
+                    } else {
+                        let count = radio.len();
+                        studio.handle_player_command(
+                            player,
+                            PlayerCommand::PlayQueue {
+                                tracks: radio,
+                                start_index: 0,
+                            },
+                        );
+                        if studio.controlled_device_id.peek().is_none() {
+                            studio.show_notice(format!(
+                                "Started Track Radio from \"{}\" ({count} tracks)",
+                                seed.title
+                            ));
+                        }
                     }
                 }
-            }
-            let count = radio.len();
-            player.play_queue(radio, 0);
-            if studio.controlled_device_id.peek().is_none() {
-                studio.status_toast.set(Some(format!(
-                    "Started Track Radio from \"{}\" ({count} tracks)",
-                    seed.title
-                )));
+                Err(err) => {
+                    tracing::warn!("Desktop Start Radio failed: {err}");
+                    studio.show_notice(format!("Radio failed: {err}"));
+                }
             }
         });
     }
@@ -4953,6 +5507,7 @@ impl DesktopStudio {
                                             cover_art_url: remote.cover_url.clone(),
                                             duration_secs: duration_opt,
                                             codec_badge: codec,
+                                            origin: QueueItemOrigin::Manual,
                                             ..Default::default()
                                         }
                                     }
@@ -4965,6 +5520,7 @@ impl DesktopStudio {
                                         cover_art_url: remote.cover_url.clone(),
                                         duration_secs: duration_opt,
                                         codec_badge: codec,
+                                        origin: QueueItemOrigin::Manual,
                                         ..Default::default()
                                     }
                                 };
@@ -5904,6 +6460,7 @@ impl DesktopStudio {
                 w.muted = snap.muted;
                 w.shuffle = snap.shuffle;
                 w.repeat = shared_repeat_to_ui(snap.repeat_mode);
+                w.endless = snap.endless;
                 w.autoplay_blocked = false;
                 w.source_mix_slug = None;
                 w.source_playlist_id = None;
@@ -6105,6 +6662,23 @@ impl DesktopStudio {
                 Ok(core) => {
                     let core = Arc::new(core);
                     studio.core.set(Some(core.clone()));
+                    if let Ok(endless_settings) = core.get_endless_settings().await {
+                        let clean = endless_settings.sanitized();
+                        {
+                            let mut cfg = studio.config.write();
+                            cfg.apply_endless_settings(&clean);
+                            let _ = cfg.save_to_disk();
+                        }
+                        if studio.controlled_device_id.peek().is_none() {
+                            let mut st_sig = player.state_signal();
+                            let mut w = st_sig.write();
+                            w.endless = clean.enabled;
+                            w.endless_feel = clean.feel;
+                        } else if let Some(ref mut saved) = *studio.saved_local_player.write() {
+                            saved.state.endless = clean.enabled;
+                            saved.state.endless_feel = clean.feel;
+                        }
+                    }
                     studio.refresh_cache_and_playlists().await;
                     studio.bump_library();
 
@@ -6257,6 +6831,10 @@ impl DesktopStudio {
         self.connect_devices.set(Vec::new());
         self.connect_status.set(ui::ConnectHubStatus::Connecting);
         self.sync_status.write().connect_online = false;
+        self.endless_in_flight.set(false);
+        self.endless_retry_after.set(None);
+        self.endless_empty_key.set(None);
+        self.resume_on_endless_append.set(false);
     }
 
     // --- Authenticated Playlist CRUD against Soulbeet Server (/api/playlists/*) ---
@@ -6759,6 +7337,7 @@ async fn handle_desktop_acquire_event(
                         cover_art_url: remote.cover_url.clone(),
                         duration_secs: (remote.duration_secs > 0).then_some(remote.duration_secs),
                         codec_badge: codec,
+                        origin: QueueItemOrigin::Manual,
                         ..Default::default()
                     }),
                 }
@@ -6947,6 +7526,7 @@ async fn fetch_remote_subsonic_song(
         replay_gain: song
             .replay_gain
             .and_then(shared::replaygain::ReplayGainInfo::sanitized),
+        origin: QueueItemOrigin::Manual,
     })
 }
 
@@ -7373,8 +7953,13 @@ fn apply_connect_command(
                 {
                     let mut st = player.state_signal();
                     let mut w = st.write();
+                    w.queue_generation = w.queue_generation.wrapping_add(1);
+                    w.endless_loading = false;
                     w.hydrate_restored_session(queue, idx, next_status);
                 }
+                studio.resume_on_endless_append.set(false);
+                studio.endless_empty_key.set(None);
+                studio.endless_retry_after.set(None);
                 player.set_progress(start_pos, dur);
                 if let Some(track) = current {
                     studio.load_current_track_in_mpv(
@@ -7383,6 +7968,9 @@ fn apply_connect_command(
                         !autoplay,
                         (start_pos > 0.0).then_some(start_pos),
                     );
+                    if autoplay {
+                        studio.maybe_trigger_endless_refill(player);
+                    }
                 }
                 studio.push_mini_snapshot(player);
                 // Avoid flashing `is_playing: false` while libmpv transitions from `Loading` to
@@ -7475,8 +8063,14 @@ fn apply_connect_command(
                     w.muted = snapshot.muted;
                     w.shuffle = snapshot.shuffle;
                     w.repeat = core_repeat_to_ui(snapshot.repeat_mode);
+                    w.endless = snapshot.endless;
+                    w.queue_generation = w.queue_generation.wrapping_add(1);
+                    w.endless_loading = false;
                     w.hydrate_restored_session(queue, idx, next_status);
                 }
+                studio.resume_on_endless_append.set(false);
+                studio.endless_empty_key.set(None);
+                studio.endless_retry_after.set(None);
                 player.set_progress(start_pos, dur);
                 studio.send_mpv(MpvCommand::SetVolume(target_vol));
                 studio.send_mpv(MpvCommand::SetMute(snapshot.muted));
@@ -7487,6 +8081,9 @@ fn apply_connect_command(
                         !snapshot.is_playing,
                         (start_pos > 0.0).then_some(start_pos),
                     );
+                    if snapshot.is_playing {
+                        studio.maybe_trigger_endless_refill(player);
+                    }
                 }
                 studio.push_mini_snapshot(player);
                 // Avoid flashing `is_playing: false` while libmpv transitions from `Loading` to
@@ -7565,6 +8162,9 @@ fn apply_connect_command(
                 ConnectCommandDto::RemoveFromQueue { index } => {
                     studio.apply_local_player_command(player, PlayerCommand::RemoveFromQueue(index));
                 }
+                ConnectCommandDto::SetEndless { enabled } => {
+                    studio.apply_local_player_command(player, PlayerCommand::SetEndless(enabled));
+                }
                 ConnectCommandDto::Pause
                 | ConnectCommandDto::EnqueueNext { .. }
                 | ConnectCommandDto::EnqueueLast { .. }
@@ -7609,11 +8209,15 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let initial_offline = initial_config.offline_only;
     let initial_volume = initial_config.volume;
     let initial_replaygain = initial_config.replaygain;
+    let initial_endless = initial_config.endless_enabled;
+    let initial_endless_feel = initial_config.endless_feel;
 
     let mut player_state = use_signal(move || {
         let mut st = PlayerState::default();
         st.volume = initial_volume;
         st.offline_only = initial_offline;
+        st.endless = initial_endless;
+        st.endless_feel = initial_endless_feel;
         st
     });
     let position_secs = use_signal(|| 0.0f64);
@@ -7679,6 +8283,11 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let transfers_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
     let transfers_supervisor_running = use_signal(|| Arc::new(AtomicBool::new(false)));
     let volume_debounce_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let endless_in_flight = use_signal(|| false);
+    let endless_retry_after = use_signal(|| None::<Instant>);
+    let endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
+    let resume_on_endless_append = use_signal(|| false);
+    let endless_settings_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
 
     let (mini_snap_tx_raw, _) = use_hook(|| watch::channel(MiniPlayerSnapshot::default()));
     let mini_snapshot_tx = use_signal(move || Arc::new(mini_snap_tx_raw));
@@ -7809,6 +8418,11 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         transfers_gen,
         transfers_supervisor_running,
         volume_debounce_gen,
+        endless_in_flight,
+        endless_retry_after,
+        endless_empty_key,
+        resume_on_endless_append,
+        endless_settings_gen,
         mini_snapshot_tx,
         mini_action_tx,
         media_controls,
@@ -8626,6 +9240,7 @@ mod tests {
                 shuffle: false,
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
+                endless: true,
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
             }),
@@ -8670,9 +9285,15 @@ mod tests {
             snap.queue_tracks_offset = 40;
         }
         assert!(!connect_devices_visibly_equal(
-            &[base],
+            std::slice::from_ref(&base),
             &[tracks_offset_changed]
         ));
+
+        let mut endless_changed = base.clone();
+        if let Some(ref mut snap) = endless_changed.snapshot {
+            snap.endless = false;
+        }
+        assert!(!connect_devices_visibly_equal(&[base], &[endless_changed]));
     }
 
     #[test]
@@ -8834,6 +9455,7 @@ mod tests {
                 shuffle: false,
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
+                endless: false,
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
             }),
@@ -8944,6 +9566,7 @@ mod tests {
             shuffle: false,
             repeat_mode: SharedConnectRepeatMode::Off,
             muted: false,
+            endless: true,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
         };
@@ -9138,6 +9761,7 @@ mod tests {
             is_offline_cached: false,
             reason_label: None,
             replay_gain: None,
+            origin: QueueItemOrigin::Manual,
         };
         assert!(can_share_track(&owned));
 
@@ -9379,5 +10003,95 @@ mod tests {
         assert_eq!(sequential.len(), 25);
         assert_eq!(sequential[0], "song-0");
         assert_eq!(sequential[24], "song-24");
+    }
+
+    #[test]
+    fn desktop_config_deserializes_legacy_json_with_endless_defaults() {
+        let legacy_json = r#"{
+            "soulbeet_base_url": "https://music.example.com",
+            "device_id": "desk-legacy",
+            "device_name": "Legacy Desktop",
+            "volume": 0.8
+        }"#;
+        let cfg: DesktopConfig = serde_json::from_str(legacy_json).expect("legacy json parses");
+        assert!(cfg.endless_enabled);
+        assert_eq!(cfg.endless_feel, EndlessFeel::Balanced);
+        assert_eq!(cfg.endless_batch_size, 5);
+        assert_eq!(cfg.endless_trigger_remaining, 2);
+        assert!(!cfg.endless_include_discovery);
+
+        let custom = EndlessSettings {
+            enabled: false,
+            feel: EndlessFeel::Adventurous,
+            batch_size: 12,
+            trigger_remaining: 4,
+            include_discovery: true,
+        };
+        let mut updated = cfg;
+        updated.apply_endless_settings(&custom);
+        let roundtrip: DesktopConfig =
+            serde_json::from_str(&serde_json::to_string(&updated).unwrap()).unwrap();
+        assert_eq!(roundtrip.endless_settings(), custom);
+    }
+
+    #[test]
+    fn endless_track_to_player_track_maps_origin_reason_art_and_replay_gain() {
+        let endless = EndlessTrack {
+            song_id: "s-42".into(),
+            title: "Night Drive".into(),
+            artist: "Chromatics".into(),
+            album: Some("Kill for Love".into()),
+            album_id: Some("alb-42".into()),
+            cover_art_id: Some("cov-42".into()),
+            duration: 245,
+            rating: 5,
+            starred: true,
+            is_discovery: false,
+            reason_label: "Similar sonic vibe".into(),
+            replay_gain: Some(shared::replaygain::ReplayGainInfo {
+                track_gain: Some(-6.4),
+                album_gain: None,
+                track_peak: Some(0.95),
+                album_peak: None,
+            }),
+            score: 0.93,
+        };
+        let cached: HashSet<String> = ["s-42".to_string()].into_iter().collect();
+        let disc: HashMap<String, LocalDiscoveryTrack> = HashMap::new();
+
+        let pt = endless_track_to_player_track(
+            &endless,
+            QueueItemOrigin::Endless,
+            &cached,
+            &disc,
+        );
+        assert_eq!(pt.id, "s-42");
+        assert_eq!(pt.origin, QueueItemOrigin::Endless);
+        assert_eq!(pt.reason_label.as_deref(), Some("Similar sonic vibe"));
+        assert_eq!(pt.cover_art_url.as_deref(), Some("/cover-art/cov-42"));
+        assert!(pt.is_offline_cached);
+        assert!(pt.starred);
+        assert_eq!(pt.rating, 5);
+        assert_eq!(
+            pt.replay_gain.as_ref().and_then(|rg| rg.track_gain),
+            Some(-6.4)
+        );
+    }
+
+    #[test]
+    fn connect_snapshot_roundtrip_preserves_endless_flag() {
+        let mut st = PlayerState::default();
+        st.endless = false;
+        let core_snap = build_connect_snapshot_from_state(&st, 0.0, 0.0, 1_700_000_000_000);
+        assert!(!core_snap.endless);
+        let shared_snap = core_snapshot_to_shared(&core_snap);
+        assert!(!shared_snap.endless);
+        let back_to_core = shared_snapshot_to_core(&shared_snap);
+        assert!(!back_to_core.endless);
+
+        st.endless = true;
+        let core_on = build_connect_snapshot_from_state(&st, 0.0, 0.0, 1_700_000_000_000);
+        assert!(core_on.endless);
+        assert!(core_snapshot_to_shared(&core_on).endless);
     }
 }

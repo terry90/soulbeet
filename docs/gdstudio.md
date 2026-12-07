@@ -42,7 +42,7 @@ So about three twelve-track albums fit in 5 minutes. Once it is on, auto-downloa
 
 ## How a search runs
 
-Auto-download searches NetEase next to Soulseek, and Acquire & Play (`POST /api/acquire-and-play`) searches it in the same tier as Soulseek. The manual "Search sources" view, the MCP tools and the archival FLAC upgrade worker search Soulseek only.
+Auto-download, the manual "Search sources" view, and Acquire & Play (`POST /api/acquire-and-play`) search all enabled backends (including NetEase when enabled, in the same tier as Soulseek). The MCP tools and the archival FLAC upgrade worker search Soulseek only.
 
 1. For an album, the tracks of the album NetEase finds for the artist and the album title. When less than half of the wanted tracks are there, the tracks NetEase finds across albums for the same words, and then the tracks of the album whose name is closest.
 2. For one track, the rows NetEase finds for the artist and the title; the best three are checked.

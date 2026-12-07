@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::Deserialize;
 use shared::replaygain::ReplayGainInfo;
 
@@ -395,6 +397,23 @@ where
     Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
+fn deserialize_native_tags<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<HashMap<String, Option<Vec<String>>>> = Option::deserialize(deserializer)?;
+    let Some(map) = raw else {
+        return Ok(HashMap::new());
+    };
+    let mut out: HashMap<String, Vec<String>> = HashMap::with_capacity(map.len());
+    for (k, v) in map {
+        let key = k.to_ascii_lowercase();
+        let values = v.unwrap_or_default();
+        out.entry(key).or_default().extend(values);
+    }
+    Ok(out)
+}
+
 /// A song from Navidrome's native API (`GET /api/song`) with the extra fields `browse_library`
 /// filters and sorts on: `genre`, `genres` (`omitempty`) and `createdAt` (model/mediafile.go:59-60,
 /// :93). Flattens `NativeSong` so existing `NativeSong` callers and literals stay unchanged.
@@ -587,6 +606,19 @@ pub struct NativeSong {
     /// Native ReplayGain track peak (`rgTrackPeak`, model/mediafile.go:86).
     #[serde(default)]
     pub rg_track_peak: Option<f32>,
+    /// Beats per minute tag (`bpm`, model/mediafile.go:72).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub bpm: i32,
+    /// Original release year (`originalYear`, model/mediafile.go:48).
+    #[serde(default, rename = "originalYear", deserialize_with = "null_as_default")]
+    pub original_year: i32,
+    /// Release year (`releaseYear`, model/mediafile.go:50).
+    #[serde(default, rename = "releaseYear", deserialize_with = "null_as_default")]
+    pub release_year: i32,
+    /// Imported tag map (`tags`, model/mediafile.go:88) containing `mood`, `key`, `grouping`,
+    /// `language`, `recordlabel`, `releasetype`, and other file tags.
+    #[serde(default, deserialize_with = "deserialize_native_tags")]
+    pub tags: HashMap<String, Vec<String>>,
 }
 
 impl NativeSong {
@@ -599,6 +631,51 @@ impl NativeSong {
             album_peak: self.rg_album_peak,
         }
         .sanitized()
+    }
+
+    /// Returns all values stored under tag `name` (case-insensitive), or an empty slice.
+    pub fn tag_values(&self, name: &str) -> &[String] {
+        if let Some(vals) = self.tags.get(name) {
+            return vals.as_slice();
+        }
+        self.tags
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Returns the best available release year, preferring `original_year`, then `year`,
+    /// then `release_year`. Returns `0` when none are positive.
+    pub fn effective_year(&self) -> u32 {
+        if self.original_year > 0 {
+            self.original_year as u32
+        } else if self.year > 0 {
+            self.year
+        } else if self.release_year > 0 {
+            self.release_year as u32
+        } else {
+            0
+        }
+    }
+
+    /// Mood tags from `tags["mood"]`.
+    pub fn moods(&self) -> &[String] {
+        self.tag_values("mood")
+    }
+
+    /// Language tags from `tags["language"]`.
+    pub fn languages(&self) -> &[String] {
+        self.tag_values("language")
+    }
+
+    /// First non-empty musical key tag from `tags["key"]` (falling back to `initialkey`).
+    pub fn musical_key(&self) -> Option<&str> {
+        self.tag_values("key")
+            .iter()
+            .chain(self.tag_values("initialkey").iter())
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
     }
 }
 
@@ -901,5 +978,38 @@ mod tests {
                 album_peak: Some(0.98),
             })
         );
+    }
+
+    #[test]
+    fn native_song_parses_bpm_years_and_tags_safely() {
+        let rich: NativeSong = serde_json::from_str(
+            r#"{"id":"s1","path":"a.flac","title":"T","size":1,"libraryId":1,"libraryPath":"/music",
+            "missing":false,"updatedAt":"2026-11-01T18:20:03Z","artist":"A","album":"Al","albumArtist":"A",
+            "bpm":124,"year":2011,"originalYear":1997,"releaseYear":2012,
+            "tags":{"mood":["dreamy","melancholic"],"language":["en"],"key":["Am"],"empty":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(rich.bpm, 124);
+        assert_eq!(rich.original_year, 1997);
+        assert_eq!(rich.release_year, 2012);
+        assert_eq!(rich.effective_year(), 1997);
+        assert_eq!(rich.moods(), &["dreamy", "melancholic"]);
+        assert_eq!(rich.languages(), &["en"]);
+        assert_eq!(rich.musical_key(), Some("Am"));
+        assert!(rich.tag_values("empty").is_empty());
+        assert_eq!(rich.tag_values("MOOD"), &["dreamy", "melancholic"]);
+
+        // Null / missing fields fall back cleanly without errors.
+        let sparse: NativeSong = serde_json::from_str(
+            r#"{"id":"s2","path":"b.flac","title":"T2","size":1,"libraryId":1,"libraryPath":"/music",
+            "missing":false,"updatedAt":"2026-11-01T18:20:03Z","artist":"A","album":"Al","albumArtist":"A",
+            "bpm":null,"originalYear":0,"year":0,"releaseYear":2020,"tags":null}"#,
+        )
+        .unwrap();
+        assert_eq!(sparse.bpm, 0);
+        assert_eq!(sparse.effective_year(), 2020);
+        assert!(sparse.moods().is_empty());
+        assert!(sparse.languages().is_empty());
+        assert_eq!(sparse.musical_key(), None);
     }
 }

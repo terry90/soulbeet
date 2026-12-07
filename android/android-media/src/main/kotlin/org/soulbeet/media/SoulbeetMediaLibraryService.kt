@@ -51,6 +51,10 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessRequest
+import org.soulbeet.core.FfiEndlessSettings
+import org.soulbeet.core.FfiEndlessTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.FfiVoiceMatchKind
@@ -58,6 +62,7 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Hydrated queue resolution result produced for Media3 `onSetMediaItems` / voice playback.
@@ -100,6 +105,152 @@ internal class BoundedSearchCache(
 
     companion object {
         const val MAX_SEARCH_CACHE_ENTRIES: Int = 16
+    }
+}
+
+/**
+ * Pure, testable helpers for headless Endless playback tracking, shuffle-aware remaining track
+ * counting, early-skip detection, and failure backoff.
+ */
+@OptIn(UnstableApi::class)
+internal object EndlessQueueHelper {
+    const val MAX_RECENT_IDS: Int = 10
+    const val MAX_SESSION_HISTORY: Int = 100
+    const val EARLY_SKIP_MAX_MS: Long = 30_000L
+    const val EARLY_SKIP_MIN_DURATION_MS: Long = 5_000L
+    const val EARLY_SKIP_RATIO: Double = 0.30
+    const val BASE_FAILURE_BACKOFF_MS: Long = 5_000L
+    const val MAX_FAILURE_BACKOFF_MS: Long = 60_000L
+
+    /**
+     * Counts how many tracks remain after `player.currentMediaItemIndex`, honoring ExoPlayer's
+     * active shuffle order when `shuffleModeEnabled` is true.
+     */
+    fun countRemainingTracks(player: Player): Int {
+        val count = player.mediaItemCount
+        if (count <= 0) return 0
+        val currentIndex = player.currentMediaItemIndex
+        if (currentIndex !in 0 until count) return 0
+        if (!player.shuffleModeEnabled) {
+            return (count - 1 - currentIndex).coerceAtLeast(0)
+        }
+        val timeline = player.currentTimeline
+        if (timeline.isEmpty) return 0
+        var remaining = 0
+        var cursor = currentIndex
+        while (remaining < count) {
+            val next = timeline.getNextWindowIndex(
+                cursor,
+                Player.REPEAT_MODE_OFF,
+                /* shuffleModeEnabled = */ true,
+            )
+            if (next == C.INDEX_UNSET) break
+            remaining++
+            cursor = next
+        }
+        return remaining
+    }
+
+    /**
+     * Collects queue indices of upcoming unplayed Endless items after `player.currentMediaItemIndex`,
+     * sorted descending for safe in-place removal.
+     *
+     * When `shuffleModeEnabled` is true, walks `player.currentTimeline.getNextWindowIndex` in
+     * active shuffle order so already-played Endless items at higher raw indices are kept while
+     * upcoming shuffled Endless items at any index are collected.
+     */
+    fun collectUnplayedEndlessIndicesDescending(player: Player): List<Int> {
+        val count = player.mediaItemCount
+        if (count <= 0) return emptyList()
+        val currentIdx = player.currentMediaItemIndex
+        val indices = mutableListOf<Int>()
+        if (player.shuffleModeEnabled && currentIdx in 0 until count) {
+            val timeline = player.currentTimeline
+            if (timeline.isEmpty) return emptyList()
+            val visited = HashSet<Int>(count)
+            var cursor = currentIdx
+            while (visited.size < count) {
+                val next = timeline.getNextWindowIndex(
+                    cursor,
+                    Player.REPEAT_MODE_OFF,
+                    /* shuffleModeEnabled = */ true,
+                )
+                if (next == C.INDEX_UNSET || !visited.add(next)) break
+                if (next in 0 until count) {
+                    val item = player.getMediaItemAt(next)
+                    if (AutoBrowseTree.isEndlessFromExtras(item.mediaMetadata.extras)) {
+                        indices.add(next)
+                    }
+                }
+                cursor = next
+            }
+        } else {
+            val startIndex = if (currentIdx in 0 until count) currentIdx + 1 else 0
+            for (i in startIndex until count) {
+                val item = player.getMediaItemAt(i)
+                if (AutoBrowseTree.isEndlessFromExtras(item.mediaMetadata.extras)) {
+                    indices.add(i)
+                }
+            }
+        }
+        indices.sortDescending()
+        return indices
+    }
+
+    /**
+     * Returns `true` when a user-initiated seek transition leaves a track before
+     * `min(30s, 30% of duration)` on tracks longer than 5 seconds.
+     */
+    fun isEarlySkip(
+        transitionReason: Int,
+        prevPositionMs: Long,
+        prevDurationMs: Long,
+    ): Boolean {
+        if (transitionReason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) return false
+        if (prevDurationMs <= EARLY_SKIP_MIN_DURATION_MS) return false
+        val thresholdMs = minOf(EARLY_SKIP_MAX_MS, (prevDurationMs * EARLY_SKIP_RATIO).toLong())
+        return prevPositionMs.coerceAtLeast(0L) < thresholdMs
+    }
+
+    /**
+     * Exponential retry cooldown on empty results or errors so Endless never spin-loops.
+     */
+    fun computeBackoffMs(consecutiveFailures: Int): Long {
+        if (consecutiveFailures <= 0) return 0L
+        val shift = (consecutiveFailures - 1).coerceIn(0, 4)
+        return (BASE_FAILURE_BACKOFF_MS shl shift).coerceAtMost(MAX_FAILURE_BACKOFF_MS)
+    }
+
+    fun recordBoundedRecent(
+        deque: ArrayDeque<String>,
+        trackId: String,
+        maxSize: Int = MAX_RECENT_IDS,
+    ) {
+        val clean = trackId.trim()
+        if (clean.isEmpty()) return
+        deque.remove(clean)
+        deque.addFirst(clean)
+        while (deque.size > maxSize) {
+            deque.removeLast()
+        }
+    }
+
+    fun recordBoundedHistory(
+        history: LinkedHashSet<String>,
+        trackId: String,
+        maxSize: Int = MAX_SESSION_HISTORY,
+    ) {
+        val clean = trackId.trim()
+        if (clean.isEmpty()) return
+        if (history.contains(clean)) {
+            history.remove(clean)
+        }
+        history.add(clean)
+        val iter = history.iterator()
+        while (history.size > maxSize && iter.hasNext()) {
+            iter.next()
+            iter.remove()
+        }
     }
 }
 
@@ -375,6 +526,14 @@ internal object MediaLibraryResolver {
         return HydratedQueueResult(hydrated, safeIndex, safePos)
     }
 
+    private data class HydratedTrackSpec(
+        val track: FfiTrack,
+        val sourceLabel: String?,
+        val isAlbumContext: Boolean,
+        val isEndless: Boolean = false,
+        val reasonLabel: String? = null,
+    )
+
     suspend fun hydrateMediaItems(
         core: CoreClient,
         requestedItems: List<MediaItem>,
@@ -385,7 +544,7 @@ internal object MediaLibraryResolver {
         }.getOrDefault(emptySet())
         var cachedDiscoveryTracks: List<FfiDiscoveryTrack>? = null
 
-        val resolvedTracks = mutableListOf<Triple<FfiTrack, String?, Boolean>>()
+        val resolvedTracks = mutableListOf<HydratedTrackSpec>()
 
         for (item in requestedItems) {
             val searchQuery = item.requestMetadata.searchQuery?.trim()
@@ -434,11 +593,47 @@ internal object MediaLibraryResolver {
                     )
                 }
 
-                mediaId.startsWith(AutoBrowseTree.PREFIX_ARTIST) ||
-                    mediaId.startsWith(AutoBrowseTree.PREFIX_RADIO_ARTIST) -> {
-                    val artistId = mediaId
-                        .removePrefix(AutoBrowseTree.PREFIX_RADIO_ARTIST)
-                        .removePrefix(AutoBrowseTree.PREFIX_ARTIST)
+                mediaId.startsWith(AutoBrowseTree.PREFIX_RADIO_ARTIST) -> {
+                    val artistId = mediaId.removePrefix(AutoBrowseTree.PREFIX_RADIO_ARTIST)
+                    val artistName = runCatching { core.getArtist(artistId) }.getOrNull()?.name
+                    val label = resolveContainerSourceLabel(core, mediaId, item.mediaMetadata.title?.toString())
+                    val radioTracks = if (!artistName.isNullOrBlank()) {
+                        runCatching {
+                            core.startRadio(seedSongId = null, seedArtist = artistName, limit = 20u)
+                        }.getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
+                    if (radioTracks.isNotEmpty()) {
+                        val localById = runCatching {
+                            core.getTracksByIds(radioTracks.map { it.songId })
+                        }.getOrDefault(emptyList()).associateBy { it.id }
+                        for (rt in radioTracks) {
+                            val track = localById[rt.songId] ?: AutoBrowseTree.endlessTrackToFfiTrack(rt)
+                            resolvedTracks.add(
+                                HydratedTrackSpec(
+                                    track = track,
+                                    sourceLabel = label,
+                                    isAlbumContext = false,
+                                    isEndless = false,
+                                    reasonLabel = rt.reasonLabel.takeIf { it.isNotBlank() },
+                                ),
+                            )
+                        }
+                    } else {
+                        val ids = collectArtistTrackIds(core, artistId)
+                        appendTracksByIds(
+                            core = core,
+                            trackIds = ids,
+                            sourceLabel = label,
+                            isAlbumContext = false,
+                            out = resolvedTracks,
+                        )
+                    }
+                }
+
+                mediaId.startsWith(AutoBrowseTree.PREFIX_ARTIST) -> {
+                    val artistId = mediaId.removePrefix(AutoBrowseTree.PREFIX_ARTIST)
                     val ids = collectArtistTrackIds(core, artistId)
                     val label = resolveContainerSourceLabel(core, mediaId, item.mediaMetadata.title?.toString())
                     appendTracksByIds(
@@ -454,8 +649,9 @@ internal object MediaLibraryResolver {
                     val trackId = AutoBrowseTree.extractTrackId(mediaId)
                     val track = runCatching { core.getTrack(trackId) }.getOrNull()
                     if (track != null) {
+                        val extras = item.mediaMetadata.extras
                         val requestedDiscovery =
-                            item.mediaMetadata.extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) ?: false
+                            extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) ?: false
                         val effectiveDiscovery = if (requestedDiscovery && !track.isDiscovery && !track.starred) {
                             val triageRows = cachedDiscoveryTracks ?: runCatching {
                                 core.listDiscoveryTriage(pendingOnly = false)
@@ -473,23 +669,35 @@ internal object MediaLibraryResolver {
                         } else {
                             track
                         }
-                        val label = item.mediaMetadata.extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
-                        val isAlbumCtx = AutoBrowseTree.isAlbumContextFromExtras(item.mediaMetadata.extras)
-                        resolvedTracks.add(Triple(effectiveTrack, label, isAlbumCtx))
+                        val label = extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
+                        val isAlbumCtx = AutoBrowseTree.isAlbumContextFromExtras(extras)
+                        val isEndless = AutoBrowseTree.isEndlessFromExtras(extras)
+                        val reasonLabel = AutoBrowseTree.reasonLabelFromExtras(extras)
+                        resolvedTracks.add(
+                            HydratedTrackSpec(
+                                track = effectiveTrack,
+                                sourceLabel = label,
+                                isAlbumContext = isAlbumCtx,
+                                isEndless = isEndless,
+                                reasonLabel = reasonLabel,
+                            ),
+                        )
                     }
                 }
             }
         }
 
-        return resolvedTracks.map { (track, label, isAlbumCtx) ->
+        return resolvedTracks.map { spec ->
             AutoBrowseTree.mapTrack(
-                track = track,
+                track = spec.track,
                 artAuthority = artAuthority,
-                isOfflineCached = offlineIds.contains(track.id),
-                mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
-                sourceLabel = label,
-                isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
-                isAlbumContext = isAlbumCtx,
+                isOfflineCached = offlineIds.contains(spec.track.id),
+                mediaUri = SoulbeetDataSourceFactory.trackUri(spec.track.id),
+                sourceLabel = spec.sourceLabel,
+                isArtCached = AutoBrowseTree.isArtLocallyCached(core, spec.track.coverArtId),
+                isAlbumContext = spec.isAlbumContext,
+                isEndless = spec.isEndless,
+                reasonLabel = spec.reasonLabel,
             )
         }
     }
@@ -739,7 +947,7 @@ internal object MediaLibraryResolver {
         trackIds: List<String>,
         sourceLabel: String?,
         isAlbumContext: Boolean,
-        out: MutableList<Triple<FfiTrack, String?, Boolean>>,
+        out: MutableList<HydratedTrackSpec>,
     ) {
         if (trackIds.isEmpty()) return
         val byId = runCatching { core.getTracksByIds(trackIds) }
@@ -747,7 +955,7 @@ internal object MediaLibraryResolver {
             .associateBy { it.id }
         for (id in trackIds) {
             val track = byId[id] ?: continue
-            out.add(Triple(track, sourceLabel, isAlbumContext))
+            out.add(HydratedTrackSpec(track, sourceLabel, isAlbumContext))
         }
     }
 }
@@ -779,6 +987,29 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var trackContextGeneration: Long = 0L
     private val activePrefetchParents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val lastNotifyChangedByParentMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    // Headless Endless session tracking & refill state (accessed on Main except AtomicLong).
+    private val recentPlayedIds: ArrayDeque<String> = ArrayDeque()
+    private val recentSkippedIds: ArrayDeque<String> = ArrayDeque()
+    private val sessionHistoryIds: LinkedHashSet<String> = LinkedHashSet()
+    private val queueGeneration = AtomicLong(0L)
+    private var endlessJob: Job? = null
+    private var endlessEnabled: Boolean = true
+    private var endlessFeel: FfiEndlessFeel = FfiEndlessFeel.BALANCED
+    private var endlessBatchSize: Int = DEFAULT_ENDLESS_BATCH_SIZE
+    private var endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING
+    private var endlessIncludeDiscovery: Boolean = false
+    private var endlessSettingsLoaded: Boolean = false
+    private var pendingAutoResumeOnEndlessAppend: Boolean = false
+    private var isMutatingEndlessTail: Boolean = false
+    private var consecutiveEndlessFailures: Int = 0
+    private var lastEndlessFailureMs: Long = 0L
+    private var lastActiveTrackId: String? = null
+    private var lastActiveTrackDurationMs: Long = 0L
+    private var lastActivePositionMs: Long = 0L
+    private var pendingTransitionPrevTrackId: String? = null
+    private var pendingTransitionPrevPositionMs: Long? = null
+    private var pendingTransitionPrevDurationMs: Long? = null
 
     private val artAuthority: String
         get() = CoverArtContentProvider.authorityFor(applicationContext)
@@ -860,6 +1091,45 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     updateReplayGainTarget(player)
                 }
         }
+
+        // Load Endless settings on startup / core attach (works headless in Android Auto too).
+        serviceScope.launch {
+            val initialRepo = repository.playbackState.value
+            endlessEnabled = initialRepo.endlessEnabled
+            endlessFeel = parseEndlessFeel(initialRepo.endlessFeel)
+            endlessBatchSize = initialRepo.endlessBatchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+            endlessTriggerRemaining = initialRepo.endlessTriggerRemaining.coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            )
+            endlessIncludeDiscovery = initialRepo.endlessIncludeDiscovery
+            val core = withContext(Dispatchers.IO) { awaitCore() }
+            if (core != null) {
+                loadEndlessSettingsFromCore(core)
+            }
+        }
+
+        // Keep service Endless tuning parameters in sync with Settings UI edits.
+        serviceScope.launch {
+            repository.playbackState
+                .map {
+                    Triple(
+                        it.endlessBatchSize,
+                        it.endlessTriggerRemaining,
+                        it.endlessIncludeDiscovery,
+                    )
+                }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { (batchSize, triggerRemaining, includeDiscovery) ->
+                    endlessBatchSize = batchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+                    endlessTriggerRemaining = triggerRemaining.coerceIn(
+                        MIN_ENDLESS_TRIGGER_REMAINING,
+                        MAX_ENDLESS_TRIGGER_REMAINING,
+                    )
+                    endlessIncludeDiscovery = includeDiscovery
+                }
+        }
     }
 
     private fun updateReplayGainTarget(currentPlayer: ExoPlayer? = player) {
@@ -920,6 +1190,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         progressPollingJob = null
         trackRefreshJob?.cancel()
         trackRefreshJob = null
+        cancelEndlessJob()
         resetTransientRetryState()
 
         val currentPlayer = player
@@ -1083,6 +1354,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
             serviceScope.future(Dispatchers.IO) {
+                queueGeneration.incrementAndGet()
+                withContext(Dispatchers.Main.immediate) {
+                    cancelEndlessJob()
+                    pendingAutoResumeOnEndlessAppend = false
+                    consecutiveEndlessFailures = 0
+                    lastEndlessFailureMs = 0L
+                }
                 val core = awaitCore()
                     ?: return@future MediaSession.MediaItemsWithStartPosition(
                         emptyList(),
@@ -1167,6 +1445,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> = serviceScope.future(Dispatchers.Main.immediate) {
+            val action = customCommand.customAction
+            if (isEndlessCustomAction(action)) {
+                val core = withContext(Dispatchers.IO) { awaitCore() }
+                return@future handleEndlessCustomCommand(action, args, customCommand.customExtras, core)
+            }
+
             val core = withContext(Dispatchers.IO) { awaitCore() }
                 ?: return@future SessionResult(SessionError.ERROR_INVALID_STATE)
 
@@ -1209,35 +1493,77 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 },
             )
 
-            handler.handle(customCommand.customAction)
+            handler.handle(action)
         }
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex ||
+                oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId
+            ) {
+                pendingTransitionPrevTrackId = oldPosition.mediaItem
+                    ?.let { AutoBrowseTree.resolveTrackId(it) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: lastActiveTrackId
+                pendingTransitionPrevPositionMs = oldPosition.positionMs.coerceAtLeast(0L)
+                pendingTransitionPrevDurationMs = oldPosition.mediaItem?.mediaMetadata?.durationMs
+                    ?.takeIf { it > 0L }
+                    ?: lastActiveTrackDurationMs
+            }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val currentPlayer = player ?: return
-            handleTrackTransition(currentPlayer, mediaItem)
+            handleTrackTransition(currentPlayer, mediaItem, reason)
         }
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             val currentPlayer = player ?: return
-            val queueIds = extractQueueTrackIds(currentPlayer)
-            val currentIdx = currentPlayer.currentMediaItemIndex.coerceAtLeast(0)
-            repository.updateQueue(queueIds, currentIdx)
+            syncRepositoryQueueFromPlayer(currentPlayer)
+            if (currentPlayer.mediaItemCount == 0) {
+                queueGeneration.incrementAndGet()
+                cancelEndlessJob()
+                pendingAutoResumeOnEndlessAppend = false
+                lastActiveTrackId = null
+                lastActiveTrackDurationMs = 0L
+                lastActivePositionMs = 0L
+            } else if (!isMutatingEndlessTail) {
+                maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
+            }
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-            updateReplayGainTarget(player)
+            val currentPlayer = player ?: return
+            updateReplayGainTarget(currentPlayer)
+            maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            val currentPlayer = player ?: return
+            if (repeatMode == Player.REPEAT_MODE_OFF) {
+                maybeTriggerEndlessRefill(
+                    currentPlayer = currentPlayer,
+                    autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED,
+                )
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val currentPlayer = player ?: return
             val durMs = currentPlayer.duration.takeIf { it > 0L }
                 ?: repository.playbackState.value.durationMs
+            val posMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+            lastActivePositionMs = posMs
+            if (durMs > 0L) lastActiveTrackDurationMs = durMs
             repository.updatePlaybackStatus(
                 isPlaying = isPlaying,
                 isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
-                positionMs = currentPlayer.currentPosition,
+                positionMs = posMs,
                 durationMs = durMs,
             )
 
@@ -1246,6 +1572,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }
 
             if (isPlaying) {
+                pendingAutoResumeOnEndlessAppend = false
                 resetTransientRetryState()
                 startProgressPolling()
             } else {
@@ -1263,6 +1590,15 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 positionMs = currentPlayer.currentPosition,
                 durationMs = currentPlayer.duration.coerceAtLeast(0L),
             )
+            if (playbackState == Player.STATE_ENDED &&
+                endlessEnabled &&
+                currentPlayer.repeatMode == Player.REPEAT_MODE_OFF &&
+                !repository.playbackState.value.isRemoteControlling &&
+                currentPlayer.mediaItemCount > 0
+            ) {
+                pendingAutoResumeOnEndlessAppend = true
+                maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = true)
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -1300,7 +1636,24 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private fun handleTrackTransition(currentPlayer: ExoPlayer, mediaItem: MediaItem?) {
+    private fun handleTrackTransition(
+        currentPlayer: ExoPlayer,
+        mediaItem: MediaItem?,
+        reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+    ) {
+        val prevTrackId = pendingTransitionPrevTrackId ?: lastActiveTrackId
+        val prevPositionMs = pendingTransitionPrevPositionMs ?: lastActivePositionMs
+        val prevDurationMs = pendingTransitionPrevDurationMs ?: lastActiveTrackDurationMs
+        pendingTransitionPrevTrackId = null
+        pendingTransitionPrevPositionMs = null
+        pendingTransitionPrevDurationMs = null
+
+        if (!prevTrackId.isNullOrBlank() &&
+            EndlessQueueHelper.isEarlySkip(reason, prevPositionMs, prevDurationMs)
+        ) {
+            EndlessQueueHelper.recordBoundedRecent(recentSkippedIds, prevTrackId)
+        }
+
         resetTransientRetryState()
         trackRefreshJob?.cancel()
         trackRefreshJob = null
@@ -1316,6 +1669,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
 
         if (mediaItem == null || baseContext == null) {
+            queueGeneration.incrementAndGet()
+            cancelEndlessJob()
+            pendingAutoResumeOnEndlessAppend = false
+            lastActiveTrackId = null
+            lastActiveTrackDurationMs = 0L
+            lastActivePositionMs = 0L
             currentTrackReplayGain = null
             currentTrackIsAlbumContext = false
             replayGainAudioProcessor.setTargetGain(1.0f)
@@ -1325,6 +1684,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         val queueIds = extractQueueTrackIds(currentPlayer)
+        val queueMetas = extractQueueTrackMetas(currentPlayer)
         val currentIdx = currentPlayer.currentMediaItemIndex.coerceAtLeast(0)
         val extras = mediaItem.mediaMetadata.extras
         currentTrackReplayGain = AutoBrowseTree.replayGainFromExtras(extras)
@@ -1333,6 +1693,15 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val durationMs = mediaItem.mediaMetadata.durationMs
             ?: currentPlayer.duration.takeIf { it > 0L }
             ?: 0L
+
+        lastActiveTrackId = baseContext.trackId
+        lastActiveTrackDurationMs = durationMs
+        lastActivePositionMs = currentPlayer.currentPosition.coerceAtLeast(0L)
+        pendingAutoResumeOnEndlessAppend = false
+        consecutiveEndlessFailures = 0
+        lastEndlessFailureMs = 0L
+        EndlessQueueHelper.recordBoundedRecent(recentPlayedIds, baseContext.trackId)
+        EndlessQueueHelper.recordBoundedHistory(sessionHistoryIds, baseContext.trackId)
 
         scrobbleTracker.onTrackStarted(
             trackId = baseContext.trackId,
@@ -1356,7 +1725,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             userRating = baseContext.userRating,
             isOfflineCached = extras?.getBoolean(AutoBrowseTree.EXTRA_IS_OFFLINE_CACHED, false) ?: false,
             sourceLabel = extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL),
+            queueTrackMetas = queueMetas,
         )
+
+        maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
 
         val core = coreOrNull() ?: return
         val sourceLabel = extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
@@ -1450,6 +1822,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val posMs = currentPlayer.currentPosition.coerceAtLeast(0L)
                 val durMs = currentPlayer.duration.takeIf { it > 0L }
                     ?: repository.playbackState.value.durationMs
+                lastActivePositionMs = posMs
+                if (durMs > 0L) lastActiveTrackDurationMs = durMs
 
                 repository.updatePlaybackStatus(
                     isPlaying = currentPlayer.isPlaying,
@@ -1594,40 +1968,404 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
+    private fun isEndlessCustomAction(action: String): Boolean =
+        action == AutoCustomActions.ACTION_SET_ENDLESS ||
+            action == AutoCustomActions.ACTION_SET_ENDLESS_FEEL ||
+            action == AutoCustomActions.ACTION_REFRESH_ENDLESS ||
+            action == AutoCustomActions.ACTION_PROMOTE_ENDLESS_ITEM
+
+    private suspend fun loadEndlessSettingsFromCore(core: CoreClient) {
+        val settings = withContext(Dispatchers.IO) {
+            runCatching { core.getEndlessSettings() }.getOrNull()
+        }
+        if (settings != null && !endlessSettingsLoaded) {
+            endlessEnabled = settings.enabled
+            endlessFeel = settings.feel
+            endlessBatchSize = settings.batchSize.toInt().coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+            endlessTriggerRemaining = settings.triggerRemaining.toInt().coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            )
+            endlessIncludeDiscovery = settings.includeDiscovery
+            repository.updateEndlessSettings(
+                enabled = endlessEnabled,
+                feel = endlessFeelToKey(endlessFeel),
+                batchSize = endlessBatchSize,
+                triggerRemaining = endlessTriggerRemaining,
+                includeDiscovery = endlessIncludeDiscovery,
+            )
+        }
+        endlessSettingsLoaded = true
+        val activePlayer = player
+        if (activePlayer != null && activePlayer.mediaItemCount > 0) {
+            maybeTriggerEndlessRefill(
+                currentPlayer = activePlayer,
+                autoResumeIfEnded = activePlayer.playbackState == Player.STATE_ENDED,
+            )
+        }
+    }
+
+    private fun persistEndlessSettingsAsync(core: CoreClient?) {
+        if (core == null) return
+        val snapshot = FfiEndlessSettings(
+            enabled = endlessEnabled,
+            feel = endlessFeel,
+            batchSize = endlessBatchSize.coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE).toUInt(),
+            triggerRemaining = endlessTriggerRemaining.coerceIn(
+                MIN_ENDLESS_TRIGGER_REMAINING,
+                MAX_ENDLESS_TRIGGER_REMAINING,
+            ).toUInt(),
+            includeDiscovery = endlessIncludeDiscovery,
+        )
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching { core.updateEndlessSettings(snapshot) }
+        }
+    }
+
+    private fun cancelEndlessJob() {
+        endlessJob?.cancel()
+        endlessJob = null
+        repository.updateEndlessLoading(false)
+    }
+
+    private fun stripUnplayedEndlessItems(currentPlayer: ExoPlayer) {
+        val indicesToRemove = EndlessQueueHelper.collectUnplayedEndlessIndicesDescending(currentPlayer)
+        if (indicesToRemove.isEmpty()) return
+        isMutatingEndlessTail = true
+        try {
+            for (idx in indicesToRemove) {
+                if (idx in 0 until currentPlayer.mediaItemCount) {
+                    currentPlayer.removeMediaItem(idx)
+                }
+            }
+            syncRepositoryQueueFromPlayer(currentPlayer)
+        } finally {
+            isMutatingEndlessTail = false
+        }
+    }
+
+    private fun handleEndlessCustomCommand(
+        action: String,
+        args: Bundle,
+        commandExtras: Bundle,
+        core: CoreClient?,
+    ): SessionResult {
+        val currentPlayer = player
+        return when (action) {
+            AutoCustomActions.ACTION_SET_ENDLESS -> {
+                val enabled = when {
+                    args.containsKey(AutoCustomActions.EXTRA_ENABLED) ->
+                        args.getBoolean(AutoCustomActions.EXTRA_ENABLED)
+                    commandExtras.containsKey(AutoCustomActions.EXTRA_ENABLED) ->
+                        commandExtras.getBoolean(AutoCustomActions.EXTRA_ENABLED)
+                    else -> !endlessEnabled
+                }
+                endlessEnabled = enabled
+                endlessSettingsLoaded = true
+                repository.updateEndlessEnabled(enabled)
+                persistEndlessSettingsAsync(core)
+
+                if (!enabled) {
+                    queueGeneration.incrementAndGet()
+                    cancelEndlessJob()
+                    pendingAutoResumeOnEndlessAppend = false
+                    if (currentPlayer != null) {
+                        stripUnplayedEndlessItems(currentPlayer)
+                    }
+                } else {
+                    consecutiveEndlessFailures = 0
+                    lastEndlessFailureMs = 0L
+                    if (currentPlayer != null) {
+                        maybeTriggerEndlessRefill(
+                            currentPlayer = currentPlayer,
+                            autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED,
+                            forceBypassCooldown = true,
+                        )
+                    }
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_SET_ENDLESS_FEEL -> {
+                val rawFeel = args.getString(AutoCustomActions.EXTRA_FEEL)
+                    ?: commandExtras.getString(AutoCustomActions.EXTRA_FEEL)
+                val parsedFeel = parseEndlessFeel(rawFeel)
+                endlessFeel = parsedFeel
+                endlessSettingsLoaded = true
+                repository.updateEndlessFeel(endlessFeelToKey(parsedFeel))
+                persistEndlessSettingsAsync(core)
+
+                if (endlessEnabled && currentPlayer != null) {
+                    queueGeneration.incrementAndGet()
+                    cancelEndlessJob()
+                    stripUnplayedEndlessItems(currentPlayer)
+                    consecutiveEndlessFailures = 0
+                    lastEndlessFailureMs = 0L
+                    maybeTriggerEndlessRefill(
+                        currentPlayer = currentPlayer,
+                        autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED,
+                        forceBypassCooldown = true,
+                    )
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_REFRESH_ENDLESS -> {
+                if (endlessEnabled && currentPlayer != null) {
+                    queueGeneration.incrementAndGet()
+                    cancelEndlessJob()
+                    stripUnplayedEndlessItems(currentPlayer)
+                    consecutiveEndlessFailures = 0
+                    lastEndlessFailureMs = 0L
+                    maybeTriggerEndlessRefill(
+                        currentPlayer = currentPlayer,
+                        autoResumeIfEnded = currentPlayer.playbackState == Player.STATE_ENDED,
+                        forceBypassCooldown = true,
+                    )
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_PROMOTE_ENDLESS_ITEM -> {
+                val index = when {
+                    args.containsKey(AutoCustomActions.EXTRA_INDEX) ->
+                        args.getInt(AutoCustomActions.EXTRA_INDEX, -1)
+                    commandExtras.containsKey(AutoCustomActions.EXTRA_INDEX) ->
+                        commandExtras.getInt(AutoCustomActions.EXTRA_INDEX, -1)
+                    else -> -1
+                }
+                if (currentPlayer == null || index !in 0 until currentPlayer.mediaItemCount) {
+                    return SessionResult(SessionError.ERROR_BAD_VALUE)
+                }
+                isMutatingEndlessTail = true
+                try {
+                    val existing = currentPlayer.getMediaItemAt(index)
+                    val promoted = AutoBrowseTree.withEndlessFlag(existing, isEndless = false, reasonLabel = null)
+                    currentPlayer.replaceMediaItem(index, promoted)
+                    val curIdx = currentPlayer.currentMediaItemIndex
+                    if (curIdx in 0 until currentPlayer.mediaItemCount && index > curIdx) {
+                        val firstEndlessBefore = ((curIdx + 1) until index).firstOrNull { i ->
+                            AutoBrowseTree.isEndlessFromExtras(currentPlayer.getMediaItemAt(i).mediaMetadata.extras)
+                        }
+                        if (firstEndlessBefore != null) {
+                            currentPlayer.moveMediaItem(index, firstEndlessBefore)
+                        }
+                    }
+                    syncRepositoryQueueFromPlayer(currentPlayer)
+                } finally {
+                    isMutatingEndlessTail = false
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            else -> SessionResult(SessionError.ERROR_NOT_SUPPORTED)
+        }
+    }
+
+    private fun maybeTriggerEndlessRefill(
+        currentPlayer: ExoPlayer,
+        autoResumeIfEnded: Boolean,
+        forceBypassCooldown: Boolean = false,
+    ) {
+        if (!endlessEnabled) return
+        if (currentPlayer.repeatMode != Player.REPEAT_MODE_OFF) return
+        if (repository.playbackState.value.isRemoteControlling) return
+        if (currentPlayer.mediaItemCount <= 0) return
+        if (endlessJob?.isActive == true) return
+
+        val remaining = EndlessQueueHelper.countRemainingTracks(currentPlayer)
+        if (!autoResumeIfEnded && remaining > endlessTriggerRemaining) return
+
+        val nowMs = System.currentTimeMillis()
+        if (!forceBypassCooldown && consecutiveEndlessFailures > 0) {
+            val backoffMs = EndlessQueueHelper.computeBackoffMs(consecutiveEndlessFailures)
+            if (nowMs - lastEndlessFailureMs < backoffMs) return
+        }
+
+        val expectedGen = queueGeneration.get()
+        val currentQueueIds = extractQueueTrackIds(currentPlayer)
+        val excludeIds = LinkedHashSet<String>(currentQueueIds.size + sessionHistoryIds.size).apply {
+            addAll(currentQueueIds)
+            addAll(sessionHistoryIds)
+        }.toList()
+        val activeFallbackId = currentPlayer.currentMediaItem
+            ?.let { AutoBrowseTree.resolveTrackId(it) }
+            ?.takeIf { it.isNotBlank() }
+        val playedSnapshot = recentPlayedIds.toList().ifEmpty { listOfNotNull(activeFallbackId) }
+        val skippedSnapshot = recentSkippedIds.toList()
+
+        repository.updateEndlessLoading(true)
+        endlessJob = serviceScope.launch {
+            try {
+                val core = withContext(Dispatchers.IO) { awaitCore() }
+                if (core == null) {
+                    consecutiveEndlessFailures++
+                    lastEndlessFailureMs = System.currentTimeMillis()
+                    return@launch
+                }
+                if (!endlessSettingsLoaded) {
+                    loadEndlessSettingsFromCore(core)
+                    if (!endlessEnabled || queueGeneration.get() != expectedGen) return@launch
+                }
+
+                val requestedFeel = endlessFeel
+                val requestedCount = endlessBatchSize
+                    .coerceIn(MIN_ENDLESS_BATCH_SIZE, MAX_ENDLESS_BATCH_SIZE)
+                    .toUInt()
+                val requestedIncludeDiscovery = endlessIncludeDiscovery
+
+                val request = FfiEndlessRequest(
+                    recentPlayedIds = playedSnapshot,
+                    recentSkippedIds = skippedSnapshot,
+                    excludeSongIds = excludeIds,
+                    feel = requestedFeel,
+                    count = requestedCount,
+                    includeDiscovery = requestedIncludeDiscovery,
+                )
+                val response = withContext(Dispatchers.IO) {
+                    runCatching { core.endlessNext(request) }.getOrNull()
+                }
+                if (queueGeneration.get() != expectedGen || !endlessEnabled) return@launch
+                val activePlayer = player ?: return@launch
+                if (activePlayer !== currentPlayer || activePlayer.repeatMode != Player.REPEAT_MODE_OFF) return@launch
+                if (repository.playbackState.value.isRemoteControlling) return@launch
+
+                val existingIds = extractQueueTrackIds(activePlayer).toHashSet()
+                val freshTracks = response?.tracks.orEmpty()
+                    .filter { it.songId.isNotBlank() && it.songId !in existingIds }
+                if (freshTracks.isEmpty()) {
+                    consecutiveEndlessFailures++
+                    lastEndlessFailureMs = System.currentTimeMillis()
+                    return@launch
+                }
+
+                val newItems = withContext(Dispatchers.IO) {
+                    mapEndlessTracksToMediaItems(
+                        core = core,
+                        tracks = freshTracks,
+                        isEndless = true,
+                        sourceLabelOverride = "Endless",
+                    )
+                }
+                if (queueGeneration.get() != expectedGen || !endlessEnabled) return@launch
+                val playerNow = player ?: return@launch
+                if (playerNow !== currentPlayer || playerNow.repeatMode != Player.REPEAT_MODE_OFF) return@launch
+                if (repository.playbackState.value.isRemoteControlling) return@launch
+                if (newItems.isEmpty()) {
+                    consecutiveEndlessFailures++
+                    lastEndlessFailureMs = System.currentTimeMillis()
+                    return@launch
+                }
+
+                val insertStartIndex = playerNow.mediaItemCount
+                val wasEnded = playerNow.playbackState == Player.STATE_ENDED
+                val shouldResume = (autoResumeIfEnded || pendingAutoResumeOnEndlessAppend) && wasEnded
+                isMutatingEndlessTail = true
+                try {
+                    playerNow.addMediaItems(newItems)
+                    syncRepositoryQueueFromPlayer(playerNow)
+                } finally {
+                    isMutatingEndlessTail = false
+                }
+                consecutiveEndlessFailures = 0
+                lastEndlessFailureMs = 0L
+                pendingAutoResumeOnEndlessAppend = false
+
+                if (shouldResume && insertStartIndex < playerNow.mediaItemCount) {
+                    playerNow.seekTo(insertStartIndex, 0L)
+                    playerNow.prepare()
+                    playerNow.play()
+                }
+            } finally {
+                repository.updateEndlessLoading(false)
+            }
+        }
+    }
+
+    private suspend fun mapEndlessTracksToMediaItems(
+        core: CoreClient,
+        tracks: List<FfiEndlessTrack>,
+        isEndless: Boolean,
+        sourceLabelOverride: String? = null,
+    ): List<MediaItem> {
+        if (tracks.isEmpty()) return emptyList()
+        val ids = tracks.map { it.songId }
+        val offlineIds = runCatching {
+            core.listOfflineTracks().mapTo(HashSet()) { it.trackId }
+        }.getOrDefault(emptySet())
+        val localById = runCatching { core.getTracksByIds(ids) }
+            .getOrDefault(emptyList())
+            .associateBy { it.id }
+
+        return tracks.map { et ->
+            val track = localById[et.songId] ?: AutoBrowseTree.endlessTrackToFfiTrack(et)
+            AutoBrowseTree.mapTrack(
+                track = track,
+                artAuthority = artAuthority,
+                isOfflineCached = offlineIds.contains(track.id),
+                mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
+                sourceLabel = sourceLabelOverride,
+                isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                isEndless = isEndless,
+                reasonLabel = et.reasonLabel.takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
     private suspend fun startArtistRadioForTrack(core: CoreClient, seedTrackId: String) {
         val radioItems = withContext(Dispatchers.IO) {
-            val seedTrack = runCatching { core.getTrack(seedTrackId) }.getOrNull() ?: return@withContext emptyList()
-            val artistId = seedTrack.artistId ?: return@withContext emptyList()
-            val trackIds = MediaLibraryResolver.collectArtistTrackIds(core, artistId)
-                .filterNot { it == seedTrackId }
-            if (trackIds.isEmpty()) return@withContext emptyList()
+            val seedTrack = runCatching { core.getTrack(seedTrackId) }.getOrNull()
+            val seedArtist = seedTrack?.artistName?.takeIf { it.isNotBlank() }
+                ?: repository.playbackState.value.artist.takeIf { it.isNotBlank() }
+            val radioLabel = seedTrack?.title?.takeIf { it.isNotBlank() }?.let { "$it Radio" }
+                ?: seedArtist?.let { "$it Radio" }
+                ?: "Track Radio"
 
-            val offlineIds = runCatching {
-                core.listOfflineTracks().mapTo(HashSet()) { it.trackId }
-            }.getOrDefault(emptySet())
-            val byId = runCatching { core.getTracksByIds(trackIds) }
-                .getOrDefault(emptyList())
-                .associateBy { it.id }
-
-            trackIds.mapNotNull { id ->
-                val track = byId[id] ?: return@mapNotNull null
-                AutoBrowseTree.mapTrack(
-                    track = track,
-                    artAuthority = artAuthority,
-                    isOfflineCached = offlineIds.contains(track.id),
-                    mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
-                    sourceLabel = "${seedTrack.artistName} Radio",
-                    isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+            val radioTracks = runCatching {
+                core.startRadio(
+                    seedSongId = seedTrackId,
+                    seedArtist = seedArtist,
+                    limit = UNIFIED_RADIO_LIMIT,
                 )
-            }
+            }.getOrDefault(emptyList())
+                .filterNot { it.songId == seedTrackId }
+
+            if (radioTracks.isEmpty()) return@withContext emptyList()
+            mapEndlessTracksToMediaItems(
+                core = core,
+                tracks = radioTracks,
+                isEndless = false,
+                sourceLabelOverride = radioLabel,
+            )
         }
         if (radioItems.isEmpty()) return
 
         withContext(Dispatchers.Main.immediate) {
             val currentPlayer = player ?: return@withContext
-            val insertIndex = (currentPlayer.currentMediaItemIndex + 1)
-                .coerceAtMost(currentPlayer.mediaItemCount)
-            currentPlayer.addMediaItems(insertIndex, radioItems)
+            queueGeneration.incrementAndGet()
+            cancelEndlessJob()
+            pendingAutoResumeOnEndlessAppend = false
+            consecutiveEndlessFailures = 0
+            lastEndlessFailureMs = 0L
+
+            isMutatingEndlessTail = true
+            try {
+                val curIdx = currentPlayer.currentMediaItemIndex
+                if (currentPlayer.mediaItemCount == 0 || curIdx !in 0 until currentPlayer.mediaItemCount) {
+                    currentPlayer.setMediaItems(radioItems, 0, 0L)
+                    currentPlayer.prepare()
+                    currentPlayer.play()
+                } else {
+                    val nextStart = curIdx + 1
+                    if (nextStart < currentPlayer.mediaItemCount) {
+                        currentPlayer.removeMediaItems(nextStart, currentPlayer.mediaItemCount)
+                    }
+                    currentPlayer.addMediaItems(nextStart, radioItems)
+                }
+                syncRepositoryQueueFromPlayer(currentPlayer)
+            } finally {
+                isMutatingEndlessTail = false
+            }
         }
     }
 
@@ -1725,7 +2463,36 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         return ids
     }
 
+    private fun extractQueueTrackMetas(currentPlayer: ExoPlayer): List<QueueTrackMeta> {
+        val count = currentPlayer.mediaItemCount
+        if (count <= 0) return emptyList()
+        val metas = ArrayList<QueueTrackMeta>(count)
+        for (i in 0 until count) {
+            val item = currentPlayer.getMediaItemAt(i)
+            val id = AutoBrowseTree.resolveTrackId(item)
+            if (id.isNotBlank()) {
+                val extras = item.mediaMetadata.extras
+                metas.add(
+                    QueueTrackMeta(
+                        trackId = id,
+                        isEndless = AutoBrowseTree.isEndlessFromExtras(extras),
+                        reasonLabel = AutoBrowseTree.reasonLabelFromExtras(extras),
+                    ),
+                )
+            }
+        }
+        return metas
+    }
+
+    private fun syncRepositoryQueueFromPlayer(currentPlayer: ExoPlayer) {
+        val queueMetas = extractQueueTrackMetas(currentPlayer)
+        val queueIds = queueMetas.map { it.trackId }
+        val currentIdx = currentPlayer.currentMediaItemIndex.coerceAtLeast(0)
+        repository.updateQueue(queueIds, currentIdx, queueMetas)
+    }
+
     companion object {
+        private const val UNIFIED_RADIO_LIMIT: UInt = 20u
         private const val PROGRESS_POLL_INTERVAL_MS: Long = 1_000L
         private const val DETACHED_SAVE_TIMEOUT_MS: Long = 2_000L
         private const val TASK_REMOVED_SAVE_TIMEOUT_MS: Long = 1_500L

@@ -119,6 +119,12 @@ impl Drop for ResolvingItemGuard {
 }
 
 impl LibraryImportCoordinator {
+    /// Whether any library import batch is currently running.
+    pub fn has_active_batches(&self) -> bool {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        !guard.by_batch.is_empty()
+    }
+
     fn reserve(&self, user_id: &str, batch_id: &str) -> Result<Arc<BatchControl>, Failure> {
         let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if guard.by_user.contains_key(user_id) {

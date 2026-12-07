@@ -378,6 +378,7 @@ mod wire {
                 is_offline_cached: false,
                 reason_label: None,
                 replay_gain,
+                origin: shared::endless::QueueItemOrigin::Manual,
             }
         }
     }

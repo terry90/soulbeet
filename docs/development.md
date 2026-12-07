@@ -5,7 +5,11 @@ This page covers running Soulbeet (server/web, desktop app, and Android app) fro
 ## Running the server and web UI from source
 
 1. Install Rust and `dioxus_cli`.
-2. Run the tailwind watcher:
+2. Build or watch Tailwind CSS. **Mandatory Tailwind CSS gate:** whenever you add, modify, or remove any Tailwind class in `web/src/`, `ui/src/`, or `web/assets/input.css`, regenerate and commit `web/assets/tailwind.css` before testing, taking screenshots, or opening a PR (CI verifies `git diff --exit-code web/assets/tailwind.css`):
+   ```bash
+   npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css
+   ```
+   For live development, run the watcher in a separate terminal:
    ```bash
    ./css.sh
    ```
@@ -13,13 +17,31 @@ This page covers running Soulbeet (server/web, desktop app, and Android app) fro
    ```bash
    dx serve --platform web
    ```
-4. Run the server, core, and Python tests (the Python tests need Python 3.11+ with beets and pytest installed):
+4. Run the server, core, and Python tests (the Python tests need Python 3.11+ with beets, numpy, and pytest installed):
    ```bash
    cargo test --workspace --exclude desktop --features server,dioxus/server --lib
    cargo test -p soulbeet --lib
    cargo test -p client-core
-   python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import
+   python -m pytest -q lib/soulbeet/tests/probe lib/soulbeet/tests/import lib/soulbeet/tests/sonic
    ```
+
+### Local Sonic analysis development overrides
+
+When running the server outside the `:full` container, point Soulbeet at a local Sonic checkout/venv and model using environment overrides:
+
+```bash
+export SOULBEET_SONIC_DIR=/path/to/local/sonic
+export SOULBEET_SONIC_MODEL=/path/to/discogs-effnet-bsdynamic-1.onnx
+export SOULBEET_PYTHON_BIN=/usr/bin/python3
+export SOULBEET_FFMPEG_BIN=/usr/bin/ffmpeg
+export SOULBEET_SONIC_WORKERS=1
+```
+
+`SOULBEET_SONIC_DIR` should contain `worker.py` (from `build/sonic/worker.py`), `lib/python3.x/site-packages` (with `onnxruntime` and `numpy` installed from `build/requirements-sonic.txt`), and `models/discogs-effnet-bsdynamic-1.onnx` (or override the model file directly with `SOULBEET_SONIC_MODEL`). Set `SOULBEET_PYTHON_BIN` if you want to point Soulbeet at a specific Python 3.11+ interpreter instead of `python3` on `PATH`. Run the Sonic worker Python tests directly with:
+
+```bash
+python -m pytest -q lib/soulbeet/tests/sonic
+```
 
 ### Building and running with Docker from source
 
@@ -68,7 +90,7 @@ Build a release Linux bundle and AppDir (and `.AppImage` when `appimagetool` is 
 
 Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`), Android NDK (auto-discovered from `ANDROID_NDK_HOME` or `~/Android/Sdk/ndk/`), and Android SDK (API 36).
 
-1. Cross-compile `lib/client-core` into JNI `.so` libraries and generate UniFFI Kotlin bindings (`android/core-bindings/`):
+1. Cross-compile `lib/client-core` into JNI `.so` libraries and regenerate UniFFI Kotlin bindings (`android/core-bindings/`). Re-run this step whenever `lib/client-core/src/ffi.rs` or exported FFI models change:
    ```bash
    ./scripts/build-android-core.sh
    ```
@@ -81,7 +103,7 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
 
 ## Refreshing the screenshots
 
-The pictures in [screenshots](../screenshots) (`home.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, two folders, and the version check. The downloader and beets report their real health.
+The pictures in [screenshots](../screenshots) (`home.png`, `discover.png`, `search.png`, `album.png`, `dashboard.png`, `downloads.png`, `settings.png`, `mobile.png`) are taken on the e2e stub stack, so they need no running Soulbeet, no account, and no real external service. The specs register their own account, search the stub MusicBrainz for "Night Garden" (fixture albums kept for the pictures), and stage the rest in the browser: drawn covers, the downloads panel part way through an album, a Navidrome library for the dashboard and its health, a personal library folder, and the version check. The downloader and beets report their real health.
 
 1. Build the app (the stack runs the release binary) from the repository root:
    ```bash

@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
+use shared::endless::SonicNeighborsEntry;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Executor, QueryBuilder, Sqlite, SqlitePool, Transaction};
 
@@ -448,6 +449,15 @@ pub async fn delete_album_local(
         if tp.rows_affected() > 0 {
             track_pin_removed = true;
         }
+        sqlx::query("DELETE FROM track_sonic_neighbors WHERE song_id = ? OR neighbor_song_id = ?")
+            .bind(tid)
+            .bind(tid)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM track_sonic_meta WHERE song_id = ?")
+            .bind(tid)
+            .execute(&mut *tx)
+            .await?;
     }
 
     sqlx::query(
@@ -579,6 +589,15 @@ pub async fn delete_tracks_local(
             .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM discovery_tracks WHERE song_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM track_sonic_neighbors WHERE song_id = ? OR neighbor_song_id = ?")
+            .bind(id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM track_sonic_meta WHERE song_id = ?")
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -1359,6 +1378,163 @@ pub async fn load_playback_session(
         source_label: row.source_label,
         updated_at: row.updated_at,
     }))
+}
+
+// --- Offline Sonic Neighbors & Audio Metadata ---
+
+/// Atomically replaces all cached sonic metadata and top-K nearest neighbor edges
+/// inside a single SQLite transaction.
+pub async fn replace_sonic_neighbors_tx(
+    pool: &SqlitePool,
+    entries: &[SonicNeighborsEntry],
+) -> CoreResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM track_sonic_neighbors")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM track_sonic_meta")
+        .execute(&mut *tx)
+        .await?;
+
+    const META_CHUNK: usize = 200;
+    let valid_entries: Vec<&SonicNeighborsEntry> = entries
+        .iter()
+        .filter(|e| !e.song_id.trim().is_empty())
+        .collect();
+
+    for chunk in valid_entries.chunks(META_CHUNK) {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "INSERT OR REPLACE INTO track_sonic_meta (song_id, bpm, camelot_key, energy) ",
+        );
+        qb.push_values(chunk, |mut b, entry| {
+            let bpm = entry.bpm.filter(|v| v.is_finite() && *v > 0.0);
+            let energy = entry.energy.filter(|v| v.is_finite());
+            let key = entry
+                .camelot_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            b.push_bind(entry.song_id.trim())
+                .push_bind(bpm)
+                .push_bind(key)
+                .push_bind(energy);
+        });
+        qb.build().execute(&mut *tx).await?;
+    }
+
+    let mut edges: Vec<(&str, &str, f32)> = Vec::new();
+    for entry in &valid_entries {
+        let song_id = entry.song_id.trim();
+        for edge in &entry.neighbors {
+            let neighbor_id = edge.neighbor_song_id.trim();
+            if !neighbor_id.is_empty() && edge.similarity.is_finite() {
+                edges.push((song_id, neighbor_id, edge.similarity));
+            }
+        }
+    }
+
+    const EDGE_CHUNK: usize = 250;
+    for chunk in edges.chunks(EDGE_CHUNK) {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "INSERT OR REPLACE INTO track_sonic_neighbors (song_id, neighbor_song_id, similarity) ",
+        );
+        qb.push_values(chunk, |mut b, &(song_id, neighbor_id, similarity)| {
+            b.push_bind(song_id)
+                .push_bind(neighbor_id)
+                .push_bind(similarity);
+        });
+        qb.build().execute(&mut *tx).await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Fetches precomputed sonic neighbor lists (`(neighbor_song_id, similarity)` sorted descending)
+/// for the given `song_ids`.
+pub async fn get_sonic_neighbors_for_songs(
+    pool: &SqlitePool,
+    song_ids: &[String],
+) -> CoreResult<HashMap<String, Vec<(String, f32)>>> {
+    let mut unique: Vec<&str> = Vec::with_capacity(song_ids.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(song_ids.len());
+    for id in song_ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut out: HashMap<String, Vec<(String, f32)>> = HashMap::new();
+    for chunk in unique.chunks(TRACK_ID_BATCH_SIZE) {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT song_id, neighbor_song_id, similarity FROM track_sonic_neighbors WHERE song_id IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(*id);
+        }
+        sep.push_unseparated(") ORDER BY song_id ASC, similarity DESC");
+        let rows: Vec<(String, String, f32)> = qb.build_query_as().fetch_all(pool).await?;
+        for (song_id, neighbor_id, sim) in rows {
+            if sim.is_finite() {
+                out.entry(song_id).or_default().push((neighbor_id, sim));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Cached sonic audio metadata tuple: `(bpm, camelot_key, energy)`.
+pub type SonicMetaTuple = (Option<f32>, Option<String>, Option<f32>);
+
+type SonicMetaRow = (String, Option<f32>, Option<String>, Option<f32>);
+
+/// Fetches cached sonic audio metadata `(bpm, camelot_key, energy)` for the given `song_ids`.
+pub async fn get_sonic_meta_for_songs(
+    pool: &SqlitePool,
+    song_ids: &[String],
+) -> CoreResult<HashMap<String, SonicMetaTuple>> {
+    let mut unique: Vec<&str> = Vec::with_capacity(song_ids.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(song_ids.len());
+    for id in song_ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut out: HashMap<String, SonicMetaTuple> = HashMap::new();
+    for chunk in unique.chunks(TRACK_ID_BATCH_SIZE) {
+        let mut qb = QueryBuilder::<Sqlite>::new(
+            "SELECT song_id, bpm, camelot_key, energy FROM track_sonic_meta WHERE song_id IN (",
+        );
+        let mut sep = qb.separated(", ");
+        for id in chunk {
+            sep.push_bind(*id);
+        }
+        sep.push_unseparated(")");
+        let rows: Vec<SonicMetaRow> = qb.build_query_as().fetch_all(pool).await?;
+        for (song_id, bpm, key, energy) in rows {
+            out.insert(song_id, (bpm, key, energy));
+        }
+    }
+    Ok(out)
+}
+
+/// Returns true if the local SQLite database has at least one cached sonic neighbor edge.
+pub async fn has_any_sonic_neighbors(pool: &SqlitePool) -> CoreResult<bool> {
+    let exists: i64 =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM track_sonic_neighbors LIMIT 1)")
+            .fetch_one(pool)
+            .await?;
+    Ok(exists != 0)
 }
 
 #[cfg(test)]

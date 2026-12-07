@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::connect::ConnectState;
+use crate::endless::EndlessSettings;
 use crate::error::CoreError;
 use crate::models::{
     AudioQualityProfile, AutoBrowseKind, AutoBrowseNode, CachePolicy, CacheStats,
@@ -34,6 +35,7 @@ use crate::SoulbeetCore;
 use shared::download::{
     AsIsTagOverrides, ImportChoice, MatchCandidate, MatchChoices, MatchKind, TrackFit,
 };
+use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 
 // ============================================================================
 // Errors
@@ -1392,6 +1394,7 @@ pub struct FfiPlaybackSnapshot {
     pub muted: bool,
     pub queue_tracks: Vec<FfiConnectQueueItem>,
     pub queue_tracks_offset: u32,
+    pub endless: bool,
 }
 
 fn validate_volume(volume: f32) -> Result<f32, FfiError> {
@@ -1429,6 +1432,7 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             muted: v.muted,
             queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
             queue_tracks_offset: v.queue_tracks_offset as usize,
+            endless: v.endless,
         })
     }
 }
@@ -1456,6 +1460,7 @@ impl From<PlaybackSnapshotDto> for FfiPlaybackSnapshot {
             muted: v.muted,
             queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
             queue_tracks_offset: u32::try_from(v.queue_tracks_offset).unwrap_or(u32::MAX),
+            endless: v.endless,
         }
     }
 }
@@ -1551,6 +1556,9 @@ pub enum FfiConnectCommand {
     RemoveFromQueue {
         index: u32,
     },
+    SetEndless {
+        enabled: bool,
+    },
 }
 
 impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
@@ -1596,6 +1604,7 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
             FfiConnectCommand::RemoveFromQueue { index } => Ok(Self::RemoveFromQueue {
                 index: index as usize,
             }),
+            FfiConnectCommand::SetEndless { enabled } => Ok(Self::SetEndless { enabled }),
         }
     }
 }
@@ -1639,6 +1648,155 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
             ConnectCommandDto::RemoveFromQueue { index } => Self::RemoveFromQueue {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
             },
+            ConnectCommandDto::SetEndless { enabled } => Self::SetEndless { enabled },
+        }
+    }
+}
+
+// ============================================================================
+// Endless Continuation & Radio DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiEndlessFeel {
+    Tight,
+    Balanced,
+    Adventurous,
+}
+
+impl From<EndlessFeel> for FfiEndlessFeel {
+    fn from(v: EndlessFeel) -> Self {
+        match v {
+            EndlessFeel::Tight => Self::Tight,
+            EndlessFeel::Balanced => Self::Balanced,
+            EndlessFeel::Adventurous => Self::Adventurous,
+        }
+    }
+}
+
+impl From<FfiEndlessFeel> for EndlessFeel {
+    fn from(v: FfiEndlessFeel) -> Self {
+        match v {
+            FfiEndlessFeel::Tight => Self::Tight,
+            FfiEndlessFeel::Balanced => Self::Balanced,
+            FfiEndlessFeel::Adventurous => Self::Adventurous,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEndlessRequest {
+    pub recent_played_ids: Vec<String>,
+    pub recent_skipped_ids: Vec<String>,
+    pub exclude_song_ids: Vec<String>,
+    pub feel: Option<FfiEndlessFeel>,
+    pub count: Option<u32>,
+    pub include_discovery: Option<bool>,
+}
+
+impl From<FfiEndlessRequest> for EndlessRequest {
+    fn from(v: FfiEndlessRequest) -> Self {
+        Self {
+            recent_played_ids: v.recent_played_ids,
+            recent_skipped_ids: v.recent_skipped_ids,
+            exclude_song_ids: v.exclude_song_ids,
+            feel: v.feel.map(Into::into),
+            count: v.count.map(|c| c as usize),
+            include_discovery: v.include_discovery,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiEndlessTrack {
+    pub song_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub album_id: Option<String>,
+    pub cover_art_id: Option<String>,
+    pub duration: i64,
+    pub rating: u8,
+    pub starred: bool,
+    pub is_discovery: bool,
+    pub reason_label: String,
+    pub rg_track_gain: Option<f32>,
+    pub rg_album_gain: Option<f32>,
+    pub rg_track_peak: Option<f32>,
+    pub rg_album_peak: Option<f32>,
+    pub score: f32,
+}
+
+impl From<EndlessTrack> for FfiEndlessTrack {
+    fn from(v: EndlessTrack) -> Self {
+        let rg = v.replay_gain;
+        Self {
+            song_id: v.song_id,
+            title: v.title,
+            artist: v.artist,
+            album: v.album,
+            album_id: v.album_id,
+            cover_art_id: v.cover_art_id,
+            duration: v.duration,
+            rating: v.rating,
+            starred: v.starred,
+            is_discovery: v.is_discovery,
+            reason_label: v.reason_label,
+            rg_track_gain: rg.and_then(|r| r.track_gain),
+            rg_album_gain: rg.and_then(|r| r.album_gain),
+            rg_track_peak: rg.and_then(|r| r.track_peak),
+            rg_album_peak: rg.and_then(|r| r.album_peak),
+            score: v.score,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiEndlessResponse {
+    pub tracks: Vec<FfiEndlessTrack>,
+    pub feel: FfiEndlessFeel,
+    pub used_sonic: bool,
+}
+
+impl From<EndlessResponse> for FfiEndlessResponse {
+    fn from(v: EndlessResponse) -> Self {
+        Self {
+            tracks: v.tracks.into_iter().map(Into::into).collect(),
+            feel: v.feel.into(),
+            used_sonic: v.used_sonic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEndlessSettings {
+    pub enabled: bool,
+    pub feel: FfiEndlessFeel,
+    pub batch_size: u32,
+    pub trigger_remaining: u32,
+    pub include_discovery: bool,
+}
+
+impl From<EndlessSettings> for FfiEndlessSettings {
+    fn from(v: EndlessSettings) -> Self {
+        Self {
+            enabled: v.enabled,
+            feel: v.feel.into(),
+            batch_size: v.batch_size,
+            trigger_remaining: v.trigger_remaining,
+            include_discovery: v.include_discovery,
+        }
+    }
+}
+
+impl From<FfiEndlessSettings> for EndlessSettings {
+    fn from(v: FfiEndlessSettings) -> Self {
+        Self {
+            enabled: v.enabled,
+            feel: v.feel.into(),
+            batch_size: v.batch_size,
+            trigger_remaining: v.trigger_remaining,
+            include_discovery: v.include_discovery,
         }
     }
 }
@@ -3966,5 +4124,71 @@ impl SoulbeetCoreHandle {
                 .map_err(FfiError::from)
         })
         .await
+    }
+
+    // --- Endless Continuation, Radio & Sonic Availability ---
+
+    pub async fn endless_next(
+        &self,
+        req: FfiEndlessRequest,
+    ) -> Result<FfiEndlessResponse, FfiError> {
+        let core = self.core.clone();
+        let native_req: EndlessRequest = req.into();
+        self.run_async(async move {
+            core.endless_next(native_req)
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn start_radio(
+        &self,
+        seed_song_id: Option<String>,
+        seed_artist: Option<String>,
+        limit: u32,
+    ) -> Result<Vec<FfiEndlessTrack>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let tracks = core
+                .start_radio(seed_song_id, seed_artist, limit as usize)
+                .await
+                .map_err(FfiError::from)?;
+            Ok(tracks.into_iter().map(Into::into).collect())
+        })
+        .await
+    }
+
+    pub async fn get_endless_settings(&self) -> Result<FfiEndlessSettings, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.get_endless_settings()
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn update_endless_settings(
+        &self,
+        settings: FfiEndlessSettings,
+    ) -> Result<FfiEndlessSettings, FfiError> {
+        let core = self.core.clone();
+        let native_settings: EndlessSettings = settings.into();
+        self.run_async_uninterruptible(async move {
+            core.update_endless_settings(native_settings)
+                .await
+                .map(Into::into)
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    pub async fn is_sonic_available(&self) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.is_sonic_available().await.map_err(FfiError::from) })
+            .await
     }
 }

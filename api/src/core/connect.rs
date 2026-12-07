@@ -1145,6 +1145,7 @@ mod tests {
             muted: false,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
+            endless: false,
         }
     }
 
@@ -2466,5 +2467,41 @@ mod tests {
         let desk = devices.iter().find(|d| d.device_id == "desk-1").unwrap();
         assert!(desk.is_active);
         assert!(desk.snapshot.as_ref().unwrap().is_playing);
+    }
+
+    #[tokio::test]
+    async fn sanitize_snapshot_preserves_endless_and_forwards_set_endless_command() {
+        let mut snap = sample_snapshot("song-1", true);
+        snap.endless = true;
+        let sanitized = sanitize_snapshot(snap);
+        assert!(sanitized.endless);
+
+        let hub = ConnectHub::new();
+        let alice = UserId::new("alice");
+        let (_, _, _, mut desk_rx) = hub
+            .register(&alice, "desk-1".into(), "Desk".into(), DevicePlatform::Desktop)
+            .await;
+        let (_, _, _, _phone_rx) = hub
+            .register(&alice, "phone-1".into(), "Phone".into(), DevicePlatform::Android)
+            .await;
+        let _ = recv_for(&mut desk_rx, "desk-1");
+
+        assert!(
+            hub.send_command(
+                &alice,
+                "phone-1",
+                "desk-1",
+                ConnectCommand::SetEndless { enabled: true },
+            )
+            .await
+        );
+        let events = recv_for(&mut desk_rx, "desk-1");
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ConnectServerEvent::Command {
+                from_device_id,
+                command: ConnectCommand::SetEndless { enabled: true },
+            } if from_device_id == "phone-1"
+        )));
     }
 }

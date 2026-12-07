@@ -42,6 +42,8 @@ pub struct ServerCapabilities {
     pub lyrics_fetch: bool,
     pub discovery: bool,
     pub multi_listener_guard: bool,
+    #[serde(default)]
+    pub sonic_analysis: bool,
 }
 
 /// Lightweight summary of a user's inferred/configured cultural listening profile.
@@ -363,6 +365,8 @@ pub struct PlaybackSnapshot {
     /// 0-based index of `queue_tracks[0]` in the sender's full queue.
     #[serde(default)]
     pub queue_tracks_offset: usize,
+    #[serde(default)]
+    pub endless: bool,
 }
 
 impl PlaybackSnapshot {
@@ -459,6 +463,9 @@ pub enum ConnectCommand {
     RemoveFromQueue {
         index: usize,
     },
+    SetEndless {
+        enabled: bool,
+    },
 }
 
 /// Messages sent from a client device over `WS /api/ws/connect`.
@@ -534,6 +541,7 @@ mod tests {
             muted: false,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
+            endless: false,
         }
     }
 
@@ -587,6 +595,7 @@ mod tests {
         assert!(snap.queue_tracks.is_empty());
         assert_eq!(snap.queue_window_start, 0);
         assert_eq!(snap.queue_tracks_offset, 0);
+        assert!(!snap.endless);
         assert_eq!(snap.true_queue_index(), 0);
         assert_eq!(snap.effective_updated_at_ms(), 1_700_000_000_000);
     }
@@ -636,6 +645,7 @@ mod tests {
                 song_ids: vec!["c".into()],
             },
             ConnectCommand::RemoveFromQueue { index: 1 },
+            ConnectCommand::SetEndless { enabled: true },
         ];
         for cmd in cmds {
             let json = serde_json::to_string(&cmd).unwrap();

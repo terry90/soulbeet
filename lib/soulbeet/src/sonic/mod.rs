@@ -1,0 +1,17 @@
+pub mod features;
+pub mod index;
+pub mod worker;
+
+pub use features::{
+    bpm_compatibility, decode_f16_le, dot_product, dot_product_f32, encode_f16_le,
+    f16_bits_to_f32, f32_to_f16_bits, file_key, l2_normalize, CamelotKey, CamelotMode,
+    F16_MAX_FINITE,
+};
+pub use index::{
+    SonicIndex, SonicSnapshot, SonicTrackEntry, SonicTrackMeta, DEFAULT_TOP_NEIGHBORS_K,
+};
+pub use worker::{
+    probe_sonic_runtime, probe_sonic_runtime_with, SonicAnalysisResult, SonicRuntimeInfo,
+    SonicWorkerError, SonicWorkerProcess, DEFAULT_SONIC_DIR, DEFAULT_SONIC_MODEL_FILE,
+    DEFAULT_SONIC_MODEL_NAME, DEFAULT_TRACK_TIMEOUT,
+};
