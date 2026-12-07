@@ -93,6 +93,8 @@ import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.CoverArtContentProvider
 import org.soulbeet.media.LibrarySecondaryAction
+import org.soulbeet.media.ReplayGainCalculator
+import org.soulbeet.media.ReplayGainMode
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.OfflineSyncWorker
 import org.soulbeet.media.SoulbeetMediaRepository
@@ -824,6 +826,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SoulbeetMediaRepository.shared.setOfflineOnly(cfg.offlineOnly)
                 SoulbeetMediaRepository.shared.setLibrarySecondaryAction(cfg.librarySecondaryAction)
                 SoulbeetMediaRepository.shared.setAudioQualityProfile(cfg.toQualityProfile())
+                SoulbeetMediaRepository.shared.setReplayGainMode(
+                    ReplayGainMode.fromStorageKey(cfg.replayGainMode),
+                )
+                SoulbeetMediaRepository.shared.setReplayGainPreampDb(cfg.replayGainPreampDb)
                 val core = SoulbeetCoreProvider.getOrNull()
                 core?.setOfflineOnly(cfg.offlineOnly)
                 if (cfg.isConfigured && !cfg.offlineOnly) {
@@ -1544,6 +1550,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setReplayGainMode(modeKey: String) {
+        val mode = ReplayGainMode.fromStorageKey(modeKey)
+        SoulbeetMediaRepository.shared.setReplayGainMode(mode)
+        viewModelScope.launch {
+            prefsStore.setReplayGainMode(mode.storageKey)
+        }
+    }
+
+    fun setReplayGainPreampDb(preampDb: Float) {
+        val sanitized = ReplayGainCalculator.sanitizePreampDb(preampDb)
+        SoulbeetMediaRepository.shared.setReplayGainPreampDb(sanitized)
+        viewModelScope.launch {
+            prefsStore.setReplayGainPreampDb(sanitized)
+        }
+    }
+
     fun setCacheMaxAudioBytes(maxBytes: Long) {
         if (maxBytes <= 0L) return
         viewModelScope.launch {
@@ -2153,6 +2175,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startIndex: Int = 0,
         sourceLabel: String? = null,
         origin: PlaybackOrigin = PlaybackOrigin.NonMix,
+        isAlbumContext: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
         if (sendRemoteLoadQueue(
@@ -2200,6 +2223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             startIndex = adjustedStart,
             offlineIds = offlineIds,
             sourceLabel = sourceLabel,
+            isAlbumContext = isAlbumContext,
         )
     }
 
@@ -2420,6 +2444,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             lastPlayedAt = null,
                             musicbrainzId = null,
                             isDiscovery = !mt.owned,
+                            rgTrackGain = null,
+                            rgAlbumGain = null,
+                            rgTrackPeak = null,
+                            rgAlbumPeak = null,
                             updatedAt = 0L,
                         )
                     }
@@ -2686,6 +2714,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastPlayedAt = null,
                         musicbrainzId = null,
                         isDiscovery = !mt.owned,
+                        rgTrackGain = null,
+                        rgAlbumGain = null,
+                        rgTrackPeak = null,
+                        rgAlbumPeak = null,
                         updatedAt = 0L,
                     )
                 }

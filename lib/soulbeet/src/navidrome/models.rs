@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use shared::replaygain::ReplayGainInfo;
 
 /// Generic Subsonic API response wrapper.
 /// The API nests all responses under `subsonic-response`.
@@ -301,6 +302,9 @@ pub struct SubsonicSong {
     pub track: Option<u32>,
     #[serde(default)]
     pub path: Option<String>,
+    /// OpenSubsonic ReplayGain metadata (`replayGain: { trackGain, albumGain, trackPeak, albumPeak }`).
+    #[serde(default)]
+    pub replay_gain: Option<ReplayGainInfo>,
 }
 
 impl SubsonicSong {
@@ -571,6 +575,31 @@ pub struct NativeSong {
     /// The song's artists by role, from Navidrome 0.55.0 on (model/mediafile.go:99 in 0.64.2).
     #[serde(default)]
     pub participants: Participants,
+    /// Native ReplayGain album gain in dB (`rgAlbumGain`, model/mediafile.go:83).
+    #[serde(default)]
+    pub rg_album_gain: Option<f32>,
+    /// Native ReplayGain album peak (`rgAlbumPeak`, model/mediafile.go:84).
+    #[serde(default)]
+    pub rg_album_peak: Option<f32>,
+    /// Native ReplayGain track gain in dB (`rgTrackGain`, model/mediafile.go:85).
+    #[serde(default)]
+    pub rg_track_gain: Option<f32>,
+    /// Native ReplayGain track peak (`rgTrackPeak`, model/mediafile.go:86).
+    #[serde(default)]
+    pub rg_track_peak: Option<f32>,
+}
+
+impl NativeSong {
+    /// Returns normalized [`ReplayGainInfo`] when any ReplayGain tag is present.
+    pub fn replay_gain(&self) -> Option<ReplayGainInfo> {
+        ReplayGainInfo {
+            track_gain: self.rg_track_gain,
+            album_gain: self.rg_album_gain,
+            track_peak: self.rg_track_peak,
+            album_peak: self.rg_album_peak,
+        }
+        .sanitized()
+    }
 }
 
 /// The artists and album artists of a song, the main one first (model/participants.go). The
@@ -837,5 +866,40 @@ mod tests {
         let legacy: LegacyLyrics =
             serde_json::from_str(r#"{"artist":null,"title":null,"value":null}"#).unwrap();
         assert_eq!(legacy.value, "");
+    }
+
+    #[test]
+    fn subsonic_and_native_songs_parse_replay_gain_fields() {
+        let subsonic: SubsonicSong = serde_json::from_str(
+            r#"{"id":"s1","title":"Northern Line","replayGain":{"trackGain":-7.4,"albumGain":-6.8,"trackPeak":0.97,"albumPeak":0.99}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            subsonic.replay_gain,
+            Some(ReplayGainInfo {
+                track_gain: Some(-7.4),
+                album_gain: Some(-6.8),
+                track_peak: Some(0.97),
+                album_peak: Some(0.99),
+            })
+        );
+
+        let subsonic_empty: SubsonicSong =
+            serde_json::from_str(r#"{"id":"s2","title":"Empty","replayGain":{}}"#).unwrap();
+        assert_eq!(subsonic_empty.replay_gain.and_then(ReplayGainInfo::sanitized), None);
+
+        let native: NativeSong = serde_json::from_str(
+            r#"{"id":"s3","path":"a.flac","title":"T","size":1,"libraryId":1,"libraryPath":"/music","missing":false,"updatedAt":"2026-11-01T18:20:03Z","artist":"A","album":"Al","albumArtist":"A","rgTrackGain":-8.1,"rgAlbumGain":-7.0,"rgTrackPeak":0.95,"rgAlbumPeak":0.98}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            native.replay_gain(),
+            Some(ReplayGainInfo {
+                track_gain: Some(-8.1),
+                album_gain: Some(-7.0),
+                track_peak: Some(0.95),
+                album_peak: Some(0.98),
+            })
+        );
     }
 }

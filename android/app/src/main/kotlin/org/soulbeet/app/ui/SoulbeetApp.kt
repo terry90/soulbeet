@@ -598,6 +598,8 @@ private fun MainStudioShell(
             onToggleOled = viewModel::toggleOledMode,
             onSelectAutoSecondaryAction = viewModel::setLibrarySecondaryAction,
             onSelectQualityProfile = viewModel::setAudioQualityProfile,
+            onSelectReplayGainMode = viewModel::setReplayGainMode,
+            onChangeReplayGainPreampDb = viewModel::setReplayGainPreampDb,
             onSelectCacheQuota = viewModel::setCacheMaxAudioBytes,
             onClearUnpinnedCache = viewModel::clearUnpinnedCache,
             onToggleAcceptShares = viewModel::setAcceptShares,
@@ -683,6 +685,7 @@ private fun MainStudioShell(
                     startIndex = 0,
                     sourceLabel = detail.title,
                     origin = origin,
+                    isAlbumContext = detail.kind == ContainerKind.ALBUM,
                 )
             },
             onPlayIndex = { idx ->
@@ -701,6 +704,7 @@ private fun MainStudioShell(
                     startIndex = idx,
                     sourceLabel = detail.title,
                     origin = origin,
+                    isAlbumContext = detail.kind == ContainerKind.ALBUM,
                 )
             },
             onTogglePin = {

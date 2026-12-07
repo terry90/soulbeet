@@ -173,7 +173,8 @@ where
             track_number, disc_number, duration_secs, year, genre,
             bit_rate, suffix, content_type, size_bytes, cover_art_id, path,
             starred, user_rating, play_count, last_played_at, musicbrainz_id,
-            is_discovery, created_at, updated_at
+            is_discovery, created_at, rg_track_gain, rg_album_gain, rg_track_peak, rg_album_peak,
+            updated_at
         )
         VALUES (
             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -185,7 +186,7 @@ where
                 THEN 1
                 ELSE 0
             END,
-            ?, ?
+            ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
@@ -237,6 +238,10 @@ where
                 ELSE 0
             END,
             created_at = COALESCE(excluded.created_at, tracks.created_at),
+            rg_track_gain = COALESCE(excluded.rg_track_gain, tracks.rg_track_gain),
+            rg_album_gain = COALESCE(excluded.rg_album_gain, tracks.rg_album_gain),
+            rg_track_peak = COALESCE(excluded.rg_track_peak, tracks.rg_track_peak),
+            rg_album_peak = COALESCE(excluded.rg_album_peak, tracks.rg_album_peak),
             updated_at = excluded.updated_at
         "#,
     )
@@ -265,6 +270,10 @@ where
     .bind(track.is_discovery)
     .bind(&track.id)
     .bind(&track.created_at)
+    .bind(track.rg_track_gain)
+    .bind(track.rg_album_gain)
+    .bind(track.rg_track_peak)
+    .bind(track.rg_album_peak)
     .bind(track.updated_at)
     .bind(preserve_pending_curation)
     .bind(preserve_pending_curation)
@@ -1441,5 +1450,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, vec!["t2".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn upsert_track_persists_and_preserves_replaygain_metadata() {
+        let pool = open_pool(Path::new(":memory:")).await.unwrap();
+        let now = now_unix();
+        let track = LocalTrack {
+            id: "rg-1".to_string(),
+            title: "Loud Track".to_string(),
+            artist_id: None,
+            artist_name: "Artist".to_string(),
+            album_id: Some("al-1".to_string()),
+            album_name: "Album".to_string(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 200,
+            year: Some(2025),
+            genre: Some("Electronic".to_string()),
+            bit_rate: Some(900),
+            suffix: Some("flac".to_string()),
+            content_type: Some("audio/flac".to_string()),
+            size_bytes: Some(20_000_000),
+            cover_art_id: Some("rg-1".to_string()),
+            path: Some("Artist/Album/01.flac".to_string()),
+            starred: false,
+            user_rating: 0,
+            play_count: 0,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            rg_track_gain: Some(-7.5),
+            rg_album_gain: Some(-6.25),
+            rg_track_peak: Some(0.98),
+            rg_album_peak: Some(0.995),
+            updated_at: now,
+        };
+        upsert_track(&pool, &track, false).await.unwrap();
+
+        let fetched = get_track(&pool, "rg-1").await.unwrap().unwrap();
+        assert_eq!(fetched.rg_track_gain, Some(-7.5));
+        assert_eq!(fetched.rg_album_gain, Some(-6.25));
+        assert_eq!(fetched.rg_track_peak, Some(0.98));
+        assert_eq!(fetched.rg_album_peak, Some(0.995));
+
+        // Subsequent partial upsert with None ReplayGain preserves existing values via COALESCE.
+        let mut partial = track.clone();
+        partial.rg_track_gain = None;
+        partial.rg_album_gain = None;
+        partial.rg_track_peak = None;
+        partial.rg_album_peak = None;
+        partial.updated_at = now + 10;
+        upsert_track(&pool, &partial, false).await.unwrap();
+
+        let fetched_after = get_track(&pool, "rg-1").await.unwrap().unwrap();
+        assert_eq!(fetched_after.rg_track_gain, Some(-7.5));
+        assert_eq!(fetched_after.rg_album_gain, Some(-6.25));
+        assert_eq!(fetched_after.rg_track_peak, Some(0.98));
+        assert_eq!(fetched_after.rg_album_peak, Some(0.995));
     }
 }

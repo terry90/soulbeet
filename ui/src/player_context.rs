@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
 /// Current playback lifecycle status for the active audio backend.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -54,7 +55,7 @@ impl RepeatMode {
 }
 
 /// Unified UI representation for an owned, staged discovery, or acquiring track.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayerTrack {
     pub id: String,
     pub title: String,
@@ -71,6 +72,7 @@ pub struct PlayerTrack {
     pub codec_badge: Option<String>,
     pub is_offline_cached: bool,
     pub reason_label: Option<String>,
+    pub replay_gain: Option<ReplayGainInfo>,
 }
 
 /// Platform-agnostic playback commands dispatched from shared UI components
@@ -113,6 +115,8 @@ pub enum PlayerCommand {
     RemoveTrackFromQueue(String),
     ClearQueue,
     SetOfflineOnly(bool),
+    SetReplayGainMode(ReplayGainMode),
+    SetReplayGainPreampDb(f32),
 }
 
 /// Reactive playback state shared across navigation shells, player bars, queues,
@@ -132,6 +136,8 @@ pub struct PlayerState {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub offline_only: bool,
+    pub replay_gain_mode: ReplayGainMode,
+    pub replay_gain_preamp_db: f32,
     pub active_device_name: Option<String>,
     pub remote_device_id: Option<String>,
     pub remote_device_name: Option<String>,
@@ -142,6 +148,8 @@ pub struct PlayerState {
     pub source_mix_slug: Option<String>,
     /// Playlist ID that originated the current queue, if any.
     pub source_playlist_id: Option<String>,
+    /// Album ID that originated the current queue, if any.
+    pub source_album_id: Option<String>,
     /// Deterministic shuffled index order (`0..queue.len()`) when `shuffle` is enabled.
     shuffle_order: Vec<usize>,
     /// Current cursor inside `shuffle_order`.
@@ -160,6 +168,8 @@ impl Default for PlayerState {
             shuffle: false,
             repeat: RepeatMode::Off,
             offline_only: false,
+            replay_gain_mode: ReplayGainMode::default(),
+            replay_gain_preamp_db: 0.0,
             active_device_name: None,
             remote_device_id: None,
             remote_device_name: None,
@@ -167,6 +177,7 @@ impl Default for PlayerState {
             autoplay_blocked: false,
             source_mix_slug: None,
             source_playlist_id: None,
+            source_album_id: None,
             shuffle_order: Vec::new(),
             shuffle_cursor: None,
         }
@@ -199,6 +210,39 @@ impl PlayerState {
     fn clear_playback_source(&mut self) {
         self.source_mix_slug = None;
         self.source_playlist_id = None;
+        self.source_album_id = None;
+    }
+
+    /// Returns `true` when the active queue represents sequential album playback
+    /// (used by [`ReplayGainMode::Auto`] to choose album gain over track gain).
+    pub fn is_album_context(&self) -> bool {
+        if self.shuffle {
+            return false;
+        }
+        if self.source_mix_slug.is_some() || self.source_playlist_id.is_some() {
+            return false;
+        }
+        if self.source_album_id.is_some() {
+            return true;
+        }
+        if self.queue.len() < 2 {
+            return false;
+        }
+        let Some(first_album) = self
+            .queue
+            .first()
+            .and_then(|t| t.album.as_deref())
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        else {
+            return false;
+        };
+        self.queue.iter().skip(1).all(|t| {
+            t.album
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|a| a.eq_ignore_ascii_case(first_album))
+        })
     }
 
     fn queue_ids_match(&self, tracks: &[PlayerTrack]) -> bool {
@@ -497,6 +541,12 @@ impl PlayerState {
             }
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.offline_only = *enabled;
+            }
+            PlayerCommand::SetReplayGainMode(mode) => {
+                self.replay_gain_mode = *mode;
+            }
+            PlayerCommand::SetReplayGainPreampDb(preamp_db) => {
+                self.replay_gain_preamp_db = sanitize_preamp_db(*preamp_db);
             }
         }
     }
@@ -1080,6 +1130,28 @@ impl PlayerContext {
             let mut s = state.write();
             s.source_mix_slug = target_mix;
             s.source_playlist_id = target_playlist;
+            if s.source_mix_slug.is_some() || s.source_playlist_id.is_some() {
+                s.source_album_id = None;
+            }
+        }
+    }
+
+    /// Marks the active local queue as originating from an album (used by `ReplayGainMode::Auto`).
+    pub fn set_album_source(&self, album_id: Option<String>) {
+        let mut state = self.state;
+        let target_album = if state.peek().remote_device_id.is_some() {
+            None
+        } else {
+            album_id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
+        };
+        let changed = state.peek().source_album_id != target_album;
+        if changed {
+            let mut s = state.write();
+            s.source_album_id = target_album;
+            if s.source_album_id.is_some() {
+                s.source_mix_slug = None;
+                s.source_playlist_id = None;
+            }
         }
     }
 
@@ -1209,6 +1281,22 @@ impl PlayerContext {
     pub fn toggle_offline_only(&self) {
         let next = !self.offline_only();
         self.set_offline_only(next);
+    }
+
+    pub fn replay_gain_mode(&self) -> ReplayGainMode {
+        self.state.read().replay_gain_mode
+    }
+
+    pub fn replay_gain_preamp_db(&self) -> f32 {
+        self.state.read().replay_gain_preamp_db
+    }
+
+    pub fn set_replay_gain_mode(&self, mode: ReplayGainMode) {
+        self.dispatch(PlayerCommand::SetReplayGainMode(mode));
+    }
+
+    pub fn set_replay_gain_preamp_db(&self, preamp_db: f32) {
+        self.dispatch(PlayerCommand::SetReplayGainPreampDb(preamp_db));
     }
 }
 

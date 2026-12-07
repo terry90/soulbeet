@@ -1447,5 +1447,9 @@ internal fun buildFallbackFfiTrack(
     lastPlayedAt = null,
     musicbrainzId = null,
     isDiscovery = isDiscovery,
+    rgTrackGain = null,
+    rgAlbumGain = null,
+    rgTrackPeak = null,
+    rgAlbumPeak = null,
     updatedAt = 0L,
 )

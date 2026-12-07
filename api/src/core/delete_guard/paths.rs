@@ -671,6 +671,10 @@ mod tests {
             mbz_artist_id: None,
             mbz_album_artist_id: None,
             participants: Default::default(),
+            rg_album_gain: None,
+            rg_album_peak: None,
+            rg_track_gain: None,
+            rg_track_peak: None,
         }
     }
 

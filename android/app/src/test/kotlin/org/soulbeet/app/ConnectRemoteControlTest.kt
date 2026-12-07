@@ -1080,6 +1080,10 @@ class ConnectRemoteControlTest {
         lastPlayedAt = null,
         musicbrainzId = null,
         isDiscovery = false,
+        rgTrackGain = null,
+        rgAlbumGain = null,
+        rgTrackPeak = null,
+        rgAlbumPeak = null,
         updatedAt = 0L,
     )
 

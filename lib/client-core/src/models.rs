@@ -215,7 +215,7 @@ pub struct LocalAlbum {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct LocalTrack {
     pub id: String,
     pub title: String,
@@ -242,6 +242,14 @@ pub struct LocalTrack {
     pub is_discovery: bool,
     #[serde(default)]
     pub created_at: Option<String>,
+    #[serde(default)]
+    pub rg_track_gain: Option<f32>,
+    #[serde(default)]
+    pub rg_album_gain: Option<f32>,
+    #[serde(default)]
+    pub rg_track_peak: Option<f32>,
+    #[serde(default)]
+    pub rg_album_peak: Option<f32>,
     pub updated_at: i64,
 }
 
@@ -500,7 +508,7 @@ impl Default for TrackListQuery {
 }
 
 /// One page of local library tracks paired with the exact total matching count.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TrackPage {
     pub tracks: Vec<LocalTrack>,
     pub total_count: u64,
@@ -575,7 +583,7 @@ pub struct RemoteArtistDetail {
     pub albums: Vec<RemoteCatalogAlbum>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchResults {
     pub query: String,
     pub offline_only: bool,

@@ -942,6 +942,10 @@ class FormattingAndThemeTest {
             lastPlayedAt = null,
             musicbrainzId = null,
             isDiscovery = false,
+            rgTrackGain = null,
+            rgAlbumGain = null,
+            rgTrackPeak = null,
+            rgAlbumPeak = null,
             updatedAt = 0L,
         )
         val local = org.soulbeet.core.FfiSearchResults(

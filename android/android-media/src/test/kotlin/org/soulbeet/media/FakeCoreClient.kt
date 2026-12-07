@@ -511,6 +511,10 @@ open class FakeCoreClient : CoreClient {
             starred: Boolean = false,
             userRating: Long = 0L,
             isDiscovery: Boolean = false,
+            rgTrackGain: Float? = null,
+            rgAlbumGain: Float? = null,
+            rgTrackPeak: Float? = null,
+            rgAlbumPeak: Float? = null,
         ): FfiTrack = FfiTrack(
             id = id,
             title = title,
@@ -535,6 +539,10 @@ open class FakeCoreClient : CoreClient {
             lastPlayedAt = null,
             musicbrainzId = null,
             isDiscovery = isDiscovery,
+            rgTrackGain = rgTrackGain,
+            rgAlbumGain = rgAlbumGain,
+            rgTrackPeak = rgTrackPeak,
+            rgAlbumPeak = rgAlbumPeak,
             updatedAt = 1_700_000_000L,
         )
     }

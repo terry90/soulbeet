@@ -890,6 +890,13 @@ pub fn local_track_to_player_track(
         codec_badge,
         is_offline_cached: cached_ids.contains(&track.id),
         reason_label,
+        replay_gain: shared::replaygain::ReplayGainInfo {
+            track_gain: track.rg_track_gain,
+            album_gain: track.rg_album_gain,
+            track_peak: track.rg_track_peak,
+            album_peak: track.rg_album_peak,
+        }
+        .sanitized(),
     }
 }
 
@@ -929,6 +936,15 @@ pub fn discovery_to_player_track(
         codec_badge,
         is_offline_cached: cached_ids.contains(&song_id),
         reason_label: extract_reason_label(disc.reason_json.as_deref()),
+        replay_gain: local_track.and_then(|t| {
+            shared::replaygain::ReplayGainInfo {
+                track_gain: t.rg_track_gain,
+                album_gain: t.rg_album_gain,
+                track_peak: t.rg_track_peak,
+                album_peak: t.rg_album_peak,
+            }
+            .sanitized()
+        }),
     }
 }
 
@@ -3239,6 +3255,7 @@ impl DesktopStudio {
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.apply_offline_only(enabled, player);
             }
+            PlayerCommand::SetReplayGainMode(_) | PlayerCommand::SetReplayGainPreampDb(_) => {}
         }
     }
 
@@ -3422,6 +3439,7 @@ impl DesktopStudio {
             PlayerCommand::SetOfflineOnly(enabled) => {
                 self.apply_offline_only(enabled, player);
             }
+            PlayerCommand::SetReplayGainMode(_) | PlayerCommand::SetReplayGainPreampDb(_) => {}
         }
 
         self.push_mini_snapshot(player);
@@ -6803,6 +6821,9 @@ async fn fetch_remote_subsonic_song(
         codec_badge,
         is_offline_cached: false,
         reason_label: None,
+        replay_gain: song
+            .replay_gain
+            .and_then(shared::replaygain::ReplayGainInfo::sanitized),
     })
 }
 
@@ -8238,6 +8259,10 @@ mod tests {
             musicbrainz_id: None,
             is_discovery,
             created_at: None,
+            rg_track_gain: None,
+            rg_album_gain: None,
+            rg_track_peak: None,
+            rg_album_peak: None,
             updated_at: 0,
         };
 
@@ -8334,6 +8359,10 @@ mod tests {
             musicbrainz_id: None,
             is_discovery: true,
             created_at: None,
+            rg_track_gain: None,
+            rg_album_gain: None,
+            rg_track_peak: None,
+            rg_album_peak: None,
             updated_at: 0,
         };
         assert_eq!(
@@ -8985,6 +9014,7 @@ mod tests {
             codec_badge: None,
             is_offline_cached: false,
             reason_label: None,
+            replay_gain: None,
         };
         assert!(can_share_track(&owned));
 
