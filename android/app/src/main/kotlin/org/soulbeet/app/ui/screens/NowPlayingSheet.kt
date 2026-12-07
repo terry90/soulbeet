@@ -31,13 +31,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -48,6 +56,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +65,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -65,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +88,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -87,6 +101,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.hasTransferableContent
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.LyricsSync
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -97,6 +112,24 @@ import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.StarStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.core.FfiDevicePlatform
+import kotlin.math.roundToInt
+
+internal fun devicePlatformIcon(platform: FfiDevicePlatform): ImageVector =
+    when (platform) {
+        FfiDevicePlatform.DESKTOP -> Icons.Filled.Computer
+        FfiDevicePlatform.WEB -> Icons.Filled.Language
+        FfiDevicePlatform.ANDROID -> Icons.Filled.Smartphone
+        FfiDevicePlatform.ANDROID_AUTO -> Icons.Filled.DirectionsCar
+    }
+
+internal fun devicePlatformLabel(platform: FfiDevicePlatform): String =
+    when (platform) {
+        FfiDevicePlatform.DESKTOP -> "Desktop"
+        FfiDevicePlatform.WEB -> "Web"
+        FfiDevicePlatform.ANDROID -> "Android"
+        FfiDevicePlatform.ANDROID_AUTO -> "Android Auto"
+    }
 
 /**
  * Full-Screen Draggable Now Playing Sheet with thumb-zone ergonomics, adaptive radial artwork glow
@@ -137,25 +170,29 @@ fun NowPlayingSheet(
     onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit,
     onClearQueue: () -> Unit,
     onOpenConnect: () -> Unit,
-    onDismissConnect: () -> Unit,
-    onReconnectConnect: () -> Unit,
     onClaimActiveDevice: () -> Unit,
-    onTransferPlayback: (String) -> Unit,
+    onSetRemoteVolume: (Float) -> Unit,
+    onToggleRemoteMute: () -> Unit,
     onUndoPendingDrop: () -> Unit,
     onDismissNotice: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
-    val pb = state.playback
+    val pb = state.effectivePlayback
+    val controlledDevice = state.controlledDevice
+    val isRemote = state.isRemoteControlling
+    val effectiveShuffle = state.effectiveShuffleEnabled
+    val effectiveRepeat = state.effectiveRepeatMode
+    val effectiveQueue = state.effectiveQueueTracks
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var showCodecInfo by remember { mutableStateOf(false) }
     var showPreviewInfo by remember(pb.currentTrackId) { mutableStateOf(false) }
 
     val activeTrackId = pb.currentTrackId
-    val trackDetails = state.currentTrackDetails?.takeIf { activeTrackId != null && it.id == activeTrackId }
-    val discoveryInfo = state.currentDiscoveryInfo?.takeIf { activeTrackId != null && it.songId == activeTrackId }
+    val trackDetails = state.effectiveTrackDetails?.takeIf { activeTrackId != null && it.id == activeTrackId }
+    val discoveryInfo = state.effectiveDiscoveryInfo?.takeIf { activeTrackId != null && it.songId == activeTrackId }
 
     val codecBadge = remember(trackDetails, pb.audioQualityProfile) {
         FormattingUtils.formatCodecBadge(
@@ -246,13 +283,13 @@ fun NowPlayingSheet(
                         modifier = Modifier
                             .weight(1f)
                             .clip(SoulbeetShapes.xs)
-                            .clickable(enabled = pb.currentTrackId != null, onClick = onClickPlayingFrom)
+                            .clickable(enabled = pb.currentTrackId != null || isRemote, onClick = onClickPlayingFrom)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = "PLAYING FROM",
+                            text = if (isRemote) "REMOTE CONTROL" else "PLAYING FROM",
                             style = type.monoXs,
-                            color = colors.textMuted,
+                            color = if (isRemote) colors.leafText else colors.textMuted,
                         )
                         Text(
                             text = (pb.sourceLabel ?: pb.album.ifBlank { "Soulbeet Library" }).uppercase(),
@@ -272,6 +309,68 @@ fun NowPlayingSheet(
                             contentDescription = "Toggle Synced Lyrics",
                             tint = if (state.showLyricsPanel) colors.leafText else colors.textSecondary,
                         )
+                    }
+                }
+
+                // Mint Remote Control Banner inside NowPlayingSheet
+                if (controlledDevice != null) {
+                    Surface(
+                        onClick = onOpenConnect,
+                        color = colors.leafSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = devicePlatformIcon(controlledDevice.platform),
+                                contentDescription = null,
+                                tint = colors.leafText,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            if (pb.isPlaying) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.leafGlow),
+                                )
+                            }
+                            Text(
+                                text = if (pb.isPlaying) {
+                                    "Listening on ${controlledDevice.name}"
+                                } else {
+                                    "Controlling ${controlledDevice.name}"
+                                },
+                                style = type.monoSm,
+                                color = colors.leafText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Surface(
+                                onClick = onClaimActiveDevice,
+                                color = colors.leafSolid,
+                                shape = SoulbeetShapes.full,
+                            ) {
+                                Text(
+                                    text = "Play here",
+                                    style = type.monoXs,
+                                    color = colors.leafInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -580,7 +679,7 @@ fun NowPlayingSheet(
                             Icon(
                                 imageVector = Icons.Filled.Shuffle,
                                 contentDescription = "Toggle shuffle",
-                                tint = if (state.shuffleEnabled) colors.leafText else colors.textMuted,
+                                tint = if (effectiveShuffle) colors.leafText else colors.textMuted,
                             )
                         }
                         IconButton(onClick = onSkipPrevious, modifier = Modifier.size(52.dp)) {
@@ -618,7 +717,7 @@ fun NowPlayingSheet(
                             )
                         }
                         IconButton(onClick = onCycleRepeat, modifier = Modifier.size(48.dp)) {
-                            val icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+                            val icon = if (effectiveRepeat == Player.REPEAT_MODE_ONE) {
                                 Icons.Filled.RepeatOne
                             } else {
                                 Icons.Filled.Repeat
@@ -626,9 +725,19 @@ fun NowPlayingSheet(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = "Cycle repeat",
-                                tint = if (state.repeatMode != Player.REPEAT_MODE_OFF) colors.leafText else colors.textMuted,
+                                tint = if (effectiveRepeat != Player.REPEAT_MODE_OFF) colors.leafText else colors.textMuted,
                             )
                         }
+                    }
+
+                    // Remote Device Volume Control (shown when controlling another device)
+                    if (isRemote) {
+                        RemoteVolumeControlRow(
+                            volume = state.effectiveRemoteVolume,
+                            muted = state.effectiveRemoteMuted,
+                            onSetVolume = onSetRemoteVolume,
+                            onToggleMute = onToggleRemoteMute,
+                        )
                     }
 
                     // Bottom Utility Strip: Connect Devices, Synced Lyrics, Up Next Queue
@@ -642,16 +751,22 @@ fun NowPlayingSheet(
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Cast,
+                                imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
                                 contentDescription = null,
-                                tint = if (state.connectState?.connected == true) colors.leafText else colors.textMuted,
+                                tint = if (isRemote || state.connectState?.connected == true) {
+                                    colors.leafText
+                                } else {
+                                    colors.textMuted
+                                },
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Devices",
+                                text = controlledDevice?.name ?: "Devices",
                                 style = type.bodySm,
-                                color = colors.textSecondary,
+                                color = if (isRemote) colors.leafText else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
@@ -684,13 +799,13 @@ fun NowPlayingSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
-                            val queueCount = if (state.queueTracks.isNotEmpty()) {
-                                state.queueTracks.size
+                            val queueCount = if (effectiveQueue.isNotEmpty()) {
+                                effectiveQueue.size
                             } else {
                                 pb.queueTrackIds.size
                             }
                             Text(
-                                text = if (state.isLoadingQueue && queueCount == 0) {
+                                text = if (!isRemote && state.isLoadingQueue && queueCount == 0) {
                                     "Queue"
                                 } else {
                                     "Queue ($queueCount)"
@@ -739,15 +854,89 @@ fun NowPlayingSheet(
             onClearQueue = onClearQueue,
         )
     }
+}
 
-    if (state.showConnectSheet) {
-        ConnectDevicesSheet(
-            state = state,
-            onDismiss = onDismissConnect,
-            onReconnect = onReconnectConnect,
-            onClaimActive = onClaimActiveDevice,
-            onTransferTo = onTransferPlayback,
-        )
+@Composable
+private fun RemoteVolumeControlRow(
+    volume: Float,
+    muted: Boolean,
+    onSetVolume: (Float) -> Unit,
+    onToggleMute: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    var isDragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(volume) }
+    var lastDispatchMs by remember { mutableLongStateOf(0L) }
+
+    val displayVolume = if (isDragging) {
+        dragValue.coerceIn(0f, 1f)
+    } else if (muted) {
+        0f
+    } else {
+        volume.coerceIn(0f, 1f)
+    }
+    val volumeIcon = when {
+        muted || displayVolume <= 0.01f -> Icons.AutoMirrored.Filled.VolumeOff
+        displayVolume < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+
+    Surface(
+        color = colors.surfaceLow.copy(alpha = 0.85f),
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onToggleMute,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = volumeIcon,
+                    contentDescription = if (muted) "Unmute remote device" else "Mute remote device",
+                    tint = if (muted) colors.textMuted else colors.leafText,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Slider(
+                value = displayVolume,
+                onValueChange = { next ->
+                    isDragging = true
+                    dragValue = next
+                    val now = System.currentTimeMillis()
+                    if (now - lastDispatchMs >= 120L) {
+                        lastDispatchMs = now
+                        onSetVolume(next)
+                    }
+                },
+                onValueChangeFinished = {
+                    isDragging = false
+                    onSetVolume(dragValue)
+                },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = colors.leafGlow,
+                    activeTrackColor = colors.leafSolid,
+                    inactiveTrackColor = colors.surfaceHighest,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (muted && !isDragging) "MUTE" else "${(displayVolume * 100f).roundToInt()}%",
+                style = type.monoXs,
+                color = if (muted && !isDragging) colors.textMuted else colors.textSecondary,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
@@ -985,7 +1174,11 @@ private fun UpNextQueueSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val isQueueLoading = state.isLoadingQueue && state.queueTracks.isEmpty()
+            val isRemote = state.isRemoteControlling
+            val controlledDevice = state.controlledDevice
+            val queue = state.effectiveQueueTracks
+            val activeIndex = state.effectivePlayback.currentIndex
+            val isQueueLoading = !isRemote && state.isLoadingQueue && queue.isEmpty()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -994,16 +1187,16 @@ private fun UpNextQueueSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Up Next", style = type.titleMd, color = colors.textPrimary)
                     Text(
-                        text = if (isQueueLoading) {
-                            "LOADING QUEUE..."
-                        } else {
-                            "${state.queueTracks.size} TRACKS"
+                        text = when {
+                            isQueueLoading -> "LOADING QUEUE..."
+                            controlledDevice != null -> "${controlledDevice.name.uppercase()} · ${queue.size} TRACKS"
+                            else -> "${queue.size} TRACKS"
                         },
                         style = type.monoXs,
-                        color = colors.textMuted,
+                        color = if (controlledDevice != null) colors.leafText else colors.textMuted,
                     )
                 }
-                if (state.queueTracks.isNotEmpty()) {
+                if (!isRemote && queue.isNotEmpty()) {
                     TextButton(
                         onClick = onClearQueue,
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -1040,7 +1233,7 @@ private fun UpNextQueueSheet(
                     }
                 }
 
-                state.queueTracks.isEmpty() -> {
+                queue.isEmpty() -> {
                     Text(
                         text = "Queue is empty",
                         style = type.bodySm,
@@ -1056,8 +1249,8 @@ private fun UpNextQueueSheet(
                         .heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    itemsIndexed(state.queueTracks, key = { idx, t -> "q_${idx}_${t.id}" }) { idx, track ->
-                        val isPlaying = idx == state.playback.currentIndex
+                    itemsIndexed(queue, key = { idx, t -> "q_${idx}_${t.id}" }) { idx, track ->
+                        val isPlaying = idx == activeIndex
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1095,29 +1288,31 @@ private fun UpNextQueueSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            IconButton(
-                                onClick = { onMoveItem(idx, idx - 1) },
-                                enabled = idx > 0,
-                                modifier = Modifier.size(44.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowUp,
-                                    contentDescription = "Move up in queue",
-                                    tint = if (idx > 0) colors.textSecondary else colors.textDisabled,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                            IconButton(
-                                onClick = { onMoveItem(idx, idx + 1) },
-                                enabled = idx < state.queueTracks.lastIndex,
-                                modifier = Modifier.size(44.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = "Move down in queue",
-                                    tint = if (idx < state.queueTracks.lastIndex) colors.textSecondary else colors.textDisabled,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            if (!isRemote) {
+                                IconButton(
+                                    onClick = { onMoveItem(idx, idx - 1) },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = "Move up in queue",
+                                        tint = if (idx > 0) colors.textSecondary else colors.textDisabled,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onMoveItem(idx, idx + 1) },
+                                    enabled = idx < queue.lastIndex,
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "Move down in queue",
+                                        tint = if (idx < queue.lastIndex) colors.textSecondary else colors.textDisabled,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { onRemoveIndex(idx) },
@@ -1141,12 +1336,15 @@ private fun UpNextQueueSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConnectDevicesSheet(
+fun ConnectDevicesSheet(
     state: AppUiState,
     onDismiss: () -> Unit,
     onReconnect: () -> Unit,
+    onControlRemote: (String) -> Unit,
+    onUseLocal: () -> Unit,
     onClaimActive: () -> Unit,
     onTransferTo: (String) -> Unit,
+    onRenameDevice: (String) -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1155,6 +1353,15 @@ private fun ConnectDevicesSheet(
         state.isConnectingConnectWs &&
         connect?.connected != true
     val isConnected = !state.config.offlineOnly && connect?.connected == true
+    val selfId = state.config.deviceId
+    val controlledDevice = state.controlledDevice
+    val hasLocalQueue = state.playback.currentTrackId != null || state.playback.queueTrackIds.isNotEmpty()
+    val hasRemoteQueue = state.isRemoteControlling && state.controlledSnapshot?.hasTransferableContent() == true
+    val canTransfer = hasLocalQueue || hasRemoteQueue
+    val hasOtherActive = connect?.activeDeviceId != null && connect.activeDeviceId != selfId
+
+    var editingSelfName by remember { mutableStateOf(false) }
+    var draftDeviceName by remember(state.config.deviceName) { mutableStateOf(state.config.deviceName) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1198,7 +1405,83 @@ private fun ConnectDevicesSheet(
                 }
             }
 
-            val devices = connect?.devices.orEmpty()
+            if (controlledDevice != null) {
+                Surface(
+                    color = colors.leafSurface,
+                    shape = SoulbeetShapes.md,
+                    border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = devicePlatformIcon(controlledDevice.platform),
+                                contentDescription = null,
+                                tint = colors.leafText,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Controlling ${controlledDevice.name}",
+                                style = type.bodySm,
+                                color = colors.leafText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                onClick = onClaimActive,
+                                color = colors.leafSolid,
+                                shape = SoulbeetShapes.full,
+                            ) {
+                                Text(
+                                    text = "Play on this phone",
+                                    style = type.monoXs,
+                                    color = colors.leafInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                            Surface(
+                                onClick = onUseLocal,
+                                color = colors.surface,
+                                shape = SoulbeetShapes.full,
+                                border = BorderStroke(1.dp, colors.borderDefault),
+                            ) {
+                                Text(
+                                    text = "Use local",
+                                    style = type.monoXs,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val devices = remember(connect?.devices, selfId) {
+                connect?.devices.orEmpty().sortedWith(
+                    compareByDescending<org.soulbeet.core.FfiConnectDevice> { it.deviceId == selfId }
+                        .thenByDescending { it.isActive }
+                        .thenBy { it.name.lowercase() },
+                )
+            }
+
             when {
                 isConnecting -> {
                     Row(
@@ -1258,91 +1541,298 @@ private fun ConnectDevicesSheet(
                 }
 
                 else -> {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(devices, key = { it.deviceId }) { dev ->
-                        val isSelf = dev.deviceId == state.config.deviceId
-                        Surface(
-                            onClick = {
-                                if (isSelf) onClaimActive() else onTransferTo(dev.deviceId)
-                            },
-                            color = if (dev.isActive) colors.leafSurface else colors.surface,
-                            shape = SoulbeetShapes.md,
-                            border = BorderStroke(
-                                1.dp,
-                                if (dev.isActive) colors.leafText.copy(alpha = 0.45f) else colors.borderSubtle,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                        ) {
-                            Row(
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(devices, key = { it.deviceId }) { dev ->
+                            val isSelf = dev.deviceId == selfId
+                            val isControlled = state.controlledDeviceId == dev.deviceId
+                            val devSnap = connect?.snapshots?.get(dev.deviceId) ?: dev.snapshot
+                            val trackTitle = if (isSelf && state.playback.title.isNotBlank()) {
+                                state.playback.title
+                            } else {
+                                devSnap?.title.orEmpty()
+                            }
+                            val trackArtist = if (isSelf && state.playback.title.isNotBlank()) {
+                                state.playback.artist
+                            } else {
+                                devSnap?.artist.orEmpty()
+                            }
+                            val trackIsPlaying = if (isSelf && state.playback.currentTrackId != null) {
+                                state.playback.isPlaying
+                            } else {
+                                devSnap?.isPlaying ?: false
+                            }
+                            val highlight = isControlled || dev.isActive
+
+                            Surface(
+                                onClick = {
+                                    if (isSelf) {
+                                        if (state.isRemoteControlling || hasOtherActive) {
+                                            onClaimActive()
+                                        } else {
+                                            onUseLocal()
+                                        }
+                                    } else {
+                                        onControlRemote(dev.deviceId)
+                                    }
+                                },
+                                color = if (highlight) colors.leafSurface else colors.surface,
+                                shape = SoulbeetShapes.md,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (highlight) colors.leafText.copy(alpha = 0.45f) else colors.borderSubtle,
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    .heightIn(min = 64.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Devices,
-                                        contentDescription = null,
-                                        tint = if (dev.isActive) colors.leafText else colors.textMuted,
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = dev.name,
-                                            style = type.body,
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = devicePlatformIcon(dev.platform),
+                                            contentDescription = devicePlatformLabel(dev.platform),
+                                            tint = if (highlight) colors.leafText else colors.textMuted,
+                                            modifier = Modifier.size(22.dp),
                                         )
-                                        Text(
-                                            text = if (isSelf) {
-                                                "${dev.platform.name} · THIS DEVICE"
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = dev.name,
+                                                    style = type.body,
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (isSelf) {
+                                                    Text(
+                                                        text = "(This device)",
+                                                        style = type.monoXs,
+                                                        color = colors.textMuted,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                            if (trackTitle.isNotBlank()) {
+                                                val stateLabel = if (trackIsPlaying) "Playing" else "Paused"
+                                                val summary = if (trackArtist.isNotBlank()) {
+                                                    "$stateLabel · $trackTitle · $trackArtist"
+                                                } else {
+                                                    "$stateLabel · $trackTitle"
+                                                }
+                                                Text(
+                                                    text = summary,
+                                                    style = type.bodySm,
+                                                    color = if (trackIsPlaying) colors.leafText else colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
                                             } else {
-                                                dev.platform.name
-                                            },
-                                            style = type.monoXs,
-                                            color = colors.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                                Text(
+                                                    text = "${devicePlatformLabel(dev.platform)} · ${if (dev.isActive) "Active" else "Idle"}",
+                                                    style = type.monoXs,
+                                                    color = colors.textMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        if (isSelf && !editingSelfName) {
+                                            IconButton(
+                                                onClick = {
+                                                    draftDeviceName = dev.name
+                                                    editingSelfName = true
+                                                },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Edit,
+                                                    contentDescription = "Rename this device",
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-                                Surface(
-                                    color = if (dev.isActive) colors.leafSurface else colors.accentSurface,
-                                    shape = SoulbeetShapes.full,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (dev.isActive) {
-                                            colors.leafText.copy(alpha = 0.45f)
+
+                                    // Inline rename editor for (This device)
+                                    if (isSelf && editingSelfName) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            OutlinedTextField(
+                                                value = draftDeviceName,
+                                                onValueChange = { draftDeviceName = it.take(128) },
+                                                singleLine = true,
+                                                placeholder = { Text("Device name", style = type.bodySm) },
+                                                textStyle = type.bodySm.copy(color = colors.textPrimary),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = colors.leafSolid,
+                                                    unfocusedBorderColor = colors.borderDefault,
+                                                    cursorColor = colors.leafGlow,
+                                                ),
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    val clean = draftDeviceName.trim()
+                                                    if (clean.isNotEmpty()) {
+                                                        onRenameDevice(clean)
+                                                        editingSelfName = false
+                                                    }
+                                                },
+                                                modifier = Modifier.size(40.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Save device name",
+                                                    tint = colors.leafText,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { editingSelfName = false },
+                                                modifier = Modifier.size(40.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Cancel rename",
+                                                    tint = colors.textMuted,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Explicit action pills per device
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (isSelf) {
+                                            if (state.isRemoteControlling || hasOtherActive) {
+                                                Surface(
+                                                    onClick = onClaimActive,
+                                                    color = colors.leafSolid,
+                                                    shape = SoulbeetShapes.full,
+                                                ) {
+                                                    Text(
+                                                        text = "Play here",
+                                                        style = type.monoXs,
+                                                        color = colors.leafInk,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    )
+                                                }
+                                                if (state.isRemoteControlling) {
+                                                    Surface(
+                                                        onClick = onUseLocal,
+                                                        color = colors.surfaceHigh,
+                                                        shape = SoulbeetShapes.full,
+                                                        border = BorderStroke(1.dp, colors.borderDefault),
+                                                    ) {
+                                                        Text(
+                                                            text = "Local",
+                                                            style = type.monoXs,
+                                                            color = colors.textPrimary,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Surface(
+                                                    color = colors.leafSurface,
+                                                    shape = SoulbeetShapes.full,
+                                                    border = BorderStroke(1.dp, colors.leafText.copy(alpha = 0.45f)),
+                                                ) {
+                                                    Text(
+                                                        text = if (dev.isActive) "ACTIVE" else "THIS PHONE",
+                                                        style = type.monoXs,
+                                                        color = colors.leafText,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    )
+                                                }
+                                            }
                                         } else {
-                                            colors.accentText.copy(alpha = 0.45f)
-                                        },
-                                    ),
-                                ) {
-                                    Text(
-                                        text = if (dev.isActive) "ACTIVE" else if (isSelf) "USE HERE" else "TRANSFER",
-                                        style = type.monoXs,
-                                        color = if (dev.isActive) colors.leafText else colors.accentText,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
+                                            Surface(
+                                                onClick = { onControlRemote(dev.deviceId) },
+                                                color = if (isControlled) colors.leafSolid else colors.surfaceHigh,
+                                                shape = SoulbeetShapes.full,
+                                                border = if (isControlled) {
+                                                    null
+                                                } else {
+                                                    BorderStroke(1.dp, colors.leafText.copy(alpha = 0.4f))
+                                                },
+                                            ) {
+                                                Text(
+                                                    text = if (isControlled) "CONTROLLING" else "Control",
+                                                    style = type.monoXs,
+                                                    color = if (isControlled) colors.leafInk else colors.leafText,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                )
+                                            }
+                                            if (!isControlled && canTransfer) {
+                                                Surface(
+                                                    onClick = { onTransferTo(dev.deviceId) },
+                                                    color = colors.accentSurface,
+                                                    shape = SoulbeetShapes.full,
+                                                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.SwapHoriz,
+                                                            contentDescription = null,
+                                                            tint = colors.accentText,
+                                                            modifier = Modifier.size(13.dp),
+                                                        )
+                                                        Text(
+                                                            text = "Transfer",
+                                                            style = type.monoXs,
+                                                            color = colors.accentText,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
                 }
             }
 

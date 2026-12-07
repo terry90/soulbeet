@@ -224,6 +224,13 @@ class AppPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setDeviceName(name: String): String {
+        val clean = name.trim().take(MAX_DEVICE_NAME_CHARS)
+        val effective = clean.ifBlank { defaultDeviceName() }
+        dataStore.edit { it[KEY_DEVICE_NAME] = effective }
+        return effective
+    }
+
     suspend fun setOledMode(enabled: Boolean) {
         dataStore.edit { it[KEY_OLED_MODE] = enabled }
         writeOledModeSync(enabled)
@@ -281,6 +288,7 @@ class AppPreferencesStore(private val context: Context) {
 
     companion object {
         private const val MAX_RECENT_SEARCHES = 8
+        private const val MAX_DEVICE_NAME_CHARS = 128
         private const val UI_SYNC_PREFS_NAME = "soulbeet_ui_sync"
         private const val UI_SYNC_KEY_OLED_MODE = "oled_mode"
 

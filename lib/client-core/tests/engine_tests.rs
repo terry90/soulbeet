@@ -21,10 +21,10 @@ use client_core::db::{
 use client_core::error::CoreError;
 use client_core::models::{
     AudioQualityProfile, CachePolicy, ClientConfig, ConnectClientMessageDto, ConnectCommandDto,
-    ConnectDeviceDto, ConnectServerEventDto, DevicePlatform, LocalAlbum, LocalArtist,
-    LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation, PersistedPlaybackSession,
-    PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum, SoulbeetAuth,
-    TrackListQuery, TrackSort, VoiceMatchKind,
+    ConnectDeviceDto, ConnectRepeatMode, ConnectServerEventDto, DevicePlatform, LocalAlbum,
+    LocalArtist, LocalPlaylist, LocalTrack, NavidromeCredentials, OutboxMutation,
+    PersistedPlaybackSession, PinTarget, PlaybackSnapshotDto, PlaybackSource, RemoteCatalogAlbum,
+    SoulbeetAuth, TrackListQuery, TrackSort, VoiceMatchKind,
 };
 use client_core::sync::CURSOR_PROMOTE_THRESHOLD;
 use client_core::{
@@ -1254,6 +1254,34 @@ async fn handle_ws_socket(
                     .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
                     .await;
             }
+            ConnectClientMessageDto::RenameDevice { name } => {
+                let event = ConnectServerEventDto::DeviceList {
+                    devices: vec![ConnectDeviceDto {
+                        device_id: "desktop-1".to_string(),
+                        name,
+                        platform: DevicePlatform::Desktop,
+                        is_active: true,
+                        last_seen_unix: now_unix(),
+                        snapshot: None,
+                    }],
+                    active_device_id: Some("desktop-1".to_string()),
+                };
+                let _ = socket
+                    .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
+                    .await;
+            }
+            ConnectClientMessageDto::TransferTo { snapshot, .. } => {
+                let event = ConnectServerEventDto::Command {
+                    from_device_id: "desktop-1".to_string(),
+                    command: ConnectCommandDto::TransferPlayback {
+                        from_device_id: "desktop-1".to_string(),
+                        snapshot,
+                    },
+                };
+                let _ = socket
+                    .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
+                    .await;
+            }
             ConnectClientMessageDto::Heartbeat => {}
         }
     }
@@ -2429,9 +2457,16 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         duration_ms: 369_000,
         queue_song_ids: vec!["s1".to_string()],
         queue_index: 0,
+        queue_window_start: 0,
         volume: 0.85,
         is_pending_discovery: false,
         updated_at_unix: now_unix(),
+        updated_at_ms: now_unix() * 1000,
+        shuffle: false,
+        repeat_mode: ConnectRepeatMode::Off,
+        muted: false,
+        queue_tracks: Vec::new(),
+        queue_tracks_offset: 0,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated

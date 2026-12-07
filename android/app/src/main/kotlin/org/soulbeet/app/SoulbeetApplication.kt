@@ -26,9 +26,22 @@ class SoulbeetApplication : Application() {
     lateinit var preferencesStore: AppPreferencesStore
         private set
 
+    lateinit var mediaBridge: MediaControllerBridge
+        private set
+
+    lateinit var connectController: SoulbeetConnectController
+        private set
+
     override fun onCreate() {
         super.onCreate()
         preferencesStore = AppPreferencesStore(this)
+        mediaBridge = MediaControllerBridge(applicationContext)
+        connectController = SoulbeetConnectController(
+            appContext = applicationContext,
+            appScope = appScope,
+            mediaBridge = mediaBridge,
+            mediaRepository = SoulbeetMediaRepository.shared,
+        )
 
         SoulbeetCoreProvider.registerInitializer {
             initializeCoreFromPreferences()
@@ -53,6 +66,11 @@ class SoulbeetApplication : Application() {
         val config = snapshot.toFfiClientConfig(this)
         val client = SoulbeetCoreProvider.open(config)
         client.setOfflineOnly(snapshot.offlineOnly)
+
+        connectController.attachCore(client)
+        if (!snapshot.offlineOnly) {
+            connectController.connectWsIfOnline(client, snapshot)
+        }
 
         runCatching {
             SoulbeetWorkScheduler.schedulePeriodicSync(

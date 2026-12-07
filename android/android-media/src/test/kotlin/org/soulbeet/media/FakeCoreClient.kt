@@ -194,6 +194,7 @@ open class FakeCoreClient : CoreClient {
     override suspend fun clearNavidromeCredentials() = Unit
     override fun clearTransferListener() = Unit
     override suspend fun connectClaimActive() = Unit
+    override suspend fun connectRenameDevice(name: String) = Unit
     override suspend fun connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) = Unit
     override suspend fun connectState(): FfiConnectState = throw UnsupportedOperationException()
     override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot) = Unit

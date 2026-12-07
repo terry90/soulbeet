@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use client_core::{ShareTrackEntry, ShareTracksRequest, ShareTracksResponse};
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, LogicalSize, WindowBuilder};
+use shared::client::ConnectDevice;
 use tracing_subscriber::EnvFilter;
 use ui::{
     classify_local_playlist_category, use_player, CommandPalette, DrawerTab, IconCheck, IconDisc3,
@@ -93,6 +94,7 @@ fn DesktopShell() -> Element {
     let needs_attention_badge = transfers_snap.needs_attention_count as usize;
     let sidebar_playlists = studio.sidebar_playlists();
     let connect_devices = studio.connect_devices.read().clone();
+    let controlled_device_id = studio.controlled_device_id.read().clone();
     let mini_open = (studio.mini_player_open)();
     let pending_drop_active = studio.pending_drops.read().active().cloned();
     let status_toast = studio.status_toast.read().clone();
@@ -105,7 +107,14 @@ fn DesktopShell() -> Element {
     let lyrics_error = studio.lyrics_error.read().clone();
     let mut save_queue_ids = use_signal(|| None::<Vec<String>>);
 
-    let palette_commands = build_palette_commands(offline_only, mini_open, cfg.replaygain);
+    let palette_commands = build_palette_commands(
+        offline_only,
+        mini_open,
+        cfg.replaygain,
+        &connect_devices,
+        &cfg.device_id,
+        controlled_device_id.as_deref(),
+    );
 
     // Clean up window keyboard listener when DesktopShell unmounts (e.g. on Disconnect).
     use_drop(move || {
@@ -431,6 +440,7 @@ fn DesktopShell() -> Element {
                 connect_devices,
                 connect_status: (studio.connect_status)(),
                 local_device_id: cfg.device_id.clone(),
+                controlled_device_id: controlled_device_id.clone(),
                 acquiring_in_flight: sync_st.syncing,
                 on_keep: move |track| studio.keep_track(player, track),
                 on_drop: move |track| studio.drop_track(player, track),
@@ -438,9 +448,17 @@ fn DesktopShell() -> Element {
                 on_rate: move |(track, rating)| studio.rate_track(player, track, rating),
                 on_start_radio: move |track| studio.start_local_radio(player, track),
                 on_share: move |track| studio.open_share_track(&track),
-                on_claim_active_device: Some(EventHandler::new(move |_| studio.claim_connect_active())),
+                on_claim_active_device: Some(EventHandler::new(move |_| {
+                    studio.claim_connect_active(player);
+                })),
                 on_transfer_to_device: Some(EventHandler::new(move |dev_id| {
                     studio.transfer_playback_to(player, dev_id);
+                })),
+                on_control_device: Some(EventHandler::new(move |dev_id| {
+                    studio.set_controlled_device(player, dev_id);
+                })),
+                on_rename_device: Some(EventHandler::new(move |name| {
+                    studio.rename_connect_device(name);
                 })),
                 mini_player_open: mini_open,
                 on_toggle_mini_player: Some(EventHandler::new(move |_| {
@@ -575,7 +593,15 @@ fn DesktopShell() -> Element {
                         "drawer.queue" => studio.toggle_drawer(DrawerTab::Queue),
                         "drawer.lyrics" => studio.toggle_drawer(DrawerTab::Lyrics),
                         "drawer.inspector" => studio.toggle_drawer(DrawerTab::Inspector),
-                        _ => {}
+                        "connect.claim" => studio.claim_connect_active(player),
+                        "connect.local" => studio.set_controlled_device(player, None),
+                        other => {
+                            if let Some(dev_id) = other.strip_prefix("connect.control:") {
+                                studio.set_controlled_device(player, Some(dev_id.to_string()));
+                            } else if let Some(dev_id) = other.strip_prefix("connect.transfer:") {
+                                studio.transfer_playback_to(player, dev_id.to_string());
+                            }
+                        }
                     }
                 },
                 on_search_query: Some(EventHandler::new(move |q: String| {
@@ -592,8 +618,11 @@ fn build_palette_commands(
     offline_only: bool,
     mini_open: bool,
     rg: audio_mpv::ReplayGainMode,
+    connect_devices: &[ConnectDevice],
+    local_device_id: &str,
+    controlled_device_id: Option<&str>,
 ) -> Vec<PaletteCommand> {
-    vec![
+    let mut commands = vec![
         PaletteCommand {
             id: "nav.home".into(),
             label: "Go to Home".into(),
@@ -730,7 +759,82 @@ fn build_palette_commands(
             shortcut: Some("I".into()),
             keywords: vec!["codec".into(), "flac".into()],
         },
-    ]
+    ];
+
+    let remote_active = connect_devices
+        .iter()
+        .any(|d| d.is_active && d.device_id != local_device_id);
+    if remote_active || controlled_device_id.is_some() {
+        commands.push(PaletteCommand {
+            id: "connect.claim".into(),
+            label: "Connect: Play on this device".into(),
+            subtitle: Some("Pull active playback onto this desktop".into()),
+            category: PaletteCategory::Playback,
+            shortcut: None,
+            keywords: vec![
+                "connect".into(),
+                "local".into(),
+                "claim".into(),
+                "device".into(),
+            ],
+        });
+    }
+    if controlled_device_id.is_some() {
+        commands.push(PaletteCommand {
+            id: "connect.local".into(),
+            label: "Connect: Return to local control".into(),
+            subtitle: Some("Control this desktop without interrupting remote playback".into()),
+            category: PaletteCategory::Playback,
+            shortcut: None,
+            keywords: vec![
+                "connect".into(),
+                "local".into(),
+                "disconnect".into(),
+                "remote".into(),
+            ],
+        });
+    }
+
+    for dev in connect_devices
+        .iter()
+        .filter(|d| d.device_id != local_device_id)
+    {
+        let dev_kw = dev.name.to_lowercase();
+        let is_controlled = controlled_device_id == Some(dev.device_id.as_str());
+        commands.push(PaletteCommand {
+            id: format!("connect.control:{}", dev.device_id),
+            label: format!("Connect: Control {}", dev.name),
+            subtitle: Some(if is_controlled {
+                "Currently controlling this device".into()
+            } else {
+                "Remote-control playback and queue on this device".into()
+            }),
+            category: PaletteCategory::Playback,
+            shortcut: None,
+            keywords: vec![
+                "connect".into(),
+                "remote".into(),
+                "control".into(),
+                dev_kw.clone(),
+            ],
+        });
+        commands.push(PaletteCommand {
+            id: format!("connect.transfer:{}", dev.device_id),
+            label: format!("Connect: Transfer playback to {}", dev.name),
+            subtitle: Some("Move current track, position, and queue to this device".into()),
+            category: PaletteCategory::Playback,
+            shortcut: None,
+            keywords: vec![
+                "connect".into(),
+                "transfer".into(),
+                "handoff".into(),
+                "cast".into(),
+                dev_kw,
+            ],
+        });
+    }
+
+    commands
 }
 
 #[component]
@@ -1823,5 +1927,61 @@ mod share_modal_tests {
             intersect_selected_recipients(&selected, &available),
             vec!["u-bob".to_string()]
         );
+    }
+
+    #[test]
+    fn build_palette_commands_includes_dynamic_connect_actions() {
+        let devices = vec![
+            ConnectDevice {
+                device_id: "desk-1".into(),
+                name: "Studio Desk".into(),
+                platform: shared::client::DevicePlatform::Desktop,
+                is_active: false,
+                last_seen_unix: 100,
+                snapshot: None,
+            },
+            ConnectDevice {
+                device_id: "phone-1".into(),
+                name: "Pixel Phone".into(),
+                platform: shared::client::DevicePlatform::Android,
+                is_active: true,
+                last_seen_unix: 100,
+                snapshot: None,
+            },
+        ];
+
+        let cmds = build_palette_commands(
+            false,
+            false,
+            audio_mpv::ReplayGainMode::Track,
+            &devices,
+            "desk-1",
+            Some("phone-1"),
+        );
+        let ids: Vec<&str> = cmds.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.contains(&"connect.claim"));
+        assert!(ids.contains(&"connect.local"));
+        assert!(cmds
+            .iter()
+            .any(|c| c.id == "connect.local" && c.label == "Connect: Return to local control"));
+        assert!(ids.contains(&"connect.control:phone-1"));
+        assert!(ids.contains(&"connect.transfer:phone-1"));
+        assert!(!ids.contains(&"connect.control:desk-1"));
+        assert!(!ids.contains(&"connect.transfer:desk-1"));
+
+        // When no remote device is active and none controlled, claim and return-to-local are omitted.
+        let mut local_active = devices;
+        local_active[0].is_active = true;
+        local_active[1].is_active = false;
+        let cmds_local = build_palette_commands(
+            false,
+            false,
+            audio_mpv::ReplayGainMode::Track,
+            &local_active,
+            "desk-1",
+            None,
+        );
+        assert!(!cmds_local.iter().any(|c| c.id == "connect.claim"));
+        assert!(!cmds_local.iter().any(|c| c.id == "connect.local"));
     }
 }

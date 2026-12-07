@@ -133,6 +133,9 @@ pub struct PlayerState {
     pub repeat: RepeatMode,
     pub offline_only: bool,
     pub active_device_name: Option<String>,
+    pub remote_device_id: Option<String>,
+    pub remote_device_name: Option<String>,
+    pub remote_device_platform: Option<shared::client::DevicePlatform>,
     /// True when browser autoplay policy blocked auto-resume after reload until user interaction.
     pub autoplay_blocked: bool,
     /// Curated mix slug that originated the current queue, if any.
@@ -158,6 +161,9 @@ impl Default for PlayerState {
             repeat: RepeatMode::Off,
             offline_only: false,
             active_device_name: None,
+            remote_device_id: None,
+            remote_device_name: None,
+            remote_device_platform: None,
             autoplay_blocked: false,
             source_mix_slug: None,
             source_playlist_id: None,
@@ -168,18 +174,22 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
-    /// Returns the originating mix slug while playback is actively playing or loading.
+    /// Returns the originating mix slug while local playback is actively playing or loading.
     pub fn active_mix_slug(&self) -> Option<&str> {
-        if matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading) {
+        if self.remote_device_id.is_none()
+            && matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
+        {
             self.source_mix_slug.as_deref()
         } else {
             None
         }
     }
 
-    /// Returns the originating playlist ID while playback is actively playing or loading.
+    /// Returns the originating playlist ID while local playback is actively playing or loading.
     pub fn active_playlist_id(&self) -> Option<&str> {
-        if matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading) {
+        if self.remote_device_id.is_none()
+            && matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading)
+        {
             self.source_playlist_id.as_deref()
         } else {
             None
@@ -1031,6 +1041,18 @@ impl PlayerContext {
         self.state.read().active_device_name.clone()
     }
 
+    pub fn remote_device_id(&self) -> Option<String> {
+        self.state.read().remote_device_id.clone()
+    }
+
+    pub fn remote_device_name(&self) -> Option<String> {
+        self.state.read().remote_device_name.clone()
+    }
+
+    pub fn is_remote_controlled(&self) -> bool {
+        self.state.read().remote_device_id.is_some()
+    }
+
     pub fn autoplay_blocked(&self) -> bool {
         self.state.read().autoplay_blocked
     }
@@ -1045,14 +1067,19 @@ impl PlayerContext {
     /// Sets the originating mix slug and/or playlist ID for the current playback queue.
     pub fn set_playback_source(&self, mix_slug: Option<String>, playlist_id: Option<String>) {
         let mut state = self.state;
+        let (target_mix, target_playlist) = if state.peek().remote_device_id.is_some() {
+            (None, None)
+        } else {
+            (mix_slug, playlist_id)
+        };
         let changed = {
             let s = state.peek();
-            s.source_mix_slug != mix_slug || s.source_playlist_id != playlist_id
+            s.source_mix_slug != target_mix || s.source_playlist_id != target_playlist
         };
         if changed {
             let mut s = state.write();
-            s.source_mix_slug = mix_slug;
-            s.source_playlist_id = playlist_id;
+            s.source_mix_slug = target_mix;
+            s.source_playlist_id = target_playlist;
         }
     }
 

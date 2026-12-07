@@ -20,10 +20,10 @@ use client_core::db::{
 use client_core::ffi::{
     default_cache_policy, CoreEventListener, FfiAudioQualityProfile, FfiAutoNodeKind,
     FfiCachePolicy, FfiCacheStats, FfiClientConfig, FfiConnectCommand, FfiConnectEvent,
-    FfiConnectState, FfiDevicePlatform, FfiDrainReport, FfiError, FfiNavidromeCredentials,
-    FfiOutboxMutation, FfiPersistedPlaybackSession, FfiPinTarget, FfiPlaybackSnapshot,
-    FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest, FfiSoulbeetAuth, FfiSyncReport,
-    FfiTrackSort, FfiVoiceMatchKind, SoulbeetCoreHandle,
+    FfiConnectRepeatMode, FfiConnectState, FfiDevicePlatform, FfiDrainReport, FfiError,
+    FfiNavidromeCredentials, FfiOutboxMutation, FfiPersistedPlaybackSession, FfiPinTarget,
+    FfiPlaybackSnapshot, FfiPlaybackSource, FfiShareDirection, FfiShareTracksRequest,
+    FfiSoulbeetAuth, FfiSyncReport, FfiTrackSort, FfiVoiceMatchKind, SoulbeetCoreHandle,
 };
 use client_core::models::{
     LocalAlbum, LocalArtist, LocalDiscoveryTrack, LocalPlaylist, LocalTrack,
@@ -819,9 +819,16 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
             duration_ms: 320_000,
             queue_song_ids: vec!["trk-1".into()],
             queue_index: 0,
+            queue_window_start: 0,
             volume: 0.9,
             is_pending_discovery: false,
             updated_at_unix: 1_700_000_010,
+            updated_at_ms: 1_700_000_010_000,
+            shuffle: false,
+            repeat_mode: FfiConnectRepeatMode::Off,
+            muted: false,
+            queue_tracks: Vec::new(),
+            queue_tracks_offset: 0,
         })
         .await
         .unwrap();
@@ -985,9 +992,16 @@ async fn validation_rejects_invalid_rating_and_non_finite_volume_and_resets_dead
                 duration_ms: 0,
                 queue_song_ids: Vec::new(),
                 queue_index: 0,
+                queue_window_start: 0,
                 volume: bad_vol,
                 is_pending_discovery: false,
                 updated_at_unix: 0,
+                updated_at_ms: 0,
+                shuffle: false,
+                repeat_mode: FfiConnectRepeatMode::Off,
+                muted: false,
+                queue_tracks: Vec::new(),
+                queue_tracks_offset: 0,
             })
             .await
             .unwrap_err();

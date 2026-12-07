@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
@@ -91,12 +93,14 @@ import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoDropSnackbar
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
+import org.soulbeet.app.ui.screens.ConnectDevicesSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
 import org.soulbeet.app.ui.screens.HomeScreen
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.devicePlatformIcon
 import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
@@ -197,7 +201,7 @@ private fun MainStudioShell(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val hasActiveTrack = state.playback.currentTrackId != null
+    val hasMiniPlayer = state.effectivePlayback.currentTrackId != null || state.isRemoteControlling
     val hasOpenOverlay = state.shareHistory.isOpen ||
         state.shareSheet != null ||
         state.albumGuardSheetPreview != null ||
@@ -240,11 +244,16 @@ private fun MainStudioShell(
     Scaffold(
         containerColor = colors.canvas,
         topBar = {
+            val hasSiblingConnectDevices = !state.config.offlineOnly &&
+                (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
             SoulbeetTopAppBar(
                 title = state.selectedTab.label,
                 offlineOnly = state.config.offlineOnly,
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
+                showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices),
+                isRemoteControlling = state.isRemoteControlling,
+                onOpenConnect = { viewModel.setShowConnectSheet(true) },
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
                 onToggleOffline = viewModel::toggleOfflineOnly,
                 onOpenSettings = { viewModel.setShowSettingsSheet(true) },
@@ -285,22 +294,23 @@ private fun MainStudioShell(
                     }
                 }
 
-                if (hasActiveTrack) {
+                if (hasMiniPlayer) {
                     FloatingMiniPlayer(
                         state = state,
                         playbackPositionMs = viewModel.playbackPositionMs,
                         artAuthority = viewModel.artAuthority,
                         onExpand = { viewModel.setShowNowPlayingSheet(true) },
+                        onOpenConnect = { viewModel.setShowConnectSheet(true) },
                         onTogglePlayPause = viewModel::togglePlayPause,
                         onSkipNext = viewModel::skipNext,
                         onSkipPrevious = viewModel::skipPrevious,
                         onContextAction = {
-                            val pb = state.playback
+                            val pb = state.effectivePlayback
                             val id = pb.currentTrackId ?: return@FloatingMiniPlayer
                             if (pb.isPendingDiscovery) {
                                 viewModel.keepDiscoveryTrack(
                                     trackId = id,
-                                    discoveryTrackId = state.currentDiscoveryInfo?.id,
+                                    discoveryTrackId = state.effectiveDiscoveryInfo?.id,
                                     title = pb.title,
                                 )
                             } else {
@@ -483,37 +493,39 @@ private fun MainStudioShell(
             onToggleShuffle = viewModel::toggleShuffle,
             onCycleRepeat = viewModel::cycleRepeatMode,
             onKeepDiscovery = {
-                val pb = state.playback
+                val pb = state.effectivePlayback
                 val id = pb.currentTrackId ?: return@NowPlayingSheet
-                viewModel.keepDiscoveryTrack(id, state.currentDiscoveryInfo?.id, pb.title)
+                viewModel.keepDiscoveryTrack(id, state.effectiveDiscoveryInfo?.id, pb.title)
             },
             onDropDiscovery = {
-                val pb = state.playback
+                val pb = state.effectivePlayback
                 val id = pb.currentTrackId ?: return@NowPlayingSheet
                 viewModel.dropDiscoveryTrackWithUndo(
                     trackId = id,
                     title = pb.title,
                     artist = pb.artist,
-                    discoveryTrackId = state.currentDiscoveryInfo?.id,
+                    discoveryTrackId = state.effectiveDiscoveryInfo?.id,
                     sourceLabel = pb.sourceLabel ?: "Discovery",
                 )
             },
             onStarToggle = {
-                val pb = state.playback
+                val pb = state.effectivePlayback
                 val id = pb.currentTrackId ?: return@NowPlayingSheet
-                viewModel.toggleStarTrack(id, pb.isStarred, state.currentDiscoveryInfo?.id)
+                viewModel.toggleStarTrack(id, pb.isStarred, state.effectiveDiscoveryInfo?.id)
             },
             onRate = { rating ->
-                val id = state.playback.currentTrackId ?: return@NowPlayingSheet
-                viewModel.rateTrack(id, rating, state.currentDiscoveryInfo?.id)
+                val id = state.effectivePlayback.currentTrackId ?: return@NowPlayingSheet
+                viewModel.rateTrack(id, rating, state.effectiveDiscoveryInfo?.id)
             },
             onRequestLibraryRemoval = {
-                val pb = state.playback
+                val pb = state.effectivePlayback
                 val id = pb.currentTrackId ?: return@NowPlayingSheet
                 viewModel.requestLibraryTrackRemoval(id, pb.title, pb.artist)
             },
             onAddToPlaylist = {
-                val track = state.currentTrackDetails ?: state.queueTracks.getOrNull(state.playback.currentIndex)
+                val pb = state.effectivePlayback
+                val track = state.effectiveTrackDetails
+                    ?: state.effectiveQueueTracks.getOrNull(pb.currentIndex)
                 if (track != null) {
                     viewModel.openAddToPlaylist(track)
                 } else {
@@ -521,7 +533,9 @@ private fun MainStudioShell(
                 }
             },
             onShareTrack = {
-                val track = state.currentTrackDetails ?: state.queueTracks.getOrNull(state.playback.currentIndex)
+                val pb = state.effectivePlayback
+                val track = state.effectiveTrackDetails
+                    ?: state.effectiveQueueTracks.getOrNull(pb.currentIndex)
                 if (track != null) {
                     viewModel.openShareTrack(track)
                 } else {
@@ -541,12 +555,24 @@ private fun MainStudioShell(
             onMoveQueueItem = viewModel::moveQueueItem,
             onClearQueue = viewModel::clearQueue,
             onOpenConnect = { viewModel.setShowConnectSheet(true) },
-            onDismissConnect = { viewModel.setShowConnectSheet(false) },
-            onReconnectConnect = { viewModel.reconnectConnect(force = true) },
             onClaimActiveDevice = viewModel::claimActiveConnectDevice,
-            onTransferPlayback = viewModel::transferPlaybackToDevice,
+            onSetRemoteVolume = viewModel::setRemoteVolume,
+            onToggleRemoteMute = viewModel::toggleRemoteMute,
             onUndoPendingDrop = viewModel::undoPendingDrop,
             onDismissNotice = viewModel::dismissNotice,
+        )
+    }
+
+    if (state.showConnectSheet) {
+        ConnectDevicesSheet(
+            state = state,
+            onDismiss = { viewModel.setShowConnectSheet(false) },
+            onReconnect = { viewModel.reconnectConnect(force = true) },
+            onControlRemote = viewModel::selectRemoteDeviceToControl,
+            onUseLocal = viewModel::switchToLocalControl,
+            onClaimActive = viewModel::claimActiveConnectDevice,
+            onTransferTo = viewModel::transferPlaybackToDevice,
+            onRenameDevice = viewModel::renameConnectDevice,
         )
     }
 
@@ -794,6 +820,9 @@ private fun SoulbeetTopAppBar(
     offlineOnly: Boolean,
     activeTransfers: Int,
     needsAttentionTransfers: Int,
+    showConnectAction: Boolean,
+    isRemoteControlling: Boolean,
+    onOpenConnect: () -> Unit,
     onOpenTransfers: () -> Unit,
     onToggleOffline: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -834,6 +863,18 @@ private fun SoulbeetTopAppBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (showConnectAction) {
+                    IconButton(
+                        onClick = onOpenConnect,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isRemoteControlling) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                            contentDescription = "Connect devices",
+                            tint = if (isRemoteControlling) colors.leafText else colors.textSecondary,
+                        )
+                    }
+                }
                 val hasAttention = needsAttentionTransfers > 0
                 val hasActive = activeTransfers > 0
                 val showBadge = hasAttention || hasActive
@@ -974,6 +1015,7 @@ private fun FloatingMiniPlayer(
     playbackPositionMs: StateFlow<Long>,
     artAuthority: String,
     onExpand: () -> Unit,
+    onOpenConnect: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
@@ -983,7 +1025,11 @@ private fun FloatingMiniPlayer(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val haptics = LocalHapticFeedback.current
-    val pb = state.playback
+    val pb = state.effectivePlayback
+    val controlledDevice = state.controlledDevice
+    val isRemote = controlledDevice != null
+    val hasConnectOnline = !state.config.offlineOnly && state.connectState?.connected == true
+    val hasSiblingDevices = (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
 
     var dragAccumX by remember { mutableFloatStateOf(0f) }
     var dragAccumY by remember { mutableFloatStateOf(0f) }
@@ -992,7 +1038,7 @@ private fun FloatingMiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .clip(SoulbeetShapes.md)
-            .pointerInput(pb.currentTrackId) {
+            .pointerInput(pb.currentTrackId, state.controlledDeviceId) {
                 detectDragGestures(
                     onDragEnd = {
                         when {
@@ -1016,9 +1062,59 @@ private fun FloatingMiniPlayer(
             .clickable(onClick = onExpand),
         color = colors.surface,
         shape = SoulbeetShapes.md,
-        border = BorderStroke(1.dp, colors.borderDefault),
+        border = BorderStroke(
+            1.dp,
+            if (isRemote) colors.leafText.copy(alpha = 0.45f) else colors.borderDefault,
+        ),
     ) {
         Column {
+            if (controlledDevice != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.leafSurface)
+                        .clickable(role = Role.Button, onClick = onOpenConnect)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = devicePlatformIcon(controlledDevice.platform),
+                        contentDescription = null,
+                        tint = colors.leafText,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    if (pb.isPlaying) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.leafGlow),
+                        )
+                    }
+                    Text(
+                        text = if (pb.isPlaying) {
+                            "Listening on ${controlledDevice.name}"
+                        } else {
+                            "Controlling ${controlledDevice.name}"
+                        },
+                        style = type.monoXs,
+                        color = colors.leafText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "DEVICES",
+                        style = type.monoXs,
+                        color = colors.leafText.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                HorizontalDivider(color = colors.leafText.copy(alpha = 0.2f))
+            }
+
             if (pb.isBuffering || state.activeAcquisitionsCount > 0) {
                 SeamLightBar(active = true)
             } else {
@@ -1038,7 +1134,7 @@ private fun FloatingMiniPlayer(
                 TrackArtwork(
                     coverArtId = pb.coverArtId,
                     artAuthority = artAuthority,
-                    fallbackTitle = pb.title,
+                    fallbackTitle = pb.title.ifBlank { controlledDevice?.name ?: "Soulbeet" },
                     size = 44.dp,
                     shape = SoulbeetShapes.xs,
                 )
@@ -1050,7 +1146,9 @@ private fun FloatingMiniPlayer(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = pb.title,
+                        text = pb.title.ifBlank {
+                            if (controlledDevice != null) "Nothing playing" else "Soulbeet"
+                        },
                         style = type.body,
                         color = colors.textPrimary,
                         maxLines = 1,
@@ -1061,7 +1159,13 @@ private fun FloatingMiniPlayer(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = pb.artist,
+                            text = pb.artist.ifBlank {
+                                if (controlledDevice != null) {
+                                    "Tap any track to play on ${controlledDevice.name}"
+                                } else {
+                                    ""
+                                }
+                            },
                             style = type.bodySm,
                             color = colors.textSecondary,
                             maxLines = 1,
@@ -1093,28 +1197,48 @@ private fun FloatingMiniPlayer(
                     }
                 }
 
+                if (!state.config.offlineOnly) {
+                    IconButton(
+                        onClick = onOpenConnect,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                            contentDescription = "Connect devices",
+                            tint = when {
+                                isRemote -> colors.leafText
+                                hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)
+                                else -> colors.textMuted
+                            },
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
                 // 1-Tap Context Action (Keep if Discovery, Favorite if Library)
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(
-                            if (pb.isPendingDiscovery) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
-                        )
-                        onContextAction()
-                    },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    if (pb.isPendingDiscovery) {
-                        Icon(
-                            imageVector = Icons.Filled.Check,
-                            contentDescription = "Keep Discovery track",
-                            tint = colors.leafText,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (pb.isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = if (pb.isStarred) "Remove from favorites" else "Favorite track",
-                            tint = if (pb.isStarred) colors.accentText else colors.textMuted,
-                        )
+                if (pb.currentTrackId != null) {
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(
+                                if (pb.isPendingDiscovery) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                            )
+                            onContextAction()
+                        },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        if (pb.isPendingDiscovery) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Keep Discovery track",
+                                tint = colors.leafText,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (pb.isStarred) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                contentDescription = if (pb.isStarred) "Remove from favorites" else "Favorite track",
+                                tint = if (pb.isStarred) colors.accentText else colors.textMuted,
+                            )
+                        }
                     }
                 }
 
@@ -1123,7 +1247,7 @@ private fun FloatingMiniPlayer(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onTogglePlayPause()
                     },
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(44.dp),
                 ) {
                     Icon(
                         imageVector = if (pb.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,

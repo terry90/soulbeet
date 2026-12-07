@@ -10,11 +10,12 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use crate::{
     format_duration, use_player, IconCar, IconCheck, IconChevronDown, IconHeart, IconInfo,
     IconLaptop, IconListMusic, IconLoader, IconMic2, IconMonitor, IconMusic, IconPause,
-    IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2, IconShuffle,
-    IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar, IconThumbsDown,
-    IconTrash2, IconVolume1, IconVolume2, IconVolumeX, PlayerTrack, RepeatMode, StarStrip,
-    StarStripSize, AUTOPLAY_BLOCKED_RESUME_LABEL, AUTOPLAY_BLOCKED_RESUME_TOOLTIP,
-    DISCOVERY_PREVIEW_BADGE_LABEL, DISCOVERY_PREVIEW_BADGE_TOOLTIP,
+    IconPencil, IconPictureInPicture2, IconPlay, IconRadio, IconRepeat, IconRepeatOne, IconShare2,
+    IconShuffle, IconSkipBack, IconSkipForward, IconSmartphone, IconSparkles, IconStar,
+    IconThumbsDown, IconTrash2, IconVolume1, IconVolume2, IconVolumeX, IconX, PlayerTrack,
+    RepeatMode, StarStrip, StarStripSize, AUTOPLAY_BLOCKED_RESUME_LABEL,
+    AUTOPLAY_BLOCKED_RESUME_TOOLTIP, DISCOVERY_PREVIEW_BADGE_LABEL,
+    DISCOVERY_PREVIEW_BADGE_TOOLTIP,
 };
 
 use super::DrawerTab;
@@ -482,6 +483,367 @@ pub enum ConnectHubStatus {
     Unavailable,
 }
 
+/// Renders the matching platform icon for a Soulbeet Connect device.
+#[component]
+fn DevicePlatformIcon(
+    platform: DevicePlatform,
+    #[props(default = 15)] size: u32,
+    #[props(default)] class: String,
+) -> Element {
+    match platform {
+        DevicePlatform::Desktop => rsx! { IconMonitor { size, class } },
+        DevicePlatform::Android => rsx! { IconSmartphone { size, class } },
+        DevicePlatform::AndroidAuto => rsx! { IconCar { size, class } },
+        DevicePlatform::Web => rsx! { IconLaptop { size, class } },
+    }
+}
+
+/// Subtle 3-bar equalizer pulse shown when a Connect device is actively playing.
+#[component]
+fn ConnectEqBars() -> Element {
+    rsx! {
+        span {
+            class: "inline-flex items-end gap-[2px] h-3 shrink-0",
+            aria_hidden: "true",
+            span { class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
+            span {
+                class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
+                style: "animation-delay: 180ms;",
+            }
+            span {
+                class: "w-[2px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
+                style: "animation-delay: 360ms;",
+            }
+        }
+    }
+}
+
+/// Shared Connect device switcher body used inside both the desktop popover and the mobile sheet.
+#[component]
+fn ConnectDeviceListBody(
+    connect_devices: Vec<ConnectDevice>,
+    connect_status: ConnectHubStatus,
+    local_device_id: String,
+    controlled_device_id: Option<String>,
+    can_transfer: bool,
+    on_claim_active_device: Option<EventHandler<()>>,
+    on_transfer_to_device: Option<EventHandler<String>>,
+    on_control_device: Option<EventHandler<Option<String>>>,
+    on_rename_device: Option<EventHandler<String>>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let mut editing_self = use_signal(|| false);
+    let mut draft_name = use_signal(String::new);
+
+    let has_remote_controlled = controlled_device_id.is_some();
+
+    rsx! {
+        div { class: "space-y-2.5",
+            div { class: "flex items-center justify-between gap-2",
+                span { class: "text-[12px] font-semibold text-beet-text-primary",
+                    "Soulbeet Connect"
+                }
+                if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-gold",
+                        "OFFLINE"
+                    }
+                } else {
+                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-leaf-text",
+                        "{connect_devices.len()} ONLINE"
+                    }
+                }
+            }
+
+            if connect_devices.is_empty() {
+                if connect_status == ConnectHubStatus::Unavailable {
+                    div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-2.5 py-2 space-y-1",
+                        p { class: "text-[12px] font-medium text-beet-gold",
+                            "Can't reach the Connect hub (retrying...)"
+                        }
+                        p { class: "text-[11px] leading-relaxed text-beet-text-secondary",
+                            "If Soulbeet is behind a reverse proxy, enable WebSocket support and forward Host / X-Forwarded-Host (or set PUBLIC_URL)."
+                        }
+                    }
+                } else {
+                    p { class: "text-[12px] text-beet-text-tertiary py-2",
+                        "Connecting to multi-device hub..."
+                    }
+                }
+            } else {
+                div { class: "space-y-1.5 max-h-[60vh] sm:max-h-72 overflow-y-auto studio-scrollbar",
+                    for dev in connect_devices.iter() {
+                        {
+                            let is_self = dev.device_id == local_device_id;
+                            let is_controlled = !is_self
+                                && controlled_device_id.as_deref() == Some(dev.device_id.as_str());
+                            let target_id = dev.device_id.clone();
+                            let target_id_transfer = dev.device_id.clone();
+                            let dev_name_for_edit = dev.name.clone();
+                            let platform = dev.platform;
+                            let dev_playing = dev.snapshot.as_ref().is_some_and(|s| s.is_playing);
+                            let track_subtitle = dev.snapshot.as_ref().and_then(|s| {
+                                let title = s.title.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
+                                let artist = s.artist.as_deref().map(str::trim).filter(|a| !a.is_empty());
+                                Some(match artist {
+                                    Some(a) => format!("{title} · {a}"),
+                                    None => title.to_string(),
+                                })
+                            });
+                            let row_class = if is_controlled {
+                                "w-full rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/45 px-2.5 py-2 transition-colors"
+                            } else if dev.is_active {
+                                "w-full rounded-[10px] bg-beet-leaf-surface/60 border border-beet-leaf-solid/25 hover:border-beet-leaf-solid/45 px-2.5 py-2 transition-colors"
+                            } else {
+                                "w-full rounded-[10px] bg-beet-surface/50 hover:bg-beet-surface-highest border border-transparent px-2.5 py-2 transition-colors"
+                            };
+                            let icon_class = if is_controlled || dev.is_active {
+                                "text-beet-leaf-text shrink-0".to_string()
+                            } else {
+                                "text-beet-text-secondary shrink-0".to_string()
+                            };
+
+                            if is_self {
+                                rsx! {
+                                    div {
+                                        key: "{dev.device_id}",
+                                        class: "{row_class}",
+                                        if editing_self() {
+                                            div {
+                                                class: "flex items-center gap-1.5",
+                                                onclick: move |evt: MouseEvent| evt.stop_propagation(),
+                                                input {
+                                                    r#type: "text",
+                                                    aria_label: "Rename this device",
+                                                    maxlength: "128",
+                                                    autofocus: true,
+                                                    value: "{draft_name}",
+                                                    class: "flex-1 min-w-0 h-8 px-2 rounded-[6px] bg-beet-sunken border border-beet-border-strong text-[12px] text-beet-text-primary focus:outline-none focus:border-beet-leaf-solid",
+                                                    oninput: move |evt| draft_name.set(evt.value()),
+                                                    onkeydown: move |evt: KeyboardEvent| {
+                                                        evt.stop_propagation();
+                                                        if evt.key() == Key::Enter {
+                                                            evt.prevent_default();
+                                                            let trimmed = draft_name.peek().trim().to_string();
+                                                            if !trimmed.is_empty() {
+                                                                if let Some(cb) = &on_rename_device {
+                                                                    cb.call(trimmed);
+                                                                }
+                                                            }
+                                                            editing_self.set(false);
+                                                        } else if evt.key() == Key::Escape {
+                                                            evt.prevent_default();
+                                                            editing_self.set(false);
+                                                        }
+                                                    },
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    aria_label: "Save device name",
+                                                    title: "Save",
+                                                    class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 cursor-pointer shrink-0",
+                                                    onclick: move |_| {
+                                                        let trimmed = draft_name.peek().trim().to_string();
+                                                        if !trimmed.is_empty() {
+                                                            if let Some(cb) = &on_rename_device {
+                                                                cb.call(trimmed);
+                                                            }
+                                                        }
+                                                        editing_self.set(false);
+                                                    },
+                                                    IconCheck { size: 13 }
+                                                }
+                                                button {
+                                                    r#type: "button",
+                                                    aria_label: "Cancel rename",
+                                                    title: "Cancel",
+                                                    class: "w-7 h-7 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface cursor-pointer shrink-0",
+                                                    onclick: move |_| editing_self.set(false),
+                                                    IconX { size: 13 }
+                                                }
+                                            }
+                                        } else {
+                                            div { class: "flex items-center justify-between gap-2",
+                                                div { class: "flex items-center gap-2 min-w-0 flex-1",
+                                                    DevicePlatformIcon { platform, size: 15, class: icon_class }
+                                                    div { class: "min-w-0 flex-1",
+                                                        div { class: "flex items-center gap-1 min-w-0",
+                                                            p { class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                                                "{dev.name}"
+                                                            }
+                                                            span { class: "text-[11px] text-beet-text-tertiary shrink-0",
+                                                                "(This)"
+                                                            }
+                                                            if on_rename_device.is_some() {
+                                                                button {
+                                                                    r#type: "button",
+                                                                    aria_label: "Rename this device",
+                                                                    title: "Rename device",
+                                                                    class: "w-6 h-6 rounded-[6px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors shrink-0",
+                                                                    onclick: move |evt: MouseEvent| {
+                                                                        evt.stop_propagation();
+                                                                        draft_name.set(dev_name_for_edit.clone());
+                                                                        editing_self.set(true);
+                                                                    },
+                                                                    IconPencil { size: 11 }
+                                                                }
+                                                            }
+                                                        }
+                                                        if let Some(ref sub) = track_subtitle {
+                                                            div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
+                                                                if dev_playing {
+                                                                    ConnectEqBars {}
+                                                                }
+                                                                p { class: "text-[11px] text-beet-text-tertiary truncate",
+                                                                    "{sub}"
+                                                                }
+                                                                span {
+                                                                    class: if dev_playing {
+                                                                        "text-[10px] font-medium text-beet-leaf-text shrink-0"
+                                                                    } else {
+                                                                        "text-[10px] text-beet-text-disabled shrink-0"
+                                                                    },
+                                                                    if dev_playing { "Playing" } else { "Paused" }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "flex items-center gap-1 shrink-0",
+                                                    if has_remote_controlled {
+                                                        if let Some(cb) = &on_control_device {
+                                                            {
+                                                                let cb = *cb;
+                                                                rsx! {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "h-7 px-2 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
+                                                                        onclick: move |_| {
+                                                                            cb.call(None);
+                                                                            on_close.call(());
+                                                                        },
+                                                                        "Local"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if !dev.is_active || has_remote_controlled {
+                                                        if let Some(cb) = &on_claim_active_device {
+                                                            {
+                                                                let cb = *cb;
+                                                                rsx! {
+                                                                    button {
+                                                                        r#type: "button",
+                                                                        class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter]",
+                                                                        onclick: move |_| {
+                                                                            cb.call(());
+                                                                            on_close.call(());
+                                                                        },
+                                                                        "Play here"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/30",
+                                                            "ACTIVE"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                rsx! {
+                                    div {
+                                        key: "{dev.device_id}",
+                                        class: "{row_class} flex items-center justify-between gap-2",
+                                        button {
+                                            r#type: "button",
+                                            class: "flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer",
+                                            onclick: move |_| {
+                                                if let Some(cb) = &on_control_device {
+                                                    cb.call(Some(target_id.clone()));
+                                                } else if let Some(cb) = &on_transfer_to_device {
+                                                    cb.call(target_id.clone());
+                                                }
+                                                on_close.call(());
+                                            },
+                                            DevicePlatformIcon { platform, size: 15, class: icon_class }
+                                            div { class: "min-w-0 flex-1",
+                                                div { class: "flex items-center gap-1.5 min-w-0",
+                                                    p { class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                                        "{dev.name}"
+                                                    }
+                                                    if dev_playing {
+                                                        ConnectEqBars {}
+                                                    }
+                                                }
+                                                if let Some(ref sub) = track_subtitle {
+                                                    div { class: "flex items-center gap-1.5 min-w-0 mt-0.5",
+                                                        p { class: "text-[11px] text-beet-text-tertiary truncate",
+                                                            "{sub}"
+                                                        }
+                                                        span {
+                                                            class: if dev_playing {
+                                                                "text-[10px] font-medium text-beet-leaf-text shrink-0"
+                                                            } else {
+                                                                "text-[10px] text-beet-text-disabled shrink-0"
+                                                            },
+                                                            if dev_playing { "Playing" } else { "Paused" }
+                                                        }
+                                                    }
+                                                } else {
+                                                    p { class: "text-[11px] text-beet-text-disabled truncate mt-0.5",
+                                                        "Tap to remote control"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div { class: "flex items-center gap-1.5 shrink-0",
+                                            if is_controlled {
+                                                span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35",
+                                                    "CONTROLLING"
+                                                }
+                                            } else if dev.is_active {
+                                                span { class: "tabular-nums-mono text-[10px] font-semibold text-beet-leaf-text px-1.5 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/25",
+                                                    "ACTIVE"
+                                                }
+                                            }
+                                            if !is_controlled && can_transfer {
+                                                if let Some(cb) = &on_transfer_to_device {
+                                                    {
+                                                        let cb = *cb;
+                                                        rsx! {
+                                                            button {
+                                                                r#type: "button",
+                                                                title: format!("Transfer playback to {}", dev.name),
+                                                                aria_label: format!("Transfer playback to {}", dev.name),
+                                                                class: "h-7 px-2.5 rounded-full border border-beet-border-strong bg-beet-surface text-[11px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
+                                                                onclick: move |evt: MouseEvent| {
+                                                                    evt.stop_propagation();
+                                                                    cb.call(target_id_transfer.clone());
+                                                                    on_close.call(());
+                                                                },
+                                                                "Transfer"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Persistent 84px studio bottom player bar shared across Web and Desktop.
 /// On mobile phones (`< sm`), renders a Spotify-style mini-player bar with a thin top progress
 /// line, full-width readable title/artist, 44x44px quick controls, and an expandable full-screen
@@ -510,6 +872,9 @@ pub fn StudioPlayerBar(
     #[props(default)] route_key: Option<String>,
     #[props(default)] initial_mobile_sheet_open: bool,
     #[props(default)] initial_connect_open: bool,
+    #[props(default)] controlled_device_id: Option<String>,
+    #[props(default)] on_control_device: Option<EventHandler<Option<String>>>,
+    #[props(default)] on_rename_device: Option<EventHandler<String>>,
 ) -> Element {
     let player = use_player();
     let state = player.snapshot();
@@ -545,6 +910,38 @@ pub fn StudioPlayerBar(
         .filter(|d| d.device_id != local_device_id)
         .count();
 
+    let effective_controlled_id = controlled_device_id
+        .clone()
+        .or_else(|| state.remote_device_id.clone());
+
+    let controlled_device = effective_controlled_id.as_deref().and_then(|cid| {
+        connect_devices
+            .iter()
+            .find(|d| d.device_id == cid && d.device_id != local_device_id)
+    });
+
+    let remote_banner_info: Option<(String, DevicePlatform, bool)> = if let Some(dev) =
+        controlled_device
+    {
+        let remote_playing = dev
+            .snapshot
+            .as_ref()
+            .map(|s| s.is_playing)
+            .unwrap_or(is_playing);
+        Some((dev.name.clone(), dev.platform, remote_playing))
+    } else if let Some(ref rname) = state.remote_device_name {
+        Some((
+            rname.clone(),
+            state.remote_device_platform.unwrap_or(DevicePlatform::Web),
+            is_playing,
+        ))
+    } else {
+        None
+    };
+
+    let is_remote_mode = remote_banner_info.is_some();
+    let can_transfer = has_track || !state.queue.is_empty();
+
     let open_inspector = move || {
         if let Some(cb) = &on_inspect_current {
             cb.call(());
@@ -556,7 +953,55 @@ pub fn StudioPlayerBar(
     rsx! {
         footer {
             aria_label: "Audio player",
-            class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1.5 sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3 z-30",
+            class: "relative shrink-0 bg-beet-surface-low border-t border-beet-border-subtle flex flex-col z-30",
+
+            // Integrated Remote Control Mint Banner along the top of StudioPlayerBar
+            if let Some((ref rname, rplatform, rplaying)) = remote_banner_info {
+                div {
+                    role: "status",
+                    aria_live: "polite",
+                    class: "w-full bg-beet-leaf-surface border-b border-beet-leaf-solid/30 text-beet-leaf-text pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1 flex items-center justify-between gap-2 text-[12px]",
+                    div { class: "flex items-center gap-2 min-w-0",
+                        DevicePlatformIcon {
+                            platform: rplatform,
+                            size: 14,
+                            class: "text-beet-leaf-text shrink-0".to_string(),
+                        }
+                        if rplaying {
+                            ConnectEqBars {}
+                        }
+                        span { class: "font-medium truncate",
+                            if rplaying {
+                                "Listening on {rname}"
+                            } else {
+                                "Controlling {rname}"
+                            }
+                        }
+                    }
+                    div { class: "flex items-center gap-1.5 shrink-0",
+                        if let Some(claim_cb) = on_claim_active_device {
+                            button {
+                                r#type: "button",
+                                class: "h-6 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold hover:brightness-105 cursor-pointer transition-[filter] whitespace-nowrap",
+                                onclick: move |_| claim_cb.call(()),
+                                "Play here"
+                            }
+                        }
+                        if let Some(ctrl_cb) = on_control_device {
+                            button {
+                                r#type: "button",
+                                class: "h-6 px-2.5 rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium hover:bg-beet-surface-high cursor-pointer transition-colors whitespace-nowrap",
+                                onclick: move |_| ctrl_cb.call(None),
+                                "Local"
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Player Bar Container
+            div {
+                class: "relative pl-[calc(0.75rem+env(safe-area-inset-left,0px))] pr-[calc(0.75rem+env(safe-area-inset-right,0px))] sm:pl-[calc(1.25rem+env(safe-area-inset-left,0px))] sm:pr-[calc(1.25rem+env(safe-area-inset-right,0px))] py-1.5 sm:pt-2 sm:pb-2.5 md:py-0 md:h-[84px] lg:h-[calc(84px+env(safe-area-inset-bottom,0px))] lg:pb-[env(safe-area-inset-bottom,0px)] flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-3",
 
             // Signature Soulbeet 2px seam-light sweep when buffering / loading / acquiring
             if is_busy {
@@ -637,8 +1082,33 @@ pub fn StudioPlayerBar(
                     }
                 }
 
-                // Quick mobile curation + 44x44px Play/Pause (Drop LEFT, Keep MIDDLE, Play/Pause RIGHT)
-                div { class: "flex items-center gap-3 shrink-0",
+                // Quick mobile Connect + curation + 44x44px Play/Pause
+                div { class: "flex items-center gap-1.5 shrink-0",
+                    button {
+                        r#type: "button",
+                        aria_expanded: if connect_open() { "true" } else { "false" },
+                        aria_label: "Connect devices",
+                        title: "Soulbeet Connect devices",
+                        class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            "relative min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
+                        } else if is_remote_mode || connect_open() || other_device_count > 0 {
+                            "relative min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center text-beet-leaf-text bg-beet-leaf-surface/70 hover:bg-beet-leaf-surface active:scale-95 transition-colors cursor-pointer"
+                        } else {
+                            "relative min-w-[40px] min-h-[40px] w-10 h-10 rounded-full inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high active:scale-95 transition-colors cursor-pointer"
+                        },
+                        onclick: move |_| connect_open.toggle(),
+                        if let Some((_, rplatform, _)) = remote_banner_info {
+                            DevicePlatformIcon { platform: rplatform, size: 17 }
+                        } else {
+                            IconLaptop { size: 17 }
+                        }
+                        if is_remote_mode || other_device_count > 0 {
+                            span { class: "absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
+                        } else if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
+                            span { class: "absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-beet-gold" }
+                        }
+                    }
+
                     if let Some(track) = current.clone() {
                         {
                             let t_drop = track.clone();
@@ -1109,7 +1579,7 @@ pub fn StudioPlayerBar(
                         },
                         class: if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
                             "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-gold hover:bg-beet-surface-high cursor-pointer transition-colors"
-                        } else if connect_open() || other_device_count > 0 {
+                        } else if is_remote_mode || connect_open() || other_device_count > 0 {
                             "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-leaf-text hover:bg-beet-surface-high cursor-pointer transition-colors"
                         } else {
                             "relative w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors"
@@ -1121,8 +1591,12 @@ pub fn StudioPlayerBar(
                                 connect_open.set(false);
                             }
                         },
-                        IconLaptop { size: 16 }
-                        if other_device_count > 0 {
+                        if let Some((_, rplatform, _)) = remote_banner_info {
+                            DevicePlatformIcon { platform: rplatform, size: 16 }
+                        } else {
+                            IconLaptop { size: 16 }
+                        }
+                        if is_remote_mode || other_device_count > 0 {
                             span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
                         } else if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
                             span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-gold" }
@@ -1131,7 +1605,7 @@ pub fn StudioPlayerBar(
 
                     if connect_open() {
                         div {
-                            class: "fixed inset-0 z-40",
+                            class: "hidden sm:block fixed inset-0 z-40",
                             onclick: move |_| connect_open.set(false),
                         }
                         div {
@@ -1144,96 +1618,18 @@ pub fn StudioPlayerBar(
                                     connect_open.set(false);
                                 }
                             },
-                            class: "absolute bottom-11 right-0 z-50 w-72 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-3 space-y-2.5",
-                            div { class: "flex items-center justify-between",
-                                span { class: "text-[12px] font-semibold text-beet-text-primary",
-                                    "Soulbeet Connect"
-                                }
-                                if connect_status == ConnectHubStatus::Unavailable && connect_devices.is_empty() {
-                                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-gold",
-                                        "OFFLINE"
-                                    }
-                                } else {
-                                    span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-leaf-text",
-                                        "{connect_devices.len()} ONLINE"
-                                    }
-                                }
-                            }
-
-                            if connect_devices.is_empty() {
-                                if connect_status == ConnectHubStatus::Unavailable {
-                                    div { class: "rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 px-2.5 py-2 space-y-1",
-                                        p { class: "text-[12px] font-medium text-beet-gold",
-                                            "Can't reach the Connect hub (retrying...)"
-                                        }
-                                        p { class: "text-[11px] leading-relaxed text-beet-text-secondary",
-                                            "If Soulbeet is behind a reverse proxy, enable WebSocket support and forward Host / X-Forwarded-Host (or set PUBLIC_URL)."
-                                        }
-                                    }
-                                } else {
-                                    p { class: "text-[12px] text-beet-text-tertiary py-2",
-                                        "Connecting to multi-device hub…"
-                                    }
-                                }
-                            } else {
-                                div { class: "space-y-1",
-                                    for dev in connect_devices.iter() {
-                                        {
-                                            let is_self = dev.device_id == local_device_id;
-                                            let target_id = dev.device_id.clone();
-                                            let platform = dev.platform;
-                                            rsx! {
-                                                button {
-                                                    key: "{dev.device_id}",
-                                                    r#type: "button",
-                                                    class: if dev.is_active {
-                                                        "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[8px] bg-beet-leaf-surface border border-beet-leaf-solid/35 hover:bg-beet-surface-high hover:border-beet-leaf-solid/55 hover:brightness-110 text-left cursor-pointer transition-[background-color,border-color,filter]"
-                                                    } else {
-                                                        "w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[8px] hover:bg-beet-surface-highest border border-transparent text-left cursor-pointer transition-colors"
-                                                    },
-                                                    onclick: move |_| {
-                                                        if is_self {
-                                                            if let Some(cb) = &on_claim_active_device {
-                                                                cb.call(());
-                                                            }
-                                                        } else if let Some(cb) = &on_transfer_to_device {
-                                                            cb.call(target_id.clone());
-                                                        }
-                                                        connect_open.set(false);
-                                                    },
-                                                    div { class: "flex items-center gap-2 min-w-0",
-                                                        match platform {
-                                                            DevicePlatform::Desktop => rsx! { IconMonitor { size: 15, class: "text-beet-text-secondary".to_string() } },
-                                                            DevicePlatform::Android => rsx! { IconSmartphone { size: 15, class: "text-beet-text-secondary".to_string() } },
-                                                            DevicePlatform::AndroidAuto => rsx! { IconCar { size: 15, class: "text-beet-text-secondary".to_string() } },
-                                                            DevicePlatform::Web => rsx! { IconLaptop { size: 15, class: "text-beet-text-secondary".to_string() } },
-                                                        }
-                                                        div { class: "min-w-0",
-                                                            p { class: "text-[13px] font-medium text-beet-text-primary truncate",
-                                                                "{dev.name}"
-                                                                if is_self {
-                                                                    span { class: "text-[11px] text-beet-text-tertiary ml-1", "(This)" }
-                                                                }
-                                                            }
-                                                            if let Some(ref snap) = dev.snapshot {
-                                                                if let Some(ref t) = snap.title {
-                                                                    p { class: "text-[11px] text-beet-text-tertiary truncate",
-                                                                        "{t}"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    if dev.is_active {
-                                                        span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text shrink-0",
-                                                            "ACTIVE"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            class: "hidden sm:block absolute bottom-11 right-0 z-50 w-80 rounded-[12px] bg-beet-surface-high border border-beet-border-default shadow-2xl p-3",
+                            ConnectDeviceListBody {
+                                connect_devices: connect_devices.clone(),
+                                connect_status,
+                                local_device_id: local_device_id.clone(),
+                                controlled_device_id: effective_controlled_id.clone(),
+                                can_transfer,
+                                on_claim_active_device,
+                                on_transfer_to_device,
+                                on_control_device,
+                                on_rename_device,
+                                on_close: move |_| connect_open.set(false),
                             }
                         }
                     }
@@ -1278,6 +1674,7 @@ pub fn StudioPlayerBar(
                         IconPictureInPicture2 { size: 16 }
                     }
                 }
+            }
             }
             }
         }
@@ -1350,6 +1747,48 @@ pub fn StudioPlayerBar(
                                 open_inspector();
                             },
                             IconInfo { size: 19 }
+                        }
+                    }
+
+                    // Remote Control Banner inside Mobile Now Playing Sheet
+                    if let Some((ref rname, rplatform, rplaying)) = remote_banner_info {
+                        div {
+                            class: "mx-4 mb-1 px-3 py-1.5 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text flex items-center justify-between gap-2 text-[12px] shrink-0",
+                            div { class: "flex items-center gap-2 min-w-0",
+                                DevicePlatformIcon {
+                                    platform: rplatform,
+                                    size: 14,
+                                    class: "text-beet-leaf-text shrink-0".to_string(),
+                                }
+                                if rplaying {
+                                    ConnectEqBars {}
+                                }
+                                span { class: "font-medium truncate",
+                                    if rplaying {
+                                        "Listening on {rname}"
+                                    } else {
+                                        "Controlling {rname}"
+                                    }
+                                }
+                            }
+                            div { class: "flex items-center gap-1.5 shrink-0",
+                                if let Some(claim_cb) = on_claim_active_device {
+                                    button {
+                                        r#type: "button",
+                                        class: "h-7 px-2.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[11px] font-semibold cursor-pointer whitespace-nowrap",
+                                        onclick: move |_| claim_cb.call(()),
+                                        "Play here"
+                                    }
+                                }
+                                if let Some(ctrl_cb) = on_control_device {
+                                    button {
+                                        r#type: "button",
+                                        class: "h-7 px-2 rounded-full border border-beet-leaf-solid/40 bg-beet-surface/70 text-beet-leaf-text text-[11px] font-medium cursor-pointer whitespace-nowrap",
+                                        onclick: move |_| ctrl_cb.call(None),
+                                        "Local"
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -1598,8 +2037,8 @@ pub fn StudioPlayerBar(
                             }
                         }
 
-                        // Sheet Utility Row (Lyrics, Queue, Radio, Share/Inspector)
-                        div { class: "grid grid-cols-4 gap-2 pt-2 border-t border-beet-border-subtle",
+                        // Sheet Utility Row (Lyrics, Queue, Devices, Radio, Share/Inspector)
+                        div { class: "grid grid-cols-5 gap-1.5 pt-2 border-t border-beet-border-subtle",
                             button {
                                 r#type: "button",
                                 aria_label: "Open Lyrics",
@@ -1622,6 +2061,26 @@ pub fn StudioPlayerBar(
                                 },
                                 IconListMusic { size: 16 }
                                 span { class: "text-[11px] font-medium", "Queue" }
+                            }
+
+                            button {
+                                r#type: "button",
+                                aria_label: "Connect devices",
+                                class: if is_remote_mode || other_device_count > 0 {
+                                    "relative min-h-[44px] rounded-[8px] bg-beet-leaf-surface hover:bg-beet-surface-high border border-beet-leaf-solid/35 flex flex-col items-center justify-center gap-1 py-1.5 text-beet-leaf-text cursor-pointer transition-colors"
+                                } else {
+                                    "relative min-h-[44px] rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle flex flex-col items-center justify-center gap-1 py-1.5 text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors"
+                                },
+                                onclick: move |_| connect_open.set(true),
+                                if let Some((_, rplatform, _)) = remote_banner_info {
+                                    DevicePlatformIcon { platform: rplatform, size: 16 }
+                                } else {
+                                    IconLaptop { size: 16 }
+                                }
+                                span { class: "text-[11px] font-medium", "Devices" }
+                                if is_remote_mode || other_device_count > 0 {
+                                    span { class: "absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-beet-leaf-glow" }
+                                }
                             }
 
                             if let Some(track) = current.clone() {
@@ -1680,6 +2139,47 @@ pub fn StudioPlayerBar(
                         }
                     }
                 }
+        }
+
+        // ================================================================
+        // MOBILE CONNECT DEVICE SHEET (< sm)
+        // Rendered outside <footer> at z-[60] so it overlays both the shell
+        // and the expanded Now Playing sheet cleanly on mobile browsers.
+        // ================================================================
+        if connect_open() {
+            div {
+                class: "sm:hidden fixed inset-0 z-[60] flex items-end justify-center",
+                div {
+                    class: "fixed inset-0 bg-beet-scrim",
+                    onclick: move |_| connect_open.set(false),
+                }
+                div {
+                    role: "dialog",
+                    aria_modal: "true",
+                    aria_label: "Connect devices",
+                    tabindex: "-1",
+                    onkeydown: move |evt: KeyboardEvent| {
+                        if evt.key() == Key::Escape {
+                            evt.prevent_default();
+                            connect_open.set(false);
+                        }
+                    },
+                    class: "relative z-10 w-full rounded-t-[16px] bg-beet-surface-high border-t border-beet-border-default shadow-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] space-y-3",
+                    div { class: "w-10 h-1 rounded-full bg-beet-border-strong mx-auto", aria_hidden: "true" }
+                    ConnectDeviceListBody {
+                        connect_devices: connect_devices.clone(),
+                        connect_status,
+                        local_device_id: local_device_id.clone(),
+                        controlled_device_id: effective_controlled_id.clone(),
+                        can_transfer,
+                        on_claim_active_device,
+                        on_transfer_to_device,
+                        on_control_device,
+                        on_rename_device,
+                        on_close: move |_| connect_open.set(false),
+                    }
+                }
+            }
         }
     }
 }
@@ -1894,5 +2394,131 @@ mod tests {
         assert!(html.contains("reach the Connect hub (retrying...)"), "{html}");
         assert!(html.contains("enable WebSocket support"), "{html}");
         assert!(html.contains("PUBLIC_URL"), "{html}");
+    }
+
+    #[test]
+    fn remote_control_banner_and_upgraded_connect_popover_render_cleanly() {
+        use shared::client::{ConnectRepeatMode, PlaybackSnapshot};
+
+        #[derive(Clone, PartialEq)]
+        struct Harness {
+            controlled_id: Option<String>,
+            is_playing: bool,
+        }
+
+        let render = |controlled_id: Option<String>, is_playing: bool| -> String {
+            let mut dom = VirtualDom::new_with_props(
+                |h: Harness| {
+                    let state = use_signal(move || {
+                        let mut s = crate::PlayerState::default();
+                        s.current_track = Some(PlayerTrack {
+                            id: "s1".into(),
+                            title: "Signal Path".into(),
+                            artist: "Analog Wave".into(),
+                            ..Default::default()
+                        });
+                        s.status = if h.is_playing {
+                            crate::PlaybackStatus::Playing
+                        } else {
+                            crate::PlaybackStatus::Paused
+                        };
+                        s
+                    });
+                    let pos = use_signal(|| 30.0f64);
+                    let dur = use_signal(|| 180.0f64);
+                    let dispatcher = Callback::new(|_| {});
+                    use_context_provider(|| crate::PlayerContext::new(state, pos, dur, dispatcher));
+
+                    let devices = vec![
+                        ConnectDevice {
+                            device_id: "web-1".into(),
+                            name: "Chrome on Linux".into(),
+                            platform: DevicePlatform::Web,
+                            is_active: false,
+                            last_seen_unix: 100,
+                            snapshot: None,
+                        },
+                        ConnectDevice {
+                            device_id: "desktop-1".into(),
+                            name: "Studio Mac".into(),
+                            platform: DevicePlatform::Desktop,
+                            is_active: true,
+                            last_seen_unix: 100,
+                            snapshot: Some(PlaybackSnapshot {
+                                song_id: Some("s1".into()),
+                                title: Some("Signal Path".into()),
+                                artist: Some("Analog Wave".into()),
+                                album: None,
+                                cover_art_id: None,
+                                is_playing: h.is_playing,
+                                position_ms: 30_000,
+                                duration_ms: 180_000,
+                                queue_song_ids: vec!["s1".into()],
+                                queue_index: 0,
+                                queue_window_start: 0,
+                                volume: 0.9,
+                                is_pending_discovery: false,
+                                updated_at_unix: 100,
+                                updated_at_ms: 100_000,
+                                shuffle: false,
+                                repeat_mode: ConnectRepeatMode::Off,
+                                muted: false,
+                                queue_tracks: Vec::new(),
+                                queue_tracks_offset: 0,
+                            }),
+                        },
+                        ConnectDevice {
+                            device_id: "android-1".into(),
+                            name: "Pixel 9".into(),
+                            platform: DevicePlatform::Android,
+                            is_active: false,
+                            last_seen_unix: 100,
+                            snapshot: None,
+                        },
+                    ];
+
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            connect_devices: devices,
+                            connect_status: ConnectHubStatus::Connected,
+                            local_device_id: "web-1".to_string(),
+                            controlled_device_id: h.controlled_id.clone(),
+                            on_keep: |_| {},
+                            on_drop: |_| {},
+                            on_star: |_| {},
+                            on_rate: |_| {},
+                            on_start_radio: |_| {},
+                            on_claim_active_device: |_| {},
+                            on_transfer_to_device: |_| {},
+                            on_control_device: |_| {},
+                            on_rename_device: |_| {},
+                            initial_connect_open: true,
+                        }
+                    }
+                },
+                Harness {
+                    controlled_id,
+                    is_playing,
+                },
+            );
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+
+        let playing_html = render(Some("desktop-1".into()), true);
+        assert!(playing_html.contains("Listening on Studio Mac"), "{playing_html}");
+        assert!(playing_html.contains("Play here"), "{playing_html}");
+        assert!(playing_html.contains("Local"), "{playing_html}");
+        assert!(playing_html.contains("CONTROLLING"), "{playing_html}");
+        assert!(playing_html.contains("Signal Path · Analog Wave"), "{playing_html}");
+        assert!(playing_html.contains("Rename this device"), "{playing_html}");
+        assert!(playing_html.contains("Transfer playback to Pixel 9"), "{playing_html}");
+        assert!(playing_html.contains("3 ONLINE"), "{playing_html}");
+
+        let paused_html = render(Some("desktop-1".into()), false);
+        assert!(paused_html.contains("Controlling Studio Mac"), "{paused_html}");
+        assert!(paused_html.contains("Paused"), "{paused_html}");
     }
 }
