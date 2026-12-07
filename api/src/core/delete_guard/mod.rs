@@ -584,6 +584,15 @@ impl Guard<'_> {
         if let Some((importer, library)) = in_worker {
             warnings.extend(forget_in_worker(importer, library, &path, &folder, left).await);
         }
+        crate::core::sonic::SONIC
+            .remove_song_ids_in(self.db, std::slice::from_ref(&record.song_id))
+            .await;
+        if reason != DeletionReason::Replaced {
+            crate::core::endless::record_recently_deleted_songs(
+                &record.user_id,
+                std::slice::from_ref(&record.song_id),
+            );
+        }
         Ok(warnings)
     }
 

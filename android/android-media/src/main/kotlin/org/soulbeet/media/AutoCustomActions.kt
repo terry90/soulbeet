@@ -184,6 +184,7 @@ object AutoCustomActions {
         private val onUpdateTrackContext: (TrackActionContext?) -> Unit,
         private val onRefreshCustomLayout: (List<CommandButton>) -> Unit,
         private val onSkipToNext: () -> Boolean,
+        private val onRemoveTrackFromQueue: ((String) -> Boolean)? = null,
         private val onStartTrackRadio: suspend (String) -> Unit = {},
         private val onMutationEnqueued: () -> Unit = {},
     ) {
@@ -234,11 +235,14 @@ object AutoCustomActions {
 
                     notifyMutationEnqueued()
                     if (currentTrackContextProvider()?.trackId == current.trackId) {
-                        val advanced = onSkipToNext()
+                        val advanced = onRemoveTrackFromQueue?.invoke(current.trackId)
+                            ?: onSkipToNext()
                         if (!advanced) {
                             onUpdateTrackContext(null)
                             onRefreshCustomLayout(emptyList())
                         }
+                    } else {
+                        onRemoveTrackFromQueue?.invoke(current.trackId)
                     }
                     SessionResult(SessionResult.RESULT_SUCCESS)
                 }

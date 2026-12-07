@@ -181,19 +181,43 @@ impl EndlessEngine {
         req: EndlessRequest,
         offline_only: bool,
     ) -> CoreResult<EndlessResponse> {
+        let mut locally_excluded = db::locally_dropped_song_ids(&self.pool)
+            .await
+            .unwrap_or_default();
+        if let Ok(disliked) = db::locally_disliked_song_ids(&self.pool).await {
+            locally_excluded.extend(disliked);
+        }
+
         if !offline_only {
             if let Some(base) = self.base_url() {
+                let mut online_req = req.clone();
+                if !locally_excluded.is_empty() {
+                    let mut existing: HashSet<String> =
+                        online_req.exclude_song_ids.iter().cloned().collect();
+                    for excluded_id in &locally_excluded {
+                        if existing.insert(excluded_id.clone()) {
+                            online_req.exclude_song_ids.push(excluded_id.clone());
+                        }
+                    }
+                }
                 let url = format!("{base}/api/endless/next");
                 let builder = self
                     .http
                     .post(&url)
                     .timeout(ONLINE_ENDLESS_TIMEOUT)
-                    .json(&json!({ "req": &req }));
+                    .json(&json!({ "req": &online_req }));
                 let auth_req = self.attach_auth(builder).await;
                 match auth_req.send().await {
                     Ok(resp) if resp.status().is_success() => {
                         match resp.json::<EndlessResponse>().await {
-                            Ok(parsed) => return Ok(parsed),
+                            Ok(mut parsed) => {
+                                if !locally_excluded.is_empty() {
+                                    parsed
+                                        .tracks
+                                        .retain(|t| !locally_excluded.contains(&t.song_id));
+                                }
+                                return Ok(parsed);
+                            }
                             Err(err) => {
                                 tracing::debug!(
                                     "failed to parse /api/endless/next response; falling back to local: {err}"
@@ -262,6 +286,12 @@ impl EndlessEngine {
         }
 
         let effective_limit = if limit == 0 { 20 } else { limit.clamp(1, 50) };
+        let mut locally_excluded = db::locally_dropped_song_ids(&self.pool)
+            .await
+            .unwrap_or_default();
+        if let Ok(disliked) = db::locally_disliked_song_ids(&self.pool).await {
+            locally_excluded.extend(disliked);
+        }
 
         if !offline_only {
             if let Some(base) = self.base_url() {
@@ -282,17 +312,19 @@ impl EndlessEngine {
                 match auth_req.send().await {
                     Ok(resp) if resp.status().is_success() => {
                         match resp.json::<SeedRadioResponse>().await {
-                            Ok(parsed) if !parsed.owned_tracks.is_empty() => {
-                                return Ok(parsed
+                            Ok(parsed) => {
+                                let filtered: Vec<EndlessTrack> = parsed
                                     .owned_tracks
                                     .into_iter()
+                                    .filter(|t| !locally_excluded.contains(&t.song_id))
                                     .take(effective_limit)
                                     .map(seed_radio_track_to_endless)
-                                    .collect());
-                            }
-                            Ok(_) => {
+                                    .collect();
+                                if !filtered.is_empty() {
+                                    return Ok(filtered);
+                                }
                                 tracing::debug!(
-                                    "online /api/radio/start returned no owned tracks; falling back to local"
+                                    "online /api/radio/start returned no eligible owned tracks; falling back to local"
                                 );
                             }
                             Err(err) => {
@@ -577,6 +609,8 @@ async fn endless_next_local_with_seed(
             exclude_ids.insert(trimmed.to_string());
         }
     }
+    exclude_ids.extend(db::locally_dropped_song_ids(pool).await?);
+    exclude_ids.extend(db::locally_disliked_song_ids(pool).await?);
 
     let candidates: Vec<LocalTrack> = all_tracks
         .into_iter()
@@ -1348,14 +1382,50 @@ async fn load_candidate_tracks(pool: &SqlitePool, offline_only: bool) -> CoreRes
             FROM tracks t
             INNER JOIN offline_downloads od ON od.track_id = t.id
             WHERE t.user_rating != 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM discovery_tracks dt
+                  WHERE dt.song_id = t.id
+                    AND LOWER(dt.status) IN ('removed', 'removing', 'expired')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox mo
+                  WHERE mo.song_id = t.id
+                    AND mo.dead_letter = 0
+                    AND mo.kind = 'drop'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dropped_song_tombstones dst
+                  WHERE dst.song_id = t.id
+              )
             "#,
         )
         .fetch_all(pool)
         .await?
     } else {
-        sqlx::query_as::<_, LocalTrack>("SELECT * FROM tracks WHERE user_rating != 1")
-            .fetch_all(pool)
-            .await?
+        sqlx::query_as::<_, LocalTrack>(
+            r#"
+            SELECT t.*
+            FROM tracks t
+            WHERE t.user_rating != 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM discovery_tracks dt
+                  WHERE dt.song_id = t.id
+                    AND LOWER(dt.status) IN ('removed', 'removing', 'expired')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox mo
+                  WHERE mo.song_id = t.id
+                    AND mo.dead_letter = 0
+                    AND mo.kind = 'drop'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dropped_song_tombstones dst
+                  WHERE dst.song_id = t.id
+              )
+            "#,
+        )
+        .fetch_all(pool)
+        .await?
     };
     Ok(tracks)
 }
@@ -1372,7 +1442,23 @@ async fn load_eligible_track_by_id(
             SELECT t.*
             FROM tracks t
             INNER JOIN offline_downloads od ON od.track_id = t.id
-            WHERE t.id = ? AND t.user_rating != 1
+            WHERE t.id = ?
+              AND t.user_rating != 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM discovery_tracks dt
+                  WHERE dt.song_id = t.id
+                    AND LOWER(dt.status) IN ('removed', 'removing', 'expired')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox mo
+                  WHERE mo.song_id = t.id
+                    AND mo.dead_letter = 0
+                    AND mo.kind = 'drop'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dropped_song_tombstones dst
+                  WHERE dst.song_id = t.id
+              )
             LIMIT 1
             "#,
         )
@@ -1381,7 +1467,28 @@ async fn load_eligible_track_by_id(
         .await?
     } else {
         sqlx::query_as::<_, LocalTrack>(
-            "SELECT * FROM tracks WHERE id = ? AND user_rating != 1 LIMIT 1",
+            r#"
+            SELECT t.*
+            FROM tracks t
+            WHERE t.id = ?
+              AND t.user_rating != 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM discovery_tracks dt
+                  WHERE dt.song_id = t.id
+                    AND LOWER(dt.status) IN ('removed', 'removing', 'expired')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox mo
+                  WHERE mo.song_id = t.id
+                    AND mo.dead_letter = 0
+                    AND mo.kind = 'drop'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dropped_song_tombstones dst
+                  WHERE dst.song_id = t.id
+              )
+            LIMIT 1
+            "#,
         )
         .bind(song_id)
         .fetch_optional(pool)
@@ -1412,6 +1519,21 @@ async fn load_artist_seed_tracks(
             INNER JOIN offline_downloads od ON od.track_id = t.id
             WHERE LOWER(TRIM(t.artist_name)) = LOWER(TRIM(?))
               AND t.user_rating != 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM discovery_tracks dt
+                  WHERE dt.song_id = t.id
+                    AND LOWER(dt.status) IN ('removed', 'removing', 'expired')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox mo
+                  WHERE mo.song_id = t.id
+                    AND mo.dead_letter = 0
+                    AND mo.kind = 'drop'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dropped_song_tombstones dst
+                  WHERE dst.song_id = t.id
+              )
             ORDER BY t.starred DESC, t.user_rating DESC, t.play_count DESC, t.id ASC
             "#,
         )
@@ -1421,10 +1543,26 @@ async fn load_artist_seed_tracks(
     } else {
         sqlx::query_as::<_, LocalTrack>(
             r#"
-            SELECT * FROM tracks
-            WHERE LOWER(TRIM(artist_name)) = LOWER(TRIM(?))
-              AND user_rating != 1
-            ORDER BY starred DESC, user_rating DESC, play_count DESC, id ASC
+            SELECT t.*
+            FROM tracks t
+            WHERE LOWER(TRIM(t.artist_name)) = LOWER(TRIM(?))
+              AND t.user_rating != 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM discovery_tracks dt
+                  WHERE dt.song_id = t.id
+                    AND LOWER(dt.status) IN ('removed', 'removing', 'expired')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM mutation_outbox mo
+                  WHERE mo.song_id = t.id
+                    AND mo.dead_letter = 0
+                    AND mo.kind = 'drop'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM dropped_song_tombstones dst
+                  WHERE dst.song_id = t.id
+              )
+            ORDER BY t.starred DESC, t.user_rating DESC, t.play_count DESC, t.id ASC
             "#,
         )
         .bind(artist_name)

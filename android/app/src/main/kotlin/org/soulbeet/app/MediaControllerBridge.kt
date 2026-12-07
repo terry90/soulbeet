@@ -489,6 +489,21 @@ class MediaControllerBridge(
         }
     }
 
+    /**
+     * Removes every non-current occurrence of [trackId] from the active Media3 queue without
+     * interrupting or seeking the currently playing track (used for cross-device drops).
+     */
+    fun removeUpcomingTrackFromQueue(trackId: String) {
+        if (trackId.isBlank()) return
+        withControllerOrQueue { active ->
+            val removed = AutoBrowseTree.removeUpcomingTrackFromQueue(active, trackId)
+            if (removed > 0) {
+                syncQueueFlows(active)
+                _snapshotTriggerFlow.tryEmit(Unit)
+            }
+        }
+    }
+
     fun skipPrevious() {
         withControllerOrQueue { active ->
             if (active.currentPosition > 3_000L) {

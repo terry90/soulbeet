@@ -149,6 +149,33 @@ impl DeletionReviewRow {
         .map_err(|e| e.to_string())
     }
 
+    /// The `(song_id, created_at)` of each non-`replaced` deletion recorded for `user_id` within
+    /// the last `window_secs` seconds. Used to keep recently deleted permanent library tracks out
+    /// of Endless, Start Radio, and offline sonic-neighbor exports during Navidrome scan lag even
+    /// across server restarts.
+    pub(crate) async fn recent_non_replaced_song_ids_in(
+        db: &SqlitePool,
+        user_id: &str,
+        window_secs: i64,
+    ) -> Result<Vec<(String, String)>, String> {
+        let modifier = format!("-{} seconds", window_secs.max(0));
+        sqlx::query_as(
+            "SELECT song_id, MAX(created_at) AS created_at \
+             FROM deletion_reviews \
+             WHERE user_id = ? \
+               AND reason != ? \
+               AND song_id != '' \
+               AND created_at >= datetime('now', ?) \
+             GROUP BY song_id",
+        )
+        .bind(user_id)
+        .bind(DeletionReason::Replaced.as_str())
+        .bind(modifier)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     /// "artist:title" lowercased, of the user's tracks deleted as disliked.
     pub async fn disliked_keys(user_id: &str) -> Result<Vec<String>, String> {
         Self::disliked_keys_in(&DB, user_id).await

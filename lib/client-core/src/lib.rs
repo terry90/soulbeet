@@ -109,7 +109,8 @@ impl SoulbeetCore {
             config.soulbeet_base_url.clone(),
             soulbeet_auth.clone(),
             navidrome.clone(),
-        );
+        )
+        .with_cache(cache.clone());
         let search = SearchEngine::new(
             pool.clone(),
             http.clone(),

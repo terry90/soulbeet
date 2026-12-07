@@ -125,6 +125,78 @@ impl TrackAudioFeatureRow {
         Ok(())
     }
 
+    /// Moves an existing cached feature row from `old_file_key` to `new_file_key` (updating
+    /// `file_mtime` and `analyzed_at`) when a track file moves on disk without changing audio
+    /// bytes (such as Discovery promotion). Replaces any stale row already at `new_file_key`.
+    pub async fn rekey_file_key(
+        db: &SqlitePool,
+        old_file_key: &str,
+        new_file_key: &str,
+        new_file_mtime: i64,
+    ) -> Result<bool, String> {
+        if old_file_key == new_file_key {
+            return Ok(true);
+        }
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        sqlx::query("DELETE FROM track_audio_features WHERE file_key = ?")
+            .bind(new_file_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        let updated = sqlx::query(
+            "UPDATE track_audio_features \
+             SET file_key = ?, file_mtime = ?, analyzed_at = datetime('now') \
+             WHERE file_key = ?",
+        )
+        .bind(new_file_key)
+        .bind(new_file_mtime)
+        .bind(old_file_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    /// Fetches valid analyzed rows for `version` indexed by `song_id`.
+    pub async fn get_valid_by_song_ids(
+        db: &SqlitePool,
+        song_ids: &[String],
+        version: i64,
+    ) -> Result<HashMap<String, Vec<Self>>, String> {
+        if song_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut found: HashMap<String, Vec<Self>> = HashMap::new();
+        for chunk in song_ids.chunks(SQLITE_BIND_CHUNK) {
+            let mut qb = QueryBuilder::<Sqlite>::new(
+                "SELECT file_key, song_id, file_size, file_mtime, analyzer_version, \
+                        bpm, camelot_key, energy, embedding_dim, embedding_f16, error, analyzed_at \
+                 FROM track_audio_features \
+                 WHERE analyzer_version = ",
+            );
+            qb.push_bind(version);
+            qb.push(
+                " AND error IS NULL AND embedding_dim > 0 AND length(embedding_f16) > 0 \
+                  AND song_id IN (",
+            );
+            let mut separated = qb.separated(", ");
+            for id in chunk {
+                separated.push_bind(id);
+            }
+            separated.push_unseparated(")");
+            let rows = qb
+                .build_query_as::<Self>()
+                .fetch_all(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                found.entry(row.song_id.clone()).or_default().push(row);
+            }
+        }
+        Ok(found)
+    }
+
     /// Returns `(analyzed, failed)` row counts for `version`.
     pub async fn counts_for_version(db: &SqlitePool, version: i64) -> Result<(u64, u64), String> {
         let (analyzed, failed): (i64, i64) = sqlx::query_as(
@@ -316,6 +388,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(renamed["fk-1"].song_id, "s-1-renamed");
+
+        // Re-key file_key in place and query valid rows by song_id.
+        assert!(
+            TrackAudioFeatureRow::rekey_file_key(&db, "fk-1", "fk-1-moved", 1_700_000_999)
+                .await
+                .unwrap()
+        );
+        let moved = TrackAudioFeatureRow::get_by_file_keys(
+            &db,
+            &["fk-1".into(), "fk-1-moved".into()],
+        )
+        .await
+        .unwrap();
+        assert!(!moved.contains_key("fk-1"));
+        assert_eq!(moved["fk-1-moved"].song_id, "s-1-renamed");
+        assert_eq!(moved["fk-1-moved"].file_mtime, 1_700_000_999);
+
+        let by_song = TrackAudioFeatureRow::get_valid_by_song_ids(
+            &db,
+            &["s-1-renamed".into(), "s-old".into()],
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_song.len(), 1);
+        assert_eq!(by_song["s-1-renamed"][0].file_key, "fk-1-moved");
 
         // Delete by song_id.
         let removed = TrackAudioFeatureRow::delete_by_song_ids(&db, &["s-2".into()])

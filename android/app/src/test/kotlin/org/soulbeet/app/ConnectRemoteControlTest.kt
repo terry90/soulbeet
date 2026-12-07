@@ -1034,6 +1034,54 @@ class ConnectRemoteControlTest {
         assertEquals(502u, findRemoteQueueIndexForTrackId(snap, "song-502"))
         assertEquals(250u, findRemoteQueueIndexForTrackId(snap, "song-250"))
         assertNull(findRemoteQueueIndexForTrackId(snap, "non-existent"))
+
+        // Multi-occurrence remote queue resolution returns ALL indices in descending order.
+        val dupSnap = sampleSnapshot(
+            songId = "dup-1",
+            isPlaying = true,
+            queueSongIds = listOf("a", "dup-1", "b", "dup-1", "c", "dup-1"),
+            queueIndex = 1u,
+            queueWindowStart = 10u,
+            queueTracks = listOf(
+                FfiConnectQueueItem("dup-1", "Dup", "Artist", "Album", null, 180_000uL),
+                FfiConnectQueueItem("b", "B", "Artist", "Album", null, 180_000uL),
+                FfiConnectQueueItem("dup-1", "Dup", "Artist", "Album", null, 180_000uL),
+            ),
+            queueTracksOffset = 11u,
+        )
+        assertEquals(
+            listOf(15u, 13u, 11u),
+            findAllRemoteQueueIndicesForTrackId(dupSnap, "dup-1"),
+        )
+        assertTrue(findAllRemoteQueueIndicesForTrackId(dupSnap, "missing").isEmpty())
+    }
+
+    @Test
+    fun nowPlayingArtworkSizeFitsAllPhoneHeightsWithoutOverflow() {
+        // Tall phone (remaining slot 360x380): caps cleanly at 300dp.
+        assertEquals(
+            300f,
+            org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp(360f, 380f, false),
+            0.01f,
+        )
+        // Compact 640dp phone library track (remaining slot 320x180): 180 - 12 = 168dp.
+        assertEquals(
+            168f,
+            org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp(320f, 180f, false),
+            0.01f,
+        )
+        // Compact 640dp phone Discovery Preview track (remaining slot 320x180): 180 - 34 - 12 = 134dp.
+        assertEquals(
+            134f,
+            org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp(320f, 180f, true),
+            0.01f,
+        )
+        // Extreme cramped height never produces negative artwork dimensions.
+        assertEquals(
+            0f,
+            org.soulbeet.app.ui.screens.computeNowPlayingArtworkSizeDp(320f, 20f, true),
+            0.01f,
+        )
     }
 
     @Test
@@ -1234,7 +1282,7 @@ class ConnectRemoteControlTest {
         }
     }
 
-    private class StubCoreClient(
+    internal class StubCoreClient(
         private val tracks: Map<String, FfiTrack>,
         private val onGetTracksByIds: (suspend (List<String>) -> Unit)? = null,
         private val transferFailure: Throwable? = null,
@@ -1243,6 +1291,8 @@ class ConnectRemoteControlTest {
         var getTracksByIdsCalls: Int = 0
         val transferredSnapshots = mutableListOf<Pair<String, FfiPlaybackSnapshot>>()
         val sentCommands = mutableListOf<Pair<String, FfiConnectCommand>>()
+        val deletedTrackIds = mutableListOf<String>()
+        val enqueuedMutations = mutableListOf<FfiOutboxMutation>()
 
         override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> {
             getTracksByIdsCalls++
@@ -1285,7 +1335,10 @@ class ConnectRemoteControlTest {
         override suspend fun deadLetterOutbox(): List<FfiOutboxRow> = emptyList()
         override suspend fun deleteAlbumLocal(albumId: String): Boolean = false
         override suspend fun deletePlaylistLocal(playlistId: String): Boolean = false
-        override suspend fun deleteTracksLocal(songIds: List<String>): ULong = 0uL
+        override suspend fun deleteTracksLocal(songIds: List<String>): ULong {
+            deletedTrackIds.addAll(songIds)
+            return songIds.size.toULong()
+        }
         override suspend fun discardTransfers(items: List<String>) = Unit
         override suspend fun disconnectTransfersWs() = Unit
         override suspend fun disconnectWs() = Unit
@@ -1293,7 +1346,10 @@ class ConnectRemoteControlTest {
         override suspend fun downloadTrack(trackId: String, profile: FfiAudioQualityProfile, pinned: Boolean, pinSource: String?): FfiDownloadOutcome = throw UnsupportedOperationException()
         override suspend fun drainOutbox(): FfiDrainReport = FfiDrainReport(0uL, 0uL, 0uL)
         override suspend fun enforceCacheBudget(): ULong = 0uL
-        override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long = 0L
+        override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long {
+            enqueuedMutations.add(mutation)
+            return enqueuedMutations.size.toLong()
+        }
         override suspend fun enqueueMutationWithKey(mutation: FfiOutboxMutation, idempotencyKey: String): Long = 0L
         override suspend fun fetchBootstrap(): FfiClientBootstrap? = null
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices = throw UnsupportedOperationException()

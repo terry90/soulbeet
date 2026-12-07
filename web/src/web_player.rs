@@ -1527,16 +1527,19 @@ impl WebStudioContext {
     }
 
     /// Applies an authoritative cross-device `CurationPatch` immediately in-memory without
-    /// interrupting, seeking, or resetting active playback or the user's current play queue.
+    /// interrupting, seeking, or resetting active playback. When `patch.dropped == Some(true)`,
+    /// removes all non-current/upcoming occurrences of `patch.song_id` from the queue so
+    /// playback never advances into a remotely dropped track. Returns `true` if any upcoming
+    /// queue entries were removed.
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub fn apply_remote_curation_patch(
         &mut self,
         mut player_state: Signal<PlayerState>,
         patch: &CurationPatch,
-    ) {
+    ) -> bool {
         let song_id = patch.song_id.trim();
         if song_id.is_empty() {
-            return;
+            return false;
         }
         let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
             Some(false)
@@ -1550,7 +1553,9 @@ impl WebStudioContext {
             is_discovery,
         );
 
-        // Patch active playback metadata badges in-place (audio-safe: never touch audio/queue order).
+        let mut removed_upcoming = false;
+        // Patch active playback metadata badges in-place (audio-safe: never touch active audio).
+        // When remotely dropped, also purge all non-current/upcoming occurrences from the queue.
         {
             let needs_player_patch = {
                 let st = player_state.peek();
@@ -1558,7 +1563,9 @@ impl WebStudioContext {
                     .current_track
                     .as_ref()
                     .is_some_and(|t| t.id == song_id);
-                let queue_match = st.queue.iter().any(|t| t.id == song_id);
+                let queue_match = st.queue.iter().any(|t| {
+                    t.id == song_id || t.discovery_track_id.as_deref() == Some(song_id)
+                });
                 cur_match || queue_match
             };
             if needs_player_patch {
@@ -1584,6 +1591,15 @@ impl WebStudioContext {
                 }
                 for item in st.queue.iter_mut() {
                     patch_track(item);
+                }
+                if patch.dropped == Some(true) {
+                    let mut dummy_pos = 0.0;
+                    let mut dummy_dur = 0.0;
+                    removed_upcoming = st.remove_upcoming_track_from_queue(
+                        song_id,
+                        &mut dummy_pos,
+                        &mut dummy_dur,
+                    );
                 }
             }
         }
@@ -1617,6 +1633,7 @@ impl WebStudioContext {
         {
             self.deleted_song_ids.write().push(song_id.to_string());
         }
+        removed_upcoming
     }
 
     pub fn has_active_acquisitions(&self) -> bool {
@@ -5301,23 +5318,29 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     });
                 }
                 PlayerCommand::RemoveTrackFromQueue(song_id) => {
-                    if !song_id.is_empty() {
-                        let matching_idx = player_state
+                    if !song_id.trim().is_empty() {
+                        let matching_indices: Vec<usize> = player_state
                             .peek()
                             .queue
                             .iter()
-                            .position(|t| t.id == song_id);
-                        if let Some(idx) = matching_idx {
-                            let remote_index = {
-                                let devices = studio.connect_devices.peek();
-                                let snap = devices
-                                    .iter()
-                                    .find(|d| d.device_id == target_id)
-                                    .and_then(|d| d.snapshot.as_ref());
-                                resolve_remote_queue_index(snap, win_offset, idx)
-                            };
+                            .enumerate()
+                            .filter_map(|(i, t)| (t.id == song_id).then_some(i))
+                            .collect();
+                        let remote_indices: Vec<usize> = {
+                            let devices = studio.connect_devices.peek();
+                            let snap = devices
+                                .iter()
+                                .find(|d| d.device_id == target_id)
+                                .and_then(|d| d.snapshot.as_ref());
+                            matching_indices
+                                .into_iter()
+                                .rev()
+                                .map(|idx| resolve_remote_queue_index(snap, win_offset, idx))
+                                .collect()
+                        };
+                        for remote_index in remote_indices {
                             studio.send_connect(ConnectClientMessage::SendCommand {
-                                target_device_id: target_id,
+                                target_device_id: target_id.clone(),
                                 command: ConnectCommand::RemoveFromQueue {
                                     index: remote_index,
                                 },
@@ -5325,6 +5348,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         }
                     }
                 }
+                PlayerCommand::RemoveUpcomingTrackFromQueue(_) => {}
                 PlayerCommand::EnqueueNext(track) => {
                     if !track.id.is_empty() {
                         studio.send_connect(ConnectClientMessage::SendCommand {
@@ -5582,6 +5606,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 | PlayerCommand::RemoveFromQueue(_)
                 | PlayerCommand::MoveQueueItem { .. }
                 | PlayerCommand::RemoveTrackFromQueue(_)
+                | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
                 | PlayerCommand::EnqueueNext(_)
                 | PlayerCommand::EnqueueLast(_)
                 | PlayerCommand::SetEndless(_)
@@ -5913,6 +5938,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     | PlayerCommand::RemoveFromQueue(_)
                     | PlayerCommand::MoveQueueItem { .. }
                     | PlayerCommand::RemoveTrackFromQueue(_)
+                    | PlayerCommand::RemoveUpcomingTrackFromQueue(_)
                     | PlayerCommand::ClearQueue
                     | PlayerCommand::SetEndless(_)
                     | PlayerCommand::AppendEndless { .. }
@@ -6098,11 +6124,20 @@ pub fn WebStudioProvider(children: Element) -> Element {
             }
             let mut exclude_seen: HashSet<String> = HashSet::new();
             let mut exclude_song_ids: Vec<String> = Vec::new();
+            let deleted_ids = studio.deleted_song_ids.peek().clone();
+            let pending_drop_ids: Vec<String> = studio
+                .pending_drops
+                .peek()
+                .hidden_ids()
+                .map(str::to_string)
+                .collect();
             for id in st
                 .queue
                 .iter()
                 .map(|t| t.id.as_str())
                 .chain(st.session_history_ids.iter().map(String::as_str))
+                .chain(deleted_ids.iter().map(String::as_str))
+                .chain(pending_drop_ids.iter().map(String::as_str))
             {
                 let trimmed = id.trim();
                 if !trimmed.is_empty() && exclude_seen.insert(trimmed.to_string()) {
@@ -7159,7 +7194,26 @@ pub fn WebStudioProvider(children: Element) -> Element {
                             return;
                         }
                         if let Some(ref patch) = curation_patch {
-                            s.apply_remote_curation_patch(player_state, patch);
+                            let removed_upcoming =
+                                s.apply_remote_curation_patch(player_state, patch);
+                            if patch.dropped == Some(true) {
+                                let sid = patch.song_id.trim();
+                                if !sid.is_empty() {
+                                    let is_remote =
+                                        player_state.peek().remote_device_id.is_some();
+                                    if is_remote {
+                                        if let Some(ref mut backup) = *local_backup.write() {
+                                            backup.state.remove_upcoming_track_from_queue(
+                                                sid,
+                                                &mut backup.position_secs,
+                                                &mut backup.duration_secs,
+                                            );
+                                        }
+                                    } else if removed_upcoming {
+                                        player_ctx.remove_upcoming_track_from_queue(sid);
+                                    }
+                                }
+                            }
                         }
                         s.applied_revisions.write().set(domain, rev);
                         schedule_domain_refresh(domain);

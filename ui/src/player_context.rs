@@ -118,6 +118,10 @@ pub enum PlayerCommand {
     /// Atomically removes every occurrence of the given track ID from the queue,
     /// advancing playback once when the active track was removed.
     RemoveTrackFromQueue(String),
+    /// Removes every non-current occurrence of the given track ID from the queue
+    /// without interrupting or advancing the currently active track (used for
+    /// cross-device drop cleanup).
+    RemoveUpcomingTrackFromQueue(String),
     ClearQueue,
     SetOfflineOnly(bool),
     SetReplayGainMode(ReplayGainMode),
@@ -766,21 +770,24 @@ impl PlayerState {
                 self.move_queue_item(*from, *to);
             }
             PlayerCommand::RemoveTrackFromQueue(track_id) => {
-                if track_id.is_empty() {
+                let trimmed = track_id.trim();
+                if trimmed.is_empty() {
                     return;
                 }
+                let matches_id = |t: &PlayerTrack| {
+                    (!t.id.is_empty() && t.id == trimmed)
+                        || t.discovery_track_id
+                            .as_deref()
+                            .is_some_and(|did| !did.is_empty() && did == trimmed)
+                };
                 let matching: Vec<usize> = self
                     .queue
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, t)| (t.id == *track_id).then_some(i))
+                    .filter_map(|(i, t)| matches_id(t).then_some(i))
                     .collect();
                 if matching.is_empty() {
-                    if self
-                        .current_track
-                        .as_ref()
-                        .is_some_and(|t| t.id == *track_id)
-                    {
+                    if self.current_track.as_ref().is_some_and(matches_id) {
                         self.clear_playback(position_secs, duration_secs);
                     }
                     return;
@@ -795,10 +802,13 @@ impl PlayerState {
                 }
                 // Phase 2: remove the (possibly shifted) active track last.
                 if let Some(cur) = self.queue_index {
-                    if self.queue.get(cur).is_some_and(|t| t.id == *track_id) {
+                    if self.queue.get(cur).is_some_and(matches_id) {
                         self.remove_queue_index(cur, position_secs, duration_secs);
                     }
                 }
+            }
+            PlayerCommand::RemoveUpcomingTrackFromQueue(track_id) => {
+                self.remove_upcoming_track_from_queue(track_id, position_secs, duration_secs);
             }
             PlayerCommand::ClearQueue => {
                 self.clear_playback(position_secs, duration_secs);
@@ -972,6 +982,41 @@ impl PlayerState {
             }
         }
         self.sync_shuffle_order();
+    }
+
+    /// Removes every non-current occurrence of `track_id` from the queue without
+    /// interrupting or advancing the currently active track.
+    /// Returns `true` if at least one queue entry was removed.
+    pub fn remove_upcoming_track_from_queue(
+        &mut self,
+        track_id: &str,
+        position_secs: &mut f64,
+        duration_secs: &mut f64,
+    ) -> bool {
+        let trimmed = track_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let matches_id = |t: &PlayerTrack| {
+            (!t.id.is_empty() && t.id == trimmed)
+                || t.discovery_track_id
+                    .as_deref()
+                    .is_some_and(|did| !did.is_empty() && did == trimmed)
+        };
+        let cur_initial = self.queue_index;
+        let matching: Vec<usize> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (Some(i) != cur_initial && matches_id(t)).then_some(i))
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        for idx in matching.into_iter().rev() {
+            self.remove_queue_index(idx, position_secs, duration_secs);
+        }
+        true
     }
 
     fn remove_queue_index(
@@ -1632,6 +1677,18 @@ impl PlayerContext {
             return;
         }
         self.dispatch(PlayerCommand::RemoveTrackFromQueue(track_id.to_string()));
+    }
+
+    /// Removes every non-current occurrence of `track_id` from the playback queue
+    /// without interrupting the currently playing track.
+    pub fn remove_upcoming_track_from_queue(&self, track_id: &str) {
+        let trimmed = track_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.dispatch(PlayerCommand::RemoveUpcomingTrackFromQueue(
+            trimmed.to_string(),
+        ));
     }
 
     pub fn clear_queue(&self) {
@@ -2832,5 +2889,140 @@ mod tests {
             Some(QueueItemOrigin::Manual)
         );
         assert!(state.is_album_context());
+    }
+
+    #[test]
+    fn remove_upcoming_track_preserves_current_and_purges_manual_and_endless_copies() {
+        let mut state = PlayerState::default();
+        let mut pos = 0.0;
+        let mut dur = 0.0;
+
+        let mut e_drop = track("drop-me", 180);
+        e_drop.origin = QueueItemOrigin::Endless;
+        let mut e_keep = track("keep-endless", 190);
+        e_keep.origin = QueueItemOrigin::Endless;
+
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("drop-me", 180),
+                    track("drop-me", 180), // active track at index 1
+                    track("other-1", 200),
+                    track("drop-me", 180), // upcoming manual duplicate
+                    e_drop,                // upcoming endless duplicate
+                    e_keep,
+                ],
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.status = PlaybackStatus::Playing;
+        pos = 42.5;
+        dur = 180.0;
+
+        state.apply_local_command(
+            &PlayerCommand::RemoveUpcomingTrackFromQueue("drop-me".into()),
+            &mut pos,
+            &mut dur,
+        );
+
+        // Currently playing slot stays intact, uninterrupted, with shifted index 0.
+        assert_eq!(state.queue_index, Some(0));
+        assert_eq!(
+            state.current_track.as_ref().map(|t| t.id.as_str()),
+            Some("drop-me")
+        );
+        assert_eq!(state.status, PlaybackStatus::Playing);
+        assert_eq!(pos, 42.5);
+        assert_eq!(dur, 180.0);
+        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["drop-me", "other-1", "keep-endless"]);
+
+        // Now remove an upcoming-only track when another track is playing.
+        state.apply_local_command(
+            &PlayerCommand::RemoveUpcomingTrackFromQueue("keep-endless".into()),
+            &mut pos,
+            &mut dur,
+        );
+        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["drop-me", "other-1"]);
+        assert_eq!(state.queue_index, Some(0));
+        assert_eq!(pos, 42.5);
+    }
+
+    #[test]
+    fn remove_upcoming_track_preserves_shuffle_order_invariants() {
+        let mut state = PlayerState::default();
+        let mut pos = 0.0;
+        let mut dur = 0.0;
+
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("a", 180),
+                    track("b", 180),
+                    track("drop", 180),
+                    track("c", 180),
+                    track("drop", 180),
+                ],
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        state.status = PlaybackStatus::Playing;
+        pos = 15.0;
+
+        state.apply_local_command(
+            &PlayerCommand::RemoveUpcomingTrackFromQueue("drop".into()),
+            &mut pos,
+            &mut dur,
+        );
+
+        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
+        assert_eq!(state.queue_index, Some(1));
+        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("b"));
+        assert_eq!(pos, 15.0);
+        assert_eq!(state.shuffle_order.len(), 3);
+        assert!(state.shuffle_order.iter().all(|&i| i < state.queue.len()));
+        assert_eq!(
+            state.shuffle_cursor.map(|c| state.shuffle_order[c]),
+            state.queue_index
+        );
+    }
+
+    #[test]
+    fn remove_track_from_queue_matches_discovery_track_id_and_removes_all_copies() {
+        let mut state = PlayerState::default();
+        let mut pos = 0.0;
+        let mut dur = 0.0;
+
+        let mut d1 = track("song-d1", 180);
+        d1.discovery_track_id = Some("disc-uuid-1".into());
+        let mut d2 = track("song-d1", 180);
+        d2.discovery_track_id = Some("disc-uuid-1".into());
+        d2.origin = QueueItemOrigin::Endless;
+
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("a", 180), d1, track("b", 180), d2],
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        state.apply_local_command(
+            &PlayerCommand::RemoveTrackFromQueue("disc-uuid-1".into()),
+            &mut pos,
+            &mut dur,
+        );
+
+        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b"]);
+        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("b"));
     }
 }

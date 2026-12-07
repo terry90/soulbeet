@@ -276,4 +276,51 @@ class AutoCustomActionsTest {
             core.enqueuedMutations,
         )
     }
+
+    @Test
+    fun dropDiscoveryRemovesTrackFromQueueEvenIfTrackAdvancedMidEnqueue() = runTest {
+        val core = FakeCoreClient()
+        var activeContext: TrackActionContext? = TrackActionContext(
+            trackId = "song-disc-drop",
+            isPendingDiscovery = true,
+            isStarred = false,
+            discoveryTrackId = "dt-drop-1",
+        )
+        val removedFromQueue = mutableListOf<String>()
+        var skipCalled = false
+
+        val handler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = {
+                val snap = activeContext
+                // Simulate the player advancing to a different track right after capture.
+                if (snap?.trackId == "song-disc-drop") {
+                    activeContext = TrackActionContext(
+                        trackId = "song-next",
+                        isPendingDiscovery = false,
+                        isStarred = false,
+                    )
+                }
+                snap
+            },
+            onUpdateTrackContext = { activeContext = it },
+            onRefreshCustomLayout = {},
+            onSkipToNext = {
+                skipCalled = true
+                true
+            },
+            onRemoveTrackFromQueue = { id ->
+                removedFromQueue.add(id)
+                false
+            },
+        )
+
+        val res = handler.handle(AutoCustomActions.ACTION_DROP_DISCOVERY)
+
+        assertEquals(SessionResult.RESULT_SUCCESS, res.resultCode)
+        assertFalse("Should not skip the newly active track", skipCalled)
+        assertEquals(listOf("song-disc-drop"), removedFromQueue)
+        assertEquals("song-next", activeContext?.trackId)
+    }
 }

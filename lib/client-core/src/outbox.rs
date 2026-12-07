@@ -10,7 +10,10 @@ use sqlx::SqlitePool;
 use tokio::sync::{Mutex as TokioMutex, RwLock};
 use uuid::Uuid;
 
-use crate::db::{is_song_pending_discovery, is_song_pending_discovery_exec, now_unix};
+use crate::cache::CacheManager;
+use crate::db::{
+    delete_tracks_local_tx, is_song_pending_discovery, is_song_pending_discovery_exec, now_unix,
+};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     DrainReport, NavidromeCredentials, OutboxMutation, OutboxRow, OutboxSummary, SoulbeetAuth,
@@ -37,6 +40,7 @@ pub struct MutationOutbox {
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
+    cache: Option<CacheManager>,
     drain_lock: Arc<TokioMutex<()>>,
 }
 
@@ -54,8 +58,14 @@ impl MutationOutbox {
             soulbeet_base_url,
             soulbeet_auth,
             navidrome,
+            cache: None,
             drain_lock: Arc::new(TokioMutex::new(())),
         }
+    }
+
+    pub fn with_cache(mut self, cache: CacheManager) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// Atomically enqueues a mutation and applies its optimistic local state change in one SQLite transaction.
@@ -82,6 +92,15 @@ impl MutationOutbox {
         let payload_json = serde_json::to_string(&mutation)?;
         let kind = mutation.kind_name();
         let song_id = mutation.song_id().to_string();
+
+        let _cache_guard = if matches!(mutation, OutboxMutation::Drop { .. }) {
+            match &self.cache {
+                Some(cache) => Some(cache.lock_cache().await),
+                None => None,
+            }
+        } else {
+            None
+        };
 
         let mut tx = self.pool.begin().await?;
 
@@ -134,6 +153,7 @@ impl MutationOutbox {
         let seq = res.last_insert_rowid();
 
         // Apply immediate optimistic local update inside the same transaction.
+        let mut drop_cleanup: Option<(bool, Vec<String>)> = None;
         match &mutation {
             OutboxMutation::Scrobble {
                 song_id,
@@ -162,6 +182,10 @@ impl MutationOutbox {
                 discovery_track_id,
                 ..
             } => {
+                sqlx::query("DELETE FROM dropped_song_tombstones WHERE song_id = ?")
+                    .bind(song_id)
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query("UPDATE tracks SET is_discovery = 0, updated_at = ? WHERE id = ?")
                     .bind(now)
                     .bind(song_id)
@@ -199,6 +223,10 @@ impl MutationOutbox {
                     .await?;
 
                 if *starred {
+                    sqlx::query("DELETE FROM dropped_song_tombstones WHERE song_id = ?")
+                        .bind(song_id)
+                        .execute(&mut *tx)
+                        .await?;
                     sqlx::query("UPDATE tracks SET is_discovery = 0, updated_at = ? WHERE id = ?")
                         .bind(now)
                         .bind(song_id)
@@ -239,19 +267,49 @@ impl MutationOutbox {
                 discovery_track_id,
                 ..
             } => {
-                sqlx::query("UPDATE tracks SET is_discovery = 0, updated_at = ? WHERE id = ?")
-                    .bind(now)
-                    .bind(song_id)
-                    .execute(&mut *tx)
-                    .await?;
+                // Keep a local `removed` tombstone in `discovery_tracks` so concurrent triage
+                // syncs and Endless never misclassify or resurrect the dropped track before the
+                // outbox drains and Navidrome finishes scanning.
                 if let Some(disc_id) = discovery_track_id {
-                    sqlx::query(
-                        "UPDATE discovery_tracks SET status = 'removed', updated_at = ? WHERE id = ?",
+                    let updated = sqlx::query(
+                        "UPDATE discovery_tracks SET status = 'removed', updated_at = ? WHERE id = ? OR song_id = ?",
                     )
                     .bind(now)
                     .bind(disc_id)
+                    .bind(song_id)
                     .execute(&mut *tx)
                     .await?;
+                    if updated.rows_affected() == 0 {
+                        let meta: Option<(String, String, String, Option<String>)> =
+                            sqlx::query_as(
+                                "SELECT artist_name, title, album_name, path FROM tracks WHERE id = ? LIMIT 1",
+                            )
+                            .bind(song_id)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                        let (artist, title, album, path) = meta.unwrap_or_else(|| {
+                            (String::new(), String::new(), String::new(), None)
+                        });
+                        let album_opt = (!album.is_empty()).then_some(album);
+                        sqlx::query(
+                            r#"
+                            INSERT OR IGNORE INTO discovery_tracks (
+                                id, song_id, artist, title, album, folder_path,
+                                status, exclude_from_core_taste, updated_at
+                            )
+                            VALUES (?, ?, ?, ?, ?, ?, 'removed', 0, ?)
+                            "#,
+                        )
+                        .bind(disc_id)
+                        .bind(song_id)
+                        .bind(&artist)
+                        .bind(&title)
+                        .bind(&album_opt)
+                        .bind(&path)
+                        .bind(now)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
                 } else {
                     sqlx::query(
                         "UPDATE discovery_tracks SET status = 'removed', updated_at = ? WHERE song_id = ?",
@@ -261,10 +319,28 @@ impl MutationOutbox {
                     .execute(&mut *tx)
                     .await?;
                 }
+
+                // Immediately purge the dropped track from tracks, sonic tables (both directions),
+                // playlists, offline_downloads, and offline_pins while retaining the discovery_tracks
+                // tombstone above.
+                let (_, pin_removed, offline_paths) =
+                    delete_tracks_local_tx(&mut tx, &[song_id.as_str()], false).await?;
+                drop_cleanup = Some((pin_removed, offline_paths));
             }
         }
 
         tx.commit().await?;
+
+        if let Some((pin_removed, offline_paths)) = drop_cleanup {
+            for path in offline_paths {
+                let _ = tokio::fs::remove_file(path).await;
+            }
+            if pin_removed {
+                if let Some(ref cache) = self.cache {
+                    cache.reconcile_after_pin_removal_locked().await?;
+                }
+            }
+        }
         Ok(seq)
     }
 

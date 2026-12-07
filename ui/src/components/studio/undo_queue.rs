@@ -57,6 +57,12 @@ impl PendingDropQueue {
         self.hidden_ids.contains(id)
     }
 
+    /// Iterates over all optimistically hidden IDs (`song_id` and `discovery_track_id`)
+    /// awaiting Undo expiration or in-flight server commit.
+    pub fn hidden_ids(&self) -> impl Iterator<Item = &str> {
+        self.hidden_ids.iter().map(String::as_str)
+    }
+
     /// Stages `item` as the active pending drop and hides its IDs optimistically.
     ///
     /// If another drop was already waiting in the Undo bar, returns that previous item

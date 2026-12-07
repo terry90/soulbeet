@@ -1,0 +1,308 @@
+package org.soulbeet.app
+
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.soulbeet.app.data.DeleteGuardPreviewUi
+import org.soulbeet.app.data.PendingDropAction
+import org.soulbeet.app.data.PendingDropMode
+import org.soulbeet.core.FfiConnectCommand
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectQueueItem
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
+import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiOutboxMutation
+import org.soulbeet.core.FfiPlaybackSnapshot
+import org.soulbeet.media.SoulbeetMediaRepository
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class DropCleanupViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun newViewModel(): Pair<MainViewModel, ConnectRemoteControlTest.StubCoreClient> {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MainViewModel(app)
+        val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
+        vm.coreClientProvider = { core }
+        vm.ioDispatcher = testDispatcher
+        return vm to core
+    }
+
+    @Test
+    fun applyRemoteCurationPatchDropPurgesUpcomingQueueAndDeletesLocalCache() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        val removedUpcoming = mutableListOf<String>()
+        val removedAll = mutableListOf<String>()
+        vm.removeUpcomingTrackFromQueueAction = { removedUpcoming.add(it) }
+        vm.removeTrackFromQueueAction = { removedAll.add(it) }
+
+        vm.applyRemoteCurationPatch(
+            FfiCurationPatch(
+                songId = "song-remote-drop",
+                starred = false,
+                rating = null,
+                dropped = true,
+                kept = null,
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("song-remote-drop"), removedUpcoming)
+        assertTrue("Cross-device drop must not abruptly remove active slot", removedAll.isEmpty())
+        assertEquals(listOf("song-remote-drop"), core.deletedTrackIds)
+    }
+
+    @Test
+    fun confirmGuardedRemovalPurgesTrackFromQueueForBothLibraryAndDiscovery() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel()
+        val removedAll = mutableListOf<String>()
+        vm.removeTrackFromQueueAction = { removedAll.add(it) }
+
+        vm.confirmGuardedRemoval(
+            DeleteGuardPreviewUi(
+                songId = "lib-queued-1",
+                trackTitle = "Library Song",
+                trackArtist = "Artist",
+                isPendingDiscovery = false,
+                discoveryTrackId = null,
+                canDelete = true,
+                soleOwner = true,
+                otherListeners = emptyList(),
+                ownPlaylists = emptyList(),
+                blockReason = null,
+            ),
+        )
+        vm.confirmGuardedRemoval(
+            DeleteGuardPreviewUi(
+                songId = "disc-queued-2",
+                trackTitle = "Discovery Song",
+                trackArtist = "Artist",
+                isPendingDiscovery = true,
+                discoveryTrackId = "dt-2",
+                canDelete = true,
+                soleOwner = true,
+                otherListeners = emptyList(),
+                ownPlaylists = emptyList(),
+                blockReason = null,
+            ),
+        )
+
+        assertEquals(listOf("lib-queued-1", "disc-queued-2"), removedAll)
+    }
+
+    @Test
+    fun commitDropMutationRemovesQueueForBothModesAndPreservesDiscoveryTombstone() = runTest(testDispatcher) {
+        val (vm, core) = newViewModel()
+        val removedAll = mutableListOf<String>()
+        vm.removeTrackFromQueueAction = { removedAll.add(it) }
+
+        vm.commitDropMutation(
+            PendingDropAction(
+                trackId = "disc-song-1",
+                title = "Discovery Track",
+                artist = "Artist",
+                discoveryTrackId = "dt-1",
+                mode = PendingDropMode.DropDiscovery,
+                sourceLabel = "Discovery",
+                createdAtMs = 0L,
+            ),
+        )
+        vm.commitDropMutation(
+            PendingDropAction(
+                trackId = "lib-song-2",
+                title = "Library Track",
+                artist = "Artist",
+                discoveryTrackId = null,
+                mode = PendingDropMode.DeleteFromLibrary,
+                sourceLabel = "Library",
+                createdAtMs = 0L,
+            ),
+        )
+        advanceUntilIdle()
+
+        assertEquals(listOf("disc-song-1", "lib-song-2"), removedAll)
+        assertEquals(
+            listOf(
+                FfiOutboxMutation.Drop(
+                    songId = "disc-song-1",
+                    discoveryTrackId = "dt-1",
+                    confirmDelete = false,
+                ),
+                FfiOutboxMutation.Drop(
+                    songId = "lib-song-2",
+                    discoveryTrackId = null,
+                    confirmDelete = true,
+                ),
+            ),
+            core.enqueuedMutations,
+        )
+        // DropDiscovery delegates local deletion to OutboxMutation.Drop to preserve the 'removed'
+        // tombstone, whereas DeleteFromLibrary also calls deleteTracksLocal immediately.
+        assertEquals(listOf("lib-song-2"), core.deletedTrackIds)
+    }
+
+    @Test
+    fun pendingDropTracksAreExcludedDuringUndoWindowAndClearedOnUndoOrCommit() = runTest(testDispatcher) {
+        val (vm, _) = newViewModel()
+        val repo = SoulbeetMediaRepository()
+        vm.mediaRepository = repo
+        val seenPendingDuringQueueRemoval = mutableListOf<Set<String>>()
+        vm.removeTrackFromQueueAction = { _ ->
+            seenPendingDuringQueueRemoval.add(repo.pendingDropTrackIds.value)
+        }
+
+        vm.dropDiscoveryTrackWithUndo(
+            trackId = "disc-undo-1",
+            title = "Preview Song",
+            artist = "Artist",
+            discoveryTrackId = "dt-undo-1",
+        )
+        // Must already be registered BEFORE queue removal so immediate Endless refill cannot re-add it.
+        assertEquals(listOf(setOf("disc-undo-1")), seenPendingDuringQueueRemoval)
+        assertTrue(repo.pendingDropTrackIds.value.contains("disc-undo-1"))
+
+        vm.undoPendingDrop()
+        assertFalse(repo.pendingDropTrackIds.value.contains("disc-undo-1"))
+
+        // Staging guarded library removal registers track ID and commitDropMutation clears it after commit.
+        vm.confirmGuardedRemoval(
+            DeleteGuardPreviewUi(
+                songId = "lib-undo-2",
+                trackTitle = "Library Track",
+                trackArtist = "Artist",
+                isPendingDiscovery = false,
+                discoveryTrackId = null,
+                canDelete = true,
+                soleOwner = true,
+                otherListeners = emptyList(),
+                ownPlaylists = emptyList(),
+                blockReason = null,
+            ),
+        )
+        assertTrue(repo.pendingDropTrackIds.value.contains("lib-undo-2"))
+
+        // Undo clears pending timer first, then simulate commit clearing a staged ID.
+        vm.undoPendingDrop()
+        repo.addPendingDropTrackId("lib-undo-2")
+        vm.commitDropMutation(
+            PendingDropAction(
+                trackId = "lib-undo-2",
+                title = "Library Track",
+                artist = "Artist",
+                discoveryTrackId = null,
+                mode = PendingDropMode.DeleteFromLibrary,
+                sourceLabel = "Library",
+                createdAtMs = 0L,
+            ),
+        )
+        advanceUntilIdle()
+        assertFalse(repo.pendingDropTrackIds.value.contains("lib-undo-2"))
+    }
+
+    @Test
+    fun purgeAlbumDeletionFromQueueRemovesAllRemoteIndicesDescendingWithoutTouchingLocalQueue() =
+        runTest(testDispatcher) {
+            val (vm, _) = newViewModel()
+            val localRemoved = mutableListOf<String>()
+            var localSkipped = false
+            val remoteCommands = mutableListOf<FfiConnectCommand>()
+            vm.removeTrackFromQueueAction = { localRemoved.add(it) }
+            vm.skipNextAction = { localSkipped = true }
+            vm.remoteCommandSender = { remoteCommands.add(it) }
+
+            val remoteSnap = FfiPlaybackSnapshot(
+                songId = "alb-protected-1",
+                title = "Protected Song",
+                artist = "Artist",
+                album = "Album",
+                coverArtId = null,
+                isPlaying = true,
+                positionMs = 10_000uL,
+                durationMs = 180_000uL,
+                queueSongIds = listOf("other-0", "alb-del-1", "alb-protected-1", "alb-del-2", "alb-del-1"),
+                queueIndex = 2u,
+                queueWindowStart = 10u,
+                volume = 0.8f,
+                isPendingDiscovery = false,
+                updatedAtUnix = 1_000L,
+                updatedAtMs = 1_000_000L,
+                shuffle = false,
+                repeatMode = FfiConnectRepeatMode.OFF,
+                muted = false,
+                queueTracks = listOf(
+                    FfiConnectQueueItem("other-0", "Other", "A", "Album", null, 180_000uL),
+                    FfiConnectQueueItem("alb-del-1", "Del 1", "A", "Album", null, 180_000uL),
+                    FfiConnectQueueItem("alb-protected-1", "Prot", "A", "Album", null, 180_000uL),
+                    FfiConnectQueueItem("alb-del-2", "Del 2", "A", "Album", null, 180_000uL),
+                    FfiConnectQueueItem("alb-del-1", "Del 1 Dup", "A", "Album", null, 180_000uL),
+                ),
+                queueTracksOffset = 10u,
+                endless = true,
+            )
+            val remoteDevice = FfiConnectDevice(
+                deviceId = "desktop-remote",
+                name = "Studio Mac",
+                platform = FfiDevicePlatform.DESKTOP,
+                isActive = true,
+                lastSeenUnix = 1_000L,
+                snapshot = remoteSnap,
+            )
+            vm.onConnectStateUpdated(
+                FfiConnectState(
+                    connected = true,
+                    activeDeviceId = "desktop-remote",
+                    devices = listOf(remoteDevice),
+                    snapshots = mapOf("desktop-remote" to remoteSnap),
+                ),
+            )
+            vm.selectRemoteDeviceToControl("desktop-remote")
+            assertTrue("ViewModel should enter remote control mode", vm.uiState.value.isRemoteControlling)
+
+            vm.purgeAlbumDeletionFromQueue(
+                deletedSongIds = listOf("alb-del-1", "alb-del-2"),
+                protectedSongIds = setOf("alb-protected-1"),
+            )
+
+            assertTrue("Local queue must not be mutated when controlling remote device", localRemoved.isEmpty())
+            assertFalse("Local player must not skip when controlling remote device", localSkipped)
+            assertEquals(
+                listOf(
+                    FfiConnectCommand.RemoveFromQueue(index = 14u),
+                    FfiConnectCommand.RemoveFromQueue(index = 13u),
+                    FfiConnectCommand.RemoveFromQueue(index = 11u),
+                    FfiConnectCommand.Next,
+                ),
+                remoteCommands,
+            )
+        }
+}

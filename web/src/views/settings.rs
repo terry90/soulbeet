@@ -375,7 +375,7 @@ fn PlaybackAudioPanel() -> Element {
                                         r#type: "button",
                                         role: "radio",
                                         aria_checked: if selected { "true" } else { "false" },
-                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] transition-colors cursor-pointer {btn_class}",
+                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] whitespace-nowrap transition-colors cursor-pointer {btn_class}",
                                         onclick: move |_| player.set_replay_gain_mode(option),
                                         "{option.label()}"
                                     }
@@ -628,7 +628,7 @@ fn EndlessPlaybackPanel() -> Element {
                                         r#type: "button",
                                         role: "radio",
                                         aria_checked: if selected { "true" } else { "false" },
-                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] transition-colors cursor-pointer {btn_class}",
+                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] whitespace-nowrap transition-colors cursor-pointer {btn_class}",
                                         onclick: move |_| {
                                             if feel_sig() != option {
                                                 feel_sig.set(option);
@@ -667,7 +667,7 @@ fn EndlessPlaybackPanel() -> Element {
                                 r#type: "button",
                                 aria_label: "Decrease Endless batch size",
                                 disabled: batch_size <= 1,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
                                     let next = (batch_size - 1).clamp(1, 20);
                                     batch_sig.set(next);
@@ -685,7 +685,7 @@ fn EndlessPlaybackPanel() -> Element {
                                 r#type: "button",
                                 aria_label: "Increase Endless batch size",
                                 disabled: batch_size >= 20,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
                                     let next = (batch_size + 1).clamp(1, 20);
                                     batch_sig.set(next);
@@ -713,7 +713,7 @@ fn EndlessPlaybackPanel() -> Element {
                                 r#type: "button",
                                 aria_label: "Decrease Endless refill trigger",
                                 disabled: trigger_remaining <= 1,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
                                     let next = (trigger_remaining - 1).clamp(1, 10);
                                     trigger_sig.set(next);
@@ -731,7 +731,7 @@ fn EndlessPlaybackPanel() -> Element {
                                 r#type: "button",
                                 aria_label: "Increase Endless refill trigger",
                                 disabled: trigger_remaining >= 10,
-                                class: "w-8 h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
+                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
                                 onclick: move |_| {
                                     let next = (trigger_remaining + 1).clamp(1, 10);
                                     trigger_sig.set(next);

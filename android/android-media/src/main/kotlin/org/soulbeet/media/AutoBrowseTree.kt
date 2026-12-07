@@ -707,6 +707,24 @@ object AutoBrowseTree {
         }
     }
 
+    /**
+     * Removes every non-current occurrence of [trackId] from [player]'s queue without
+     * interrupting or advancing the currently active media item (used for cross-device drops).
+     * Returns the number of removed queue entries.
+     */
+    fun removeUpcomingTrackFromQueue(player: Player, trackId: String): Int {
+        if (trackId.isBlank()) return 0
+        val currentIdx = player.currentMediaItemIndex
+        var removed = 0
+        for (i in player.mediaItemCount - 1 downTo 0) {
+            if (i != currentIdx && resolveTrackId(player.getMediaItemAt(i)) == trackId) {
+                player.removeMediaItem(i)
+                removed++
+            }
+        }
+        return removed
+    }
+
     internal fun isArtLocallyCached(core: CoreClient?, coverArtId: String?): Boolean {
         val cid = coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val rawPath = runCatching { core?.coverArtLocalPathSync(cid) }.getOrNull()

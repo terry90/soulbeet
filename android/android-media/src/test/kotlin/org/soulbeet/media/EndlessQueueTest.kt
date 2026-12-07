@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.soulbeet.core.FfiEndlessFeel
+import org.soulbeet.core.FfiEndlessTrack
 
 @RunWith(RobolectricTestRunner::class)
 class EndlessQueueTest {
@@ -183,6 +184,162 @@ class EndlessQueueTest {
             "getShuffleModeEnabled" -> shuffleEnabled
             "getCurrentTimeline" -> timeline
             "getMediaItemAt" -> items[(args!![0] as Int)]
+            else -> throw UnsupportedOperationException("Unexpected Player call: ${method.name}")
+        }
+    } as Player
+
+    @Test
+    fun removeUpcomingTrackFromQueuePreservesCurrentAndPurgesManualAndEndlessCopies() {
+        val queue = mutableListOf(
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-1"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-1"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("other-1"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-1"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-1"), "org.soulbeet.art", isEndless = true),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("keep-1"), "org.soulbeet.art", isEndless = true),
+        )
+        var currentIndex = 1
+        var paused = false
+        var seekedNext = false
+        val player = mutableFakePlayer(
+            queue = queue,
+            getCurrentIndex = { currentIndex },
+            setCurrentIndex = { currentIndex = it },
+            onPause = { paused = true },
+            onSeekNext = { seekedNext = true },
+        )
+
+        val removed = AutoBrowseTree.removeUpcomingTrackFromQueue(player, "drop-1")
+
+        assertEquals(3, removed)
+        assertFalse("Must never pause current playback", paused)
+        assertFalse("Must never skip active track", seekedNext)
+        assertEquals(0, currentIndex)
+        assertEquals(
+            listOf("drop-1", "other-1", "keep-1"),
+            queue.map { AutoBrowseTree.resolveTrackId(it) },
+        )
+    }
+
+    @Test
+    fun removeTrackFromQueueRemovesAllOccurrencesAndAdvancesCurrent() {
+        val queue = mutableListOf(
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("a"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-2"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("b"), "org.soulbeet.art", isEndless = false),
+            AutoBrowseTree.mapTrack(FakeCoreClient.sampleTrack("drop-2"), "org.soulbeet.art", isEndless = true),
+        )
+        var currentIndex = 1
+        var seekedNext = false
+        val player = mutableFakePlayer(
+            queue = queue,
+            getCurrentIndex = { currentIndex },
+            setCurrentIndex = { currentIndex = it },
+            onPause = {},
+            onSeekNext = {
+                seekedNext = true
+                if (currentIndex + 1 < queue.size) currentIndex += 1
+            },
+        )
+
+        val advanced = AutoBrowseTree.removeTrackFromQueue(player, "drop-2")
+
+        assertTrue(advanced)
+        assertTrue(seekedNext)
+        assertEquals(listOf("a", "b"), queue.map { AutoBrowseTree.resolveTrackId(it) })
+        assertEquals(1, currentIndex)
+    }
+
+    @Test
+    fun pendingDropTrackIdsExcludedFromEndlessRequestAndResponse() {
+        val repo = SoulbeetMediaRepository()
+        repo.addPendingDropTrackId("drop-undo-1")
+        repo.addPendingDropTrackId("  drop-undo-2  ")
+        assertEquals(setOf("drop-undo-1", "drop-undo-2"), repo.pendingDropTrackIds.value)
+
+        val excludeIds = EndlessQueueHelper.buildExcludeSongIds(
+            currentQueueIds = listOf("q-1", "q-2"),
+            sessionHistoryIds = listOf("h-1", "q-1"),
+            pendingDropTrackIds = repo.pendingDropTrackIds.value,
+        )
+        assertEquals(listOf("q-1", "q-2", "h-1", "drop-undo-1", "drop-undo-2"), excludeIds)
+
+        fun endlessTrack(id: String) = FfiEndlessTrack(
+            songId = id,
+            title = "Track $id",
+            artist = "Artist",
+            album = null,
+            albumId = null,
+            coverArtId = null,
+            duration = 180L,
+            rating = 0u,
+            starred = false,
+            isDiscovery = false,
+            reasonLabel = "Sonic match",
+            rgTrackGain = null,
+            rgAlbumGain = null,
+            rgTrackPeak = null,
+            rgAlbumPeak = null,
+            score = 0.85f,
+        )
+
+        val fresh = EndlessQueueHelper.filterFreshEndlessTracks(
+            tracks = listOf(
+                endlessTrack("q-1"),
+                endlessTrack("drop-undo-1"),
+                endlessTrack("fresh-1"),
+                endlessTrack("drop-undo-2"),
+                endlessTrack(""),
+            ),
+            existingQueueIds = setOf("q-1"),
+            pendingDropTrackIds = repo.pendingDropTrackIds.value,
+        )
+        assertEquals(listOf("fresh-1"), fresh.map { it.songId })
+
+        repo.removePendingDropTrackId("drop-undo-1")
+        assertEquals(setOf("drop-undo-2"), repo.pendingDropTrackIds.value)
+        repo.reset()
+        assertTrue(repo.pendingDropTrackIds.value.isEmpty())
+    }
+
+    private fun mutableFakePlayer(
+        queue: MutableList<MediaItem>,
+        getCurrentIndex: () -> Int,
+        setCurrentIndex: (Int) -> Unit,
+        onPause: () -> Unit,
+        onSeekNext: () -> Unit,
+    ): Player = Proxy.newProxyInstance(
+        Player::class.java.classLoader,
+        arrayOf(Player::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "getMediaItemCount" -> queue.size
+            "getCurrentMediaItemIndex" -> getCurrentIndex()
+            "getMediaItemAt" -> queue[(args!![0] as Int)]
+            "removeMediaItem" -> {
+                val idx = args!![0] as Int
+                queue.removeAt(idx)
+                val cur = getCurrentIndex()
+                if (idx < cur) setCurrentIndex(cur - 1)
+                Unit
+            }
+            "getNextMediaItemIndex" -> {
+                val cur = getCurrentIndex()
+                if (cur + 1 < queue.size) cur + 1 else C.INDEX_UNSET
+            }
+            "getPlayWhenReady" -> true
+            "isPlaying" -> true
+            "getPlaybackState" -> Player.STATE_READY
+            "seekToNextMediaItem" -> {
+                onSeekNext()
+                Unit
+            }
+            "play" -> Unit
+            "prepare" -> Unit
+            "pause" -> {
+                onPause()
+                Unit
+            }
             else -> throw UnsupportedOperationException("Unexpected Player call: ${method.name}")
         }
     } as Player

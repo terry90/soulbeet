@@ -954,13 +954,14 @@ fun DiscoveryCurationRow(
 }
 
 /**
- * Interactive 1–5★ gold rating strip with 48dp touch targets.
+ * Interactive 1-5 star gold rating strip with configurable button size (default 48dp touch targets).
  */
 @Composable
 fun StarStrip(
     rating: Int,
     onRate: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    buttonSize: Dp = 48.dp,
 ) {
     val colors = LocalSoulbeetColors.current
     Row(
@@ -972,7 +973,7 @@ fun StarStrip(
             val filled = star <= rating
             IconButton(
                 onClick = { onRate(if (star == rating) 0 else star) },
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(buttonSize),
             ) {
                 Icon(
                     imageVector = if (filled) Icons.Filled.Star else Icons.Outlined.StarOutline,
