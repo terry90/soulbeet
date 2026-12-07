@@ -24,6 +24,7 @@ pub(crate) struct FakeHistory {
     pub top_tracks: Vec<PlayedTrack>,
     pub listens: Vec<Listen>,
     pub favourites: Vec<TrackRef>,
+    pub hated: Vec<TrackRef>,
     pub known: KnownMusic,
     pub fails: bool,
 }
@@ -77,6 +78,10 @@ impl ListeningHistory for FakeHistory {
 
     async fn favourites(&self) -> Result<Vec<TrackRef>, HistoryError> {
         self.answer(&self.favourites, usize::MAX)
+    }
+
+    async fn hated(&self) -> Result<Vec<TrackRef>, HistoryError> {
+        self.answer(&self.hated, usize::MAX)
     }
 
     async fn known(&self) -> Result<KnownMusic, HistoryError> {

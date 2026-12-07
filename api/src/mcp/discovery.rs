@@ -358,14 +358,35 @@ async fn remove_discovery_track(
         Err(e) => return failed(e),
     };
     let call = args.as_value();
-    let (db, queue, user) = (
+    let (db, queue, navidrome, user) = (
         state.db.clone(),
         state.acquire.queue.clone(),
+        state.navidrome.clone(),
         caller.ctx.id(),
     );
     let work = async move {
-        let removed = discovery::remove_in(&db, &queue, &user, &track_id).await;
+        let recording_mbid = crate::core::listenbrainz_feedback::lookup_discovery_recording_mbid(
+            &db,
+            navidrome.as_ref(),
+            &user,
+            &track_id,
+        )
+        .await;
+        let removed = discovery::remove_in_with_mbid(
+            &db,
+            &queue,
+            &user,
+            &track_id,
+            recording_mbid.as_deref(),
+        )
+        .await;
         if removed.is_ok() {
+            crate::core::listenbrainz_feedback::spawn_publish_if_enabled(
+                db.clone(),
+                user.as_str(),
+                recording_mbid.as_deref(),
+                soulbeet::listenbrainz::models::FeedbackScore::Hate,
+            );
             crate::core::scan::spawn_quick_scan(user.clone());
         }
         track_answer(&args, &track_id, removed, "removed")

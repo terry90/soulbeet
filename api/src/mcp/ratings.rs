@@ -116,10 +116,21 @@ async fn set_star(
         Err(e) => return failed(e),
     };
     let call = args.as_value();
-    let caller_user = caller.ctx.id();
+    let (db, caller_user) = (state.db.clone(), caller.ctx.id());
     let work = async move {
         match ratings::star(&navi, &target, starred).await {
             Ok(a) => {
+                if matches!(target, Target::Song(_)) {
+                    crate::core::listenbrainz_feedback::spawn_publish_transition(
+                        db.clone(),
+                        caller_user.as_str(),
+                        a.recording_mbid.as_deref(),
+                        a.previously_starred,
+                        a.previous_rating,
+                        starred,
+                        a.previous_rating,
+                    );
+                }
                 let patch = matches!(target, Target::Song(_)).then(|| shared::events::CurationPatch {
                     song_id: target.id().to_string(),
                     starred: Some(starred),

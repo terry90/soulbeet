@@ -66,6 +66,8 @@ pub struct UserSettings {
     pub navidrome_banner_dismissed: bool,
     pub listenbrainz_username: Option<String>,
     pub listenbrainz_token: Option<String>,
+    #[serde(default)]
+    pub listenbrainz_publish_feedback: bool,
     pub discovery_enabled: bool,
     pub discovery_seasonal_enabled: bool,
     pub discovery_track_count: String,
@@ -116,6 +118,7 @@ impl Default for UserSettings {
             navidrome_banner_dismissed: false,
             listenbrainz_username: None,
             listenbrainz_token: None,
+            listenbrainz_publish_feedback: false,
             discovery_enabled: false,
             discovery_seasonal_enabled: false,
             discovery_track_count: String::new(),
@@ -151,6 +154,8 @@ pub struct UpdateUserSettings {
     pub listenbrainz_username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listenbrainz_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listenbrainz_publish_feedback: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,6 +217,7 @@ impl UserSettings {
             navidrome_banner_dismissed: false,
             listenbrainz_username: None,
             listenbrainz_token: None,
+            listenbrainz_publish_feedback: false,
             discovery_enabled: false,
             discovery_seasonal_enabled: true,
             discovery_track_count: r#"{"Conservative":10,"Balanced":10,"Adventurous":10}"#.to_string(),
@@ -274,6 +280,7 @@ impl UserSettings {
             navidrome_banner_dismissed,
             listenbrainz_username,
             listenbrainz_token,
+            listenbrainz_publish_feedback,
             discovery_enabled,
             discovery_seasonal_enabled,
             discovery_track_count,
@@ -308,6 +315,18 @@ impl UserSettings {
             .execute(&mut *tx)
             .await
             .map_err(|e| e.to_string())?;
+        // Keep the token-required invariant atomic against concurrent token-clear / toggle races.
+        sqlx::query(
+            "UPDATE user_settings
+             SET listenbrainz_publish_feedback = 0
+             WHERE user_id = ?
+               AND listenbrainz_publish_feedback != 0
+               AND TRIM(COALESCE(listenbrainz_token, '')) = ''",
+        )
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
         if clears_blocks {
             super::deletion_block::DeletionBlockRow::clear_in(&mut tx, user_id).await?;
         }

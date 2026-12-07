@@ -686,6 +686,11 @@ pub trait ListeningHistory: Send + Sync {
     /// Most recently favoured first, so a generator taking the first few gets the user's
     /// current favourites.
     async fn favourites(&self) -> std::result::Result<Vec<TrackRef>, HistoryError>;
+    /// Tracks explicitly marked as disliked or hated in this source, excluded from future
+    /// recommendations without penalizing the rest of the artist's catalog.
+    async fn hated(&self) -> std::result::Result<Vec<TrackRef>, HistoryError> {
+        Ok(Vec::new())
+    }
     /// Every artist and track the user already has, which no generator may recommend.
     async fn known(&self) -> std::result::Result<KnownMusic, HistoryError>;
 }

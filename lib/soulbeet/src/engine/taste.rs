@@ -108,6 +108,7 @@ async fn profile_of(
         errors,
     );
     let favourites = or_empty(history.favourites().await, errors);
+    let hated = or_empty(history.hated().await, errors);
 
     let recent = if month.is_empty() {
         recent_artists(&or_empty(history.listens(RECENT_LISTENS).await, errors))
@@ -150,6 +151,9 @@ async fn profile_of(
     }
     for track in &favourites {
         known.add_track(track);
+    }
+    for track in &hated {
+        known.add_excluded_track(track);
     }
     for artist in &favourite_artists {
         known.add_artist(artist);
@@ -568,6 +572,45 @@ mod tests {
             .profile
             .known
             .knows_track(&track("Vela Norte", None, "Foglight", None)));
+    }
+
+    #[tokio::test]
+    async fn hated_tracks_exclude_recording_without_marking_artist_known() {
+        let hated_mbid = "33333333-3333-4333-8333-333333333333";
+        let hated_artist_mbid = "44444444-4444-4444-8444-444444444444";
+        let history = FakeHistory {
+            name: "ListenBrainz",
+            top_artists: vec![played("Static Harbor", Some(SH), 12)],
+            hated: vec![track(
+                "Unknown Artist",
+                Some(hated_artist_mbid),
+                "Bad Track",
+                Some(hated_mbid),
+            )],
+            ..Default::default()
+        };
+        let k = FakeKnowledge {
+            mbids: [("static harbor", SH)].into(),
+            tags: [(SH, vec![tag("dream pop", 1.0)])].into(),
+            ..Default::default()
+        };
+        let b = build_profile(&[Arc::new(history) as Arc<dyn ListeningHistory>], &k).await;
+        assert!(b.profile.known.knows_track(&track(
+            "Unknown Artist",
+            None,
+            "Bad Track",
+            None
+        )));
+        assert!(b.profile.known.knows_track(&track(
+            "Different Name",
+            None,
+            "Different Title",
+            Some(hated_mbid)
+        )));
+        assert!(!b
+            .profile
+            .known
+            .knows_artist(&artist("Unknown Artist", Some(hated_artist_mbid))));
     }
 
     #[tokio::test]

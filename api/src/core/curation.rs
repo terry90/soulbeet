@@ -12,6 +12,7 @@ use shared::client::{
 use shared::download::{ArchivalUpgradeOutcome, TriggerArchivalUpgradeRequest};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::{DeletionReason, DiscoveryStatus, DiscoveryTrack};
+use soulbeet::listenbrainz::models::FeedbackScore;
 use soulbeet::navidrome::models::{SubsonicAlbum, SubsonicSong};
 use soulbeet::navidrome::StarTarget;
 use tracing::warn;
@@ -20,11 +21,12 @@ use crate::auth::UserCtx;
 use crate::core::database_failure;
 use crate::core::delete_guard::{pending_track_of, song_not_found, ForgetVia, Guard, Origin, Verdict};
 use crate::core::discovery::{
-    is_not_pending, promote_to_with_archival, remove_in, track_not_pending, DiscoveryEffects,
-    Replace,
+    is_not_pending, promote_to_with_archival, remove_in_with_mbid, track_not_pending,
+    DiscoveryEffects, Replace,
 };
 use crate::core::index::ServerNavidrome;
 use crate::core::library::{album_not_found, navidrome_failure, navidrome_for};
+use crate::core::listenbrainz_feedback;
 use crate::import_queue::ImportQueue;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user_settings::UserSettings;
@@ -603,6 +605,15 @@ pub(crate) async fn star_track_in(
         }
     };
     navi.set_star(ctx, &song_id, req.starred).await?;
+    listenbrainz_feedback::spawn_publish_transition(
+        guard.db.clone(),
+        &ctx.user_id,
+        song.music_brainz_id.as_deref(),
+        song.starred.is_some(),
+        song.user_rating,
+        req.starred,
+        song.user_rating,
+    );
 
     let mut promoted_discovery = false;
     let applied_rating = song.user_rating.filter(|r| *r > 0);
@@ -774,6 +785,16 @@ pub(crate) async fn rate_track_in(
         return Err(err);
     }
 
+    listenbrainz_feedback::spawn_publish_transition(
+        guard.db.clone(),
+        &ctx.user_id,
+        song.music_brainz_id.as_deref(),
+        song.starred.is_some(),
+        song.user_rating,
+        song.starred.is_some(),
+        (req.rating > 0).then_some(req.rating),
+    );
+
     let guard_preview = if !is_pending_discovery && req.rating == 1 {
         let settings = UserSettings::get_in(guard.db, &ctx.user_id)
             .await
@@ -922,6 +943,7 @@ pub(crate) async fn drop_track_with_outcome_in(
             }
 
             let reason = req.reason.unwrap_or(DeletionReason::Cleanup);
+            let recording_mbid = checked.song.mbz_recording_id.clone();
             guard
                 .carry_out(
                     &user,
@@ -932,6 +954,14 @@ pub(crate) async fn drop_track_with_outcome_in(
                 )
                 .await
                 .map_err(|e| e.into_failure())?;
+            if reason == DeletionReason::Disliked {
+                listenbrainz_feedback::spawn_publish_if_enabled(
+                    guard.db.clone(),
+                    &ctx.user_id,
+                    recording_mbid.as_deref(),
+                    FeedbackScore::Hate,
+                );
+            }
             crate::events::notify_user(
                 &ctx.id(),
                 &[
@@ -988,6 +1018,7 @@ pub(crate) async fn drop_track_with_outcome_in(
 
             // Protect the shared file: unstar and rate 1★ for this listener only so it drops
             // out of their personal mixes without affecting anyone else.
+            let prev_song = navi.get_song(ctx, &req.song_id).await.ok().flatten();
             let starred = match navi.set_star(ctx, &req.song_id, false).await {
                 Ok(()) => Some(false),
                 Err(e) => {
@@ -1008,6 +1039,21 @@ pub(crate) async fn drop_track_with_outcome_in(
                     None
                 }
             };
+            if let Some(ref song) = prev_song {
+                let prev_starred = song.starred.is_some();
+                let prev_rating = song.user_rating;
+                let next_starred = starred.unwrap_or(prev_starred);
+                let next_rating = rating.or(prev_rating);
+                listenbrainz_feedback::spawn_publish_transition(
+                    guard.db.clone(),
+                    &ctx.user_id,
+                    song.music_brainz_id.as_deref(),
+                    prev_starred,
+                    prev_rating,
+                    next_starred,
+                    next_rating,
+                );
+            }
             crate::events::notify_user(
                 &ctx.id(),
                 &[
@@ -1055,7 +1101,19 @@ async fn drop_pending_discovery(
     track: DiscoveryTrack,
 ) -> Result<DropOutcome, Failure> {
     let user = ctx.id();
-    if let Err(not_done) = remove_in(guard.db, queue, &user, &track.id).await {
+    let recording_mbid = if !song_id.is_empty() {
+        navi.get_song(ctx, song_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.music_brainz_id)
+            .and_then(|raw| listenbrainz_feedback::normalize_recording_mbid(Some(&raw)))
+    } else {
+        None
+    };
+    if let Err(not_done) =
+        remove_in_with_mbid(guard.db, queue, &user, &track.id, recording_mbid.as_deref()).await
+    {
         let failure = not_done.into_failure();
         if is_not_pending(&failure) {
             if let Some(existing) =
@@ -1074,6 +1132,13 @@ async fn drop_pending_discovery(
         }
         return Err(failure);
     }
+
+    listenbrainz_feedback::spawn_publish_if_enabled(
+        guard.db.clone(),
+        &ctx.user_id,
+        recording_mbid.as_deref(),
+        FeedbackScore::Hate,
+    );
 
     if !song_id.is_empty() && track.song_id.as_deref() != Some(song_id) {
         crate::core::sonic::SONIC
@@ -1350,18 +1415,39 @@ pub(crate) async fn drop_album_with_outcome_in(
         let mut protected_tracks: u32 = 0;
         let mut protected_song_ids: Vec<String> = Vec::with_capacity(album.song.len());
         for song in &album.song {
-            if let Err(e) = navi.set_star(ctx, &song.id, false).await {
-                warn!(
-                    "Could not unstar song {} during protect-only album hide: {}",
-                    song.id, e.message
-                );
-            }
-            if let Err(e) = navi.set_rating(ctx, &song.id, 1).await {
-                warn!(
-                    "Could not set 1★ on song {} during protect-only album hide: {}",
-                    song.id, e.message
-                );
-            }
+            let unstarred_ok = match navi.set_star(ctx, &song.id, false).await {
+                Ok(()) => true,
+                Err(e) => {
+                    warn!(
+                        "Could not unstar song {} during protect-only album hide: {}",
+                        song.id, e.message
+                    );
+                    false
+                }
+            };
+            let rated_ok = match navi.set_rating(ctx, &song.id, 1).await {
+                Ok(()) => true,
+                Err(e) => {
+                    warn!(
+                        "Could not set 1★ on song {} during protect-only album hide: {}",
+                        song.id, e.message
+                    );
+                    false
+                }
+            };
+            let prev_starred = song.starred.is_some();
+            let prev_rating = song.user_rating;
+            let next_starred = if unstarred_ok { false } else { prev_starred };
+            let next_rating = if rated_ok { Some(1) } else { prev_rating };
+            listenbrainz_feedback::spawn_publish_transition(
+                guard.db.clone(),
+                &ctx.user_id,
+                song.music_brainz_id.as_deref(),
+                prev_starred,
+                prev_rating,
+                next_starred,
+                next_rating,
+            );
             protected_tracks += 1;
             protected_song_ids.push(song.id.clone());
         }
@@ -2805,5 +2891,60 @@ mod tests {
         assert_eq!(outcome.result.protected_song_ids.len(), 2);
         assert!(file1.exists(), "protect_only must never delete file1");
         assert!(file2.exists(), "protect_only must never delete file2");
+    }
+
+    #[tokio::test]
+    async fn drop_pending_discovery_records_recording_mbid_in_rejections() {
+        let lib = Library::new().await;
+        let music_root = lib.root.join("music");
+        let guard = Guard::new(&lib.db, &*lib.fake, Some(&music_root));
+        let navi = FakeCurationNavi::new(lib.fake.clone());
+        let queue = test_queue();
+        let alice = test_ctx("alice");
+
+        let rel_path = "alice/Discovery/Balanced/01.flac";
+        let staged = lib.root.join("music").join(rel_path);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, b"audio").unwrap();
+
+        let mbid = "45f17c9f-41d0-42b7-82d4-f2be545aadbb";
+        let mut song = lib.record("s1");
+        song.id = "song-disc-mbid".into();
+        song.path = rel_path.into();
+        song.title = "Foglight".into();
+        song.artist = "Vela Norte".into();
+        song.mbz_recording_id = Some(mbid.to_uppercase());
+        lib.fake.file(song, "al-disc");
+        lib.fake.sees("alice", "song-disc-mbid");
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status) \
+             VALUES ('dt-mbid-1', 'song-disc-mbid', 'Foglight', 'Vela Norte', 'Harbor', ?, \
+                     'alice-music', 'Balanced', 'Pending')",
+        )
+        .bind(staged.to_string_lossy().as_ref())
+        .execute(&lib.db)
+        .await
+        .unwrap();
+
+        let req = DropTrackRequest {
+            song_id: "song-disc-mbid".into(),
+            discovery_track_id: Some("dt-mbid-1".into()),
+            confirm_delete: true,
+            reason: None,
+        };
+        let res = drop_track_in(&guard, &navi, &queue, &alice, &req)
+            .await
+            .unwrap();
+        assert_eq!(res.action, CurationAction::DroppedDiscovery);
+
+        let stored_mbid: Option<String> = sqlx::query_scalar(
+            "SELECT recording_mbid FROM discovery_rejections WHERE user_id = 'alice' AND track = 'Foglight'",
+        )
+        .fetch_one(&lib.db)
+        .await
+        .unwrap();
+        assert_eq!(stored_mbid.as_deref(), Some(mbid));
     }
 }

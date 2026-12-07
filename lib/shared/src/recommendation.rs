@@ -351,6 +351,18 @@ impl KnownMusic {
         }
     }
 
+    /// Excludes a specific recording without marking its artist as part of the user's known
+    /// library (used for hated or rejected tracks).
+    pub fn add_excluded_track(&mut self, t: &TrackRef) {
+        if !t.artist.name.trim().is_empty() && !t.title.trim().is_empty() {
+            self.track_keys
+                .insert(CandidateSet::key(&t.artist.name, &t.title));
+        }
+        if let Some(m) = t.mbid.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            self.recording_mbids.insert(m.to_lowercase());
+        }
+    }
+
     pub fn knows_artist(&self, a: &ArtistRef) -> bool {
         self.artist_names.contains(&discovery_name(&a.name))
             || a.mbid

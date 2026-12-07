@@ -22,7 +22,7 @@ use crate::auth::{UserCtx, UserId};
 use crate::core::database_failure;
 use crate::core::delete_guard::paths;
 use crate::core::delete_guard::staging::{
-    claim_removal_in, remove_claimed_in, remove_staged_in, StagedOutcome,
+    claim_removal_in, remove_claimed_with_mbid_in, remove_staged_in, StagedOutcome,
 };
 use crate::core::delete_guard::{forget_detached, Origin};
 use crate::core::folders::folder_not_found;
@@ -917,11 +917,23 @@ async fn promote_claimed(
 
 /// Deletes `user`'s pending track `track_id` from its profile folder and marks it removed,
 /// claiming it first (claim_removal_in, D16). The track as removed.
+#[cfg(test)]
 pub(crate) async fn remove_in(
     db: &SqlitePool,
     queue: &ImportQueue,
     user: &UserId,
     track_id: &str,
+) -> Result<DiscoveryTrack, NotDone> {
+    remove_in_with_mbid(db, queue, user, track_id, None).await
+}
+
+/// Like `remove_in`, storing `recording_mbid` on `discovery_rejections` when available.
+pub(crate) async fn remove_in_with_mbid(
+    db: &SqlitePool,
+    queue: &ImportQueue,
+    user: &UserId,
+    track_id: &str,
+    recording_mbid: Option<&str>,
 ) -> Result<DiscoveryTrack, NotDone> {
     let (track, folder) =
         (owned_discovery_track_in(db, track_id, &user.to_string(), Stage::Delete).await)
@@ -929,7 +941,8 @@ pub(crate) async fn remove_in(
     claim_removal_in(db, &track)
         .await
         .map_err(NotDone::Unclaimed)?;
-    (remove_claimed_in(db, queue, &track, &folder, StagedOutcome::Removed).await)
+    (remove_claimed_with_mbid_in(db, queue, &track, &folder, StagedOutcome::Removed, recording_mbid)
+        .await)
         .map_err(NotDone::Claimed)?;
     let patch_song_id = track
         .song_id

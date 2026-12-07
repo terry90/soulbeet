@@ -564,7 +564,7 @@ use super::{failure_error, server_error};
 #[cfg(feature = "server")]
 use crate::core::discovery::{
     claim_run, current_progress, discovery_disabled, discovery_folder_required, generation_running,
-    parse_profiles, promote, remove_in, start_in, DiscoveryEffects, Replace,
+    parse_profiles, promote, remove_in_with_mbid, start_in, DiscoveryEffects, Replace,
 };
 #[cfg(feature = "server")]
 use crate::core::{database_failure, target_unwritable};
@@ -674,10 +674,30 @@ pub async fn promote_discovery_track(req: TrackActionRequest) -> Result<(), Serv
 
 #[post("/api/discovery/remove", auth: AuthSession)]
 pub async fn remove_discovery_track(req: TrackActionRequest) -> Result<(), ServerFnError> {
-    let removed = remove_in(&crate::db::DB, &IMPORT_QUEUE, &auth.0.id(), &req.track_id)
-        .await
-        .map_err(|n| failure_error(n.into_failure()))?;
-    crate::core::scan::spawn_quick_scan(auth.0.id());
+    let user = auth.0.id();
+    let recording_mbid = crate::core::listenbrainz_feedback::lookup_discovery_recording_mbid(
+        &crate::db::DB,
+        &crate::core::index::ServerNavidrome,
+        &user,
+        &req.track_id,
+    )
+    .await;
+    let removed = remove_in_with_mbid(
+        &crate::db::DB,
+        &IMPORT_QUEUE,
+        &user,
+        &req.track_id,
+        recording_mbid.as_deref(),
+    )
+    .await
+    .map_err(|n| failure_error(n.into_failure()))?;
+    crate::core::listenbrainz_feedback::spawn_publish_if_enabled(
+        (*crate::db::DB).clone(),
+        &auth.0.user_id,
+        recording_mbid.as_deref(),
+        soulbeet::listenbrainz::models::FeedbackScore::Hate,
+    );
+    crate::core::scan::spawn_quick_scan(user);
     if let Some(pack_slug) = removed
         .pack_slug
         .as_deref()

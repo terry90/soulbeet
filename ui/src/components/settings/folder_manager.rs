@@ -128,6 +128,7 @@ struct FolderSettingsSnapshot {
     discovery_promote_threshold: String,
     listenbrainz_username: String,
     listenbrainz_token: String,
+    listenbrainz_publish_feedback: bool,
     deezer_recommendations: bool,
     lossy_fallback: LossyFallback,
     discovery_enabled: bool,
@@ -154,6 +155,7 @@ impl FolderSettingsSnapshot {
             discovery_promote_threshold: s.discovery_promote_threshold.to_string(),
             listenbrainz_username: s.listenbrainz_username.clone().unwrap_or_default(),
             listenbrainz_token: s.listenbrainz_token.clone().unwrap_or_default(),
+            listenbrainz_publish_feedback: s.listenbrainz_publish_feedback,
             deezer_recommendations: s.deezer_recommendations,
             lossy_fallback: s.lossy_fallback,
             discovery_enabled: s.discovery_enabled,
@@ -481,6 +483,8 @@ fn FolderSettingsForm(
         use_signal(|| initial.discovery_promote_threshold.clone());
     let mut lb_username = use_signal(|| initial.listenbrainz_username.clone());
     let mut lb_token = use_signal(|| initial.listenbrainz_token.clone());
+    let mut lb_publish_feedback = use_signal(|| initial.listenbrainz_publish_feedback);
+    let lb_publish_feedback_busy = use_signal(|| false);
     let mut deezer_recommendations = use_signal(|| initial.deezer_recommendations);
     let deezer_recommendations_busy = use_signal(|| false);
     let mut lossy_fallback = use_signal(|| initial.lossy_fallback);
@@ -518,6 +522,7 @@ fn FolderSettingsForm(
             discovery_promote_threshold.set(next.discovery_promote_threshold);
             lb_username.set(next.listenbrainz_username);
             lb_token.set(next.listenbrainz_token);
+            lb_publish_feedback.set(next.listenbrainz_publish_feedback);
             deezer_recommendations.set(next.deezer_recommendations);
             lossy_fallback.set(next.lossy_fallback);
             discovery_enabled.set(next.discovery_enabled);
@@ -561,8 +566,22 @@ fn FolderSettingsForm(
     let show_lb_username = move |s: &UserSettings| {
         lb_username.set(s.listenbrainz_username.clone().unwrap_or_default())
     };
-    let show_lb_token =
-        move |s: &UserSettings| lb_token.set(s.listenbrainz_token.clone().unwrap_or_default());
+    let show_lb_token = move |s: &UserSettings| {
+        lb_token.set(s.listenbrainz_token.clone().unwrap_or_default());
+        if let Some(mut ctx) = settings_ctx {
+            ctx.set(s.clone());
+        }
+        // Only clear the toggle when the server saved an empty token and no toggle save is
+        // currently in flight, avoiding a race when pasting a token and immediately toggling.
+        let token_cleared = s
+            .listenbrainz_token
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty);
+        if token_cleared && !*lb_publish_feedback_busy.peek() {
+            lb_publish_feedback.set(false);
+        }
+    };
     let show_profiles =
         move |s: &UserSettings| discovery_profiles.set(s.discovery_profiles.clone());
     let show_lossy = move |s: &UserSettings| lossy_fallback.set(s.lossy_fallback);
@@ -848,7 +867,7 @@ fn FolderSettingsForm(
                                             "ListenBrainz Token (optional)"
                                         }
                                         p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                                            "Not needed. With it, artist top tracks come from ListenBrainz's own ranking and ListenBrainz allows more requests."
+                                            "Optional for recommendations (unlocks ListenBrainz artist rankings and higher rate limits). Required to publish likes and dislikes."
                                         }
                                         input {
                                             id: "listenbrainz-token",
@@ -864,6 +883,62 @@ fn FolderSettingsForm(
                                             },
                                             placeholder: "Enter ListenBrainz token",
                                             r#type: "password",
+                                        }
+                                    }
+                                    {
+                                        let has_lb_token = !lb_token().trim().is_empty();
+                                        let toggle_locked = !has_lb_token && !lb_publish_feedback();
+                                        let title_class = if toggle_locked {
+                                            "text-[15px] font-medium leading-[1.35] text-beet-text-secondary"
+                                        } else {
+                                            "text-[15px] font-medium leading-[1.35] text-beet-text-primary"
+                                        };
+                                        rsx! {
+                                            div { class: "pt-4 border-t border-beet-border-subtle flex items-start sm:items-center justify-between gap-4",
+                                                div { class: "min-w-0 space-y-1",
+                                                    p { class: "{title_class}",
+                                                        "Publish likes and dislikes to ListenBrainz"
+                                                    }
+                                                    p {
+                                                        id: "listenbrainz-publish-feedback-desc",
+                                                        class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                                                        if has_lb_token {
+                                                            "Publicly sends new stars and 4-5★ ratings as Loved, 1-2★ or dropped tracks as Hated, and clears feedback when removed (when a MusicBrainz ID is available)."
+                                                        } else {
+                                                            "Enter a ListenBrainz token above to publicly publish new likes and dislikes to ListenBrainz."
+                                                        }
+                                                    }
+                                                }
+                                                Toggle {
+                                                    on: lb_publish_feedback(),
+                                                    on_class: "bg-beet-leaf-solid",
+                                                    aria_label: "Publish likes and dislikes to ListenBrainz",
+                                                    aria_describedby: "listenbrainz-publish-feedback-desc",
+                                                    disabled: lb_publish_feedback_busy() || toggle_locked,
+                                                    onclick: move |_| {
+                                                        let token_val = lb_token().trim().to_string();
+                                                        save_toggle_with_feedback(
+                                                            lb_publish_feedback,
+                                                            discovery_error,
+                                                            discovery_saved,
+                                                            lb_publish_feedback_busy,
+                                                            settings_ctx,
+                                                            move |on| async move {
+                                                                let update = api::UpdateUserSettings {
+                                                                    listenbrainz_token: (on && !token_val.is_empty()).then_some(token_val),
+                                                                    listenbrainz_publish_feedback: Some(on),
+                                                                    ..Default::default()
+                                                                };
+                                                                let res = auth.call(api::update_user_settings(update)).await;
+                                                                if let Ok(ref saved) = res {
+                                                                    lb_publish_feedback.set(saved.listenbrainz_publish_feedback);
+                                                                }
+                                                                res
+                                                            },
+                                                        )
+                                                    },
+                                                }
+                                            }
                                         }
                                     }
                                 }

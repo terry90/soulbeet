@@ -52,6 +52,7 @@ pub(crate) enum Setting {
     EndlessFeel,
     EndlessBatchSize,
     EndlessTriggerRemaining,
+    ListenBrainzPublishFeedback,
 }
 
 /// A change `update_in` did not save: why, and the setting it refused, None when the failure is
@@ -237,12 +238,34 @@ pub(crate) async fn update_in(
     ctx: &UserCtx,
     update: UpdateUserSettings,
 ) -> Result<UserSettings, NotSaved> {
-    let update = checked(update)?;
+    let mut update = checked(update)?;
     let unsaved = |failure| NotSaved {
         failure,
         setting: None,
     };
     let old = get_in(db, ctx).await.map_err(unsaved)?;
+    let effective_token = match update.listenbrainz_token.as_deref() {
+        Some(token) => {
+            let trimmed = token.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        None => old
+            .listenbrainz_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty()),
+    };
+    if update.listenbrainz_publish_feedback == Some(true) && effective_token.is_none() {
+        return Err(NotSaved::of(Setting::ListenBrainzPublishFeedback)(refused(
+            "Save a ListenBrainz token before enabling feedback publishing".into(),
+        )));
+    }
+    if effective_token.is_none()
+        && update.listenbrainz_token.is_some()
+        && update.listenbrainz_publish_feedback.is_none()
+    {
+        update.listenbrainz_publish_feedback = Some(false);
+    }
     let result = UserSettings::upsert_in(db, &ctx.user_id, update.clone())
         .await
         .map_err(|e| unsaved(database_failure(Stage::Input, e)))?;
@@ -870,5 +893,60 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.setting, Some(Setting::EndlessTriggerRemaining));
         }
+    }
+
+    #[tokio::test]
+    async fn listenbrainz_publish_feedback_requires_token_and_clears_when_token_removed() {
+        let db = test_db::migrated().await;
+        folder_of(&db, "alice").await;
+        let alice = test_ctx("alice");
+        let navi = NavidromeStub::start();
+        let of = NavidromeFor(Ok(navi.client()));
+
+        // Enabling without a token is refused.
+        let err = update_in(
+            &db,
+            &of,
+            None,
+            &alice,
+            UpdateUserSettings {
+                listenbrainz_publish_feedback: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.setting, Some(Setting::ListenBrainzPublishFeedback));
+
+        // Providing token + enabling in the same update succeeds.
+        let saved = update_in(
+            &db,
+            &of,
+            None,
+            &alice,
+            UpdateUserSettings {
+                listenbrainz_token: Some("lb-token-123".into()),
+                listenbrainz_publish_feedback: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(saved.listenbrainz_publish_feedback);
+
+        // Clearing the token automatically disables feedback publishing.
+        let cleared = update_in(
+            &db,
+            &of,
+            None,
+            &alice,
+            UpdateUserSettings {
+                listenbrainz_token: Some("   ".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!cleared.listenbrainz_publish_feedback);
     }
 }
