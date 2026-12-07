@@ -10,12 +10,12 @@ use std::time::Duration;
 use client_core::models::{LocalPlaylist, PinTarget, TrackListQuery, TrackSort};
 use dioxus::prelude::*;
 use ui::{
-    classify_local_playlist_category, format_duration, resolve_playlist_mix_sleeve_slug,
-    use_player, ArtFallbackKind, ConfirmModal, CoverImage, IconChevronDown, IconChevronLeft,
-    IconChevronUp, IconCloudCheck, IconDownload, IconListPlus, IconPlay, IconPlus, IconRefreshCw,
-    IconSearch, IconShare2, IconShuffle, IconSlidersHorizontal, IconTrash2, IconX, Modal,
-    PlayerTrack, PlaylistArtwork, PlaylistCategory, SelectOption, ShareModalTarget, StudioSelect,
-    TrackRow, TrackRowState,
+    classify_local_playlist_category, format_duration, normalize_mix_slug,
+    resolve_playlist_mix_sleeve_slug, use_player, ArtFallbackKind, ConfirmModal, CoverImage,
+    IconChevronDown, IconChevronLeft, IconChevronUp, IconCloudCheck, IconDownload, IconListPlus,
+    IconPlay, IconPlus, IconRefreshCw, IconSearch, IconShare2, IconShuffle,
+    IconSlidersHorizontal, IconTrash2, IconX, Modal, PlayerTrack, PlaylistArtwork,
+    PlaylistCategory, SelectOption, ShareModalTarget, StudioSelect, TrackRow, TrackRowState,
 };
 
 fn desktop_playlist_cover_url(pl: &LocalPlaylist) -> Option<String> {
@@ -475,6 +475,8 @@ pub fn LibraryView() -> Element {
                                         })
                                         .collect();
                                     mix_items.sort_by_key(|(_, cat)| cat.sort_rank());
+                                    let active_pl_id = player.active_playlist_id();
+                                    let active_mix_slug = player.active_mix_slug();
 
                                     rsx! {
                                         if !user_items.is_empty() {
@@ -483,19 +485,36 @@ pub fn LibraryView() -> Element {
                                                     "Your Playlists"
                                                 }
                                                 for (item, category) in user_items.iter() {
-                                                    DesktopPlaylistRow {
-                                                        key: "pl-user-{item.playlist.id}",
-                                                        item: (*item).clone(),
-                                                        category: *category,
-                                                        is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
-                                                        on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
-                                                        on_toggle_pin: move |(pid, pname, pinned)| {
-                                                            if pinned {
-                                                                studio.unpin_target_offline(PinTarget::Playlist(pid), pname);
-                                                            } else {
-                                                                studio.pin_target_offline(PinTarget::Playlist(pid), pname);
+                                                    {
+                                                        let row_slug = resolve_playlist_mix_sleeve_slug(
+                                                            item.playlist.slug.as_deref(),
+                                                            &item.playlist.name,
+                                                            item.playlist.comment.as_deref(),
+                                                        );
+                                                        let is_playing_pl = active_pl_id.as_deref()
+                                                            == Some(item.playlist.id.as_str())
+                                                            || row_slug.as_deref().is_some_and(|s| {
+                                                                active_mix_slug.as_deref().is_some_and(|a| {
+                                                                    normalize_mix_slug(a) == normalize_mix_slug(s)
+                                                                })
+                                                            });
+                                                        rsx! {
+                                                            DesktopPlaylistRow {
+                                                                key: "pl-user-{item.playlist.id}",
+                                                                item: (*item).clone(),
+                                                                category: *category,
+                                                                is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
+                                                                is_playing_playlist: is_playing_pl,
+                                                                on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
+                                                                on_toggle_pin: move |(pid, pname, pinned)| {
+                                                                    if pinned {
+                                                                        studio.unpin_target_offline(PinTarget::Playlist(pid), pname);
+                                                                    } else {
+                                                                        studio.pin_target_offline(PinTarget::Playlist(pid), pname);
+                                                                    }
+                                                                },
                                                             }
-                                                        },
+                                                        }
                                                     }
                                                 }
                                             }
@@ -507,19 +526,36 @@ pub fn LibraryView() -> Element {
                                                     "Discovery & Mixes"
                                                 }
                                                 for (item, category) in mix_items.iter() {
-                                                    DesktopPlaylistRow {
-                                                        key: "pl-mix-{item.playlist.id}",
-                                                        item: (*item).clone(),
-                                                        category: *category,
-                                                        is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
-                                                        on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
-                                                        on_toggle_pin: move |(pid, pname, pinned)| {
-                                                            if pinned {
-                                                                studio.unpin_target_offline(PinTarget::Playlist(pid), pname);
-                                                            } else {
-                                                                studio.pin_target_offline(PinTarget::Playlist(pid), pname);
+                                                    {
+                                                        let row_slug = resolve_playlist_mix_sleeve_slug(
+                                                            item.playlist.slug.as_deref(),
+                                                            &item.playlist.name,
+                                                            item.playlist.comment.as_deref(),
+                                                        );
+                                                        let is_playing_pl = active_pl_id.as_deref()
+                                                            == Some(item.playlist.id.as_str())
+                                                            || row_slug.as_deref().is_some_and(|s| {
+                                                                active_mix_slug.as_deref().is_some_and(|a| {
+                                                                    normalize_mix_slug(a) == normalize_mix_slug(s)
+                                                                })
+                                                            });
+                                                        rsx! {
+                                                            DesktopPlaylistRow {
+                                                                key: "pl-mix-{item.playlist.id}",
+                                                                item: (*item).clone(),
+                                                                category: *category,
+                                                                is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
+                                                                is_playing_playlist: is_playing_pl,
+                                                                on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
+                                                                on_toggle_pin: move |(pid, pname, pinned)| {
+                                                                    if pinned {
+                                                                        studio.unpin_target_offline(PinTarget::Playlist(pid), pname);
+                                                                    } else {
+                                                                        studio.pin_target_offline(PinTarget::Playlist(pid), pname);
+                                                                    }
+                                                                },
                                                             }
-                                                        },
+                                                        }
                                                     }
                                                 }
                                             }
@@ -576,6 +612,12 @@ pub fn LibraryView() -> Element {
                                         &pl_name,
                                         pl_item.playlist.comment.as_deref(),
                                     );
+                                    let src_slug_play = mix_slug.clone();
+                                    let src_pid_play = pl_id.clone();
+                                    let src_slug_shuffle = mix_slug.clone();
+                                    let src_pid_shuffle = pl_id.clone();
+                                    let src_slug_rows = mix_slug.clone();
+                                    let src_pid_rows = pl_id.clone();
                                     let pl_cover_url = desktop_playlist_cover_url(&pl_item.playlist);
 
                                     rsx! {
@@ -590,6 +632,7 @@ pub fn LibraryView() -> Element {
                                                             alt: pl_name.clone(),
                                                             svg_id_prefix: format!("desk-pl-hdr-{pl_id}"),
                                                             icon_size: 32,
+                                                            is_active: true,
                                                         }
                                                     }
                                                     div { class: "min-w-0 space-y-1",
@@ -632,14 +675,31 @@ pub fn LibraryView() -> Element {
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold hover:brightness-105 cursor-pointer",
-                                                            onclick: move |_| studio.play_collection(player, play_all.clone(), 0, &pl_label_play),
+                                                            onclick: move |_| {
+                                                                studio.play_collection_from_source(
+                                                                    player,
+                                                                    play_all.clone(),
+                                                                    0,
+                                                                    &pl_label_play,
+                                                                    src_slug_play.clone(),
+                                                                    Some(src_pid_play.clone()),
+                                                                );
+                                                            },
                                                             IconPlay { size: 12, filled: true }
                                                             span { "Play" }
                                                         }
                                                         button {
                                                             r#type: "button",
                                                             class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
-                                                            onclick: move |_| studio.shuffle_collection(player, shuffle_all.clone(), &pl_label_shuffle),
+                                                            onclick: move |_| {
+                                                                studio.shuffle_collection_from_source(
+                                                                    player,
+                                                                    shuffle_all.clone(),
+                                                                    &pl_label_shuffle,
+                                                                    src_slug_shuffle.clone(),
+                                                                    Some(src_pid_shuffle.clone()),
+                                                                );
+                                                            },
                                                             IconShuffle { size: 12 }
                                                             span { "Shuffle" }
                                                         }
@@ -683,6 +743,8 @@ pub fn LibraryView() -> Element {
                                                 for (idx, track) in pl_tracks.iter().enumerate() {
                                                     {
                                                         let queue = pl_tracks.clone();
+                                                        let src_slug_row = src_slug_rows.clone();
+                                                        let src_pid_row = src_pid_rows.clone();
                                                         let t_star = track.clone();
                                                         let t_rate = track.clone();
                                                         let t_keep = track.clone();
@@ -724,7 +786,13 @@ pub fn LibraryView() -> Element {
                                                                         codec_badge: track.codec_badge.clone(),
                                                                         is_playing: row_playing,
                                                                         state: row_state,
-                                                                        on_play: move |_| player.play_queue(queue.clone(), idx),
+                                                                        on_play: move |_| {
+                                                                            player.play_queue(queue.clone(), idx);
+                                                                            player.set_playback_source(
+                                                                                src_slug_row.clone(),
+                                                                                Some(src_pid_row.clone()),
+                                                                            );
+                                                                        },
                                                                         on_keep: move |_| studio.keep_track(player, t_keep.clone()),
                                                                         on_drop: move |_| studio.drop_track(player, t_drop.clone()),
                                                                         on_star: move |next| studio.star_track(player, t_star.clone(), next),
@@ -1958,6 +2026,7 @@ fn DesktopPlaylistRow(
     item: DesktopPlaylist,
     category: PlaylistCategory,
     is_selected: bool,
+    #[props(default)] is_playing_playlist: bool,
     on_select: EventHandler<String>,
     on_toggle_pin: EventHandler<(String, String, bool)>,
 ) -> Element {
@@ -2000,6 +2069,7 @@ fn DesktopPlaylistRow(
                         alt: item.playlist.name.clone(),
                         svg_id_prefix: format!("desk-pl-row-{}", item.playlist.id),
                         icon_size: 18,
+                        is_active: is_playing_playlist,
                     }
                 }
                 div { class: "min-w-0 space-y-0.5",

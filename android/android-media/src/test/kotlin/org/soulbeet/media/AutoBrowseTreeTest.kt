@@ -234,7 +234,10 @@ class AutoBrowseTreeTest {
         assertEquals(3, items.size)
 
         val drive = items[0]
-        assertEquals("content://$authority/sleeve/drive", drive.mediaMetadata.artworkUri?.toString())
+        assertEquals(
+            "content://$authority/sleeve/drive?v=${AutoArtworkRenderer.RENDER_VERSION}",
+            drive.mediaMetadata.artworkUri?.toString(),
+        )
         assertEquals(
             "Right Now",
             drive.mediaMetadata.extras?.getString(AutoBrowseTree.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE_HINT),
@@ -256,7 +259,7 @@ class AutoBrowseTreeTest {
 
         val fallbackList = items[2]
         assertEquals(
-            "content://$authority/tile/playlist?seed=No%20Cover%20List",
+            "content://$authority/tile/playlist?seed=No%20Cover%20List&v=${AutoArtworkRenderer.RENDER_VERSION}",
             fallbackList.mediaMetadata.artworkUri?.toString(),
         )
     }

@@ -6,8 +6,9 @@ use client_core::models::PinTarget;
 use dioxus::prelude::*;
 use shared::recommendation::{CultureSteering, UserCultureProfile};
 use ui::{
-    use_player, IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings, IconSparkles,
-    SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow, TrackRowState,
+    normalize_mix_slug, use_player, IconListMusic, IconLoader, IconPlay, IconRefreshCw,
+    IconSettings, IconSparkles, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow,
+    TrackRowState,
 };
 
 use crate::desktop_state::{
@@ -224,6 +225,13 @@ pub fn DiscoverView() -> Element {
                             "Curated seasonal discovery pack mirrored offline.".to_string()
                         });
                     let pl_id_inspect = seasonal.playlist.id.clone();
+                    let slug_play = slug_art.clone();
+                    let hero_is_active = player.active_playlist_id().as_deref()
+                        == Some(seasonal.playlist.id.as_str())
+                        || player
+                            .active_mix_slug()
+                            .as_deref()
+                            .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&slug_art));
                     rsx! {
                         div { class: "space-y-2",
                             SeasonalHeroCard {
@@ -237,13 +245,22 @@ pub fn DiscoverView() -> Element {
                                 steering: steering(),
                                 is_pinned_offline: is_pinned,
                                 exclude_from_core_taste: true,
+                                is_active: hero_is_active,
                                 on_play: move |_| {
                                     let pid = pl_id.clone();
                                     let label = title_play.clone();
+                                    let mix_slug = slug_play.clone();
                                     if let Some(core) = studio.core.peek().clone() {
                                         spawn(async move {
                                             let tracks = load_tracks_for_playlist(&core, &pid).await;
-                                            studio.play_collection(player, tracks, 0, &label);
+                                            studio.play_collection_from_source(
+                                                player,
+                                                tracks,
+                                                0,
+                                                &label,
+                                                Some(mix_slug),
+                                                Some(pid),
+                                            );
                                         });
                                     }
                                 },
@@ -291,6 +308,13 @@ pub fn DiscoverView() -> Element {
                             .map(|p| u32::try_from(p.playlist.song_count.max(0)).unwrap_or(0))
                             .unwrap_or(0)
                     };
+                    let radar_is_active = radar_id
+                        .as_deref()
+                        .is_some_and(|rid| player.active_playlist_id().as_deref() == Some(rid))
+                        || player
+                            .active_mix_slug()
+                            .as_deref()
+                            .is_some_and(|a| normalize_mix_slug(a) == "balanced");
                     rsx! {
                         div { class: "space-y-2",
                             SeasonalHeroCard {
@@ -303,13 +327,28 @@ pub fn DiscoverView() -> Element {
                                 local_label: local_code.clone(),
                                 is_pinned_offline: is_pinned,
                                 exclude_from_core_taste: false,
+                                is_active: radar_is_active,
                                 on_play: move |_| {
                                     if !tracks_play.is_empty() {
-                                        studio.play_collection(player, tracks_play.clone(), 0, "Fresh Picks");
+                                        studio.play_collection_from_source(
+                                            player,
+                                            tracks_play.clone(),
+                                            0,
+                                            "Fresh Picks",
+                                            Some("balanced".to_string()),
+                                            radar_id.clone(),
+                                        );
                                     } else if let (Some(pid), Some(core)) = (radar_id.clone(), studio.core.peek().clone()) {
                                         spawn(async move {
                                             let tracks = load_tracks_for_playlist(&core, &pid).await;
-                                            studio.play_collection(player, tracks, 0, "Fresh Picks");
+                                            studio.play_collection_from_source(
+                                                player,
+                                                tracks,
+                                                0,
+                                                "Fresh Picks",
+                                                Some("balanced".to_string()),
+                                                Some(pid),
+                                            );
                                         });
                                     }
                                 },

@@ -4,8 +4,8 @@
 use dioxus::prelude::*;
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_art_for_layout, IconDisc3, IconListMusic, IconMusic,
-    IconUser, MixSleeveLayout,
+    mix_sleeve_theme, render_mix_sleeve_stage, IconDisc3, IconListMusic, IconMusic, IconUser,
+    MixSleeveLayout,
 };
 
 /// Semantic entity type controlling the icon shown inside [`CoverImage`]'s
@@ -86,6 +86,8 @@ pub fn PlaylistArtwork(
     alt: String,
     svg_id_prefix: String,
     #[props(default = 20)] icon_size: u32,
+    #[props(default)] is_active: bool,
+    #[props(default)] enable_hover: bool,
 ) -> Element {
     if let Some(slug) = mix_slug
         .as_deref()
@@ -95,9 +97,16 @@ pub fn PlaylistArtwork(
         let theme = mix_sleeve_theme(slug);
         rsx! {
             div {
+                "data-mix-sleeve-host": "true",
                 class: "relative w-full h-full overflow-hidden flex items-center justify-center",
                 style: "background: {theme.background};",
-                {render_mix_sleeve_art_for_layout(slug, &svg_id_prefix, MixSleeveLayout::Square)}
+                {render_mix_sleeve_stage(
+                    slug,
+                    &svg_id_prefix,
+                    MixSleeveLayout::Square,
+                    is_active,
+                    enable_hover,
+                )}
             }
         }
     } else {

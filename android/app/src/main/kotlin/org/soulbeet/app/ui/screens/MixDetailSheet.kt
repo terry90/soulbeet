@@ -141,6 +141,7 @@ internal fun MixDetailSheet(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     MixSleeveBackdrop(
                         slug = mix.slug,
+                        isActive = true,
                         modifier = Modifier.matchParentSize(),
                     )
                     Box(

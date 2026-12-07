@@ -2666,7 +2666,10 @@ impl WebStudioContext {
                     } else {
                         let title = ui::format_mix_title(&pl.summary);
                         let count = tracks.len();
+                        let mix_slug = pl.summary.slug.clone();
+                        let playlist_id = pl.summary.navidrome_playlist_id.clone();
                         player.play_queue(tracks, 0);
+                        player.set_playback_source(Some(mix_slug), playlist_id);
                         studio.show_toast(format!("Playing {title} ({count} tracks)"));
                     }
                 }

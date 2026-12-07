@@ -52,7 +52,9 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.parseAudioQualityProfile
+import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
+import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
@@ -270,6 +272,134 @@ data class MatchPickerUiState(
     val submitting: Boolean = false,
 )
 
+/**
+ * Tracks the authoritative origin of the currently loaded playback queue so sleeve animations
+ * never false-positive when an Album, Artist, or Track shares a name with a Mix (e.g. "Rainy Day",
+ * "Morning", "Focus"), while still supporting external playback (e.g. Android Auto).
+ */
+sealed interface PlaybackOrigin {
+    data class Mix(val slug: String, val playlistId: String? = null) : PlaybackOrigin
+    data class Playlist(val playlistId: String, val sleeveSlug: String? = null) : PlaybackOrigin
+    data object NonMix : PlaybackOrigin
+    data object UnknownExternal : PlaybackOrigin
+}
+
+internal data class PendingOriginDispatch(
+    val origin: PlaybackOrigin,
+    val expectedSourceLabel: String? = null,
+    val expectedQueueIds: List<String>? = null,
+    val commitOnTransitionOnly: Boolean = false,
+)
+
+internal fun reconcilePlaybackOrigin(
+    currentOrigin: PlaybackOrigin,
+    pendingDispatch: PendingOriginDispatch?,
+    prevPlayback: MediaPlaybackUiState,
+    newPlayback: MediaPlaybackUiState,
+): Pair<PlaybackOrigin, PendingOriginDispatch?> {
+    if (newPlayback.currentTrackId.isNullOrBlank()) {
+        return PlaybackOrigin.NonMix to null
+    }
+    val trackChanged = newPlayback.currentTrackId != prevPlayback.currentTrackId
+    val queueChanged = newPlayback.queueTrackIds != prevPlayback.queueTrackIds
+    val sourceLabelChanged = newPlayback.sourceLabel != prevPlayback.sourceLabel
+
+    if (pendingDispatch != null && (queueChanged || trackChanged || sourceLabelChanged)) {
+        val labelMatches = !pendingDispatch.expectedSourceLabel.isNullOrBlank() &&
+            newPlayback.sourceLabel.equals(pendingDispatch.expectedSourceLabel, ignoreCase = true)
+        val queueMatches = pendingDispatch.expectedQueueIds != null &&
+            newPlayback.queueTrackIds == pendingDispatch.expectedQueueIds
+        val matchesPending = when {
+            pendingDispatch.expectedQueueIds != null -> queueMatches || labelMatches
+            !pendingDispatch.expectedSourceLabel.isNullOrBlank() -> labelMatches
+            else -> queueChanged || trackChanged
+        }
+        if (matchesPending) {
+            return pendingDispatch.origin to null
+        }
+        // Unrelated external queue change arrived while a pending dispatch was waiting.
+        if (queueChanged || sourceLabelChanged) {
+            return PlaybackOrigin.UnknownExternal to null
+        }
+        return currentOrigin to pendingDispatch
+    }
+
+    // External queue or sourceLabel replacement (including sourceLabel becoming null) clears explicit origin.
+    if (queueChanged || sourceLabelChanged) {
+        return PlaybackOrigin.UnknownExternal to null
+    }
+
+    return currentOrigin to pendingDispatch
+}
+
+internal fun resolveActivePlayingMixSlug(
+    isPlaying: Boolean,
+    currentTrackId: String?,
+    playbackOrigin: PlaybackOrigin,
+    sourceLabel: String?,
+    contextualMixes: List<ContextualMixUi>,
+    playlists: List<FfiPlaylist>,
+): String? {
+    if (!isPlaying || currentTrackId.isNullOrBlank()) return null
+
+    return when (playbackOrigin) {
+        is PlaybackOrigin.Mix -> normalizeMixSlug(playbackOrigin.slug)
+        is PlaybackOrigin.Playlist -> {
+            playbackOrigin.sleeveSlug?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeMixSlug)
+                ?: contextualMixes.firstOrNull { it.navidromePlaylistId == playbackOrigin.playlistId }
+                    ?.let { normalizeMixSlug(it.slug) }
+                ?: playlists.firstOrNull { it.id == playbackOrigin.playlistId }
+                    ?.let { pl -> resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind) }
+        }
+        PlaybackOrigin.NonMix -> null
+        PlaybackOrigin.UnknownExternal -> {
+            val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            contextualMixes.firstOrNull { mix ->
+                mix.title.equals(label, ignoreCase = true) ||
+                    normalizeMixSlug(mix.slug) == normalizeMixSlug(label)
+            }?.let { return normalizeMixSlug(it.slug) }
+
+            playlists.firstOrNull { pl ->
+                pl.name.equals(label, ignoreCase = true)
+            }?.let { pl ->
+                return resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind)
+            }
+
+            resolvePlaylistSleeveSlug(name = label)
+        }
+    }
+}
+
+internal fun resolveActivePlayingPlaylistId(
+    isPlaying: Boolean,
+    currentTrackId: String?,
+    playbackOrigin: PlaybackOrigin,
+    sourceLabel: String?,
+    contextualMixes: List<ContextualMixUi>,
+    playlists: List<FfiPlaylist>,
+): String? {
+    if (!isPlaying || currentTrackId.isNullOrBlank()) return null
+
+    return when (playbackOrigin) {
+        is PlaybackOrigin.Playlist -> playbackOrigin.playlistId.trim().takeIf { it.isNotEmpty() }
+        is PlaybackOrigin.Mix -> {
+            playbackOrigin.playlistId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: contextualMixes.firstOrNull { isActiveMixSlug(playbackOrigin.slug, it.slug) }
+                    ?.navidromePlaylistId
+                    ?.takeIf { it.isNotBlank() }
+                ?: playlists.firstOrNull { pl ->
+                    val plSlug = resolvePlaylistSleeveSlug(name = pl.name, slug = pl.slug, kind = pl.kind)
+                    isActiveMixSlug(playbackOrigin.slug, plSlug)
+                }?.id
+        }
+        PlaybackOrigin.NonMix -> null
+        PlaybackOrigin.UnknownExternal -> {
+            val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            playlists.firstOrNull { it.name.equals(label, ignoreCase = true) }?.id
+        }
+    }
+}
+
 data class AppUiState(
     val isBooting: Boolean = true,
     val hasLoadedLibrarySnapshot: Boolean = false,
@@ -282,6 +412,7 @@ data class AppUiState(
     val connectError: String? = null,
     val selectedTab: AppTab = AppTab.HOME,
     val playback: MediaPlaybackUiState = MediaPlaybackUiState(),
+    val playbackOrigin: PlaybackOrigin = PlaybackOrigin.UnknownExternal,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = 0,
     val currentTrackDetails: FfiTrack? = null,
@@ -369,6 +500,24 @@ data class AppUiState(
     val notice: UiNotice? = null,
 ) {
     val snackbarMessage: String? get() = notice?.message
+    val activePlayingMixSlug: String?
+        get() = resolveActivePlayingMixSlug(
+            isPlaying = playback.isPlaying,
+            currentTrackId = playback.currentTrackId,
+            playbackOrigin = playbackOrigin,
+            sourceLabel = playback.sourceLabel,
+            contextualMixes = contextualMixes,
+            playlists = playlists,
+        )
+    val activePlayingPlaylistId: String?
+        get() = resolveActivePlayingPlaylistId(
+            isPlaying = playback.isPlaying,
+            currentTrackId = playback.currentTrackId,
+            playbackOrigin = playbackOrigin,
+            sourceLabel = playback.sourceLabel,
+            contextualMixes = contextualMixes,
+            playlists = playlists,
+        )
     val activeAcquisitionsCount: Int get() = acquiringStages.size
     val activeTransfersCount: Int
         get() = (transferSnapshot?.activeCount?.toInt() ?: 0) + acquiringStages.size
@@ -582,10 +731,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Observe shared playback state from SoulbeetMediaLibraryService.
         viewModelScope.launch {
             SoulbeetMediaRepository.shared.playbackState.collectLatest { pb ->
-                val prev = _uiState.value.playback
+                val prevState = _uiState.value
+                val prev = prevState.playback
                 val trackChanged = pb.currentTrackId != prev.currentTrackId
                 val queueChanged = pb.queueTrackIds != prev.queueTrackIds
                 val playStateChanged = pb.isPlaying != prev.isPlaying
+
+                val (nextOrigin, nextPending) = reconcilePlaybackOrigin(
+                    currentOrigin = prevState.playbackOrigin,
+                    pendingDispatch = pendingOriginDispatch,
+                    prevPlayback = prev,
+                    newPlayback = pb,
+                )
+                pendingOriginDispatch = nextPending
+                if (nextOrigin != prevState.playbackOrigin) {
+                    _uiState.update { it.copy(playbackOrigin = nextOrigin) }
+                }
 
                 if (trackChanged || queueChanged) {
                     loadActiveTrackDetails(
@@ -958,8 +1119,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pinOperationJobs.values.forEach { it.cancel() }
             pinOperationJobs.clear()
             shareController.reset()
+            pendingOriginDispatch = null
             _uiState.update {
                 it.copy(
+                    playbackOrigin = PlaybackOrigin.NonMix,
                     showSettingsSheet = false,
                     showNowPlayingSheet = false,
                     isConnectingConnectWs = false,
@@ -1736,12 +1899,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Playback Controls & Contextual Mix Resolution
     // =========================================================================
 
+    @Volatile
+    private var pendingOriginDispatch: PendingOriginDispatch? = null
+
+    private fun recordPlaybackDispatch(
+        origin: PlaybackOrigin,
+        expectedSourceLabel: String? = null,
+        expectedQueueIds: List<String>? = null,
+        commitImmediately: Boolean = true,
+    ) {
+        pendingOriginDispatch = PendingOriginDispatch(
+            origin = origin,
+            expectedSourceLabel = expectedSourceLabel?.trim()?.takeIf { it.isNotEmpty() },
+            expectedQueueIds = expectedQueueIds,
+            commitOnTransitionOnly = !commitImmediately,
+        )
+        if (commitImmediately) {
+            _uiState.update { it.copy(playbackOrigin = origin) }
+        }
+    }
+
     fun playTrack(track: FfiTrack, sourceLabel: String? = null) {
         val offlineIds = _uiState.value.offlineTrackIds
         if (_uiState.value.config.offlineOnly && !offlineIds.contains(track.id)) {
             showNotice("Not cached offline")
             return
         }
+        recordPlaybackDispatch(
+            origin = PlaybackOrigin.NonMix,
+            expectedSourceLabel = sourceLabel,
+            expectedQueueIds = listOf(track.id),
+            commitImmediately = true,
+        )
         mediaBridge.playTrack(
             track = track,
             isOfflineCached = offlineIds.contains(track.id),
@@ -1749,7 +1938,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun playQueue(tracks: List<FfiTrack>, startIndex: Int = 0, sourceLabel: String? = null) {
+    fun playQueue(
+        tracks: List<FfiTrack>,
+        startIndex: Int = 0,
+        sourceLabel: String? = null,
+        origin: PlaybackOrigin = PlaybackOrigin.NonMix,
+    ) {
         val offlineIds = _uiState.value.offlineTrackIds
         val playable = if (_uiState.value.config.offlineOnly) {
             tracks.filter { offlineIds.contains(it.id) }
@@ -1766,6 +1960,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             0
         }
+        val normalizedOrigin = when (origin) {
+            is PlaybackOrigin.Mix -> origin.copy(
+                slug = normalizeMixSlug(origin.slug),
+                playlistId = origin.playlistId?.trim()?.takeIf { it.isNotEmpty() },
+            )
+            is PlaybackOrigin.Playlist -> origin.copy(
+                playlistId = origin.playlistId.trim(),
+                sleeveSlug = origin.sleeveSlug?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeMixSlug),
+            )
+            else -> origin
+        }
+        recordPlaybackDispatch(
+            origin = normalizedOrigin,
+            expectedSourceLabel = sourceLabel,
+            expectedQueueIds = playable.map { it.id },
+            commitImmediately = true,
+        )
         mediaBridge.playQueue(
             tracks = playable,
             startIndex = adjustedStart,
@@ -1824,6 +2035,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playContainer(mediaId: String, title: String? = null) {
+        if (mediaId.startsWith(AutoBrowseTree.PREFIX_PLAYLIST)) {
+            val plId = mediaId.removePrefix(AutoBrowseTree.PREFIX_PLAYLIST)
+            val snapshot = _uiState.value
+            val matchedMix = snapshot.contextualMixes.firstOrNull { it.navidromePlaylistId == plId }
+            val matchedPl = snapshot.playlists.firstOrNull { it.id == plId }
+            val origin: PlaybackOrigin = if (matchedMix != null) {
+                PlaybackOrigin.Mix(slug = normalizeMixSlug(matchedMix.slug), playlistId = plId)
+            } else {
+                val resolvedSlug = matchedPl?.let { resolvePlaylistSleeveSlug(it.name, it.slug, it.kind) }
+                    ?: title?.let { resolvePlaylistSleeveSlug(it) }
+                PlaybackOrigin.Playlist(playlistId = plId, sleeveSlug = resolvedSlug)
+            }
+            // Commit only once the media service transitions playback, so failed/empty containers
+            // never leave a false active sleeve while previous audio continues playing.
+            recordPlaybackDispatch(
+                origin = origin,
+                expectedSourceLabel = title ?: matchedMix?.title ?: matchedPl?.name,
+                commitImmediately = false,
+            )
+        } else {
+            recordPlaybackDispatch(
+                origin = PlaybackOrigin.NonMix,
+                expectedSourceLabel = title,
+                commitImmediately = false,
+            )
+        }
         mediaBridge.playContainer(mediaId, title)
     }
 
@@ -1835,6 +2072,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playContextualMix(mix: ContextualMixUi) {
         val syncedId = mix.navidromePlaylistId
         if (!syncedId.isNullOrBlank()) {
+            recordPlaybackDispatch(
+                origin = PlaybackOrigin.Mix(slug = normalizeMixSlug(mix.slug), playlistId = syncedId),
+                expectedSourceLabel = mix.title,
+                commitImmediately = false,
+            )
             mediaBridge.playContainer("${AutoBrowseTree.PREFIX_PLAYLIST}$syncedId", mix.title)
             return
         }
@@ -1845,6 +2087,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pl.slug.equals(mix.slug, ignoreCase = true) || pl.name.equals(mix.title, ignoreCase = true)
             }
             if (localMatch != null) {
+                recordPlaybackDispatch(
+                    origin = PlaybackOrigin.Mix(slug = normalizeMixSlug(mix.slug), playlistId = localMatch.id),
+                    expectedSourceLabel = mix.title,
+                    commitImmediately = false,
+                )
                 mediaBridge.playContainer("${AutoBrowseTree.PREFIX_PLAYLIST}${localMatch.id}", mix.title)
             } else {
                 showNotice("Go online or pin ${mix.title} to play offline")
@@ -1900,7 +2147,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             updatedAt = 0L,
                         )
                     }
-                    playQueue(resolved, startIndex = 0, sourceLabel = mix.title)
+                    playQueue(
+                        tracks = resolved,
+                        startIndex = 0,
+                        sourceLabel = mix.title,
+                        origin = PlaybackOrigin.Mix(
+                            slug = mix.slug,
+                            playlistId = mix.navidromePlaylistId,
+                        ),
+                    )
                 },
                 onFailure = { err ->
                     showNotice(err.localizedMessage ?: "Failed to load ${mix.title}", isError = true)
@@ -1917,9 +2172,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeQueueItemAt(index: Int) = mediaBridge.removeQueueItemAt(index)
     fun moveQueueItem(fromIndex: Int, toIndex: Int) = mediaBridge.moveQueueItem(fromIndex, toIndex)
     fun clearQueue() {
+        pendingOriginDispatch = null
         mediaBridge.clearQueue()
         _uiState.update {
             it.copy(
+                playbackOrigin = PlaybackOrigin.NonMix,
                 showQueueSheet = false,
                 showNowPlayingSheet = false,
             )
@@ -1929,6 +2186,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleShuffle() = mediaBridge.toggleShuffle()
     fun cycleRepeatMode() = mediaBridge.cycleRepeatMode()
     fun startTrackRadio() {
+        recordPlaybackDispatch(
+            origin = PlaybackOrigin.NonMix,
+            commitImmediately = true,
+        )
         viewModelScope.launch {
             mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_START_RADIO)
         }
@@ -1996,7 +2257,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playContextualMix(mix)
             return
         }
-        playQueue(tracks.shuffled(), startIndex = 0, sourceLabel = mix.title)
+        playQueue(
+            tracks = tracks.shuffled(),
+            startIndex = 0,
+            sourceLabel = mix.title,
+            origin = PlaybackOrigin.Mix(
+                slug = mix.slug,
+                playlistId = mix.navidromePlaylistId,
+            ),
+        )
     }
 
     private suspend fun resolveMixTracks(mix: ContextualMixUi): Result<List<FfiTrack>> {
@@ -3534,6 +3803,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playTrack(track, sourceLabel = "Acquire & Play")
             showNotice("Playing \"${track.title}\"")
         } else {
+            recordPlaybackDispatch(
+                origin = PlaybackOrigin.NonMix,
+                expectedSourceLabel = fallbackTitle,
+                commitImmediately = true,
+            )
             mediaBridge.playContainer("${AutoBrowseTree.PREFIX_TRACK}$songId", fallbackTitle)
         }
     }
@@ -4707,6 +4981,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (tracks.isEmpty()) return
         withContext(Dispatchers.Main) {
+            recordPlaybackDispatch(
+                origin = PlaybackOrigin.NonMix,
+                expectedSourceLabel = sourceLabel,
+                expectedQueueIds = tracks.map { it.id },
+                commitImmediately = true,
+            )
             mediaBridge.playQueueAtPosition(
                 tracks = tracks,
                 startIndex = startIndex.coerceIn(0, tracks.lastIndex),

@@ -1,5 +1,9 @@
 package org.soulbeet.app.ui.components
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,8 +28,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.CacheDrawScope
@@ -46,16 +55,22 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.util.Locale
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -156,6 +171,18 @@ internal fun normalizeMixSlug(slug: String): String {
         else -> lowered
     }
     return stripped.replace('-', '_')
+}
+
+/**
+ * Matches two mix slugs across prefixes, casing, hyphenation, and canonical motif aliases
+ * (e.g. `mix.rolling.BALANCED` vs `weekly_radar`, `christmas` vs `winter_holiday`).
+ */
+internal fun isActiveMixSlug(activeMixSlug: String?, targetSlug: String?): Boolean {
+    val a = activeMixSlug?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeMixSlug) ?: return false
+    val b = targetSlug?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeMixSlug) ?: return false
+    if (a == b) return true
+    val motifA = mixSleeveSpecFor(a).motif
+    return motifA != MixMotif.FALLBACK && motifA == mixSleeveSpecFor(b).motif
 }
 
 internal fun classifyMixShelf(mix: ContextualMixUi): MixShelfBucket {
@@ -576,11 +603,77 @@ internal fun mixSleeveSpecFor(slug: String): MixSleeveSpec = when (normalizeMixS
 }
 
 @Composable
+fun rememberIsReducedMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    val readScale = remember(context) {
+        {
+            runCatching {
+                Settings.Global.getFloat(
+                    context.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 0f
+            }.getOrDefault(false)
+        }
+    }
+    val reduced = remember(context) { mutableStateOf(readScale()) }
+    DisposableEffect(context) {
+        val resolver = context.contentResolver
+        val uri = runCatching {
+            Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+        }.getOrNull()
+        val observer = if (uri != null) {
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    reduced.value = readScale()
+                }
+            }
+        } else {
+            null
+        }
+        if (uri != null && observer != null) {
+            runCatching { resolver.registerContentObserver(uri, false, observer) }
+        }
+        onDispose {
+            if (observer != null) {
+                runCatching { resolver.unregisterContentObserver(observer) }
+            }
+        }
+    }
+    return reduced.value
+}
+
+@Composable
 fun MixSleeveBackdrop(
     slug: String,
     modifier: Modifier = Modifier,
+    layout: MixSleeveLayout = MixSleeveLayout.WIDE,
+    isActive: Boolean = false,
 ) {
     val spec = remember(slug) { mixSleeveSpecFor(slug) }
+    val reducedMotion = rememberIsReducedMotionEnabled()
+    val shouldAnimate = isAnimationAllowed(isActive = isActive, reducedMotion = reducedMotion)
+    val elapsedMsState = remember(spec.motif, layout) { mutableLongStateOf(0L) }
+    val animScratch = remember { MixSleeveAnimScratch() }
+    val textMeasurer = rememberTextMeasurer()
+
+    if (shouldAnimate) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        LaunchedEffect(spec.motif, layout, lifecycleOwner) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var startNanos = Long.MIN_VALUE
+                val baseMs = elapsedMsState.longValue
+                while (true) {
+                    withFrameNanos { frameNanos ->
+                        if (startNanos == Long.MIN_VALUE) {
+                            startNanos = frameNanos
+                        }
+                        elapsedMsState.longValue = baseMs + (frameNanos - startNanos) / 1_000_000L
+                    }
+                }
+            }
+        }
+    }
 
     Box(modifier = modifier.clipToBounds()) {
         Spacer(
@@ -599,34 +692,95 @@ fun MixSleeveBackdrop(
                         start = Offset.Zero,
                         end = Offset(size.width, size.height),
                     )
-                    val drawMotif = buildMotifDrawer(spec.motif)
-                    onDrawBehind {
-                        drawRect(brush = baseBrush)
-                        drawMotif()
+                    val isSquare = layout == MixSleeveLayout.SQUARE
+                    val watermarkLabel = spec.decadeWatermark
+                    val watermarkLayout = watermarkLabel?.let { label ->
+                        val fontSizeSp = if (isSquare) {
+                            (minOf(size.width, size.height) * (92f / 260f)).coerceAtLeast(10f).toSp()
+                        } else {
+                            52.sp
+                        }
+                        textMeasurer.measure(
+                            text = label,
+                            style = TextStyle(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = fontSizeSp,
+                                lineHeight = fontSizeSp,
+                                letterSpacing = (-0.045).em,
+                                fontFeatureSettings = "lnum, tnum",
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    val watermarkTopLeft = if (watermarkLayout != null) {
+                        if (isSquare) {
+                            Offset(
+                                x = (size.width - watermarkLayout.size.width) * 0.5f,
+                                y = (size.height - watermarkLayout.size.height) * 0.5f,
+                            )
+                        } else {
+                            Offset(
+                                x = size.width - 12.dp.toPx() - watermarkLayout.size.width,
+                                y = 46.dp.toPx(),
+                            )
+                        }
+                    } else {
+                        Offset.Zero
+                    }
+
+                    if (!shouldAnimate) {
+                        val drawMotif = buildMotifDrawer(spec.motif, layout)
+                        val restingWatermarkColor = spec.watermarkColor.copy(
+                            alpha = if (isSquare) 0.22f else 0.20f,
+                        )
+                        onDrawBehind {
+                            drawRect(brush = baseBrush)
+                            drawMotif()
+                            if (watermarkLayout != null) {
+                                drawText(
+                                    textLayoutResult = watermarkLayout,
+                                    color = restingWatermarkColor,
+                                    topLeft = watermarkTopLeft,
+                                )
+                            }
+                        }
+                    } else {
+                        val animCache = MixSleeveSizeCache(
+                            motif = spec.motif,
+                            layout = layout,
+                            width = size.width,
+                            height = size.height,
+                        )
+                        onDrawBehind {
+                            val elapsedMs = elapsedMsState.longValue
+                            drawRect(brush = baseBrush)
+                            drawAnimatedMixMotif(
+                                cache = animCache,
+                                elapsedMs = elapsedMs,
+                                scratch = animScratch,
+                            )
+                            if (watermarkLayout != null) {
+                                val foilBrush = buildDecadeFoilBrush(
+                                    motif = spec.motif,
+                                    canvasW = size.width,
+                                    canvasH = size.height,
+                                    textTopLeft = watermarkTopLeft,
+                                    isSquare = isSquare,
+                                    elapsedMs = elapsedMs,
+                                )
+                                drawText(
+                                    textLayoutResult = watermarkLayout,
+                                    brush = foilBrush,
+                                    topLeft = watermarkTopLeft,
+                                    alpha = 1f,
+                                )
+                            }
+                        }
                     }
                 },
         )
-
-        spec.decadeWatermark?.let { label ->
-            Text(
-                text = label,
-                style = TextStyle(
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 52.sp,
-                    lineHeight = 52.sp,
-                    letterSpacing = (-0.045).em,
-                    fontFeatureSettings = "lnum, tnum",
-                ),
-                color = spec.watermarkColor,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 46.dp, end = 12.dp)
-                    .clearAndSetSemantics {},
-            )
-        }
     }
 }
 
@@ -637,6 +791,7 @@ fun MixSleeveCard(
     onOpenDetail: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isActive: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -676,11 +831,17 @@ fun MixSleeveCard(
     }
     val trackWord = if (mix.trackCount == 1) "track" else "tracks"
 
+    val borderStroke = if (isActive) {
+        BorderStroke(1.5.dp, spec.pillForeground.copy(alpha = 0.72f))
+    } else {
+        BorderStroke(1.dp, spec.borderColor)
+    }
+
     Surface(
         onClick = onOpenDetail,
         shape = cardShape,
         color = spec.gradientEnd,
-        border = BorderStroke(1.dp, spec.borderColor),
+        border = borderStroke,
         modifier = modifier
             .then(sizeModifier)
             .clearAndSetSemantics {
@@ -691,6 +852,8 @@ fun MixSleeveCard(
         Box(modifier = Modifier.fillMaxSize()) {
             MixSleeveBackdrop(
                 slug = mix.slug,
+                layout = layout,
+                isActive = isActive,
                 modifier = Modifier.matchParentSize(),
             )
 
@@ -913,6 +1076,7 @@ fun MixSleeveShelf(
     onOpenMix: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
     modifier: Modifier = Modifier,
+    activeMixSlug: String? = null,
 ) {
     if (mixes.isEmpty()) return
     val colors = LocalSoulbeetColors.current
@@ -947,6 +1111,7 @@ fun MixSleeveShelf(
                 MixSleeveCard(
                     mix = mix,
                     layout = layout,
+                    isActive = isActiveMixSlug(activeMixSlug, mix.slug),
                     onOpenDetail = { onOpenMix(mix) },
                     onPlayClick = { onPlayMix(mix) },
                 )
@@ -961,6 +1126,7 @@ fun LazyListScope.mixSleeveShelves(
     keyPrefix: String,
     onOpenMix: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
+    activeMixSlug: String? = null,
 ) {
     if (rightNowMixes.isNotEmpty()) {
         item(key = "${keyPrefix}_right_now_mixes") {
@@ -969,6 +1135,7 @@ fun LazyListScope.mixSleeveShelves(
                 eyebrow = "LIVE WEATHER & TIME",
                 mixes = rightNowMixes,
                 layout = MixSleeveLayout.WIDE,
+                activeMixSlug = activeMixSlug,
                 onOpenMix = onOpenMix,
                 onPlayMix = onPlayMix,
                 modifier = Modifier.animateItem(),
@@ -982,6 +1149,7 @@ fun LazyListScope.mixSleeveShelves(
                 eyebrow = "LIBRARY & DECADES",
                 mixes = collectionMixes,
                 layout = MixSleeveLayout.SQUARE,
+                activeMixSlug = activeMixSlug,
                 onOpenMix = onOpenMix,
                 onPlayMix = onPlayMix,
                 modifier = Modifier.animateItem(),
@@ -1051,16 +1219,19 @@ internal fun motifViewBoxSpecFor(motif: MixMotif): MotifViewBoxSpec = when (moti
 
 /**
  * Maps virtual SVG viewBox coordinates onto the Canvas using:
- * - [ViewBoxScaleMode.SLICE] (`xMaxYMid slice`) for full-bleed landscape motifs
- * - [ViewBoxScaleMode.MEET] (`xMaxYMid meet`) for 240x200 and 260x260 motifs so nothing clips vertically
+ * - [ViewBoxScaleMode.SLICE] (`xMaxYMid` or `xMidYMid` slice) for full-bleed landscape motifs
+ * - [ViewBoxScaleMode.MEET] (`xMaxYMid` or `xMidYMid` meet) for 240x200 and 260x260 motifs so nothing clips vertically
  * - [ViewBoxScaleMode.STRETCH] for wireframe perspective grids
  */
-private class ViewBoxMapper(
+internal class ViewBoxMapper(
     val canvasW: Float,
     val canvasH: Float,
     val viewW: Float,
     val viewH: Float,
     mode: ViewBoxScaleMode = ViewBoxScaleMode.SLICE,
+    val viewX: Float = 0f,
+    val viewY: Float = 0f,
+    centerHorizontally: Boolean = false,
 ) {
     private val sx: Float = when (mode) {
         ViewBoxScaleMode.STRETCH -> canvasW / viewW
@@ -1068,8 +1239,20 @@ private class ViewBoxMapper(
         ViewBoxScaleMode.SLICE -> maxOf(canvasW / viewW, canvasH / viewH)
     }
     private val sy: Float = if (mode == ViewBoxScaleMode.STRETCH) canvasH / viewH else sx
-    private val dx: Float = if (mode == ViewBoxScaleMode.STRETCH) 0f else canvasW - viewW * sx
-    private val dy: Float = if (mode == ViewBoxScaleMode.STRETCH) 0f else (canvasH - viewH * sy) * 0.5f
+    private val dx: Float = if (mode == ViewBoxScaleMode.STRETCH) {
+        -viewX * sx
+    } else {
+        val drawnW = viewW * sx
+        val anchorX = if (centerHorizontally) (canvasW - drawnW) * 0.5f else canvasW - drawnW
+        anchorX - viewX * sx
+    }
+    private val dy: Float = if (mode == ViewBoxScaleMode.STRETCH) {
+        -viewY * sy
+    } else {
+        val drawnH = viewH * sy
+        val anchorY = (canvasH - drawnH) * 0.5f
+        anchorY - viewY * sy
+    }
 
     fun x(vx: Float): Float = dx + vx * sx
     fun y(vy: Float): Float = dy + vy * sy
@@ -1079,10 +1262,10 @@ private class ViewBoxMapper(
     fun sh(v: Float): Float = v * sy
 }
 
-private fun CacheDrawScope.mapperFor(motif: MixMotif): ViewBoxMapper {
-    val spec = motifViewBoxSpecFor(motif)
-    return ViewBoxMapper(size.width, size.height, spec.width, spec.height, mode = spec.scaleMode)
-}
+private fun CacheDrawScope.mapperFor(
+    motif: MixMotif,
+    layout: MixSleeveLayout = MixSleeveLayout.WIDE,
+): ViewBoxMapper = viewBoxMapperFor(motif, size.width, size.height, layout)
 
 // --- Static motif geometry constants (hoisted to avoid per-frame allocations) ---
 
@@ -1182,27 +1365,6 @@ private val FRESH_ARRIVALS_BARS = listOf(
 
 private val DECADE_80S_LINE_YS = floatArrayOf(196f, 216f, 238f)
 
-private val NYE_RAYS = listOf(
-    // x1, y1, x2, y2, strokeWidth, opacity
-    floatArrayOf(152f, 84f, 152f, 42f, 1.2f, 0.56f),
-    floatArrayOf(160f, 87f, 184f, 54f, 1.1f, 0.46f),
-    floatArrayOf(165f, 94f, 206f, 80f, 1.2f, 0.52f),
-    floatArrayOf(165f, 103f, 200f, 118f, 1.0f, 0.40f),
-    floatArrayOf(159f, 110f, 178f, 144f, 1.1f, 0.44f),
-    floatArrayOf(148f, 112f, 140f, 150f, 1.0f, 0.38f),
-    floatArrayOf(140f, 106f, 106f, 128f, 1.2f, 0.48f),
-    floatArrayOf(138f, 97f, 98f, 94f, 1.1f, 0.42f),
-    floatArrayOf(143f, 88f, 116f, 62f, 1.0f, 0.44f),
-)
-
-private val COZY_WINTER_BANDS = listOf(
-    // x, y, w, h, rx, opacity
-    floatArrayOf(66f, 112f, 148f, 10f, 5f, 0.28f),
-    floatArrayOf(52f, 130f, 166f, 12f, 6f, 0.48f),
-    floatArrayOf(78f, 150f, 136f, 8f, 4f, 0.34f),
-    floatArrayOf(104f, 166f, 92f, 2f, 1f, 0.52f),
-)
-
 private val SUMMER_HORIZON_BARS = listOf(
     // x, y, w, h, rx
     Pair(floatArrayOf(66f, 128f, 156f, 1.3f, 0.6f), Color(0x70FED7AA)),
@@ -1211,9 +1373,6 @@ private val SUMMER_HORIZON_BARS = listOf(
     Pair(floatArrayOf(128f, 162f, 52f, 1.1f, 0.5f), Color(0x2EFDE047)),
     Pair(floatArrayOf(140f, 173f, 28f, 1.0f, 0.5f), Color(0x1FFDE047)),
 )
-
-private val SPRING_PRIMARY_ANGLES = doubleArrayOf(0.0, 120.0, 240.0)
-private val SPRING_ALT_ANGLES = doubleArrayOf(60.0, 180.0, 300.0)
 
 // --- Cached geometry containers ---
 
@@ -1279,15 +1438,20 @@ private fun rotatedOffset(
 }
 
 private fun CacheDrawScope.radialGlowBrush(
-    cxFrac: Float,
-    cyFrac: Float,
+    layout: MixSleeveLayout,
+    wideCx: Float,
+    wideCy: Float,
     radiusFrac: Float,
+    squareCy: Float = 0.50f,
     vararg stops: Pair<Float, Color>,
 ): Brush {
+    val isSquare = layout == MixSleeveLayout.SQUARE
+    val cx = if (isSquare) size.width * 0.50f else size.width * wideCx
+    val cy = if (isSquare) size.height * squareCy else size.height * wideCy
     val radius = (maxOf(size.width, size.height) * radiusFrac).coerceAtLeast(1f)
     return Brush.radialGradient(
         colorStops = stops,
-        center = Offset(size.width * cxFrac, size.height * cyFrac),
+        center = Offset(cx, cy),
         radius = radius,
     )
 }
@@ -1308,52 +1472,58 @@ private fun buildFourPointStarPath(
     close()
 }
 
-private fun CacheDrawScope.buildMotifDrawer(motif: MixMotif): DrawScope.() -> Unit = when (motif) {
-    MixMotif.RAINY_DAY -> buildRainyDay()
-    MixMotif.SNOW_DAY -> buildSnowDay()
-    MixMotif.STORM_NIGHT -> buildStormNight()
-    MixMotif.SUNNY_DAY -> buildSunnyDay()
-    MixMotif.DRIVE -> buildDriveGrid()
-    MixMotif.EVENING_UNWIND -> buildEveningUnwind()
-    MixMotif.FRIDAY_NIGHT -> buildFridayStarlight()
-    MixMotif.MORNING -> buildMorningSunrise()
-    MixMotif.FOCUS -> buildFocusGrid()
-    MixMotif.DINNER_GROOVE -> buildDinnerGroove()
-    MixMotif.LATE_NIGHT -> buildLateNightSkyline()
-    MixMotif.SUNDAY_MORNING -> buildSundaySteam()
-    MixMotif.FORGOTTEN_GEMS -> buildForgottenGemsVinyl()
-    MixMotif.FRESH_ARRIVALS -> buildFreshArrivalsWaveform()
-    MixMotif.DECADE_80S -> buildDecade80s()
-    MixMotif.DECADE_90S -> buildDecade90s()
-    MixMotif.DECADE_2000S -> buildDecade2000s()
-    MixMotif.ROLLING_COMFORT -> buildRollingComfort()
-    MixMotif.ROLLING_RADAR -> buildRollingRadar()
-    MixMotif.ROLLING_DEEP_CUTS -> buildRollingDeepCuts()
-    MixMotif.SEASONAL_WINTER_HOLIDAY -> buildSeasonalWinterHoliday()
-    MixMotif.SEASONAL_NEW_YEARS_EVE -> buildSeasonalNewYearsEve()
-    MixMotif.SEASONAL_COZY_WINTER -> buildSeasonalCozyWinter()
-    MixMotif.SEASONAL_LUNAR_NEW_YEAR -> buildSeasonalLunarNewYear()
-    MixMotif.SEASONAL_VALENTINES -> buildSeasonalValentines()
-    MixMotif.SEASONAL_CARNIVAL -> buildSeasonalCarnival()
-    MixMotif.SEASONAL_CELTIC_SPRING -> buildSeasonalCelticSpring()
-    MixMotif.SEASONAL_SPRING -> buildSeasonalSpring()
-    MixMotif.SEASONAL_SUMMER -> buildSeasonalSummer()
-    MixMotif.SEASONAL_SUMMER_SOLSTICE -> buildSeasonalSummerSolstice()
-    MixMotif.SEASONAL_LATE_SUMMER_RESET -> buildSeasonalLateSummerReset()
-    MixMotif.SEASONAL_AUTUMN -> buildSeasonalAutumn()
-    MixMotif.SEASONAL_HALLOWEEN -> buildSeasonalHalloween()
-    MixMotif.FALLBACK -> buildFallbackWash()
+private fun CacheDrawScope.buildMotifDrawer(
+    motif: MixMotif,
+    layout: MixSleeveLayout = MixSleeveLayout.WIDE,
+): DrawScope.() -> Unit = when (motif) {
+    MixMotif.RAINY_DAY -> buildRainyDay(layout)
+    MixMotif.SNOW_DAY -> buildSnowDay(layout)
+    MixMotif.STORM_NIGHT -> buildStormNight(layout)
+    MixMotif.SUNNY_DAY -> buildSunnyDay(layout)
+    MixMotif.DRIVE -> buildDriveGrid(layout)
+    MixMotif.EVENING_UNWIND -> buildEveningUnwind(layout)
+    MixMotif.FRIDAY_NIGHT -> buildFridayStarlight(layout)
+    MixMotif.MORNING -> buildMorningSunrise(layout)
+    MixMotif.FOCUS -> buildFocusGrid(layout)
+    MixMotif.DINNER_GROOVE -> buildDinnerGroove(layout)
+    MixMotif.LATE_NIGHT -> buildLateNightSkyline(layout)
+    MixMotif.SUNDAY_MORNING -> buildSundaySteam(layout)
+    MixMotif.FORGOTTEN_GEMS -> buildForgottenGemsVinyl(layout)
+    MixMotif.FRESH_ARRIVALS -> buildFreshArrivalsWaveform(layout)
+    MixMotif.DECADE_80S -> buildDecade80s(layout)
+    MixMotif.DECADE_90S -> buildDecade90s(layout)
+    MixMotif.DECADE_2000S -> buildDecade2000s(layout)
+    MixMotif.ROLLING_COMFORT -> buildRollingComfort(layout)
+    MixMotif.ROLLING_RADAR -> buildRollingRadar(layout)
+    MixMotif.ROLLING_DEEP_CUTS -> buildRollingDeepCuts(layout)
+    MixMotif.SEASONAL_WINTER_HOLIDAY -> buildSeasonalWinterHoliday(layout)
+    MixMotif.SEASONAL_NEW_YEARS_EVE -> buildSeasonalNewYearsEve(layout)
+    MixMotif.SEASONAL_COZY_WINTER -> buildSeasonalCozyWinter(layout)
+    MixMotif.SEASONAL_LUNAR_NEW_YEAR -> buildSeasonalLunarNewYear(layout)
+    MixMotif.SEASONAL_VALENTINES -> buildSeasonalValentines(layout)
+    MixMotif.SEASONAL_CARNIVAL -> buildSeasonalCarnival(layout)
+    MixMotif.SEASONAL_CELTIC_SPRING -> buildSeasonalCelticSpring(layout)
+    MixMotif.SEASONAL_SPRING -> buildSeasonalSpring(layout)
+    MixMotif.SEASONAL_SUMMER -> buildSeasonalSummer(layout)
+    MixMotif.SEASONAL_SUMMER_SOLSTICE -> buildSeasonalSummerSolstice(layout)
+    MixMotif.SEASONAL_LATE_SUMMER_RESET -> buildSeasonalLateSummerReset(layout)
+    MixMotif.SEASONAL_AUTUMN -> buildSeasonalAutumn(layout)
+    MixMotif.SEASONAL_HALLOWEEN -> buildSeasonalHalloween(layout)
+    MixMotif.FALLBACK -> buildFallbackWash(layout)
 }
 
 // --- Weather Motifs (4) ---
 
-private fun CacheDrawScope.buildRainyDay(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.RAINY_DAY)
+private fun CacheDrawScope.buildRainyDay(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.RAINY_DAY, layout)
     val glow = radialGlowBrush(
+        layout,
         0.76f, 0.22f, 0.60f,
-        0.0f to Color(0x3D60A5FA),
-        0.60f to Color(0x0F38BDF8),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3D60A5FA),
+            0.60f to Color(0x0F38BDF8),
+            1.0f to Color.Transparent,
+        ),
     )
     val rippleStroke = Stroke(width = m.s(1f))
     val outerRippleTopLeft = m.pt(322f - 44f, 178f - 7f)
@@ -1409,13 +1579,16 @@ private fun CacheDrawScope.buildRainyDay(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSnowDay(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SNOW_DAY)
+private fun CacheDrawScope.buildSnowDay(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SNOW_DAY, layout)
     val glow = radialGlowBrush(
+        layout,
         0.76f, 0.24f, 0.62f,
-        0.0f to Color(0x3DE0F2FE),
-        0.55f to Color(0x147DD3FC),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3DE0F2FE),
+            0.55f to Color(0x147DD3FC),
+            1.0f to Color.Transparent,
+        ),
     )
     val crystalLines = mutableListOf<CachedLine>()
     val chevronPaths = mutableListOf<CachedColoredPath>()
@@ -1479,18 +1652,24 @@ private fun CacheDrawScope.buildSnowDay(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildStormNight(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.STORM_NIGHT)
+private fun CacheDrawScope.buildStormNight(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.STORM_NIGHT, layout)
     val glowPrimary = radialGlowBrush(
+        layout,
         0.72f, 0.38f, 0.54f,
-        0.0f to Color(0x578B5CF6),
-        0.50f to Color(0x1F38BDF8),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x578B5CF6),
+            0.50f to Color(0x1F38BDF8),
+            1.0f to Color.Transparent,
+        ),
     )
-    val glowDark = radialGlowBrush(
-        0.88f, 0.08f, 0.48f,
-        0.0f to Color(0xB8090514),
-        1.0f to Color.Transparent,
+    val glowDark = Brush.radialGradient(
+        colorStops = arrayOf(
+            0.0f to Color(0xB8090514),
+            1.0f to Color.Transparent,
+        ),
+        center = Offset(size.width * 0.88f, size.height * 0.08f),
+        radius = (maxOf(size.width, size.height) * 0.48f).coerceAtLeast(1f),
     )
     val bolt = Path().apply {
         moveTo(m.x(242f), m.y(20f))
@@ -1521,14 +1700,17 @@ private fun CacheDrawScope.buildStormNight(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSunnyDay(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SUNNY_DAY)
+private fun CacheDrawScope.buildSunnyDay(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SUNNY_DAY, layout)
     val glow = radialGlowBrush(
+        layout,
         0.76f, 0.38f, 0.64f,
-        0.0f to Color(0x66FDE68A),
-        0.30f to Color(0x38FBBF24),
-        0.65f to Color(0x17FB923C),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x66FDE68A),
+            0.30f to Color(0x38FBBF24),
+            0.65f to Color(0x17FB923C),
+            1.0f to Color.Transparent,
+        ),
     )
     val rayStart = m.pt(238f, 66f)
     val rayEnd = m.pt(120f, 176f)
@@ -1566,13 +1748,16 @@ private fun CacheDrawScope.buildSunnyDay(): DrawScope.() -> Unit {
 
 // --- Moments & Weekdays (8) ---
 
-private fun CacheDrawScope.buildDriveGrid(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.DRIVE)
+private fun CacheDrawScope.buildDriveGrid(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.DRIVE, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.48f, 0.55f,
-        0.0f to Color(0x2400FF9D),
-        0.50f to Color(0x14FF00FF),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x2400FF9D),
+            0.50f to Color(0x14FF00FF),
+            1.0f to Color.Transparent,
+        ),
     )
     val strokeW = (size.width / 400f).coerceAtLeast(1f)
     val lineColor = Color(0x2E33FFB0)
@@ -1594,13 +1779,16 @@ private fun CacheDrawScope.buildDriveGrid(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildEveningUnwind(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.EVENING_UNWIND)
+private fun CacheDrawScope.buildEveningUnwind(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.EVENING_UNWIND, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.46f, 0.58f,
-        0.0f to Color(0x3DF97316),
-        0.48f to Color(0x17E879F9),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3DF97316),
+            0.48f to Color(0x17E879F9),
+            1.0f to Color.Transparent,
+        ),
     )
 
     // Clean thin twilight crescent moon via circle subtraction (cached per size)
@@ -1663,13 +1851,16 @@ private fun CacheDrawScope.buildEveningUnwind(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildFridayStarlight(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.FRIDAY_NIGHT)
+private fun CacheDrawScope.buildFridayStarlight(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.FRIDAY_NIGHT, layout)
     val glow = radialGlowBrush(
+        layout,
         0.84f, 0.32f, 0.60f,
-        0.0f to Color(0x4DF472F4),
-        0.52f to Color(0x1A38BDF8),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x4DF472F4),
+            0.52f to Color(0x1A38BDF8),
+            1.0f to Color.Transparent,
+        ),
     )
     val stars = listOf(
         CachedColoredPath(buildFourPointStarPath(m.pt(318f, 87f), m.s(11.0f), m.s(2.8f)), Color(0x9EF5D0FE)),
@@ -1694,13 +1885,16 @@ private fun CacheDrawScope.buildFridayStarlight(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildLateNightSkyline(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.LATE_NIGHT)
+private fun CacheDrawScope.buildLateNightSkyline(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.LATE_NIGHT, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.48f, 0.58f,
-        0.0f to Color(0x47A855F7),
-        0.52f to Color(0x1A38BDF8),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47A855F7),
+            0.52f to Color(0x1A38BDF8),
+            1.0f to Color.Transparent,
+        ),
     )
     val baseStart = m.pt(48f, 106f)
     val baseEnd = m.pt(226f, 106f)
@@ -1757,13 +1951,16 @@ private fun CacheDrawScope.buildLateNightSkyline(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildMorningSunrise(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.MORNING)
+private fun CacheDrawScope.buildMorningSunrise(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.MORNING, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.62f, 0.58f,
-        0.0f to Color(0x47FB923C),
-        0.48f to Color(0x1FFDA4AF),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47FB923C),
+            0.48f to Color(0x1FFDA4AF),
+            1.0f to Color.Transparent,
+        ),
     )
     val sunTopLeft = m.pt(152f - 42f, 114f - 42f)
     val sunSize = Size(m.sw(84f), m.sh(84f))
@@ -1832,13 +2029,16 @@ private fun CacheDrawScope.buildMorningSunrise(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildFocusGrid(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.FOCUS)
+private fun CacheDrawScope.buildFocusGrid(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.FOCUS, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.50f, 0.56f,
-        0.0f to Color(0x3D2DD4BF),
-        0.55f to Color(0x1438BDF8),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3D2DD4BF),
+            0.55f to Color(0x1438BDF8),
+            1.0f to Color.Transparent,
+        ),
     )
     val dotR = m.s(1.1f)
     val dots = FOCUS_CALIBRATION_DOTS.map { (vx, vy) -> m.pt(vx, vy) }
@@ -1870,13 +2070,16 @@ private fun CacheDrawScope.buildFocusGrid(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildDinnerGroove(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.DINNER_GROOVE)
+private fun CacheDrawScope.buildDinnerGroove(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.DINNER_GROOVE, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.58f, 0.58f,
-        0.0f to Color(0x47F59E0B),
-        0.52f to Color(0x1CFB7185),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47F59E0B),
+            0.52f to Color(0x1CFB7185),
+            1.0f to Color.Transparent,
+        ),
     )
     val pillars = DINNER_PILLARS.map { p ->
         val topLeft = m.pt(p[0], p[1])
@@ -1937,13 +2140,16 @@ private fun CacheDrawScope.buildDinnerGroove(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSundaySteam(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SUNDAY_MORNING)
+private fun CacheDrawScope.buildSundaySteam(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SUNDAY_MORNING, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.38f, 0.60f,
-        0.0f to Color(0x42F59E0B),
-        0.55f to Color(0x1AFED7AA),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x42F59E0B),
+            0.55f to Color(0x1AFED7AA),
+            1.0f to Color.Transparent,
+        ),
     )
     val slats = SUNDAY_SLATS.map { (pts, op) ->
         var minX = Float.POSITIVE_INFINITY
@@ -1992,12 +2198,15 @@ private fun CacheDrawScope.buildSundaySteam(): DrawScope.() -> Unit {
 
 // --- Collection & Decades (5, 260x260 MEET mode + full-bleed wash) ---
 
-private fun CacheDrawScope.buildForgottenGemsVinyl(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.FORGOTTEN_GEMS)
+private fun CacheDrawScope.buildForgottenGemsVinyl(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.FORGOTTEN_GEMS, layout)
     val glow = radialGlowBrush(
+        layout,
         0.84f, 0.32f, 0.64f,
-        0.0f to Color(0x38FFD166),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x38FFD166),
+            1.0f to Color.Transparent,
+        ),
     )
     val center = m.pt(222f, 86f)
     val grooves = FORGOTTEN_GEMS_GROOVES.map { g ->
@@ -2025,12 +2234,15 @@ private fun CacheDrawScope.buildForgottenGemsVinyl(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildFreshArrivalsWaveform(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.FRESH_ARRIVALS)
+private fun CacheDrawScope.buildFreshArrivalsWaveform(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.FRESH_ARRIVALS, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.32f, 0.64f,
-        0.0f to Color(0x3800FF9D),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3800FF9D),
+            1.0f to Color.Transparent,
+        ),
     )
     val barColor = Color(0x4733FFB0)
     val cr = CornerRadius(m.s(2f), m.s(2f))
@@ -2047,8 +2259,8 @@ private fun CacheDrawScope.buildFreshArrivalsWaveform(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildDecade80s(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.DECADE_80S)
+private fun CacheDrawScope.buildDecade80s(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.DECADE_80S, layout)
     val wash = Brush.linearGradient(
         colors = listOf(Color(0x38FF00FF), Color(0x2922D3EE)),
         start = Offset.Zero,
@@ -2068,19 +2280,24 @@ private fun CacheDrawScope.buildDecade80s(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildDecade90s(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.DECADE_90S)
+private fun CacheDrawScope.buildDecade90s(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.DECADE_90S, layout)
+    val isSquare = layout == MixSleeveLayout.SQUARE
     val dotColor = Color(0x29FDA4AF)
     val r = m.s(1.15f)
+    val x0 = if (isSquare) 30f else 96f
+    val y0 = if (isSquare) 30f else 0f
+    val x1 = if (isSquare) 230f else 260f
+    val y1 = if (isSquare) 230f else 156f
     val dots = buildList {
-        var vx = 100f
-        while (vx <= 258f) {
-            var vy = 4f
-            while (vy <= 152f) {
+        var vy = y0 + 4f
+        while (vy < y1) {
+            var vx = x0 + 4f
+            while (vx < x1) {
                 add(m.pt(vx, vy))
-                vy += 11f
+                vx += 11f
             }
-            vx += 11f
+            vy += 11f
         }
     }
 
@@ -2091,12 +2308,15 @@ private fun CacheDrawScope.buildDecade90s(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildDecade2000s(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.DECADE_2000S)
+private fun CacheDrawScope.buildDecade2000s(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.DECADE_2000S, layout)
+    val isSquare = layout == MixSleeveLayout.SQUARE
+    val ax = if (isSquare) 0f else 88f
+    val cy = if (isSquare) 260f else 172f
     val triangle = Path().apply {
-        moveTo(m.x(88f), m.y(0f))
+        moveTo(m.x(ax), m.y(0f))
         lineTo(m.x(260f), m.y(0f))
-        lineTo(m.x(260f), m.y(172f))
+        lineTo(m.x(260f), m.y(cy))
         close()
     }
     val brush = Brush.linearGradient(
@@ -2105,8 +2325,8 @@ private fun CacheDrawScope.buildDecade2000s(): DrawScope.() -> Unit {
             0.52f to Color(0x1FC084FC),
             1.0f to Color.Transparent,
         ),
-        start = m.pt(88f, 0f),
-        end = m.pt(260f, 172f),
+        start = m.pt(ax, 0f),
+        end = m.pt(260f, cy),
     )
 
     return {
@@ -2116,12 +2336,15 @@ private fun CacheDrawScope.buildDecade2000s(): DrawScope.() -> Unit {
 
 // --- Rolling (3, 260x260 MEET mode + full-bleed wash) ---
 
-private fun CacheDrawScope.buildRollingComfort(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.ROLLING_COMFORT)
+private fun CacheDrawScope.buildRollingComfort(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.ROLLING_COMFORT, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.34f, 0.62f,
-        0.0f to Color(0x3D33FFB0),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3D33FFB0),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(194f, 94f)
     val ringR = m.s(26f)
@@ -2169,13 +2392,16 @@ private fun CacheDrawScope.buildRollingComfort(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildRollingRadar(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.ROLLING_RADAR)
+private fun CacheDrawScope.buildRollingRadar(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.ROLLING_RADAR, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.34f, 0.62f,
-        0.0f to Color(0x3DF472F4),
-        0.55f to Color(0x1A33FFB0),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3DF472F4),
+            0.55f to Color(0x1A33FFB0),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(204f, 94f)
     val wedgeTopLeft = m.pt(204f - 46f, 94f - 46f)
@@ -2220,13 +2446,16 @@ private fun CacheDrawScope.buildRollingRadar(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildRollingDeepCuts(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.ROLLING_DEEP_CUTS)
+private fun CacheDrawScope.buildRollingDeepCuts(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.ROLLING_DEEP_CUTS, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.34f, 0.60f,
-        0.0f to Color(0x42E879F9),
-        0.55f to Color(0x1A6366F1),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x42E879F9),
+            0.55f to Color(0x1A6366F1),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(202f, 94f)
     val outerR = m.s(48f)
@@ -2258,13 +2487,16 @@ private fun CacheDrawScope.buildRollingDeepCuts(): DrawScope.() -> Unit {
 
 // --- Seasonals (13, 240x200 MEET mode + full-bleed glow) ---
 
-private fun CacheDrawScope.buildSeasonalWinterHoliday(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_WINTER_HOLIDAY)
+private fun CacheDrawScope.buildSeasonalWinterHoliday(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_WINTER_HOLIDAY, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.44f, 0.58f,
-        0.0f to Color(0x47FFD166),
-        0.52f to Color(0x1C34D399),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47FFD166),
+            0.52f to Color(0x1C34D399),
+            1.0f to Color.Transparent,
+        ),
     )
     fun bokehCircle(vx: Float, vy: Float, vr: Float, op: Float): CachedCircle {
         val center = m.pt(vx, vy)
@@ -2334,123 +2566,168 @@ private fun CacheDrawScope.buildSeasonalWinterHoliday(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalNewYearsEve(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_NEW_YEARS_EVE)
+private fun CacheDrawScope.buildSeasonalNewYearsEve(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_NEW_YEARS_EVE, layout)
     val glow = radialGlowBrush(
-        0.78f, 0.48f, 0.58f,
-        0.0f to Color(0x47FDE047),
-        0.52f to Color(0x1FF472F4),
-        1.0f to Color.Transparent,
+        layout,
+        0.78f, 0.46f, 0.60f,
+        squareCy = 0.48f,
+        stops = arrayOf(
+            0.0f to Color(0x47FDE047),
+            0.48f to Color(0x21F472F4),
+            1.0f to Color.Transparent,
+        ),
     )
-    fun bokehCircle(vx: Float, vy: Float, vr: Float, op: Float): CachedCircle {
-        val center = m.pt(vx, vy)
-        val radius = m.s(vr)
-        val brush = Brush.radialGradient(
+    val horizonTop = m.y(145f)
+    val horizonBot = m.y(200f)
+    val horizonBrush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0.0f to Color.Transparent,
+            1.0f to Color(0x1AFDE047),
+        ),
+        startY = horizonTop,
+        endY = horizonBot,
+    )
+    val horizonSize = Size(size.width, m.s(60f))
+
+    val coreCircles = mutableListOf<CachedCircle>()
+    val rayPaths = mutableListOf<CachedColoredPath>()
+    val tipSparks = mutableListOf<CachedCircle>()
+    val twoPi = (2.0 * PI).toFloat()
+
+    fun addStaticWillowBurst(
+        cx: Float,
+        cy: Float,
+        rayCount: Int,
+        maxR: Float,
+        grav: Float,
+        primaryColor: Color,
+        tipColor: Color,
+    ) {
+        val coreR = m.s(maxR * 0.80f).coerceAtLeast(1f)
+        val center = m.pt(cx, cy)
+        val coreBrush = Brush.radialGradient(
             colorStops = arrayOf(
-                0.0f to Color(0xFFFEF08A).copy(alpha = 0.42f * op),
-                0.65f to Color(0xFFFDE047).copy(alpha = 0.12f * op),
-                1.0f to Color(0x00FDE047),
+                0.0f to Color(0x2EFFFBEC),
+                0.45f to primaryColor.copy(alpha = 0.12f),
+                1.0f to Color.Transparent,
             ),
             center = center,
-            radius = radius.coerceAtLeast(1f),
+            radius = coreR,
         )
-        return CachedCircle(center = center, radius = radius, brush = brush)
+        coreCircles.add(CachedCircle(center = center, radius = coreR, brush = coreBrush))
+
+        val primaryStroke = Stroke(width = maxOf(0.7f, m.s(1.25f)), cap = StrokeCap.Round)
+        val secondaryStroke = Stroke(width = maxOf(0.7f, m.s(0.95f)), cap = StrokeCap.Round)
+        for (i in 0 until rayCount) {
+            val ang = (i.toFloat() / rayCount) * twoPi + (i % 2) * 0.09f
+            val rScale = if (i % 2 == 0) 1.0f else 0.72f
+            val rayMaxR = maxR * rScale
+            val sx = m.x(willowPointX(cx, ang, rayMaxR, 0.10f))
+            val sy = m.y(willowPointY(cy, ang, rayMaxR, grav, 0.10f))
+            val ex = m.x(willowPointX(cx, ang, rayMaxR, 1.0f))
+            val ey = m.y(willowPointY(cy, ang, rayMaxR, grav, 1.0f))
+            val rayPath = Path().apply {
+                for (s in 0..8) {
+                    val f = 0.10f + 0.90f * (s / 8f)
+                    val px = m.x(willowPointX(cx, ang, rayMaxR, f))
+                    val py = m.y(willowPointY(cy, ang, rayMaxR, grav, f))
+                    if (s == 0) moveTo(px, py) else lineTo(px, py)
+                }
+            }
+            val rayBrush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.Transparent,
+                    0.55f to primaryColor.copy(alpha = 0.42f),
+                    1.0f to tipColor.copy(alpha = 0.82f),
+                ),
+                start = Offset(sx, sy),
+                end = Offset(ex, ey),
+            )
+            rayPaths.add(
+                CachedColoredPath(
+                    path = rayPath,
+                    brush = rayBrush,
+                    stroke = if (i % 2 == 0) primaryStroke else secondaryStroke,
+                ),
+            )
+            tipSparks.add(
+                CachedCircle(
+                    center = Offset(ex, ey),
+                    radius = m.s(if (i % 2 == 0) 1.45f else 1.05f),
+                    color = Color(0xC7FFFBEB),
+                ),
+            )
+        }
     }
-    val bokehs = listOf(
-        bokehCircle(152f, 98f, 34f, 0.75f),
-        bokehCircle(106f, 136f, 14f, 0.52f),
-        bokehCircle(194f, 138f, 10f, 0.42f),
+
+    addStaticWillowBurst(
+        cx = 168f,
+        cy = 76f,
+        rayCount = 14,
+        maxR = 48f,
+        grav = 16f,
+        primaryColor = Color(0xFFFDE047),
+        tipColor = Color(0xFFFFFBEB),
     )
-    val rays = NYE_RAYS.map { r ->
-        CachedLine(
-            start = m.pt(r[0], r[1]),
-            end = m.pt(r[2], r[3]),
-            strokeWidth = m.s(r[4]),
-            color = Color(0xFFFEF08A).copy(alpha = r[5]),
-        )
-    }
-    val dots = listOf(
-        CachedCircle(m.pt(152f, 98f), m.s(3.4f), Color(0xE0FFFBEB)),
-        CachedCircle(m.pt(152f, 40f), m.s(1.6f), Color(0xB3FDE047)),
-        CachedCircle(m.pt(208f, 79f), m.s(1.6f), Color(0xA8F472F4)),
-        CachedCircle(m.pt(104f, 129f), m.s(1.5f), Color(0xA3FEF08A)),
-        CachedCircle(m.pt(114f, 60f), m.s(1.4f), Color(0x94F472F4)),
+    addStaticWillowBurst(
+        cx = 114f,
+        cy = 122f,
+        rayCount = 10,
+        maxR = 30f,
+        grav = 11f,
+        primaryColor = Color(0xFFF472F4),
+        tipColor = Color(0xFFFEF08A),
     )
 
     return {
         drawRect(brush = glow)
-        for (bk in bokehs) {
-            bk.brush?.let { brush -> drawCircle(brush = brush, radius = bk.radius, center = bk.center) }
+        drawRect(brush = horizonBrush, topLeft = Offset(0f, horizonTop), size = horizonSize)
+        for (core in coreCircles) {
+            core.brush?.let { b -> drawCircle(brush = b, radius = core.radius, center = core.center) }
         }
-        for (ray in rays) {
-            drawLine(ray.color, ray.start, ray.end, strokeWidth = ray.strokeWidth, cap = StrokeCap.Round)
+        for (ray in rayPaths) {
+            val b = ray.brush
+            val st = ray.stroke
+            if (b != null && st != null) {
+                drawPath(path = ray.path, brush = b, style = st)
+            }
         }
-        for (dot in dots) {
+        for (spark in tipSparks) {
+            drawCircle(color = spark.color, radius = spark.radius, center = spark.center)
+        }
+    }
+}
+
+private fun CacheDrawScope.buildSeasonalCozyWinter(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val cache = MixSleeveSizeCache(MixMotif.SEASONAL_COZY_WINTER, layout, size.width, size.height)
+    val m = cache.mapper
+    val skyDots = listOf(
+        CachedCircle(m.pt(108f, 46f), m.s(1.4f), Color(0x6BE0F2FE)),
+        CachedCircle(m.pt(156f, 34f), m.s(1.7f), Color(0x6BE0F2FE)),
+        CachedCircle(m.pt(198f, 54f), m.s(1.3f), Color(0x6BE0F2FE)),
+        CachedCircle(m.pt(132f, 74f), m.s(1.1f), Color(0x6BE0F2FE)),
+    )
+
+    return {
+        cache.ambientGlow?.let { drawRect(brush = it) }
+        drawCachedCozyWinterRidges(cache)
+        for (dot in skyDots) {
             drawCircle(color = dot.color, radius = dot.radius, center = dot.center)
         }
     }
 }
 
-private fun CacheDrawScope.buildSeasonalCozyWinter(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_COZY_WINTER)
+private fun CacheDrawScope.buildSeasonalLunarNewYear(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_LUNAR_NEW_YEAR, layout)
     val glow = radialGlowBrush(
-        0.78f, 0.66f, 0.60f,
-        0.0f to Color(0x4DFB923C),
-        0.50f to Color(0x1A93C5FD),
-        1.0f to Color.Transparent,
-    )
-    val bands = COZY_WINTER_BANDS.map { b ->
-        val x0 = m.x(b[0])
-        val x1 = m.x(b[0] + b[2])
-        val op = b[5]
-        val cr = m.s(b[4])
-        CachedRect(
-            topLeft = Offset(x0, m.y(b[1])),
-            size = Size(x1 - x0, m.sh(b[3]).coerceAtLeast(1f)),
-            brush = Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0.0f to Color(0x00FB923C),
-                    0.52f to Color(0xFFFDBA74).copy(alpha = 0.46f * op),
-                    1.0f to Color(0xFFFDE68A).copy(alpha = 0.06f * op),
-                ),
-                startX = x0,
-                endX = x1,
-            ),
-            cornerRadius = CornerRadius(cr, cr),
-        )
-    }
-    val specks = listOf(
-        CachedCircle(m.pt(116f, 62f), m.s(1.6f), Color(0x75BAE6FD)),
-        CachedCircle(m.pt(152f, 48f), m.s(2.2f), Color(0x6BE0F2FE)),
-        CachedCircle(m.pt(184f, 70f), m.s(1.4f), Color(0x7ABAE6FD)),
-        CachedCircle(m.pt(138f, 86f), m.s(1.3f), Color(0x70FED7AA)),
-    )
-
-    return {
-        drawRect(brush = glow)
-        for (band in bands) {
-            band.brush?.let { brush ->
-                drawRoundRect(
-                    brush = brush,
-                    topLeft = band.topLeft,
-                    size = band.size,
-                    cornerRadius = band.cornerRadius,
-                )
-            }
-        }
-        for (speck in specks) {
-            drawCircle(color = speck.color, radius = speck.radius, center = speck.center)
-        }
-    }
-}
-
-private fun CacheDrawScope.buildSeasonalLunarNewYear(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_LUNAR_NEW_YEAR)
-    val glow = radialGlowBrush(
+        layout,
         0.78f, 0.50f, 0.58f,
-        0.0f to Color(0x47FB7185),
-        0.52f to Color(0x24FBBF24),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47FB7185),
+            0.52f to Color(0x24FBBF24),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(154f, 100f)
     val discR = m.s(34f)
@@ -2503,70 +2780,38 @@ private fun CacheDrawScope.buildSeasonalLunarNewYear(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalValentines(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_VALENTINES)
-    val glow = radialGlowBrush(
-        0.78f, 0.50f, 0.56f,
-        0.0f to Color(0x42F472B6),
-        0.54f to Color(0x1AC084FC),
-        1.0f to Color.Transparent,
-    )
-    val orbACenter = m.pt(136f, 108f)
-    val orbAR = m.s(48f)
-    val orbABrush = Brush.radialGradient(
-        colorStops = arrayOf(
-            0.0f to Color(0x70FBCFE8),
-            0.58f to Color(0x38F472B6),
-            1.0f to Color(0x00F472B6),
-        ),
-        center = m.pt(124.48f, 96.48f),
-        radius = m.s(59.52f).coerceAtLeast(1f),
-    )
-    val orbBCenter = m.pt(174f, 92f)
-    val orbBR = m.s(42f)
-    val orbBBrush = Brush.radialGradient(
-        colorStops = arrayOf(
-            0.0f to Color(0x57E9D5FF),
-            0.58f to Color(0x29C084FC),
-            1.0f to Color(0x00C084FC),
-        ),
-        center = m.pt(184.08f, 100.4f),
-        radius = m.s(52.08f).coerceAtLeast(1f),
-    )
-    val rimTopLeft = m.pt(136.14f - 38f, 107.54f - 38f)
-    val rimSize = Size(m.sw(76f), m.sh(76f))
-    val rimStroke = Stroke(width = m.s(1.1f), cap = StrokeCap.Round)
-    val dots = listOf(
-        CachedCircle(m.pt(198f, 136f), m.s(1.6f), Color(0x85FBCFE8)),
-        CachedCircle(m.pt(98f, 62f), m.s(1.4f), Color(0x75F472B6)),
-    )
+private fun CacheDrawScope.buildSeasonalValentines(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val cache = MixSleeveSizeCache(MixMotif.SEASONAL_VALENTINES, layout, size.width, size.height)
+    val m = cache.mapper
+    val lx = m.x(136f)
+    val rx = m.x(172f)
+    val cy = m.y(100f)
+    val rad = m.s(38f)
+    val angL = -0.9
+    val angR = PI - 0.9
+    val pearlL = Offset(lx + (cos(angL) * rad).toFloat(), cy + (sin(angL) * rad).toFloat())
+    val pearlR = Offset(rx + (cos(angR) * rad).toFloat(), cy + (sin(angR) * rad).toFloat())
+    val pearlLR = m.s(2.4f)
+    val pearlRR = m.s(2.2f)
 
     return {
-        drawRect(brush = glow)
-        drawCircle(brush = orbABrush, radius = orbAR, center = orbACenter)
-        drawCircle(brush = orbBBrush, radius = orbBR, center = orbBCenter)
-        drawArc(
-            color = Color(0x5CFBCFE8),
-            startAngle = -137.1f,
-            sweepAngle = 75.0f,
-            useCenter = false,
-            topLeft = rimTopLeft,
-            size = rimSize,
-            style = rimStroke,
-        )
-        for (dot in dots) {
-            drawCircle(color = dot.color, radius = dot.radius, center = dot.center)
-        }
+        cache.ambientGlow?.let { drawRect(brush = it) }
+        drawCachedValentinesVesicaAndRings(cache)
+        drawCircle(color = Color(0xE0FBCFE8), radius = pearlLR, center = pearlL)
+        drawCircle(color = Color(0xD6E9D5FF), radius = pearlRR, center = pearlR)
     }
 }
 
-private fun CacheDrawScope.buildSeasonalCarnival(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_CARNIVAL)
+private fun CacheDrawScope.buildSeasonalCarnival(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_CARNIVAL, layout)
     val glow = radialGlowBrush(
+        layout,
         0.80f, 0.46f, 0.58f,
-        0.0f to Color(0x3DFDE047),
-        0.48f to Color(0x1F33FFB0),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3DFDE047),
+            0.48f to Color(0x1F33FFB0),
+            1.0f to Color.Transparent,
+        ),
     )
     val ribbons = listOf(
         CachedColoredPath(
@@ -2623,13 +2868,16 @@ private fun CacheDrawScope.buildSeasonalCarnival(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalCelticSpring(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_CELTIC_SPRING)
+private fun CacheDrawScope.buildSeasonalCelticSpring(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_CELTIC_SPRING, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.50f, 0.56f,
-        0.0f to Color(0x4234D399),
-        0.55f to Color(0x1410B981),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x4234D399),
+            0.55f to Color(0x1410B981),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(154f, 100f)
     val outerR = m.s(56f)
@@ -2671,59 +2919,28 @@ private fun CacheDrawScope.buildSeasonalCelticSpring(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalSpring(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_SPRING)
-    val glow = radialGlowBrush(
-        0.78f, 0.48f, 0.58f,
-        0.0f to Color(0x3D6EE7B7),
-        0.52f to Color(0x1CF9A8D4),
-        1.0f to Color.Transparent,
-    )
-    fun buildPetal(deg: Double, ctrlX: Float, ctrlY: Float, tipY: Float): Path {
-        val (x0, y0) = rotatedOffset(154f, 100f, 0f, -8f, deg)
-        val (lx, ly) = rotatedOffset(154f, 100f, -ctrlX, ctrlY, deg)
-        val (tx, ty) = rotatedOffset(154f, 100f, 0f, tipY, deg)
-        val (rx, ry) = rotatedOffset(154f, 100f, ctrlX, ctrlY, deg)
-        return Path().apply {
-            moveTo(m.x(x0), m.y(y0))
-            quadraticTo(m.x(lx), m.y(ly), m.x(tx), m.y(ty))
-            quadraticTo(m.x(rx), m.y(ry), m.x(x0), m.y(y0))
-            close()
-        }
-    }
-    val primaryPetals = SPRING_PRIMARY_ANGLES.map { deg -> buildPetal(deg, 12f, -26f, -46f) }
-    val altPetals = SPRING_ALT_ANGLES.map { deg -> buildPetal(deg, 11f, -24f, -42f) }
-    val primaryStroke = Stroke(width = m.s(1.1f), join = StrokeJoin.Round)
-    val altStroke = Stroke(width = m.s(1.0f), join = StrokeJoin.Round)
-    val dots = listOf(
-        CachedCircle(m.pt(154f, 100f), m.s(4.0f), Color(0xD1FBCFE8)),
-        CachedCircle(m.pt(104f, 64f), m.s(1.4f), Color(0x75F9A8D4)),
-        CachedCircle(m.pt(204f, 136f), m.s(1.5f), Color(0x756EE7B7)),
-    )
+private fun CacheDrawScope.buildSeasonalSpring(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val cache = MixSleeveSizeCache(MixMotif.SEASONAL_SPRING, layout, size.width, size.height)
 
     return {
-        drawRect(brush = glow)
-        for (petal in primaryPetals) {
-            drawPath(path = petal, color = Color(0x146EE7B7))
-            drawPath(path = petal, color = Color(0x61A7F3D0), style = primaryStroke)
-        }
-        for (petal in altPetals) {
-            drawPath(path = petal, color = Color(0x12F9A8D4))
-            drawPath(path = petal, color = Color(0x52F9A8D4), style = altStroke)
-        }
-        for (dot in dots) {
-            drawCircle(color = dot.color, radius = dot.radius, center = dot.center)
-        }
+        cache.ambientGlow?.let { drawRect(brush = it) }
+        drawCachedSpringBoughAndLeaves(cache)
+        drawCachedSakuraBloom(cache, 172f, 78f, 1.05f, 0.18f)
+        drawCachedSakuraBloom(cache, 126f, 118f, 0.72f, 0.72f)
+        drawCachedSakuraBloom(cache, 206f, 118f, 0.58f, -0.35f)
     }
 }
 
-private fun CacheDrawScope.buildSeasonalSummer(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_SUMMER)
+private fun CacheDrawScope.buildSeasonalSummer(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_SUMMER, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.44f, 0.58f,
-        0.0f to Color(0x4DFB923C),
-        0.50f to Color(0x1FFDE047),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x4DFB923C),
+            0.50f to Color(0x1FFDE047),
+            1.0f to Color.Transparent,
+        ),
     )
     val sunCenter = m.pt(154f, 82f)
     val sunR = m.s(34f)
@@ -2763,13 +2980,16 @@ private fun CacheDrawScope.buildSeasonalSummer(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalSummerSolstice(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_SUMMER_SOLSTICE)
+private fun CacheDrawScope.buildSeasonalSummerSolstice(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_SUMMER_SOLSTICE, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.48f, 0.58f,
-        0.0f to Color(0x47FDE047),
-        0.48f to Color(0x1FF472B6),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47FDE047),
+            0.48f to Color(0x1FF472B6),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(154f, 100f)
     val coronaR = m.s(48f)
@@ -2800,13 +3020,16 @@ private fun CacheDrawScope.buildSeasonalSummerSolstice(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalLateSummerReset(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_LATE_SUMMER_RESET)
+private fun CacheDrawScope.buildSeasonalLateSummerReset(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_LATE_SUMMER_RESET, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.48f, 0.56f,
-        0.0f to Color(0x42F0ABFC),
-        0.50f to Color(0x1FFB923C),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x42F0ABFC),
+            0.50f to Color(0x1FFB923C),
+            1.0f to Color.Transparent,
+        ),
     )
     val domeTopLeft = m.pt(154f - 36f, 106f - 36f)
     val domeSize = Size(m.sw(72f), m.sh(72f))
@@ -2853,13 +3076,16 @@ private fun CacheDrawScope.buildSeasonalLateSummerReset(): DrawScope.() -> Unit 
     }
 }
 
-private fun CacheDrawScope.buildSeasonalAutumn(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_AUTUMN)
+private fun CacheDrawScope.buildSeasonalAutumn(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_AUTUMN, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.48f, 0.58f,
-        0.0f to Color(0x42F59E0B),
-        0.52f to Color(0x1AEA580C),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x42F59E0B),
+            0.52f to Color(0x1AEA580C),
+            1.0f to Color.Transparent,
+        ),
     )
     val breeze = Path().apply {
         moveTo(m.x(48f), m.y(156f))
@@ -2921,13 +3147,16 @@ private fun CacheDrawScope.buildSeasonalAutumn(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildSeasonalHalloween(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.SEASONAL_HALLOWEEN)
+private fun CacheDrawScope.buildSeasonalHalloween(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.SEASONAL_HALLOWEEN, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.48f, 0.56f,
-        0.0f to Color(0x47F97316),
-        0.52f to Color(0x24A855F7),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x47F97316),
+            0.52f to Color(0x24A855F7),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(156f, 98f)
     val coronaR = m.s(56f)
@@ -2964,13 +3193,16 @@ private fun CacheDrawScope.buildSeasonalHalloween(): DrawScope.() -> Unit {
     }
 }
 
-private fun CacheDrawScope.buildFallbackWash(): DrawScope.() -> Unit {
-    val m = mapperFor(MixMotif.FALLBACK)
+private fun CacheDrawScope.buildFallbackWash(layout: MixSleeveLayout): DrawScope.() -> Unit {
+    val m = mapperFor(MixMotif.FALLBACK, layout)
     val glow = radialGlowBrush(
+        layout,
         0.78f, 0.46f, 0.58f,
-        0.0f to Color(0x3DF472F4),
-        0.52f to Color(0x1AA855F7),
-        1.0f to Color.Transparent,
+        stops = arrayOf(
+            0.0f to Color(0x3DF472F4),
+            0.52f to Color(0x1AA855F7),
+            1.0f to Color.Transparent,
+        ),
     )
     val c = m.pt(154f, 100f)
     val rings = listOf(

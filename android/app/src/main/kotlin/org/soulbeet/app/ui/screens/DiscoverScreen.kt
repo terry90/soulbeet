@@ -70,6 +70,7 @@ import org.soulbeet.app.ui.components.MixShelfBucket
 import org.soulbeet.app.ui.components.SeasonalHeroCard
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.classifyMixShelf
+import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveShelves
 import org.soulbeet.core.FfiPinTarget
 import kotlin.math.roundToInt
@@ -138,6 +139,7 @@ fun DiscoverScreen(
                     isPinned = isPinned,
                     downloadProgress = state.pinningTargets[pinTarget],
                     steeringInFlight = state.steeringInFlight,
+                    isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
                     onOpenDetail = { onOpenMix(hero) },
                     onPlay = { onPlayMix(hero) },
                     onTogglePin = { onTogglePin(pinTarget, hero.title) },
@@ -152,6 +154,7 @@ fun DiscoverScreen(
             rightNowMixes = rightNowMixes,
             collectionMixes = collectionMixes,
             keyPrefix = "discover",
+            activeMixSlug = state.activePlayingMixSlug,
             onOpenMix = onOpenMix,
             onPlayMix = onPlayMix,
         )

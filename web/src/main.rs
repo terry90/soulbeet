@@ -68,6 +68,7 @@ pub enum Route {
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
+const MIX_SLEEVE_ANIM_JS: Asset = asset!("/assets/mix_sleeve_animations.js");
 const OLED_PREPAINT_SCRIPT: &str = "try { if (localStorage.getItem('soulbeet_oled_mode') === 'true') document.documentElement.setAttribute('data-oled', 'true'); } catch (_) {}";
 
 #[cfg(feature = "server")]
@@ -270,6 +271,7 @@ fn App() -> Element {
         fonts::Fonts {}
         document::Script { "{OLED_PREPAINT_SCRIPT}" }
         document::Link { rel: "stylesheet", href: MAIN_CSS }
+        document::Script { src: MIX_SLEEVE_ANIM_JS }
         document::Title { "Soulbeet" }
 
         AuthProvider {

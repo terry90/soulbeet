@@ -2176,11 +2176,25 @@ impl DesktopStudio {
         start_index: usize,
         label: &str,
     ) {
+        self.play_collection_from_source(player, tracks, start_index, label, None, None);
+    }
+
+    /// Plays `tracks` respecting `player.offline_only()` and records the originating mix/playlist
+    /// source on `PlayerState` so active Mix Sleeve cards animate while playing.
+    pub fn play_collection_from_source(
+        &mut self,
+        player: PlayerContext,
+        tracks: Vec<PlayerTrack>,
+        start_index: usize,
+        label: &str,
+        mix_slug: Option<String>,
+        playlist_id: Option<String>,
+    ) {
         let offline = player.offline_only();
         let filtered = filter_tracks_for_offline_play(tracks, offline);
         if filtered.is_empty() {
             self.status_toast.set(Some(if offline {
-                format!("No tracks in \"{label}\" are cached offline — pin it first")
+                format!("No tracks in \"{label}\" are cached offline: pin it first")
             } else {
                 format!("No playable tracks in \"{label}\"")
             }));
@@ -2188,6 +2202,7 @@ impl DesktopStudio {
         }
         let idx = start_index.min(filtered.len() - 1);
         player.play_queue(filtered, idx);
+        player.set_playback_source(mix_slug, playlist_id);
     }
 
     /// Shuffles `tracks` (respecting `player.offline_only()`) and starts playback from the top.
@@ -2196,6 +2211,19 @@ impl DesktopStudio {
         player: PlayerContext,
         tracks: Vec<PlayerTrack>,
         label: &str,
+    ) {
+        self.shuffle_collection_from_source(player, tracks, label, None, None);
+    }
+
+    /// Shuffles `tracks` (respecting `player.offline_only()`) and records the originating
+    /// mix/playlist source on `PlayerState`.
+    pub fn shuffle_collection_from_source(
+        &mut self,
+        player: PlayerContext,
+        tracks: Vec<PlayerTrack>,
+        label: &str,
+        mix_slug: Option<String>,
+        playlist_id: Option<String>,
     ) {
         let offline = player.offline_only();
         let mut filtered = filter_tracks_for_offline_play(tracks, offline);
@@ -2209,6 +2237,7 @@ impl DesktopStudio {
         }
         shuffle_slice_with_uuid(&mut filtered);
         player.play_queue(filtered, 0);
+        player.set_playback_source(mix_slug, playlist_id);
     }
 
     pub fn push_mini_snapshot(&self, player: PlayerContext) {
@@ -5480,6 +5509,8 @@ async fn apply_connect_command(
                     w.queue = queue;
                     w.queue_index = Some(idx);
                     w.current_track = current.clone();
+                    w.source_mix_slug = None;
+                    w.source_playlist_id = None;
                     w.status = if autoplay {
                         PlaybackStatus::Loading
                     } else {
@@ -5545,6 +5576,8 @@ async fn apply_connect_command(
                     w.queue_index = Some(idx);
                     w.current_track = current.clone();
                     w.volume = target_vol;
+                    w.source_mix_slug = None;
+                    w.source_playlist_id = None;
                     w.status = if snapshot.is_playing {
                         PlaybackStatus::Loading
                     } else {

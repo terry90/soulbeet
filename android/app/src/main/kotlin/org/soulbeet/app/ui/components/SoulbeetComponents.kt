@@ -270,22 +270,27 @@ fun PlaylistArtwork(
     kind: String? = null,
     shape: Shape = SoulbeetShapes.xs,
     showBorder: Boolean = true,
+    isActive: Boolean = false,
 ) {
     val sleeveSlug = remember(name, slug, kind) {
         resolvePlaylistSleeveSlug(name = name, slug = slug, kind = kind)
     }
     if (sleeveSlug != null) {
         val spec = remember(sleeveSlug) { mixSleeveSpecFor(sleeveSlug) }
+        val borderWidth = if (isActive) 1.5.dp else 1.dp
+        val borderColor = if (isActive) spec.pillForeground.copy(alpha = 0.72f) else spec.borderColor
         Box(
             modifier = modifier
                 .size(size)
                 .clip(shape)
                 .then(
-                    if (showBorder) Modifier.border(1.dp, spec.borderColor, shape) else Modifier,
+                    if (showBorder) Modifier.border(borderWidth, borderColor, shape) else Modifier,
                 ),
         ) {
             MixSleeveBackdrop(
                 slug = sleeveSlug,
+                layout = MixSleeveLayout.SQUARE,
+                isActive = isActive,
                 modifier = Modifier.matchParentSize(),
             )
         }
@@ -1325,6 +1330,7 @@ fun SeasonalHeroCard(
     downloadProgress: PinDownloadProgress? = null,
     onOpenDetail: (() -> Unit)? = null,
     artworkUrl: String? = null,
+    isActive: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -1357,13 +1363,19 @@ fun SeasonalHeroCard(
         }
     }
 
+    val heroBorder = when {
+        hasPhotoArt -> BorderStroke(1.dp, colors.borderDefault)
+        isActive -> BorderStroke(1.5.dp, sleeveSpec.pillForeground.copy(alpha = 0.72f))
+        else -> BorderStroke(1.dp, sleeveSpec.borderColor)
+    }
+
     Surface(
         onClick = { onOpenDetail?.invoke() },
         enabled = onOpenDetail != null,
         modifier = modifier.fillMaxWidth(),
         color = colors.surface,
         shape = SoulbeetShapes.lg,
-        border = BorderStroke(1.dp, if (hasPhotoArt) colors.borderDefault else sleeveSpec.borderColor),
+        border = heroBorder,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             if (cleanArtworkUrl != null) {
@@ -1380,12 +1392,16 @@ fun SeasonalHeroCard(
                     loading = {
                         MixSleeveBackdrop(
                             slug = mix.slug,
+                            layout = MixSleeveLayout.WIDE,
+                            isActive = isActive,
                             modifier = Modifier.matchParentSize(),
                         )
                     },
                     error = {
                         MixSleeveBackdrop(
                             slug = mix.slug,
+                            layout = MixSleeveLayout.WIDE,
+                            isActive = isActive,
                             modifier = Modifier.matchParentSize(),
                         )
                     },
@@ -1394,6 +1410,8 @@ fun SeasonalHeroCard(
             } else {
                 MixSleeveBackdrop(
                     slug = mix.slug,
+                    layout = MixSleeveLayout.WIDE,
+                    isActive = isActive,
                     modifier = Modifier.matchParentSize(),
                 )
             }

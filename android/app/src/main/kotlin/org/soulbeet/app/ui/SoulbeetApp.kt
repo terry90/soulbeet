@@ -75,7 +75,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.MainViewModel
+import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -87,6 +89,7 @@ import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.UndoDropSnackbar
+import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.ContainerDetailSheet
 import org.soulbeet.app.ui.screens.DiscoverScreen
@@ -434,7 +437,9 @@ private fun MainStudioShell(
                     onOpenAlbum = viewModel::openAlbumDetail,
                     onOpenArtist = viewModel::openArtistDetail,
                     onTogglePin = viewModel::togglePin,
-                    onPlayQueue = viewModel::playQueue,
+                    onPlayQueue = { tracks, startIndex, sourceLabel ->
+                        viewModel.playQueue(tracks, startIndex, sourceLabel)
+                    },
                     onPlayTriageCard = viewModel::playTriageFrom,
                     onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
                     onRemoveTrack = { track ->
@@ -593,13 +598,31 @@ private fun MainStudioShell(
             onDismiss = viewModel::closeMixDetail,
             onPlayAll = {
                 if (mixDetail.tracks.isNotEmpty()) {
-                    viewModel.playQueue(mixDetail.tracks, 0, mixDetail.mix.title)
+                    viewModel.playQueue(
+                        tracks = mixDetail.tracks,
+                        startIndex = 0,
+                        sourceLabel = mixDetail.mix.title,
+                        origin = PlaybackOrigin.Mix(
+                            slug = mixDetail.mix.slug,
+                            playlistId = mixDetail.mix.navidromePlaylistId,
+                        ),
+                    )
                 } else {
                     viewModel.playContextualMix(mixDetail.mix)
                 }
             },
             onShuffle = { viewModel.playMixShuffled(mixDetail.mix, mixDetail.tracks) },
-            onPlayIndex = { idx -> viewModel.playQueue(mixDetail.tracks, idx, mixDetail.mix.title) },
+            onPlayIndex = { idx ->
+                viewModel.playQueue(
+                    tracks = mixDetail.tracks,
+                    startIndex = idx,
+                    sourceLabel = mixDetail.mix.title,
+                    origin = PlaybackOrigin.Mix(
+                        slug = mixDetail.mix.slug,
+                        playlistId = mixDetail.mix.navidromePlaylistId,
+                    ),
+                )
+            },
             onSteer = { option -> viewModel.steerSeasonalPack(mixDetail.mix.slug, option) },
             onTogglePin = viewModel::togglePin,
             onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
@@ -618,8 +641,42 @@ private fun MainStudioShell(
             deletingPlaylistId = state.deletingPlaylistId,
             artAuthority = viewModel.artAuthority,
             onDismiss = viewModel::closeContainerDetail,
-            onPlayAll = { viewModel.playQueue(detail.tracks, 0, detail.title) },
-            onPlayIndex = { idx -> viewModel.playQueue(detail.tracks, idx, detail.title) },
+            onPlayAll = {
+                val isPlaylist = detail.kind == ContainerKind.USER_PLAYLIST ||
+                    detail.kind == ContainerKind.SMART_PLAYLIST
+                val origin = if (isPlaylist) {
+                    PlaybackOrigin.Playlist(
+                        playlistId = detail.id,
+                        sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                    )
+                } else {
+                    PlaybackOrigin.NonMix
+                }
+                viewModel.playQueue(
+                    tracks = detail.tracks,
+                    startIndex = 0,
+                    sourceLabel = detail.title,
+                    origin = origin,
+                )
+            },
+            onPlayIndex = { idx ->
+                val isPlaylist = detail.kind == ContainerKind.USER_PLAYLIST ||
+                    detail.kind == ContainerKind.SMART_PLAYLIST
+                val origin = if (isPlaylist) {
+                    PlaybackOrigin.Playlist(
+                        playlistId = detail.id,
+                        sleeveSlug = resolvePlaylistSleeveSlug(detail.title, detail.slug, detail.playlistKind),
+                    )
+                } else {
+                    PlaybackOrigin.NonMix
+                }
+                viewModel.playQueue(
+                    tracks = detail.tracks,
+                    startIndex = idx,
+                    sourceLabel = detail.title,
+                    origin = origin,
+                )
+            },
             onTogglePin = {
                 detail.pinTarget?.let { target -> viewModel.togglePin(target, detail.title) }
             },

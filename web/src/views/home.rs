@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use shared::recommendation::{ContextualMixKind, CultureSteering};
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use ui::{
-    format_mix_subtitle, format_mix_title, format_mix_window_badge,
+    format_mix_subtitle, format_mix_title, format_mix_window_badge, normalize_mix_slug,
     resolve_playlist_mix_sleeve_slug, use_player, use_system_health, ArtFallbackKind, CoverImage,
     IconArrowRight, IconCheck, IconCompass, IconLibrary, IconPlay, IconShieldAlert, IconSparkles,
     IconX, LibraryImportModal, MixSleeveShelves, PlaylistArtwork, PlaylistCategory,
@@ -721,7 +721,27 @@ pub fn HomePage() -> Element {
                         for t in &mut tracks {
                             studio.apply_curation_overrides(t);
                         }
+                        let resolved_slug = {
+                            let pl_opt = studio
+                                .playlists
+                                .peek()
+                                .iter()
+                                .find(|p| p.id == playlist_id)
+                                .cloned();
+                            let matched_slug = studio
+                                .contextual_mixes
+                                .peek()
+                                .iter()
+                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(playlist_id.as_str()))
+                                .map(|m| m.slug.clone());
+                            resolve_playlist_mix_sleeve_slug(
+                                matched_slug.as_deref(),
+                                pl_opt.as_ref().map(|p| p.name.as_str()).unwrap_or(&name),
+                                pl_opt.as_ref().map(|p| p.comment.as_str()),
+                            )
+                        };
                         player.play_queue(tracks, 0);
+                        player.set_playback_source(resolved_slug, Some(playlist_id.clone()));
                     }
                 }
                 Err(_) => {
@@ -765,6 +785,8 @@ pub fn HomePage() -> Element {
         visible_triage.is_empty(),
         mixes.is_empty(),
     );
+    let active_mix_slug = player.active_mix_slug();
+    let active_playlist_id = player.active_playlist_id();
 
     rsx! {
         div { class: "space-y-8",
@@ -861,6 +883,12 @@ pub fn HomePage() -> Element {
                                     Some(&pl.comment),
                                 );
                                 let pl_cover_url = pl.cover_art_url(300);
+                                let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
+                                    || mix_slug.as_deref().is_some_and(|s| {
+                                        active_mix_slug
+                                            .as_deref()
+                                            .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(s))
+                                    });
                                 rsx! {
                                     article {
                                         key: "home-pl-{pl.id}",
@@ -872,6 +900,7 @@ pub fn HomePage() -> Element {
                                                 alt: pl.name.clone(),
                                                 svg_id_prefix: format!("home-pl-{}", pl.id),
                                                 icon_size: 20,
+                                                is_active: pl_is_active,
                                             }
                                         }
                                         div { class: "min-w-0 flex-1",
@@ -923,6 +952,9 @@ pub fn HomePage() -> Element {
                         .country_code
                         .clone()
                         .unwrap_or_else(|| local_code.clone());
+                    let hero_is_active = active_mix_slug
+                        .as_deref()
+                        .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&pack.slug));
                     rsx! {
                         SeasonalHeroCard {
                             title: format_mix_title(&pack),
@@ -934,6 +966,7 @@ pub fn HomePage() -> Element {
                             local_label: pack_country,
                             steering: pack.steering.unwrap_or(CultureSteering::Balanced),
                             exclude_from_core_taste: pack.exclude_from_core_taste,
+                            is_active: hero_is_active,
                             on_play: move |_| studio.play_contextual_mix(auth, player, slug_play.clone()),
                             on_open: move |_| {
                                 nav.push(Route::MixDetailPage { slug: slug_open.clone() });
@@ -1031,6 +1064,7 @@ pub fn HomePage() -> Element {
                     mixes: moment_and_rolling,
                     id_prefix: "home".to_string(),
                     show_owned_pct: true,
+                    active_mix_slug: active_mix_slug.clone(),
                     header_action: Some(rsx! {
                         Link {
                             to: Route::DiscoverPage {},

@@ -135,6 +135,10 @@ pub struct PlayerState {
     pub active_device_name: Option<String>,
     /// True when browser autoplay policy blocked auto-resume after reload until user interaction.
     pub autoplay_blocked: bool,
+    /// Curated mix slug that originated the current queue, if any.
+    pub source_mix_slug: Option<String>,
+    /// Playlist ID that originated the current queue, if any.
+    pub source_playlist_id: Option<String>,
     /// Deterministic shuffled index order (`0..queue.len()`) when `shuffle` is enabled.
     shuffle_order: Vec<usize>,
     /// Current cursor inside `shuffle_order`.
@@ -155,6 +159,8 @@ impl Default for PlayerState {
             offline_only: false,
             active_device_name: None,
             autoplay_blocked: false,
+            source_mix_slug: None,
+            source_playlist_id: None,
             shuffle_order: Vec::new(),
             shuffle_cursor: None,
         }
@@ -162,6 +168,37 @@ impl Default for PlayerState {
 }
 
 impl PlayerState {
+    /// Returns the originating mix slug while playback is actively playing or loading.
+    pub fn active_mix_slug(&self) -> Option<&str> {
+        if matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading) {
+            self.source_mix_slug.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// Returns the originating playlist ID while playback is actively playing or loading.
+    pub fn active_playlist_id(&self) -> Option<&str> {
+        if matches!(self.status, PlaybackStatus::Playing | PlaybackStatus::Loading) {
+            self.source_playlist_id.as_deref()
+        } else {
+            None
+        }
+    }
+
+    fn clear_playback_source(&mut self) {
+        self.source_mix_slug = None;
+        self.source_playlist_id = None;
+    }
+
+    fn queue_ids_match(&self, tracks: &[PlayerTrack]) -> bool {
+        self.queue.len() == tracks.len()
+            && self
+                .queue
+                .iter()
+                .zip(tracks.iter())
+                .all(|(a, b)| a.id == b.id)
+    }
     /// Hydrates a restored playback session (e.g. from browser `sessionStorage` on reload),
     /// rebuilding the deterministic shuffle order when `self.shuffle` is enabled.
     pub fn hydrate_restored_session(
@@ -176,6 +213,7 @@ impl PlayerState {
             self.current_track = None;
             self.status = PlaybackStatus::Idle;
             self.autoplay_blocked = false;
+            self.clear_playback_source();
             self.shuffle_order.clear();
             self.shuffle_cursor = None;
             return;
@@ -186,6 +224,7 @@ impl PlayerState {
         self.queue_index = Some(idx);
         self.status = status;
         self.autoplay_blocked = false;
+        self.clear_playback_source();
         self.sync_shuffle_order();
     }
     /// Applies deterministic queue, transport, and preference transitions locally.
@@ -201,6 +240,7 @@ impl PlayerState {
         match command {
             PlayerCommand::PlayTrack(track) => {
                 self.autoplay_blocked = false;
+                self.clear_playback_source();
                 let dur = track.duration_secs.map(f64::from).unwrap_or(0.0);
                 self.queue = vec![track.clone()];
                 self.queue_index = Some(0);
@@ -219,6 +259,9 @@ impl PlayerState {
                     self.clear_playback(position_secs, duration_secs);
                     return;
                 }
+                if !self.queue_ids_match(tracks) {
+                    self.clear_playback_source();
+                }
                 let idx = (*start_index).min(tracks.len() - 1);
                 self.queue = tracks.clone();
                 self.select_queue_index(idx, PlaybackStatus::Loading, position_secs, duration_secs);
@@ -233,6 +276,9 @@ impl PlayerState {
                 if tracks.is_empty() {
                     self.clear_playback(position_secs, duration_secs);
                     return;
+                }
+                if !self.queue_ids_match(tracks) {
+                    self.clear_playback_source();
                 }
                 let idx = (*start_index).min(tracks.len() - 1);
                 let next_status = if *autoplay {
@@ -733,6 +779,7 @@ impl PlayerState {
         self.shuffle_order.clear();
         self.shuffle_cursor = None;
         self.autoplay_blocked = false;
+        self.clear_playback_source();
         *position_secs = 0.0;
         *duration_secs = 0.0;
         self.status = PlaybackStatus::Idle;
@@ -993,6 +1040,30 @@ impl PlayerContext {
         if state.peek().autoplay_blocked != blocked {
             state.write().autoplay_blocked = blocked;
         }
+    }
+
+    /// Sets the originating mix slug and/or playlist ID for the current playback queue.
+    pub fn set_playback_source(&self, mix_slug: Option<String>, playlist_id: Option<String>) {
+        let mut state = self.state;
+        let changed = {
+            let s = state.peek();
+            s.source_mix_slug != mix_slug || s.source_playlist_id != playlist_id
+        };
+        if changed {
+            let mut s = state.write();
+            s.source_mix_slug = mix_slug;
+            s.source_playlist_id = playlist_id;
+        }
+    }
+
+    /// Returns the currently active mix slug while playback is playing or loading.
+    pub fn active_mix_slug(&self) -> Option<String> {
+        self.state.read().active_mix_slug().map(str::to_string)
+    }
+
+    /// Returns the currently active playlist ID while playback is playing or loading.
+    pub fn active_playlist_id(&self) -> Option<String> {
+        self.state.read().active_playlist_id().map(str::to_string)
     }
 
     pub fn dispatch(&self, command: PlayerCommand) {
@@ -1812,5 +1883,77 @@ mod tests {
         empty.status = PlaybackStatus::Buffering;
         empty.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
         assert_eq!(empty.status, PlaybackStatus::Buffering);
+    }
+
+    #[test]
+    fn playback_source_tracks_active_mix_and_clears_on_new_queue_or_clear() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+
+        let mix_tracks = vec![track("m1", 180), track("m2", 200)];
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: mix_tracks.clone(),
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.source_mix_slug = Some("rainy_day".to_string());
+        state.source_playlist_id = Some("pl-42".to_string());
+
+        // Active while Loading or Playing
+        assert_eq!(state.status, PlaybackStatus::Loading);
+        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
+        assert_eq!(state.active_playlist_id(), Some("pl-42"));
+
+        state.status = PlaybackStatus::Playing;
+        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
+        assert_eq!(state.active_playlist_id(), Some("pl-42"));
+
+        // Rests when Paused (keeps stored source for resume)
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.status, PlaybackStatus::Paused);
+        assert_eq!(state.active_mix_slug(), None);
+        assert_eq!(state.active_playlist_id(), None);
+        assert_eq!(state.source_mix_slug.as_deref(), Some("rainy_day"));
+
+        // Resuming restores active mix & playlist
+        state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
+        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
+
+        // Jumping inside the exact same queue preserves source
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: mix_tracks,
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
+        assert_eq!(state.active_playlist_id(), Some("pl-42"));
+
+        // Starting a different queue clears source
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("other", 150)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.source_mix_slug, None);
+        assert_eq!(state.source_playlist_id, None);
+
+        // PlayTrack and ClearQueue both clear source
+        state.source_mix_slug = Some("spring".to_string());
+        state.apply_local_command(&PlayerCommand::PlayTrack(track("solo", 90)), &mut pos, &mut dur);
+        assert_eq!(state.source_mix_slug, None);
+
+        state.source_mix_slug = Some("autumn".to_string());
+        state.apply_local_command(&PlayerCommand::ClearQueue, &mut pos, &mut dur);
+        assert_eq!(state.source_mix_slug, None);
+        assert_eq!(state.source_playlist_id, None);
     }
 }

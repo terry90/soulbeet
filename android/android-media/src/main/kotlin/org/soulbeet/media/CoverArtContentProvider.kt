@@ -25,8 +25,8 @@ import java.util.concurrent.TimeUnit
  * Read-only [ContentProvider] serving locally cached cover art and procedural Midnight Studio
  * sleeves to Android Auto head units and system media notifications:
  *
- * - `content://<authority>/sleeve/<slug>[?label=<genre>]` -> Midnight Studio Mix Sleeve PNG
- * - `content://<authority>/tile/<kind>[?seed=<seed>]` -> Soulbeet branded fallback PNG
+ * - `content://<authority>/sleeve/<slug>[?label=<genre>&v=<version>]` -> Midnight Studio Mix Sleeve PNG
+ * - `content://<authority>/tile/<kind>[?seed=<seed>&v=<version>]` -> Soulbeet branded fallback PNG
  * - `content://<authority>/art/<coverArtId>[?fallback=<kind>&seed=<seed>]` -> cached real cover art
  *   (rejecting Navidrome placeholders; bounded concurrency on-demand fetch with instant fallback so
  *   Android Auto never starves Binder threads and never renders broken/warning tiles).
@@ -376,6 +376,7 @@ class CoverArtContentProvider : ContentProvider() {
         const val QUERY_FALLBACK_KIND: String = "fallback"
         const val QUERY_FALLBACK_SEED: String = "seed"
         const val QUERY_LABEL: String = "label"
+        const val QUERY_VERSION: String = "v"
         const val QUERY_CACHED: String = "cached"
 
         internal const val SUBSONIC_ERR_DATA_NOT_FOUND: Long = 70L
@@ -447,19 +448,25 @@ class CoverArtContentProvider : ContentProvider() {
                 }
                 .build()
 
-        fun sleeveUriFor(authority: String, slug: String): Uri {
+        fun sleeveUriFor(authority: String, slug: String, label: String? = null): Uri {
             val trimmed = slug.trim()
-            if (trimmed.startsWith("genre:", ignoreCase = true)) {
-                val label = trimmed.substringAfter(':').trim()
+            val version = AutoArtworkRenderer.RENDER_VERSION.toString()
+            if (trimmed.startsWith("genre:", ignoreCase = true) || trimmed.equals("genre", ignoreCase = true)) {
+                val effectiveLabel = if (trimmed.startsWith("genre:", ignoreCase = true)) {
+                    trimmed.substringAfter(':').trim().ifEmpty { label?.trim().orEmpty() }
+                } else {
+                    label?.trim().orEmpty()
+                }
                 return Uri.Builder()
                     .scheme("content")
                     .authority(authority)
                     .appendPath(SLEEVE_PATH_SEGMENT)
                     .appendPath("genre")
                     .apply {
-                        if (label.isNotEmpty()) {
-                            appendQueryParameter(QUERY_LABEL, label.take(64))
+                        if (effectiveLabel.isNotEmpty()) {
+                            appendQueryParameter(QUERY_LABEL, effectiveLabel.take(64))
                         }
+                        appendQueryParameter(QUERY_VERSION, version)
                     }
                     .build()
             }
@@ -468,6 +475,13 @@ class CoverArtContentProvider : ContentProvider() {
                 .authority(authority)
                 .appendPath(SLEEVE_PATH_SEGMENT)
                 .appendPath(trimmed)
+                .apply {
+                    val cleanLabel = label?.trim().orEmpty()
+                    if (cleanLabel.isNotEmpty()) {
+                        appendQueryParameter(QUERY_LABEL, cleanLabel.take(64))
+                    }
+                    appendQueryParameter(QUERY_VERSION, version)
+                }
                 .build()
         }
 
@@ -482,6 +496,7 @@ class CoverArtContentProvider : ContentProvider() {
                     if (cleanSeed.isNotEmpty()) {
                         appendQueryParameter(QUERY_FALLBACK_SEED, cleanSeed)
                     }
+                    appendQueryParameter(QUERY_VERSION, AutoArtworkRenderer.RENDER_VERSION.toString())
                 }
                 .build()
 

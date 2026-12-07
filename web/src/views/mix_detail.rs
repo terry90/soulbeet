@@ -7,9 +7,9 @@ use shared::recommendation::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag, format_mix_subtitle, format_mix_title, friendly_error,
-    mix_sleeve_theme, render_mix_sleeve_art, restore_focus_to_trigger, use_player, IconListPlus,
-    IconMoreHorizontal, IconPlay, IconRefreshCw, IconShuffle, MenuTriggerRef, PlayerTrack,
-    StudioMenu, TrackRow, TrackRowState,
+    mix_sleeve_theme, render_mix_sleeve_stage, restore_focus_to_trigger, use_player, IconListPlus,
+    IconMoreHorizontal, IconPlay, IconRefreshCw, IconShuffle, MenuTriggerRef, MixSleeveLayout,
+    PlayerTrack, StudioMenu, TrackRow, TrackRowState,
 };
 
 use super::detail_views::{DetailBackPill, DetailPageSkeleton};
@@ -346,6 +346,9 @@ pub fn MixDetailPage(slug: String) -> Element {
                     let track_count = tracks.len();
                     let tracks_for_play = tracks.clone();
                     let tracks_for_shuffle = tracks.clone();
+                    let slug_for_play = summary.slug.clone();
+                    let slug_for_shuffle = summary.slug.clone();
+                    let slug_for_rows = summary.slug.clone();
                     let save_title = title.clone();
                     let save_ids = playable_ids.clone();
                     let is_seasonal = summary.kind == ContextualMixKind::Seasonal;
@@ -374,7 +377,13 @@ pub fn MixDetailPage(slug: String) -> Element {
                             div {
                                 class: "absolute inset-0 overflow-hidden rounded-[16px] pointer-events-none",
                                 aria_hidden: "true",
-                                {render_mix_sleeve_art(&summary.slug, &format!("mix-hdr-{}", summary.slug))}
+                                {render_mix_sleeve_stage(
+                                    &summary.slug,
+                                    &format!("mix-hdr-{}", summary.slug),
+                                    MixSleeveLayout::Wide,
+                                    true,
+                                    false,
+                                )}
                                 div {
                                     class: "absolute inset-0",
                                     style: "background:linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 84%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 54%, transparent) 58%, color-mix(in srgb, var(--beet-canvas) 10%, transparent) 100%);",
@@ -425,6 +434,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 onclick: move |_| {
                                                     if !tracks_for_play.is_empty() {
                                                         player.play_queue(tracks_for_play.clone(), 0);
+                                                        player.set_playback_source(Some(slug_for_play.clone()), None);
                                                     }
                                                 },
                                                 IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
@@ -440,6 +450,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                             player.toggle_shuffle();
                                                         }
                                                         player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                        player.set_playback_source(Some(slug_for_shuffle.clone()), None);
                                                     }
                                                 },
                                                 IconShuffle { size: 14 }
@@ -620,6 +631,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                 for (idx, track) in tracks.iter().enumerate() {
                                     {
                                         let all = tracks.clone();
+                                        let slug_for_row = slug_for_rows.clone();
                                         let t_next = track.clone();
                                         let t_queue = track.clone();
                                         let t_pl = track.clone();
@@ -656,7 +668,10 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 codec_badge: track.codec_badge.clone(),
                                                 is_playing: !track.id.is_empty() && player.is_track_playing(&track.id),
                                                 state: row_state,
-                                                on_play: move |_| player.play_queue(all.clone(), idx),
+                                                on_play: move |_| {
+                                                    player.play_queue(all.clone(), idx);
+                                                    player.set_playback_source(Some(slug_for_row.clone()), None);
+                                                },
                                                 on_play_next: move |_| {
                                                     player.enqueue_next(t_next.clone());
                                                     studio.show_toast(format!("Playing \"{}\" next", t_next.title));

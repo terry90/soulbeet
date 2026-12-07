@@ -114,7 +114,7 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
     };
 
     rsx! {
-        StudioAssets {}
+        StudioAssets { include_mix_animations: false }
 
         div {
             "data-oled": if snap.oled_mode { "true" } else { "false" },
