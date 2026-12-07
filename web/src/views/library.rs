@@ -109,6 +109,7 @@ fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
         codec_badge: format_library_codec_badge(item.suffix.as_deref(), item.bit_rate),
         is_offline_cached: false,
         reason_label: None,
+        replay_gain: None,
     }
 }
 
@@ -746,6 +747,7 @@ pub fn LibraryPage() -> Element {
                         studio.apply_curation_overrides(t);
                     }
                     player.play_queue(tracks, 0);
+                    player.set_album_source(Some(aid));
                 }
                 _ => {
                     studio.show_toast(format!("No playable tracks found in {name}"));

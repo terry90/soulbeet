@@ -1169,6 +1169,10 @@ mod tests {
             mbz_artist_id: None,
             mbz_album_artist_id: None,
             participants: Default::default(),
+            rg_album_gain: None,
+            rg_album_peak: None,
+            rg_track_gain: None,
+            rg_track_peak: None,
         };
         let item = Path::new("Zzqx Artist/Qzz Album/01 Song Number 1.mp3");
         assert!(is_imported_file(
@@ -1971,6 +1975,10 @@ mod tests {
             mbz_artist_id: None,
             mbz_album_artist_id: None,
             participants: Default::default(),
+            rg_album_gain: None,
+            rg_album_peak: None,
+            rg_track_gain: None,
+            rg_track_peak: None,
         };
         let item = Path::new("Zzqx Artist/Qzz Album/01 Song Number 1.mp3");
         assert!(!is_imported_file(&song(""), item, 4));

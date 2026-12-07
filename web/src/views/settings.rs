@@ -2,12 +2,15 @@ use std::rc::Rc;
 
 use api::auth::SsoLinkResult;
 use dioxus::prelude::*;
+use shared::replaygain::{
+    sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_PREAMP_DB,
+};
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
     AccountPanel, AppConfigManager, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
     FolderAdminPanel, FolderManager, RemoteAccessPanel, SecurityStatusPanel, UserManager,
 };
-use ui::{use_system_health, IconLibrary, IconSlidersHorizontal};
+use ui::{use_player, use_system_health, IconLibrary, IconSlidersHorizontal};
 
 use crate::views::{set_web_oled_mode, OledMode};
 
@@ -196,6 +199,7 @@ pub fn SettingsPage() -> Element {
                     },
                     SettingsTab::Config => rsx! {
                         AppearancePanel {}
+                        PlaybackAudioPanel {}
                         if auth.is_admin() {
                             AppConfigManager {}
                             SecurityStatusPanel {}
@@ -302,6 +306,125 @@ fn AppearancePanel() -> Element {
                     },
                     onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
                     if enabled { "OLED On" } else { "Midnight Default" }
+                }
+            }
+        }
+    }
+}
+
+/// Formats a ReplayGain preamp offset in dB with an explicit sign (e.g., `+0.0 dB`, `-2.5 dB`).
+fn format_preamp_db(db: f32) -> String {
+    let clamped = sanitize_preamp_db(db);
+    if clamped.abs() < 0.05 {
+        "+0.0 dB".to_string()
+    } else if clamped > 0.0 {
+        format!("+{clamped:.1} dB")
+    } else {
+        format!("{clamped:.1} dB")
+    }
+}
+
+/// Playback & Loudness settings panel (ReplayGain mode + Preamp dB, persisted in localStorage).
+#[component]
+fn PlaybackAudioPanel() -> Element {
+    let player = use_player();
+    let mode = player.replay_gain_mode();
+    let preamp_db = sanitize_preamp_db(player.replay_gain_preamp_db());
+    let is_off = mode == ReplayGainMode::Off;
+    let preamp_label = format_preamp_db(preamp_db);
+
+    rsx! {
+        section {
+            aria_label: "Audio & Loudness",
+            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
+            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] mb-4 text-beet-text-primary font-display",
+                "Audio & Loudness"
+            }
+            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-4",
+                div { class: "flex flex-wrap items-start justify-between gap-3",
+                    div { class: "min-w-0",
+                        p { class: "text-[14px] font-medium text-beet-text-primary",
+                            "Volume Normalization (ReplayGain)"
+                        }
+                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
+                            "{mode.description()}"
+                        }
+                    }
+                    div {
+                        role: "radiogroup",
+                        aria_label: "ReplayGain mode",
+                        class: "inline-flex items-center gap-1 p-1 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
+                        for option in ReplayGainMode::ALL {
+                            {
+                                let selected = mode == option;
+                                let btn_class = if selected {
+                                    "bg-beet-leaf-solid text-beet-leaf-ink font-semibold border-transparent"
+                                } else {
+                                    "text-beet-text-secondary border-transparent hover:text-beet-text-primary hover:bg-beet-surface-high"
+                                };
+                                rsx! {
+                                    button {
+                                        key: "{option.as_str()}",
+                                        r#type: "button",
+                                        role: "radio",
+                                        aria_checked: if selected { "true" } else { "false" },
+                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] transition-colors cursor-pointer {btn_class}",
+                                        onclick: move |_| player.set_replay_gain_mode(option),
+                                        "{option.label()}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div {
+                    class: if is_off {
+                        "pt-3 border-t border-beet-border-subtle space-y-2 opacity-50"
+                    } else {
+                        "pt-3 border-t border-beet-border-subtle space-y-2"
+                    },
+                    div { class: "flex items-center justify-between gap-3",
+                        label {
+                            r#for: "replaygain-preamp-slider",
+                            class: "text-[13px] font-medium text-beet-text-primary",
+                            "Preamp Gain"
+                        }
+                        div { class: "flex items-center gap-2",
+                            span { class: "tabular-nums-mono text-[12px] font-medium text-beet-text-secondary",
+                                "{preamp_label}"
+                            }
+                            if preamp_db.abs() >= 0.05 && !is_off {
+                                button {
+                                    r#type: "button",
+                                    class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                    onclick: move |_| player.set_replay_gain_preamp_db(0.0),
+                                    "Reset"
+                                }
+                            }
+                        }
+                    }
+                    input {
+                        id: "replaygain-preamp-slider",
+                        r#type: "range",
+                        min: "{MIN_PREAMP_DB}",
+                        max: "{MAX_PREAMP_DB}",
+                        step: "0.5",
+                        value: "{preamp_db}",
+                        disabled: is_off,
+                        aria_label: "ReplayGain preamp in decibels",
+                        class: "w-full accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
+                        oninput: move |evt| {
+                            if let Ok(val) = evt.value().parse::<f32>() {
+                                player.set_replay_gain_preamp_db(val);
+                            }
+                        },
+                    }
+                    div { class: "flex items-center justify-between text-[11px] tabular-nums-mono text-beet-text-tertiary",
+                        span { "-6 dB" }
+                        span { "0 dB" }
+                        span { "+6 dB" }
+                    }
                 }
             }
         }

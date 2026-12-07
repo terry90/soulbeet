@@ -74,14 +74,13 @@ object PlaybackSessionStore {
         }.getOrDefault(emptySet())
 
         val rawSavedIndexLong = persisted.currentIndex.toLong()
-        val hydratedItems = ArrayList<MediaItem>(persisted.queueTrackIds.size)
         val hydratedTracks = ArrayList<FfiTrack>(persisted.queueTrackIds.size)
         var remappedIndex: Int? = null
         var precedingPresentCount = 0
 
         persisted.queueTrackIds.forEachIndexed { originalIdx, trackId ->
             val track = tracksById[trackId] ?: return@forEachIndexed
-            val newIdx = hydratedItems.size
+            val newIdx = hydratedTracks.size
             if (originalIdx.toLong() == rawSavedIndexLong) {
                 remappedIndex = newIdx
             }
@@ -89,19 +88,22 @@ object PlaybackSessionStore {
                 precedingPresentCount++
             }
             hydratedTracks.add(track)
-            hydratedItems.add(
-                AutoBrowseTree.mapTrack(
-                    track = track,
-                    artAuthority = artAuthority,
-                    isOfflineCached = offlineIds.contains(track.id),
-                    mediaUri = mediaUriResolver(track),
-                    sourceLabel = persisted.sourceLabel,
-                    isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
-                ),
-            )
         }
 
-        if (hydratedItems.isEmpty()) return null
+        if (hydratedTracks.isEmpty()) return null
+
+        val isAlbumContext = AutoBrowseTree.inferAlbumContext(hydratedTracks)
+        val hydratedItems = hydratedTracks.map { track ->
+            AutoBrowseTree.mapTrack(
+                track = track,
+                artAuthority = artAuthority,
+                isOfflineCached = offlineIds.contains(track.id),
+                mediaUri = mediaUriResolver(track),
+                sourceLabel = persisted.sourceLabel,
+                isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                isAlbumContext = isAlbumContext,
+            )
+        }
 
         val finalIndex = when {
             rawSavedIndexLong <= 0L -> 0

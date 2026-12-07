@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -20,6 +21,8 @@ import org.soulbeet.core.FfiSoulbeetAuth
 import org.soulbeet.core.defaultCachePolicy
 import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.OfflineSyncWorker
+import org.soulbeet.media.ReplayGainCalculator
+import org.soulbeet.media.ReplayGainMode
 import java.io.File
 import java.util.UUID
 
@@ -46,6 +49,8 @@ data class PersistedAppConfig(
     val liveWeatherLocationEnabled: Boolean = false,
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
     val qualityProfileKey: String = OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+    val replayGainMode: String = ReplayGainMode.TRACK.storageKey,
+    val replayGainPreampDb: Float = 0.0f,
     val cacheMaxAudioBytes: Long? = null,
     val recentSearches: List<String> = emptyList(),
 ) {
@@ -145,6 +150,10 @@ class AppPreferencesStore(private val context: Context) {
             librarySecondaryAction = secondaryAction,
             qualityProfileKey = prefs[KEY_QUALITY_PROFILE]
                 ?: OfflineSyncWorker.PROFILE_CELLULAR_OPUS_160,
+            replayGainMode = ReplayGainMode.fromStorageKey(prefs[KEY_REPLAY_GAIN_MODE]).storageKey,
+            replayGainPreampDb = ReplayGainCalculator.sanitizePreampDb(
+                prefs[KEY_REPLAY_GAIN_PREAMP_DB] ?: 0.0f,
+            ),
             cacheMaxAudioBytes = prefs[KEY_CACHE_MAX_AUDIO_BYTES]?.takeIf { it > 0L },
             recentSearches = recentList,
         )
@@ -264,6 +273,16 @@ class AppPreferencesStore(private val context: Context) {
         dataStore.edit { it[KEY_QUALITY_PROFILE] = profileKey }
     }
 
+    suspend fun setReplayGainMode(modeKey: String) {
+        val normalized = ReplayGainMode.fromStorageKey(modeKey).storageKey
+        dataStore.edit { it[KEY_REPLAY_GAIN_MODE] = normalized }
+    }
+
+    suspend fun setReplayGainPreampDb(preampDb: Float) {
+        val sanitized = ReplayGainCalculator.sanitizePreampDb(preampDb)
+        dataStore.edit { it[KEY_REPLAY_GAIN_PREAMP_DB] = sanitized }
+    }
+
     suspend fun setCacheMaxAudioBytes(maxBytes: Long) {
         if (maxBytes <= 0L) return
         dataStore.edit { it[KEY_CACHE_MAX_AUDIO_BYTES] = maxBytes }
@@ -316,6 +335,8 @@ class AppPreferencesStore(private val context: Context) {
         private val KEY_LIVE_WEATHER_LOCATION_ENABLED = booleanPreferencesKey("live_weather_location_enabled")
         private val KEY_AUTO_SECONDARY_ACTION = stringPreferencesKey("auto_secondary_action")
         private val KEY_QUALITY_PROFILE = stringPreferencesKey("quality_profile")
+        private val KEY_REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
+        private val KEY_REPLAY_GAIN_PREAMP_DB = floatPreferencesKey("replay_gain_preamp_db")
         private val KEY_CACHE_MAX_AUDIO_BYTES = longPreferencesKey("cache_max_audio_bytes")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
 

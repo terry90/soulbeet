@@ -927,6 +927,8 @@ pub fn AlbumDetailPage(id: String) -> Element {
                     let tracks_for_shuffle = display_tracks.clone();
                     let tracks_for_queue = display_tracks.clone();
                     let alb_name = alb.name.clone();
+                    let alb_id_play = alb.id.clone();
+                    let alb_id_shuffle = alb.id.clone();
                     let alb_name_share = alb.name.clone();
                     let alb_id_share = alb.id.clone();
                     let alb_id_delete = alb.id.clone();
@@ -995,6 +997,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         onclick: move |_| {
                                             if !tracks_for_play.is_empty() {
                                                 player.play_queue(tracks_for_play.clone(), 0);
+                                                player.set_album_source(Some(alb_id_play.clone()));
                                             }
                                         },
                                         IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
@@ -1010,6 +1013,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                                     player.toggle_shuffle();
                                                 }
                                                 player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                player.set_album_source(Some(alb_id_shuffle.clone()));
                                             }
                                         },
                                         IconShuffle { size: 14 }
@@ -1346,6 +1350,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                             for (idx, track) in display_tracks.iter().enumerate() {
                                 {
                                     let all = display_tracks.clone();
+                                    let row_album_id = alb.id.clone();
                                     let t_next = track.clone();
                                     let t_queue = track.clone();
                                     let t_pl = track.clone();
@@ -1380,7 +1385,10 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             codec_badge: track.codec_badge.clone(),
                                             is_playing: player.is_track_playing(&track.id),
                                             state: row_state,
-                                            on_play: move |_| player.play_queue(all.clone(), idx),
+                                            on_play: move |_| {
+                                                player.play_queue(all.clone(), idx);
+                                                player.set_album_source(Some(row_album_id.clone()));
+                                            },
                                             on_play_next: move |_| {
                                                 player.enqueue_next(t_next.clone());
                                                 studio.show_toast(format!("Playing \"{}\" next", t_next.title));
@@ -1507,6 +1515,7 @@ pub fn ArtistDetailPage(id: String) -> Element {
                         studio.apply_curation_overrides(t);
                     }
                     player.play_queue(list, 0);
+                    player.set_album_source(Some(album_id));
                 }
                 _ => {
                     studio.show_toast(format!("No playable tracks found in {album_name}"));

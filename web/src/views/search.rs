@@ -1358,6 +1358,7 @@ pub fn SearchPage() -> Element {
                 }
                 if !tracks.is_empty() {
                     player.play_queue(tracks, 0);
+                    player.set_album_source(Some(album_id));
                 }
             }
         });

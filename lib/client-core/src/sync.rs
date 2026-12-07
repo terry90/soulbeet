@@ -1242,6 +1242,10 @@ impl SyncEngine {
                             musicbrainz_id: None,
                             is_discovery: !mt.owned,
                             created_at: None,
+                            rg_track_gain: None,
+                            rg_album_gain: None,
+                            rg_track_peak: None,
+                            rg_album_peak: None,
                             updated_at: now,
                         },
                         false,
@@ -1403,6 +1407,9 @@ pub fn is_discovery_path(path: &str) -> bool {
 
 fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
     let is_discovery = song.path.as_deref().is_some_and(is_discovery_path);
+    let rg = song
+        .replay_gain
+        .and_then(shared::replaygain::ReplayGainInfo::sanitized);
     LocalTrack {
         id: song.id,
         title: song.title,
@@ -1428,6 +1435,10 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
         musicbrainz_id: song.music_brainz_id,
         is_discovery,
         created_at: song.created,
+        rg_track_gain: rg.and_then(|r| r.track_gain),
+        rg_album_gain: rg.and_then(|r| r.album_gain),
+        rg_track_peak: rg.and_then(|r| r.track_peak),
+        rg_album_peak: rg.and_then(|r| r.album_peak),
         updated_at: now,
     }
 }

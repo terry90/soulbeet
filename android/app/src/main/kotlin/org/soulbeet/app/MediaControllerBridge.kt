@@ -255,6 +255,7 @@ class MediaControllerBridge(
         startIndex: Int = 0,
         offlineIds: Set<String> = emptySet(),
         sourceLabel: String? = null,
+        isAlbumContext: Boolean = false,
     ) {
         playQueueAtPosition(
             tracks = tracks,
@@ -263,6 +264,7 @@ class MediaControllerBridge(
             autoPlay = true,
             offlineIds = offlineIds,
             sourceLabel = sourceLabel,
+            isAlbumContext = isAlbumContext,
         )
     }
 
@@ -275,6 +277,7 @@ class MediaControllerBridge(
         sourceLabel: String? = null,
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
+        isAlbumContext: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
@@ -286,6 +289,7 @@ class MediaControllerBridge(
                 isOfflineCached = offlineIds.contains(track.id),
                 mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
                 sourceLabel = sourceLabel,
+                isAlbumContext = isAlbumContext,
             )
         }
         withControllerOrQueue { active ->

@@ -338,6 +338,7 @@ impl Listeners for FakeNavidrome {
                 year: None,
                 track: None,
                 path: Some(song.path),
+                replay_gain: None,
             }))
         })
     }
@@ -385,6 +386,7 @@ impl Listeners for FakeNavidrome {
                     year: Some(song.year),
                     track: Some(song.track_number),
                     path: Some(song.path.clone()),
+                    replay_gain: None,
                 })
                 .collect();
             Ok(Some(SubsonicAlbum {
@@ -584,6 +586,10 @@ impl Library {
                 mbz_artist_id: None,
                 mbz_album_artist_id: None,
                 participants: Default::default(),
+                rg_album_gain: None,
+                rg_album_peak: None,
+                rg_track_gain: None,
+                rg_track_peak: None,
             },
             "al1",
         );

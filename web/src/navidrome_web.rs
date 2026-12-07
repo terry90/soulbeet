@@ -87,7 +87,7 @@ pub struct SubsonicArtistSummary {
     pub cover_art_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct NavidromeSearchHits {
     pub songs: Vec<PlayerTrack>,
     pub albums: Vec<SubsonicAlbumSummary>,
@@ -343,6 +343,8 @@ mod wire {
         pub(super) sampling_rate: Option<u32>,
         #[serde(default)]
         pub(super) path: Option<String>,
+        #[serde(rename = "replayGain", default)]
+        pub(super) replay_gain: Option<shared::replaygain::ReplayGainInfo>,
     }
 
     impl RawSong {
@@ -356,6 +358,9 @@ mod wire {
                 self.sampling_rate,
             );
             let is_discovery = self.path.as_deref().is_some_and(is_discovery_path);
+            let replay_gain = self
+                .replay_gain
+                .and_then(shared::replaygain::ReplayGainInfo::sanitized);
             PlayerTrack {
                 id: self.id,
                 title: self.title,
@@ -372,6 +377,7 @@ mod wire {
                 codec_badge,
                 is_offline_cached: false,
                 reason_label: None,
+                replay_gain,
             }
         }
     }

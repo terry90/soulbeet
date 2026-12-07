@@ -69,6 +69,7 @@ fn native_song_to_subsonic(browse: NativeBrowseSong) -> SubsonicSong {
         .created_at
         .map(|d| d.to_rfc3339())
         .or_else(|| Some(song.updated_at.to_rfc3339()));
+    let replay_gain = song.replay_gain();
     SubsonicSong {
         id: song.id,
         title: song.title,
@@ -95,6 +96,7 @@ fn native_song_to_subsonic(browse: NativeBrowseSong) -> SubsonicSong {
         year: (song.year > 0).then_some(song.year),
         track: (song.track_number > 0).then_some(song.track_number),
         path: (!song.path.is_empty()).then_some(song.path),
+        replay_gain,
     }
 }
 
@@ -4440,6 +4442,7 @@ mod tests {
                 year: None,
                 track: None,
                 path: Some("Solo Artist/LP/Unique Song.flac".into()),
+                replay_gain: None,
             },
             SubsonicSong {
                 id: "nd-dup-1".into(),
@@ -4462,6 +4465,7 @@ mod tests {
                 year: None,
                 track: None,
                 path: Some("Dup Artist/LP/Ambiguous.flac".into()),
+                replay_gain: None,
             },
             SubsonicSong {
                 id: "nd-dup-2".into(),
@@ -4484,6 +4488,7 @@ mod tests {
                 year: None,
                 track: None,
                 path: Some("Dup Artist/Single/Ambiguous.flac".into()),
+                replay_gain: None,
             },
         ];
 
@@ -4612,6 +4617,7 @@ mod tests {
             year: None,
             track: None,
             path: Some(path.into()),
+            replay_gain: None,
         };
 
         // (a) Bare filename `01.flac` in a different Discovery folder must NEVER bind to wrong song
@@ -5737,6 +5743,7 @@ mod tests {
                 year: Some(2020),
                 track: None,
                 path: None,
+                replay_gain: None,
             }
         };
 
@@ -6415,6 +6422,7 @@ mod tests {
                 year: Some(2001),
                 track: Some(1),
                 path: Some(owned_path.into()),
+                replay_gain: None,
             },
             SubsonicSong {
                 id: "nd-pending-1".into(),
@@ -6437,6 +6445,7 @@ mod tests {
                 year: Some(2025),
                 track: Some(1),
                 path: Some("Solar Flare/Echoes/Midnight Echo.flac".into()),
+                replay_gain: None,
             },
         ];
 

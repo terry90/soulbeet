@@ -14,7 +14,10 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
@@ -50,6 +53,7 @@ import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiTrack
+import org.soulbeet.core.FfiVoiceMatchKind
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
@@ -381,14 +385,20 @@ internal object MediaLibraryResolver {
         }.getOrDefault(emptySet())
         var cachedDiscoveryTracks: List<FfiDiscoveryTrack>? = null
 
-        val resolvedTracks = mutableListOf<Pair<FfiTrack, String?>>()
+        val resolvedTracks = mutableListOf<Triple<FfiTrack, String?, Boolean>>()
 
         for (item in requestedItems) {
             val searchQuery = item.requestMetadata.searchQuery?.trim()
             if (!searchQuery.isNullOrBlank()) {
                 val voiceMatch = runCatching { core.voiceSearch(searchQuery) }.getOrNull()
                 if (voiceMatch != null && voiceMatch.trackIds.isNotEmpty()) {
-                    appendTracksByIds(core, voiceMatch.trackIds, voiceMatch.label, resolvedTracks)
+                    appendTracksByIds(
+                        core = core,
+                        trackIds = voiceMatch.trackIds,
+                        sourceLabel = voiceMatch.label,
+                        isAlbumContext = voiceMatch.kind == FfiVoiceMatchKind.ALBUM,
+                        out = resolvedTracks,
+                    )
                 }
                 continue
             }
@@ -400,7 +410,13 @@ internal object MediaLibraryResolver {
                     val ids = fallback.items.map { AutoBrowseTree.extractTrackId(it.mediaId) }
                     val label = fallback.items.firstOrNull()?.mediaMetadata?.extras
                         ?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
-                    appendTracksByIds(core, ids, label, resolvedTracks)
+                    appendTracksByIds(
+                        core = core,
+                        trackIds = ids,
+                        sourceLabel = label,
+                        isAlbumContext = false,
+                        out = resolvedTracks,
+                    )
                 }
 
                 isTrackContainerId(mediaId) -> {
@@ -409,7 +425,13 @@ internal object MediaLibraryResolver {
                         .filter { it.kind == FfiAutoNodeKind.TRACK }
                         .map { AutoBrowseTree.extractTrackId(it.id) }
                     val label = resolveContainerSourceLabel(core, mediaId, item.mediaMetadata.title?.toString())
-                    appendTracksByIds(core, ids, label, resolvedTracks)
+                    appendTracksByIds(
+                        core = core,
+                        trackIds = ids,
+                        sourceLabel = label,
+                        isAlbumContext = mediaId.startsWith(AutoBrowseTree.PREFIX_ALBUM),
+                        out = resolvedTracks,
+                    )
                 }
 
                 mediaId.startsWith(AutoBrowseTree.PREFIX_ARTIST) ||
@@ -419,7 +441,13 @@ internal object MediaLibraryResolver {
                         .removePrefix(AutoBrowseTree.PREFIX_ARTIST)
                     val ids = collectArtistTrackIds(core, artistId)
                     val label = resolveContainerSourceLabel(core, mediaId, item.mediaMetadata.title?.toString())
-                    appendTracksByIds(core, ids, label, resolvedTracks)
+                    appendTracksByIds(
+                        core = core,
+                        trackIds = ids,
+                        sourceLabel = label,
+                        isAlbumContext = false,
+                        out = resolvedTracks,
+                    )
                 }
 
                 else -> {
@@ -446,13 +474,14 @@ internal object MediaLibraryResolver {
                             track
                         }
                         val label = item.mediaMetadata.extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL)
-                        resolvedTracks.add(effectiveTrack to label)
+                        val isAlbumCtx = AutoBrowseTree.isAlbumContextFromExtras(item.mediaMetadata.extras)
+                        resolvedTracks.add(Triple(effectiveTrack, label, isAlbumCtx))
                     }
                 }
             }
         }
 
-        return resolvedTracks.map { (track, label) ->
+        return resolvedTracks.map { (track, label, isAlbumCtx) ->
             AutoBrowseTree.mapTrack(
                 track = track,
                 artAuthority = artAuthority,
@@ -460,6 +489,7 @@ internal object MediaLibraryResolver {
                 mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
                 sourceLabel = label,
                 isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                isAlbumContext = isAlbumCtx,
             )
         }
     }
@@ -546,6 +576,7 @@ internal object MediaLibraryResolver {
             .getOrDefault(emptyList())
             .associateBy { it.id }
 
+        val isAlbumMatch = match.kind == FfiVoiceMatchKind.ALBUM
         return match.trackIds.mapNotNull { id ->
             val track = tracksById[id] ?: return@mapNotNull null
             AutoBrowseTree.mapTrack(
@@ -555,6 +586,7 @@ internal object MediaLibraryResolver {
                 mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
                 sourceLabel = match.label,
                 isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                isAlbumContext = isAlbumMatch,
             )
         }
     }
@@ -644,6 +676,7 @@ internal object MediaLibraryResolver {
             .getOrDefault(emptyList())
             .associateBy { it.id }
 
+        val isAlbumContainer = containerId.startsWith(AutoBrowseTree.PREFIX_ALBUM)
         return trackIds.mapNotNull { id ->
             val track = tracksById[id] ?: return@mapNotNull null
             AutoBrowseTree.mapTrack(
@@ -653,6 +686,7 @@ internal object MediaLibraryResolver {
                 mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
                 sourceLabel = sourceLabel,
                 isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                isAlbumContext = isAlbumContainer,
             )
         }
     }
@@ -704,7 +738,8 @@ internal object MediaLibraryResolver {
         core: CoreClient,
         trackIds: List<String>,
         sourceLabel: String?,
-        out: MutableList<Pair<FfiTrack, String?>>,
+        isAlbumContext: Boolean,
+        out: MutableList<Triple<FfiTrack, String?, Boolean>>,
     ) {
         if (trackIds.isEmpty()) return
         val byId = runCatching { core.getTracksByIds(trackIds) }
@@ -712,7 +747,7 @@ internal object MediaLibraryResolver {
             .associateBy { it.id }
         for (id in trackIds) {
             val track = byId[id] ?: continue
-            out.add(track to sourceLabel)
+            out.add(Triple(track, sourceLabel, isAlbumContext))
         }
     }
 }
@@ -729,6 +764,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val repository: SoulbeetMediaRepository = SoulbeetMediaRepository.shared
     private val scrobbleTracker = ScrobbleTracker()
     private val searchResultCache = BoundedSearchCache()
+    private val replayGainAudioProcessor = ReplayGainAudioProcessor()
 
     private var player: ExoPlayer? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
@@ -738,6 +774,8 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var transientRetryCount: Int = 0
     private var transientRetryMediaId: String? = null
     private var currentTrackContext: TrackActionContext? = null
+    private var currentTrackReplayGain: ReplayGainMetadata? = null
+    private var currentTrackIsAlbumContext: Boolean = false
     private var trackContextGeneration: Long = 0L
     private val activePrefetchParents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val lastNotifyChangedByParentMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -762,7 +800,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val exoPlayer = ExoPlayer.Builder(this)
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                // Keep DefaultRenderersFactory's `enableFloatOutput` (default false) so 24/32-bit
+                // PCM routes through Media3's ToInt16PcmAudioProcessor into `audioProcessorChain`
+                // instead of bypassing custom AudioProcessors on Media3 1.5.1.
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(replayGainAudioProcessor))
+                .build()
+        }
+
+        val exoPlayer = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
@@ -797,6 +850,30 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     )
                 }
         }
+
+        // Apply ReplayGain mode/preamp changes live with smooth 15ms PCM ramping.
+        serviceScope.launch {
+            repository.playbackState
+                .map { it.replayGainMode to it.replayGainPreampDb }
+                .distinctUntilChanged()
+                .collect {
+                    updateReplayGainTarget(player)
+                }
+        }
+    }
+
+    private fun updateReplayGainTarget(currentPlayer: ExoPlayer? = player) {
+        val state = repository.playbackState.value
+        val effectiveAlbumContext = currentTrackIsAlbumContext &&
+            (currentPlayer?.shuffleModeEnabled != true)
+        val linearGain = ReplayGainCalculator.computeLinearGain(
+            rg = currentTrackReplayGain,
+            mode = state.replayGainMode,
+            preampDb = state.replayGainPreampDb,
+            isAlbumContext = effectiveAlbumContext,
+            preventClipping = true,
+        )
+        replayGainAudioProcessor.setTargetGain(linearGain)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
@@ -1149,6 +1226,10 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             repository.updateQueue(queueIds, currentIdx)
         }
 
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            updateReplayGainTarget(player)
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val currentPlayer = player ?: return
             val durMs = currentPlayer.duration.takeIf { it > 0L }
@@ -1235,6 +1316,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         )
 
         if (mediaItem == null || baseContext == null) {
+            currentTrackReplayGain = null
+            currentTrackIsAlbumContext = false
+            replayGainAudioProcessor.setTargetGain(1.0f)
             scrobbleTracker.reset()
             repository.clearActiveTrack()
             return
@@ -1243,6 +1327,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val queueIds = extractQueueTrackIds(currentPlayer)
         val currentIdx = currentPlayer.currentMediaItemIndex.coerceAtLeast(0)
         val extras = mediaItem.mediaMetadata.extras
+        currentTrackReplayGain = AutoBrowseTree.replayGainFromExtras(extras)
+        currentTrackIsAlbumContext = AutoBrowseTree.isAlbumContextFromExtras(extras)
+        updateReplayGainTarget(currentPlayer)
         val durationMs = mediaItem.mediaMetadata.durationMs
             ?: currentPlayer.duration.takeIf { it > 0L }
             ?: 0L
@@ -1296,11 +1383,21 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     baseContext = baseContext,
                     freshTrack = freshTrack,
                 )
+                val freshRg = ReplayGainMetadata(
+                    trackGain = freshTrack.rgTrackGain,
+                    albumGain = freshTrack.rgAlbumGain,
+                    trackPeak = freshTrack.rgTrackPeak,
+                    albumPeak = freshTrack.rgAlbumPeak,
+                ).takeUnless { it.isEmpty() }
                 withContext(Dispatchers.Main.immediate) {
                     if (trackContextGeneration == expectedGeneration &&
                         currentTrackContext?.trackId == refreshedContext.trackId
                     ) {
                         currentTrackContext = refreshedContext
+                        if (freshRg != null) {
+                            currentTrackReplayGain = freshRg
+                            updateReplayGainTarget(player)
+                        }
                         if (refreshedContext.isPendingDiscovery) {
                             scrobbleTracker.markPendingDiscovery(refreshedContext.trackId)
                         }

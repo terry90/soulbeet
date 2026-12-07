@@ -85,6 +85,11 @@ object AutoBrowseTree {
     const val EXTRA_PARENT_BROWSE_ID: String = "org.soulbeet.media.extra.PARENT_BROWSE_ID"
     const val EXTRA_SLEEVE_SLUG: String = "org.soulbeet.media.extra.SLEEVE_SLUG"
     const val EXTRA_RAW_ALBUM_NAME: String = "org.soulbeet.media.extra.RAW_ALBUM_NAME"
+    const val EXTRA_RG_TRACK_GAIN: String = "org.soulbeet.media.extra.RG_TRACK_GAIN"
+    const val EXTRA_RG_ALBUM_GAIN: String = "org.soulbeet.media.extra.RG_ALBUM_GAIN"
+    const val EXTRA_RG_TRACK_PEAK: String = "org.soulbeet.media.extra.RG_TRACK_PEAK"
+    const val EXTRA_RG_ALBUM_PEAK: String = "org.soulbeet.media.extra.RG_ALBUM_PEAK"
+    const val EXTRA_IS_ALBUM_CONTEXT: String = "org.soulbeet.media.extra.IS_ALBUM_CONTEXT"
 
     const val EXTRAS_KEY_CONTENT_STYLE_SUPPORTED: String =
         "android.media.browse.CONTENT_STYLE_SUPPORTED"
@@ -276,6 +281,13 @@ object AutoBrowseTree {
             if (node.isOfflineReady) {
                 putLong(EXTRAS_KEY_DOWNLOAD_STATUS, EXTRAS_VALUE_DOWNLOAD_STATUS_DOWNLOADED)
             }
+            if (trackDetails != null) {
+                putReplayGainExtras(
+                    bundle = this,
+                    track = trackDetails,
+                    isAlbumContext = parentBrowseId?.startsWith(PREFIX_ALBUM) == true,
+                )
+            }
             applyChildContentStyleHints(this, node)
         }
 
@@ -315,6 +327,54 @@ object AutoBrowseTree {
     }
 
     /**
+     * Writes ReplayGain metadata and album-context flag onto a MediaMetadata extras [Bundle].
+     */
+    fun putReplayGainExtras(
+        bundle: Bundle,
+        track: FfiTrack,
+        isAlbumContext: Boolean = false,
+    ) {
+        track.rgTrackGain?.takeIf { it.isFinite() }?.let { bundle.putFloat(EXTRA_RG_TRACK_GAIN, it) }
+        track.rgAlbumGain?.takeIf { it.isFinite() }?.let { bundle.putFloat(EXTRA_RG_ALBUM_GAIN, it) }
+        track.rgTrackPeak?.takeIf { it.isFinite() && it > 0.0f }?.let { bundle.putFloat(EXTRA_RG_TRACK_PEAK, it) }
+        track.rgAlbumPeak?.takeIf { it.isFinite() && it > 0.0f }?.let { bundle.putFloat(EXTRA_RG_ALBUM_PEAK, it) }
+        bundle.putBoolean(EXTRA_IS_ALBUM_CONTEXT, isAlbumContext)
+    }
+
+    /**
+     * Reads [ReplayGainMetadata] from a MediaItem's `mediaMetadata.extras` [Bundle], returning
+     * `null` when no ReplayGain keys are present.
+     */
+    fun replayGainFromExtras(extras: Bundle?): ReplayGainMetadata? {
+        if (extras == null) return null
+        val trackGain = if (extras.containsKey(EXTRA_RG_TRACK_GAIN)) extras.getFloat(EXTRA_RG_TRACK_GAIN) else null
+        val albumGain = if (extras.containsKey(EXTRA_RG_ALBUM_GAIN)) extras.getFloat(EXTRA_RG_ALBUM_GAIN) else null
+        val trackPeak = if (extras.containsKey(EXTRA_RG_TRACK_PEAK)) extras.getFloat(EXTRA_RG_TRACK_PEAK) else null
+        val albumPeak = if (extras.containsKey(EXTRA_RG_ALBUM_PEAK)) extras.getFloat(EXTRA_RG_ALBUM_PEAK) else null
+        val meta = ReplayGainMetadata(
+            trackGain = trackGain?.takeIf { it.isFinite() },
+            albumGain = albumGain?.takeIf { it.isFinite() },
+            trackPeak = trackPeak?.takeIf { it.isFinite() && it > 0.0f },
+            albumPeak = albumPeak?.takeIf { it.isFinite() && it > 0.0f },
+        )
+        return if (meta.isEmpty()) null else meta
+    }
+
+    fun isAlbumContextFromExtras(extras: Bundle?): Boolean =
+        extras?.getBoolean(EXTRA_IS_ALBUM_CONTEXT, false) ?: false
+
+    /**
+     * Infers whether a multi-track queue belongs to a single album (used during session restore
+     * and Connect playback handoff so `ReplayGainMode.AUTO` preserves album dynamics).
+     */
+    fun inferAlbumContext(tracks: List<FfiTrack>): Boolean {
+        if (tracks.size < 2) return false
+        val firstAlbumId = tracks.first().albumId?.trim().orEmpty()
+        if (firstAlbumId.isEmpty()) return false
+        return tracks.all { it.albumId?.trim() == firstAlbumId }
+    }
+
+    /**
      * Maps a full [FfiTrack] into a playable [MediaItem] with optional resolved playback [mediaUri].
      */
     fun mapTrack(
@@ -324,6 +384,7 @@ object AutoBrowseTree {
         mediaUri: Uri? = null,
         sourceLabel: String? = null,
         isArtCached: Boolean = false,
+        isAlbumContext: Boolean = false,
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(EXTRA_IS_DISCOVERY, track.isDiscovery)
@@ -344,6 +405,7 @@ object AutoBrowseTree {
             if (isOfflineCached) {
                 putLong(EXTRAS_KEY_DOWNLOAD_STATUS, EXTRAS_VALUE_DOWNLOAD_STATUS_DOWNLOADED)
             }
+            putReplayGainExtras(this, track, isAlbumContext = isAlbumContext)
         }
 
         val displayAlbum = buildNowPlayingContextLine(

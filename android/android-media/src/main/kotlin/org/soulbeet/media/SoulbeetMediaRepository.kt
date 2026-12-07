@@ -30,6 +30,8 @@ data class MediaPlaybackUiState(
     val offlineOnly: Boolean = false,
     val librarySecondaryAction: LibrarySecondaryAction = LibrarySecondaryAction.DISLIKE_SKIP,
     val audioQualityProfile: FfiAudioQualityProfile = FfiAudioQualityProfile.CellularOpus160,
+    val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
+    val replayGainPreampDb: Float = 0.0f,
     val lastError: String? = null,
 ) {
     fun toTrackActionContext(): TrackActionContext? {
@@ -133,6 +135,15 @@ class SoulbeetMediaRepository {
 
     fun setAudioQualityProfile(profile: FfiAudioQualityProfile) {
         _playbackState.update { it.copy(audioQualityProfile = profile) }
+    }
+
+    fun setReplayGainMode(mode: ReplayGainMode) {
+        _playbackState.update { it.copy(replayGainMode = mode) }
+    }
+
+    fun setReplayGainPreampDb(preampDb: Float) {
+        val sanitized = ReplayGainCalculator.sanitizePreampDb(preampDb)
+        _playbackState.update { it.copy(replayGainPreampDb = sanitized) }
     }
 
     fun setOfflineOnly(offlineOnly: Boolean) {

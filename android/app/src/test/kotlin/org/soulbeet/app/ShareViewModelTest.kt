@@ -126,6 +126,10 @@ class ShareViewModelTest {
         lastPlayedAt = null,
         musicbrainzId = null,
         isDiscovery = isDiscovery,
+        rgTrackGain = null,
+        rgAlbumGain = null,
+        rgTrackPeak = null,
+        rgAlbumPeak = null,
         updatedAt = 1_700_000_000L,
     )
 

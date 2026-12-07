@@ -564,7 +564,7 @@ impl From<LocalAlbum> for FfiAlbum {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTrack {
     pub id: String,
     pub title: String,
@@ -589,6 +589,10 @@ pub struct FfiTrack {
     pub last_played_at: Option<i64>,
     pub musicbrainz_id: Option<String>,
     pub is_discovery: bool,
+    pub rg_track_gain: Option<f32>,
+    pub rg_album_gain: Option<f32>,
+    pub rg_track_peak: Option<f32>,
+    pub rg_album_peak: Option<f32>,
     pub updated_at: i64,
 }
 
@@ -618,6 +622,10 @@ impl From<LocalTrack> for FfiTrack {
             last_played_at: v.last_played_at,
             musicbrainz_id: v.musicbrainz_id,
             is_discovery: v.is_discovery,
+            rg_track_gain: v.rg_track_gain,
+            rg_album_gain: v.rg_album_gain,
+            rg_track_peak: v.rg_track_peak,
+            rg_album_peak: v.rg_album_peak,
             updated_at: v.updated_at,
         }
     }
@@ -762,7 +770,7 @@ impl From<TrackSort> for FfiTrackSort {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiTrackPage {
     pub tracks: Vec<FfiTrack>,
     pub total_count: u64,
@@ -1121,7 +1129,7 @@ impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiSearchResults {
     pub query: String,
     pub offline_only: bool,

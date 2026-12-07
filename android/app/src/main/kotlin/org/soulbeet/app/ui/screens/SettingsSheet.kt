@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -41,6 +42,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -66,6 +69,11 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.media.LibrarySecondaryAction
 import org.soulbeet.media.OfflineSyncWorker
+import org.soulbeet.media.ReplayGainCalculator
+import org.soulbeet.media.ReplayGainMode
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,6 +83,8 @@ fun SettingsSheet(
     onToggleOled: (Boolean) -> Unit,
     onSelectAutoSecondaryAction: (LibrarySecondaryAction) -> Unit,
     onSelectQualityProfile: (String) -> Unit,
+    onSelectReplayGainMode: (String) -> Unit,
+    onChangeReplayGainPreampDb: (Float) -> Unit,
     onSelectCacheQuota: (Long) -> Unit,
     onClearUnpinnedCache: () -> Unit,
     onToggleAcceptShares: (Boolean) -> Unit,
@@ -229,6 +239,106 @@ fun SettingsSheet(
                         onClick = { onSelectQualityProfile(OfflineSyncWorker.PROFILE_LOSSLESS_FLAC) },
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+
+            HorizontalDivider(color = colors.borderSubtle)
+
+            // 3a. Volume Normalization (ReplayGain)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val activeRgMode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
+                val preampDb = ReplayGainCalculator.sanitizePreampDb(state.config.replayGainPreampDb)
+                val isRgOff = activeRgMode == ReplayGainMode.OFF
+                val formattedPreamp = if (abs(preampDb) < 0.05f) {
+                    "+0.0 dB"
+                } else if (preampDb > 0f) {
+                    String.format(Locale.US, "+%.1f dB", preampDb)
+                } else {
+                    String.format(Locale.US, "%.1f dB", preampDb)
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Tune, contentDescription = null, tint = colors.leafText)
+                    Column {
+                        Text("Volume Normalization (ReplayGain)", style = type.body, color = colors.textPrimary)
+                        Text(
+                            text = activeRgMode.description,
+                            style = type.bodySm,
+                            color = colors.textSecondary,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ReplayGainMode.entries.forEach { modeOption ->
+                        SegmentedOptionChip(
+                            label = modeOption.label,
+                            selected = activeRgMode == modeOption,
+                            onClick = { onSelectReplayGainMode(modeOption.storageKey) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Preamp Gain",
+                            style = type.bodySm,
+                            color = if (isRgOff) colors.textMuted else colors.textPrimary,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = formattedPreamp,
+                                style = type.monoSm,
+                                color = if (isRgOff) colors.textMuted else colors.textSecondary,
+                            )
+                            if (abs(preampDb) >= 0.05f && !isRgOff) {
+                                TextButton(
+                                    onClick = { onChangeReplayGainPreampDb(0.0f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Reset", style = type.bodySm, color = colors.leafText)
+                                }
+                            }
+                        }
+                    }
+                    Slider(
+                        value = preampDb,
+                        onValueChange = { raw ->
+                            val snapped = (raw * 2f).roundToInt() / 2f
+                            if (abs(snapped - preampDb) >= 0.01f) {
+                                onChangeReplayGainPreampDb(snapped)
+                            }
+                        },
+                        valueRange = ReplayGainCalculator.MIN_PREAMP_DB..ReplayGainCalculator.MAX_PREAMP_DB,
+                        steps = 23,
+                        enabled = !isRgOff,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.leafSolid,
+                            activeTrackColor = colors.leafSolid,
+                            inactiveTrackColor = colors.surface,
+                        ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("-6 dB", style = type.monoXs, color = colors.textMuted)
+                        Text("0 dB", style = type.monoXs, color = colors.textMuted)
+                        Text("+6 dB", style = type.monoXs, color = colors.textMuted)
+                    }
                 }
             }
 

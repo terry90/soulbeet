@@ -41,6 +41,7 @@ import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
 import java.lang.ref.WeakReference
@@ -102,6 +103,7 @@ internal interface ConnectPlaybackBridge {
         sourceLabel: String? = null,
         shuffle: Boolean? = null,
         repeatMode: Int? = null,
+        isAlbumContext: Boolean = false,
     )
 }
 
@@ -138,6 +140,7 @@ private class MediaControllerConnectBridge(
         sourceLabel: String?,
         shuffle: Boolean?,
         repeatMode: Int?,
+        isAlbumContext: Boolean,
     ) = delegate.playQueueAtPosition(
         tracks = tracks,
         startIndex = startIndex,
@@ -147,6 +150,7 @@ private class MediaControllerConnectBridge(
         sourceLabel = sourceLabel,
         shuffle = shuffle,
         repeatMode = repeatMode,
+        isAlbumContext = isAlbumContext,
     )
 }
 
@@ -1026,6 +1030,7 @@ class SoulbeetConnectController internal constructor(
                 sourceLabel = sourceLabel,
                 shuffle = shuffle,
                 repeatMode = repeatMode,
+                isAlbumContext = AutoBrowseTree.inferAlbumContext(tracks),
             )
             applied = true
         }
@@ -1447,5 +1452,9 @@ internal fun buildFallbackFfiTrack(
     lastPlayedAt = null,
     musicbrainzId = null,
     isDiscovery = isDiscovery,
+    rgTrackGain = null,
+    rgAlbumGain = null,
+    rgTrackPeak = null,
+    rgAlbumPeak = null,
     updatedAt = 0L,
 )

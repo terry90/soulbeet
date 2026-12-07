@@ -551,6 +551,7 @@ pub(crate) fn subsonic_song(id: &str, title: &str, rating: Option<u8>) -> Subson
         year: None,
         track: None,
         path: None,
+        replay_gain: None,
     }
 }
 

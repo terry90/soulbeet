@@ -511,6 +511,8 @@ pub struct SubsonicSong {
     pub created: Option<String>,
     #[serde(default)]
     pub music_brainz_id: Option<String>,
+    #[serde(default)]
+    pub replay_gain: Option<shared::replaygain::ReplayGainInfo>,
 }
 
 #[derive(Debug, Deserialize)]

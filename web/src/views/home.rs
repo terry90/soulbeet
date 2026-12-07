@@ -695,6 +695,7 @@ pub fn HomePage() -> Element {
                         studio.apply_curation_overrides(t);
                     }
                     player.play_queue(tracks, 0);
+                    player.set_album_source(Some(album_id));
                 }
                 _ => {
                     studio.show_toast(format!("No playable tracks found in {album_name}"));
