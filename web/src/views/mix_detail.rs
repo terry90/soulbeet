@@ -2,6 +2,7 @@
 //! Refresh Mix, Save as Playlist, Seasonal Culture Steering pills, and full TrackRow list.
 
 use dioxus::prelude::*;
+use shared::navidrome::ProfilePhase;
 use shared::recommendation::{
     ContextualMixKind, ContextualMixPlaylist, CultureSteering, SteerSeasonalPackRequest,
 };
@@ -311,7 +312,33 @@ pub fn MixDetailPage(slug: String) -> Element {
                 }
             } else if let Some(data) = playlist.read().clone() {
                 {
-                    let summary = &data.summary;
+                    let live_progress = studio.discovery_progress.read().clone();
+                    let summary =
+                        ui::overlay_single_mix_preparation(&data.summary, live_progress.as_ref());
+                    let summary = &summary;
+                    let is_preparing = summary.is_preparing();
+                    let is_active_prep = summary.is_actively_preparing();
+                    let is_queued = summary.is_queued();
+                    let prep_status = summary.preparation_status_label();
+                    let (prep_pill_cls, prep_dot_cls, prep_meta_cls) = if is_active_prep {
+                        (
+                            "border-beet-accent/40 text-beet-text-primary",
+                            "bg-beet-accent animate-pulse motion-reduce:animate-none",
+                            "text-beet-accent-text",
+                        )
+                    } else if is_queued {
+                        (
+                            "border-beet-accent/30 text-beet-text-primary",
+                            "bg-beet-accent",
+                            "text-beet-accent-text",
+                        )
+                    } else {
+                        (
+                            "border-beet-border-default text-beet-text-secondary",
+                            "bg-beet-text-tertiary",
+                            "text-beet-text-secondary",
+                        )
+                    };
                     let theme = mix_sleeve_theme(&summary.slug);
                     let title = format_mix_title(summary);
                     let subtitle = format_mix_subtitle(summary);
@@ -389,10 +416,18 @@ pub fn MixDetailPage(slug: String) -> Element {
                             }
 
                             div { class: "relative flex-1 min-w-0 space-y-3",
-                                span {
-                                    class: "inline-flex items-center px-2.5 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
-                                    style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
-                                    "{tag}"
+                                div { class: "flex items-center gap-1.5 flex-wrap",
+                                    span {
+                                        class: "inline-flex items-center px-2.5 py-0.5 rounded-full border tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider",
+                                        style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
+                                        "{tag}"
+                                    }
+                                    if let Some(ref status_label) = prep_status {
+                                        span { class: "inline-flex items-center gap-1.5 min-w-0 max-w-full px-2.5 py-0.5 rounded-full bg-black/55 backdrop-blur-sm border {prep_pill_cls} tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em]",
+                                            span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                                            span { class: "truncate", "{status_label}" }
+                                        }
+                                    }
                                 }
                                 div { class: "space-y-1",
                                     h1 { class: "text-2xl sm:text-[32px] font-bold tracking-[-0.025em] leading-[1.12] text-beet-text-primary",
@@ -403,11 +438,39 @@ pub fn MixDetailPage(slug: String) -> Element {
                                     }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2 tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                    span {
-                                        if track_count == 1 {
-                                            "1 TRACK"
-                                        } else {
-                                            "{track_count} TRACKS"
+                                    if track_count == 0 && is_preparing {
+                                        span { class: "{prep_meta_cls} font-medium",
+                                            if is_active_prep {
+                                                if let (Some(cur), Some(tot)) = (summary.preparation_current, summary.preparation_total) {
+                                                    if tot > 0 {
+                                                        "{cur}/{tot} READY"
+                                                    } else if summary.target_tracks > 0 {
+                                                        "Preparing · 0/{summary.target_tracks}"
+                                                    } else {
+                                                        {prep_status.as_deref().unwrap_or("Preparing")}
+                                                    }
+                                                } else if summary.target_tracks > 0 {
+                                                    "Preparing · 0/{summary.target_tracks}"
+                                                } else {
+                                                    {prep_status.as_deref().unwrap_or("Preparing")}
+                                                }
+                                            } else if is_queued {
+                                                if summary.target_tracks > 0 {
+                                                    "Queued · 0/{summary.target_tracks}"
+                                                } else {
+                                                    "Queued"
+                                                }
+                                            } else {
+                                                "Awaiting first fill"
+                                            }
+                                        }
+                                    } else {
+                                        span {
+                                            if track_count == 1 {
+                                                "1 TRACK"
+                                            } else {
+                                                "{track_count} TRACKS"
+                                            }
                                         }
                                     }
                                     if total_secs > 0 {
@@ -620,7 +683,120 @@ pub fn MixDetailPage(slug: String) -> Element {
                         }
 
                         // Tracklist
-                        if tracks.is_empty() {
+                        if tracks.is_empty() && is_preparing {
+                            if is_active_prep {
+                                {
+                                    let phase_detail = match summary.preparation_phase {
+                                        Some(ProfilePhase::PullingCandidates) => {
+                                            "Scanning listening history".to_string()
+                                        }
+                                        Some(ProfilePhase::GeneratingRecommendations) => {
+                                            "Curating recommendations".to_string()
+                                        }
+                                        Some(ProfilePhase::SearchingSoulseek) => {
+                                            "Searching Soulseek".to_string()
+                                        }
+                                        Some(ProfilePhase::Downloading) => {
+                                            match (summary.preparation_current, summary.preparation_total)
+                                            {
+                                                (Some(cur), Some(tot)) if tot > 0 => {
+                                                    format!("Downloading {cur} of {tot}")
+                                                }
+                                                _ => "Downloading tracks".to_string(),
+                                            }
+                                        }
+                                        Some(ProfilePhase::Importing) => {
+                                            match (summary.preparation_current, summary.preparation_total)
+                                            {
+                                                (Some(cur), Some(tot)) if tot > 0 => {
+                                                    format!("Importing {cur} of {tot}")
+                                                }
+                                                _ => "Importing into your library".to_string(),
+                                            }
+                                        }
+                                        _ => "Preparing tracks".to_string(),
+                                    };
+                                    let determinate_pct =
+                                        match (summary.preparation_current, summary.preparation_total) {
+                                            (Some(cur), Some(tot)) if tot > 0 => Some(
+                                                ((cur as f64 / tot as f64) * 100.0)
+                                                    .round()
+                                                    .clamp(4.0, 100.0)
+                                                    as u32,
+                                            ),
+                                            _ => None,
+                                        };
+                                    rsx! {
+                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-accent/30 p-6 sm:p-7 space-y-4",
+                                            div { class: "flex items-center justify-between gap-3 flex-wrap",
+                                                div { class: "flex items-center gap-2.5 min-w-0",
+                                                    span { class: "w-2 h-2 rounded-full bg-beet-accent animate-pulse motion-reduce:animate-none shrink-0" }
+                                                    h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                                        "Preparing this mix"
+                                                    }
+                                                }
+                                                span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-accent-text",
+                                                    if let Some(pct) = determinate_pct {
+                                                        "{phase_detail} · {pct}%"
+                                                    } else {
+                                                        "{phase_detail}"
+                                                    }
+                                                }
+                                            }
+                                            div { class: "h-1.5 w-full rounded-full bg-beet-surface-high overflow-hidden",
+                                                if let Some(pct) = determinate_pct {
+                                                    div {
+                                                        class: "h-full rounded-full bg-beet-accent-text transition-[width] duration-300",
+                                                        style: "width: {pct}%;",
+                                                    }
+                                                } else {
+                                                    div {
+                                                        class: "h-full w-2/5 rounded-full bg-beet-accent-text animate-pulse motion-reduce:animate-none",
+                                                    }
+                                                }
+                                            }
+                                            p { class: "text-[13px] text-beet-text-secondary",
+                                                "Tracks will appear here automatically as they finish importing."
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if is_queued {
+                                div { class: "rounded-[12px] bg-beet-surface border border-beet-accent/30 p-6 sm:p-7 space-y-3",
+                                    div { class: "flex items-center justify-between gap-3 flex-wrap",
+                                        div { class: "flex items-center gap-2.5 min-w-0",
+                                            span { class: "w-2 h-2 rounded-full bg-beet-accent shrink-0" }
+                                            h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                                "Queued to prepare"
+                                            }
+                                        }
+                                        span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-accent-text",
+                                            "Queued"
+                                        }
+                                    }
+                                    p { class: "text-[13px] text-beet-text-secondary",
+                                        "Waiting for the current discovery run to finish."
+                                    }
+                                }
+                            } else {
+                                div { class: "rounded-[12px] bg-beet-surface border border-beet-border-default p-6 sm:p-7 space-y-3",
+                                    div { class: "flex items-center justify-between gap-3 flex-wrap",
+                                        div { class: "flex items-center gap-2.5 min-w-0",
+                                            span { class: "w-2 h-2 rounded-full bg-beet-text-tertiary shrink-0" }
+                                            h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                                "Awaiting first fill"
+                                            }
+                                        }
+                                        span { class: "tabular-nums-mono text-[11px] font-semibold uppercase tracking-wider text-beet-text-secondary",
+                                            "Pending"
+                                        }
+                                    }
+                                    p { class: "text-[13px] text-beet-text-secondary",
+                                        "Tracks will be fetched automatically on the next Discovery refresh, or click Refresh Mix."
+                                    }
+                                }
+                            }
+                        } else if tracks.is_empty() {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
                                 "No ready tracks in this mix yet. Try Refresh Mix or generate Discovery tracks."
                             }

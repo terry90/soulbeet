@@ -2155,6 +2155,111 @@ fn summarize_definition(
         track_count,
         target_tracks: def.target_tracks,
         valid_until_unix_ms: None,
+        preparation_state: None,
+        preparation_phase: None,
+        preparation_current: None,
+        preparation_total: None,
+    }
+}
+
+/// Canonical progress label used in `DISCOVERY_PROGRESS` for a seasonal contextual mix.
+pub(crate) fn seasonal_progress_label(def: &ContextualMixDefinition) -> String {
+    format!(
+        "Seasonal: {}",
+        canonical_mix_title(&def.slug, Some(&def.i18n_key), def.custom_name.as_deref())
+    )
+}
+
+async fn live_discovery_progress_for(user_id: &str) -> Option<shared::navidrome::DiscoveryProgress> {
+    crate::globals::DISCOVERY_PROGRESS
+        .read()
+        .await
+        .get(user_id)
+        .cloned()
+}
+
+fn apply_rolling_preparation(
+    summary: &mut ContextualMixSummary,
+    profile: DiscoveryProfile,
+    progress: Option<&shared::navidrome::DiscoveryProgress>,
+    queued_profiles: &[DiscoveryProfile],
+) {
+    use shared::navidrome::{GenerationStatus, ProfilePhase};
+    use shared::recommendation::MixPreparationState;
+
+    let profile_name = profile.name();
+    let active_profile = progress
+        .filter(|p| p.status == GenerationStatus::Running)
+        .and_then(|p| {
+            p.profiles
+                .iter()
+                .find(|pp| pp.profile.eq_ignore_ascii_case(profile_name) && pp.phase.is_active())
+        });
+
+    if let Some(pp) = active_profile {
+        if pp.phase == ProfilePhase::Waiting {
+            summary.preparation_state = Some(MixPreparationState::Pending);
+            summary.preparation_phase = Some(ProfilePhase::Waiting);
+            summary.preparation_current = None;
+            summary.preparation_total = None;
+        } else {
+            summary.preparation_state = Some(MixPreparationState::Preparing);
+            summary.preparation_phase = Some(pp.phase);
+            summary.preparation_current = Some(pp.current);
+            summary.preparation_total = Some(pp.total);
+        }
+    } else if queued_profiles.contains(&profile) {
+        summary.preparation_state = Some(MixPreparationState::Pending);
+        summary.preparation_phase = Some(ProfilePhase::Waiting);
+        summary.preparation_current = None;
+        summary.preparation_total = None;
+    } else if summary.track_count == 0 {
+        summary.preparation_state = Some(MixPreparationState::Pending);
+        summary.preparation_phase = None;
+        summary.preparation_current = None;
+        summary.preparation_total = None;
+    } else {
+        summary.preparation_state = None;
+        summary.preparation_phase = None;
+        summary.preparation_current = None;
+        summary.preparation_total = None;
+    }
+}
+
+fn apply_seasonal_preparation(
+    summary: &mut ContextualMixSummary,
+    def: &ContextualMixDefinition,
+    progress: Option<&shared::navidrome::DiscoveryProgress>,
+) {
+    use shared::navidrome::{GenerationStatus, ProfilePhase};
+    use shared::recommendation::MixPreparationState;
+
+    let label = seasonal_progress_label(def);
+    let active = progress
+        .filter(|p| p.status == GenerationStatus::Running)
+        .and_then(|p| {
+            p.profiles
+                .iter()
+                .find(|pp| pp.profile == label && pp.phase.is_active())
+        });
+
+    if let Some(pp) = active {
+        if pp.phase == ProfilePhase::Waiting {
+            summary.preparation_state = Some(MixPreparationState::Pending);
+            summary.preparation_phase = Some(ProfilePhase::Waiting);
+            summary.preparation_current = None;
+            summary.preparation_total = None;
+        } else {
+            summary.preparation_state = Some(MixPreparationState::Preparing);
+            summary.preparation_phase = Some(pp.phase);
+            summary.preparation_current = Some(pp.current);
+            summary.preparation_total = Some(pp.total);
+        }
+    } else {
+        summary.preparation_state = None;
+        summary.preparation_phase = None;
+        summary.preparation_current = None;
+        summary.preparation_total = None;
     }
 }
 
@@ -2258,6 +2363,10 @@ fn summarize_rolling_profile(
         track_count,
         target_tracks: target,
         valid_until_unix_ms: None,
+        preparation_state: None,
+        preparation_phase: None,
+        preparation_current: None,
+        preparation_total: None,
     }
 }
 
@@ -2590,11 +2699,14 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         }
     }
 
+    let live_progress = live_discovery_progress_for(&ctx.user_id).await;
+    let queued_profiles = crate::server_fns::discovery::pending_generation_profiles_for(&ctx.user_id);
+
     let mut seasonal: Vec<(u32, ContextualMixSummary)> = Vec::new();
     let mut moments: Vec<((u8, u16), ContextualMixSummary)> = Vec::new();
 
     for (def, state) in active_defs {
-        let summary = summarize_definition(
+        let mut summary = summarize_definition(
             &ctx.user_id,
             def,
             &culture,
@@ -2607,8 +2719,9 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         );
         match def.kind {
             ContextualMixKind::Seasonal => {
-                // Never surface empty seasonal mixes to clients.
-                if summary.track_count > 0 {
+                apply_seasonal_preparation(&mut summary, def, live_progress.as_ref());
+                // Surface seasonal mixes that have playable tracks or are actively preparing.
+                if summary.track_count > 0 || summary.preparation_state.is_some() {
                     let span_days = def
                         .calendar_window
                         .as_ref()
@@ -2661,11 +2774,20 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     mixes.extend(moments.into_iter().map(|(_, s)| s));
 
     // Rolling Personal Mixes (count ONLY reconciled playable pending tracks matching resolve)
-    for profile in parse_profiles(&settings.discovery_profiles) {
-        let playable_count =
-            build_rolling_mix_tracks(profile, library.as_deref().map(Vec::as_slice), &pending)
-                .len() as u32;
-        mixes.push(summarize_rolling_profile(profile, &settings, playable_count));
+    if settings.discovery_enabled {
+        for profile in parse_profiles(&settings.discovery_profiles) {
+            let playable_count =
+                build_rolling_mix_tracks(profile, library.as_deref().map(Vec::as_slice), &pending)
+                    .len() as u32;
+            let mut summary = summarize_rolling_profile(profile, &settings, playable_count);
+            apply_rolling_preparation(
+                &mut summary,
+                profile,
+                live_progress.as_ref(),
+                &queued_profiles,
+            );
+            mixes.push(summary);
+        }
     }
 
     let valid_until = compute_mixes_valid_until_unix_ms(
@@ -3226,7 +3348,21 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
                     library.as_deref().map(Vec::as_slice),
                     &pending,
                 );
-                let summary = summarize_rolling_profile(profile, &settings, tracks.len() as u32);
+                let mut summary =
+                    summarize_rolling_profile(profile, &settings, tracks.len() as u32);
+                if settings.discovery_enabled
+                    && parse_profiles(&settings.discovery_profiles).contains(&profile)
+                {
+                    let live_progress = live_discovery_progress_for(&ctx.user_id).await;
+                    let queued_profiles =
+                        crate::server_fns::discovery::pending_generation_profiles_for(&ctx.user_id);
+                    apply_rolling_preparation(
+                        &mut summary,
+                        profile,
+                        live_progress.as_ref(),
+                        &queued_profiles,
+                    );
+                }
                 return Ok(ContextualMixPlaylist {
                     summary,
                     tracks,
@@ -3376,7 +3512,7 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         }
     }
 
-    let summary = summarize_definition(
+    let mut summary = summarize_definition(
         &ctx.user_id,
         &def,
         &culture,
@@ -3387,6 +3523,10 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         Some(tracks.len() as u32),
         None,
     );
+    if def.kind == ContextualMixKind::Seasonal {
+        let live_progress = live_discovery_progress_for(&ctx.user_id).await;
+        apply_seasonal_preparation(&mut summary, &def, live_progress.as_ref());
+    }
 
     Ok(ContextualMixPlaylist {
         summary,
@@ -3395,8 +3535,9 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
     })
 }
 
-/// Lists pending unrated Discovery tracks awaiting verdict in Triage mode, soonest-to-expire first.
-pub(crate) async fn list_triage_queue_in(
+/// Lists all pending Discovery tracks for `user_id` (both rolling profiles and seasonal packs),
+/// reconciled against Navidrome and hydrated with live ratings, soonest-to-expire first.
+pub(crate) async fn list_pending_discovery_in(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
     music_path: Option<&Path>,
@@ -3417,6 +3558,19 @@ pub(crate) async fn list_triage_queue_in(
         (exp.is_none(), exp)
     });
     Ok(pending)
+}
+
+/// Lists pending rolling Discovery tracks awaiting verdict in Triage mode, soonest-to-expire
+/// first. Seasonal pack tracks are excluded because they are managed via their seasonal playlist
+/// and calendar auto-expiry rather than the core Discovery Triage queue.
+pub(crate) async fn list_triage_queue_in(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
+    user_id: &str,
+) -> Result<Vec<DiscoveryTrack>, Failure> {
+    let pending = list_pending_discovery_in(db, navidrome, music_path, user_id).await?;
+    Ok(pending.into_iter().filter(|t| !t.is_seasonal()).collect())
 }
 
 /// Starts an on-demand Seed Radio from a song ID, artist name, or artist MBID:
@@ -4348,14 +4502,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn triage_queue_lists_pending_tracks_with_structured_reason_and_anti_pollution_flags() {
+    async fn triage_queue_excludes_seasonals_while_pending_discovery_preserves_them() {
         let db = test_db::migrated().await;
         let folder_id = folder_of(&db, "alice").await;
-        let reason_json = serde_json::to_string(&CandidateReason::RegionalContextual {
+        let seasonal_reason = serde_json::to_string(&CandidateReason::RegionalContextual {
             mix_slug: "winter_holiday".into(),
             country_code: Some("JP".into()),
         })
         .unwrap();
+        let rolling_reason = serde_json::to_string(&CandidateReason::SimilarArtist {
+            seed_artist: "Broadcast".into(),
+            artist: "Indie Act".into(),
+        })
+        .unwrap();
+        // 1. Seasonal track via pack_slug
         sqlx::query(
             "INSERT INTO discovery_tracks \
                 (id, song_id, title, artist, album, path, folder_id, profile, status, \
@@ -4365,25 +4525,70 @@ mod tests {
                      'Pending', 1, ?, 'local', 'winter_holiday')",
         )
         .bind(&folder_id)
-        .bind(&reason_json)
+        .bind(&seasonal_reason)
+        .execute(&db)
+        .await
+        .unwrap();
+        // 2. Seasonal track via profile prefix ("Seasonal:...") with NULL pack_slug
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, \
+                 exclude_from_core_taste, pack_slug) \
+             VALUES ('dt-seas-prefix', 's-seas-prefix', 'Legacy Carol', 'Legacy Act', 'Holiday', \
+                     '/music/alice/Discovery/Seasonal/legacy/01.flac', ?, 'Seasonal:winter_holiday', \
+                     'Pending', 1, NULL)",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        // 3. Rolling track (must appear in BOTH pending discovery and triage queue)
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, \
+                 exclude_from_core_taste, reason_json, culture_bucket, pack_slug) \
+             VALUES ('dt-rolling', 's-rolling', 'Rolling Gem', 'Indie Act', 'LP', \
+                     '/music/alice/Discovery/Balanced/01.flac', ?, 'Balanced', \
+                     'Pending', 0, ?, 'taste_wildcard', NULL)",
+        )
+        .bind(&folder_id)
+        .bind(&rolling_reason)
         .execute(&db)
         .await
         .unwrap();
 
-        let queue = list_triage_queue_in(&db, &NoNavidrome, None, "alice")
+        // Full pending endpoint preserves both rolling and seasonal tracks with metadata intact.
+        let pending = list_pending_discovery_in(&db, &NoNavidrome, None, "alice")
             .await
             .unwrap();
-        assert_eq!(queue.len(), 1);
-        assert!(queue[0].exclude_from_core_taste);
+        assert_eq!(pending.len(), 3);
+        let seasonal = pending.iter().find(|t| t.id == "dt-holiday").unwrap();
+        assert!(seasonal.is_seasonal());
+        assert!(seasonal.exclude_from_core_taste);
         assert_eq!(
-            queue[0].reason.as_deref(),
+            seasonal.reason.as_deref(),
             Some(&CandidateReason::RegionalContextual {
                 mix_slug: "winter_holiday".into(),
                 country_code: Some("JP".into()),
             })
         );
-        assert_eq!(queue[0].culture_bucket.as_deref(), Some("local"));
-        assert_eq!(queue[0].pack_slug.as_deref(), Some("winter_holiday"));
+        assert_eq!(seasonal.culture_bucket.as_deref(), Some("local"));
+        assert_eq!(seasonal.pack_slug.as_deref(), Some("winter_holiday"));
+
+        // Triage queue returns rolling-only tracks, excluding both pack_slug and Seasonal: prefix.
+        let triage = list_triage_queue_in(&db, &NoNavidrome, None, "alice")
+            .await
+            .unwrap();
+        assert_eq!(triage.len(), 1);
+        assert_eq!(triage[0].id, "dt-rolling");
+        assert!(!triage[0].is_seasonal());
+        assert_eq!(
+            triage[0].reason.as_deref(),
+            Some(&CandidateReason::SimilarArtist {
+                seed_artist: "Broadcast".into(),
+                artist: "Indie Act".into(),
+            })
+        );
     }
 
     #[tokio::test]
@@ -4803,6 +5008,16 @@ mod tests {
         let db = test_db::migrated().await;
         let folder_id = folder_of(&db, "alice").await;
         let ctx = test_ctx("alice");
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            crate::models::user_settings::UpdateUserSettings {
+                discovery_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
 
         // Seasonal: 1 playable (song_id set) + 1 unreconciled (song_id NULL)
         sqlx::query(
@@ -6617,6 +6832,16 @@ mod tests {
         let db = test_db::migrated().await;
         let folder_id = folder_of(&db, "alice").await;
         let ctx = test_ctx("alice");
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            crate::models::user_settings::UpdateUserSettings {
+                discovery_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let dec = Utc.with_ymd_and_hms(2026, 12, 15, 19, 0, 0).unwrap();
 
         // Seed a pending seasonal track and an existing Navidrome smart playlist id.
@@ -6939,5 +7164,347 @@ mod tests {
             ),
             now_1400.timestamp_millis() + WEATHER_NEGATIVE_RETRY_MS
         );
+    }
+
+    #[tokio::test]
+    async fn rolling_and_seasonal_preparation_state_and_discovery_enabled_gating() {
+        use shared::navidrome::{
+            DiscoveryProgress, GenerationStatus, ProfilePhase, ProfileProgress,
+        };
+        use shared::recommendation::MixPreparationState;
+
+        let db = test_db::migrated().await;
+        let user = "prep-state-user";
+        let folder_id = folder_of(&db, user).await;
+        let ctx = test_ctx(user);
+        let dec = Utc.with_ymd_and_hms(2026, 12, 15, 14, 0, 0).unwrap();
+
+        // 1. With discovery_enabled == false (default), rolling mixes are omitted.
+        let disabled_mixes = list_active_contextual_mixes_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            dec,
+            Some(14),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !disabled_mixes
+                .iter()
+                .any(|m| m.kind == ContextualMixKind::Rolling),
+            "rolling mixes must be omitted when discovery_enabled is false"
+        );
+
+        // 2. Enable discovery on Conservative + Balanced; seed 1 playable track in Balanced only.
+        UserSettings::upsert_in(
+            &db,
+            user,
+            crate::models::user_settings::UpdateUserSettings {
+                discovery_enabled: Some(true),
+                discovery_profiles: Some("Conservative,Balanced".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug) \
+             VALUES ('dt-prep-bal', 'nd-prep-bal', 'Ready Gem', 'Indie Act', 'LP', \
+                     '/music/prep-state-user/Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending', NULL)",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Idle: 0-track Conservative -> Pending (phase None); 1-track Balanced -> ready (None).
+        let idle_mixes = list_active_contextual_mixes_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            dec,
+            Some(14),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+        let cons_idle = idle_mixes.iter().find(|m| m.slug == "conservative").unwrap();
+        assert_eq!(cons_idle.track_count, 0);
+        assert_eq!(cons_idle.preparation_state, Some(MixPreparationState::Pending));
+        assert_eq!(cons_idle.preparation_phase, None);
+        let bal_idle = idle_mixes.iter().find(|m| m.slug == "balanced").unwrap();
+        assert_eq!(bal_idle.track_count, 1);
+        assert_eq!(bal_idle.preparation_state, None);
+        assert_eq!(bal_idle.preparation_phase, None);
+
+        // Resolve also reports Pending on empty enabled rolling profile.
+        let cons_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            "conservative",
+            false,
+            dec,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cons_pl.summary.preparation_state,
+            Some(MixPreparationState::Pending)
+        );
+        assert_eq!(cons_pl.summary.preparation_phase, None);
+
+        // 3. Active DISCOVERY_PROGRESS: Conservative Downloading 3/10, Balanced Done,
+        //    Winter Holiday seasonal pack SearchingSoulseek (even with 0 staged tracks).
+        let winter_def = ContextualMixDefinitionRow::get_visible_by_slug_in(
+            &db,
+            user,
+            "winter_holiday",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let winter_label = seasonal_progress_label(&winter_def);
+
+        {
+            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+            map.insert(
+                user.to_string(),
+                DiscoveryProgress {
+                    status: GenerationStatus::Running,
+                    profiles: vec![
+                        ProfileProgress {
+                            profile: "Conservative".into(),
+                            phase: ProfilePhase::Downloading,
+                            current: 3,
+                            total: 10,
+                        },
+                        ProfileProgress {
+                            profile: "Balanced".into(),
+                            phase: ProfilePhase::Done,
+                            current: 1,
+                            total: 1,
+                        },
+                        ProfileProgress {
+                            profile: winter_label.clone(),
+                            phase: ProfilePhase::SearchingSoulseek,
+                            current: 0,
+                            total: 25,
+                        },
+                    ],
+                    started_at: Some(dec.to_rfc3339()),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let active_mixes = list_active_contextual_mixes_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            dec,
+            Some(14),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let cons_active = active_mixes
+            .iter()
+            .find(|m| m.slug == "conservative")
+            .unwrap();
+        assert_eq!(
+            cons_active.preparation_state,
+            Some(MixPreparationState::Preparing)
+        );
+        assert_eq!(
+            cons_active.preparation_phase,
+            Some(ProfilePhase::Downloading)
+        );
+        assert_eq!(cons_active.preparation_current, Some(3));
+        assert_eq!(cons_active.preparation_total, Some(10));
+
+        // Balanced is Done and has tracks -> preparation_state cleared immediately.
+        let bal_active = active_mixes.iter().find(|m| m.slug == "balanced").unwrap();
+        assert_eq!(bal_active.preparation_state, None);
+        assert_eq!(bal_active.preparation_phase, None);
+
+        // Winter Holiday has 0 tracks yet, but is surfaced because it is actively Preparing.
+        let winter_active = active_mixes
+            .iter()
+            .find(|m| m.slug == "winter_holiday")
+            .expect("actively preparing seasonal mix must be surfaced even at 0 tracks");
+        assert_eq!(
+            winter_active.preparation_state,
+            Some(MixPreparationState::Preparing)
+        );
+        assert_eq!(
+            winter_active.preparation_phase,
+            Some(ProfilePhase::SearchingSoulseek)
+        );
+        assert_eq!(winter_active.preparation_current, Some(0));
+        assert_eq!(winter_active.preparation_total, Some(25));
+
+        let winter_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            "winter_holiday",
+            false,
+            dec,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            winter_pl.summary.preparation_state,
+            Some(MixPreparationState::Preparing)
+        );
+        assert_eq!(
+            winter_pl.summary.preparation_phase,
+            Some(ProfilePhase::SearchingSoulseek)
+        );
+
+        // 4. Waiting phase in Running progress maps to Pending / Waiting.
+        {
+            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+            if let Some(p) = map.get_mut(user) {
+                p.profiles[0].phase = ProfilePhase::Waiting;
+            }
+        }
+        let waiting_mixes = list_active_contextual_mixes_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            dec,
+            Some(14),
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
+        let cons_waiting = waiting_mixes
+            .iter()
+            .find(|m| m.slug == "conservative")
+            .unwrap();
+        assert_eq!(
+            cons_waiting.preparation_state,
+            Some(MixPreparationState::Pending)
+        );
+        assert_eq!(cons_waiting.preparation_phase, Some(ProfilePhase::Waiting));
+
+        // Clean up global progress entry for this test user.
+        crate::globals::DISCOVERY_PROGRESS
+            .write()
+            .await
+            .remove(user);
+    }
+
+    #[tokio::test]
+    async fn disabled_rolling_profile_playlist_never_reports_pending_preparation() {
+        use crate::models::user_settings::UpdateUserSettings;
+        use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase, ProfileProgress};
+        use shared::recommendation::MixPreparationState;
+
+        let db = test_db::migrated().await;
+        let uid = format!("test-disabled-rolling-{}", uuid::Uuid::new_v4());
+        folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+
+        UserSettings::upsert_in(
+            &db,
+            &uid,
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                discovery_profiles: Some("Balanced".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let dec = Utc.with_ymd_and_hms(2026, 12, 15, 14, 0, 0).unwrap();
+
+        // Conservative is disabled and has 0 tracks -> must NOT report Pending.
+        let disabled_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            "conservative",
+            false,
+            dec,
+        )
+        .await
+        .unwrap();
+        assert_eq!(disabled_pl.summary.track_count, 0);
+        assert_eq!(disabled_pl.summary.preparation_state, None);
+        assert_eq!(disabled_pl.summary.preparation_phase, None);
+
+        // Balanced is enabled and has 0 tracks -> still reports Pending.
+        let enabled_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            "balanced",
+            false,
+            dec,
+        )
+        .await
+        .unwrap();
+        assert_eq!(enabled_pl.summary.track_count, 0);
+        assert_eq!(
+            enabled_pl.summary.preparation_state,
+            Some(MixPreparationState::Pending)
+        );
+
+        // Even if stale DISCOVERY_PROGRESS mentions Conservative, a disabled profile stays None.
+        {
+            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+            map.insert(
+                uid.clone(),
+                DiscoveryProgress {
+                    status: GenerationStatus::Running,
+                    profiles: vec![ProfileProgress {
+                        profile: "Conservative".into(),
+                        phase: ProfilePhase::Downloading,
+                        current: 2,
+                        total: 10,
+                    }],
+                    started_at: Some(dec.to_rfc3339()),
+                    ..Default::default()
+                },
+            );
+        }
+        let still_disabled_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &NoNavidrome,
+            None,
+            &ctx,
+            "conservative",
+            false,
+            dec,
+        )
+        .await
+        .unwrap();
+        assert_eq!(still_disabled_pl.summary.preparation_state, None);
+        assert_eq!(still_disabled_pl.summary.preparation_phase, None);
+
+        crate::globals::DISCOVERY_PROGRESS
+            .write()
+            .await
+            .remove(&uid);
     }
 }

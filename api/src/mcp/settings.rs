@@ -320,9 +320,10 @@ async fn update_settings(
         Err(e) => return failed(e),
     };
     let call = args.as_value();
-    let (db, navidrome, music_path, ctx) = (
+    let (db, navidrome, discovery, music_path, ctx) = (
         state.db.clone(),
         state.navidrome.clone(),
+        state.discovery.clone(),
         state.navidrome_music_path.clone(),
         caller.ctx.clone(),
     );
@@ -334,7 +335,7 @@ async fn update_settings(
             let facts = field_facts("discovery_promote_threshold");
             return refusal(&args, promote_threshold_refused(), facts);
         }
-        let saved = match settings::update_in(
+        let outcome = match settings::update_in_detailed(
             &db,
             &*navidrome,
             music_path.as_deref(),
@@ -343,7 +344,7 @@ async fn update_settings(
         )
         .await
         {
-            Ok(saved) => saved,
+            Ok(outcome) => outcome,
             Err(not_saved) => {
                 let facts = match not_saved.setting {
                     Some(setting) => field_facts(argument_of(setting)),
@@ -353,8 +354,16 @@ async fn update_settings(
                 return Keyed::Released(failed(error));
             }
         };
+        if !outcome.empty_profiles_to_generate.is_empty() {
+            discovery
+                .start_targeted_rolling(&ctx.id(), outcome.empty_profiles_to_generate)
+                .await;
+        }
         let mut fields = Map::new();
-        fields.insert("settings".into(), Value::Object(settings_fields(&saved)));
+        fields.insert(
+            "settings".into(),
+            Value::Object(settings_fields(&outcome.settings)),
+        );
         Keyed::Kept(success(fields))
     };
     keyed(

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.OfflinePin
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +78,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -91,6 +93,7 @@ import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.TriageCardItem
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -100,6 +103,7 @@ import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.OfflineDownloadIconButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
+import org.soulbeet.app.ui.components.PreparingPulseDot
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
@@ -142,6 +146,7 @@ fun LibraryScreen(
     onRetryLibraryTracks: () -> Unit,
     onPlayAllLibraryTracks: () -> Unit,
     onPlayShuffledLibraryTracks: () -> Unit,
+    onOpenMix: (ContextualMixUi) -> Unit = {},
     onTriggerSync: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -330,9 +335,9 @@ fun LibraryScreen(
         when (state.libraryCategory) {
             LibraryCategory.PLAYLISTS -> {
                 val userPlaylists = state.userPlaylists
-                val discoveryAndMixPlaylists = state.playlists.filter { pl ->
-                    pl.kind != "user" && !(pl.kind == "seasonal" && pl.songCount == 0L)
-                }
+                val discoveryAndMixPlaylists = state.discoveryAndMixPlaylists
+                val preparingMixes = state.preparingMixesForPlaylistList
+                val totalDiscoveryAndMixCount = discoveryAndMixPlaylists.size + preparingMixes.size
                 item(key = "section_user_playlists") {
                     PlaylistSectionHeader(
                         icon = Icons.AutoMirrored.Filled.QueueMusic,
@@ -379,66 +384,95 @@ fun LibraryScreen(
                         )
                     }
                 }
-                if (discoveryAndMixPlaylists.isNotEmpty()) {
+                if (totalDiscoveryAndMixCount > 0) {
                     item(key = "section_discovery_mixes") {
                         PlaylistSectionHeader(
                             icon = Icons.Filled.AutoAwesome,
                             iconTint = colors.accentText,
                             title = "Discovery & Mixes",
-                            count = discoveryAndMixPlaylists.size,
+                            count = totalDiscoveryAndMixCount,
                         )
                     }
                     items(discoveryAndMixPlaylists, key = { "mix_${it.id}" }) { pl ->
-                        val target = FfiPinTarget.Playlist(pl.id)
-                        val isPinned = state.pinnedTargets.any { it.target == target }
-                        val (tagLabel, tagIcon, tagTint, tagBg) = when (pl.kind) {
-                            "seasonal" -> Quad(
-                                "SEASONAL",
-                                Icons.Filled.CalendarMonth,
-                                colors.gold,
-                                colors.goldSurface,
+                        val preparingMix = state.preparingMixForPlaylist(pl)
+                        if (pl.songCount == 0L && preparingMix != null) {
+                            PreparingMixPlaylistRow(
+                                title = pl.name,
+                                mix = preparingMix,
+                                coverArtId = pl.coverArtId,
+                                artAuthority = artAuthority,
+                                playlistSlug = pl.slug ?: preparingMix.slug,
+                                playlistKind = pl.kind,
+                                onClick = { onOpenMix(preparingMix) },
                             )
-                            "moment" -> Quad(
-                                "MOMENT",
-                                Icons.Filled.Schedule,
-                                colors.leafText,
-                                colors.leafSurface,
-                            )
-                            "discovery" -> Quad(
-                                "ROLLING",
-                                Icons.Filled.AutoAwesome,
-                                colors.accentText,
-                                colors.accentSurface,
-                            )
-                            else -> Quad(
-                                "SMART",
-                                Icons.Filled.AutoAwesome,
-                                colors.accentText,
-                                colors.accentSurface,
+                        } else {
+                            val target = FfiPinTarget.Playlist(pl.id)
+                            val isPinned = state.pinnedTargets.any { it.target == target }
+                            val (tagLabel, tagIcon, tagTint, tagBg) = when (pl.kind) {
+                                "seasonal" -> Quad(
+                                    "SEASONAL",
+                                    Icons.Filled.CalendarMonth,
+                                    colors.gold,
+                                    colors.goldSurface,
+                                )
+                                "moment" -> Quad(
+                                    "MOMENT",
+                                    Icons.Filled.Schedule,
+                                    colors.leafText,
+                                    colors.leafSurface,
+                                )
+                                "discovery" -> Quad(
+                                    "ROLLING",
+                                    Icons.Filled.AutoAwesome,
+                                    colors.accentText,
+                                    colors.accentSurface,
+                                )
+                                else -> Quad(
+                                    "SMART",
+                                    Icons.Filled.AutoAwesome,
+                                    colors.accentText,
+                                    colors.accentSurface,
+                                )
+                            }
+                            val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
+                                isActiveMixSlug(
+                                    state.activePlayingMixSlug,
+                                    resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                )
+                            val subtitleText = if (preparingMix != null) {
+                                "${pl.songCount} tracks · ${preparingMix.preparationStatusLabel() ?: "Filling"}"
+                            } else {
+                                "${pl.songCount} tracks"
+                            }
+                            PinnableContainerRow(
+                                title = pl.name,
+                                subtitle = subtitleText,
+                                coverArtId = pl.coverArtId,
+                                artAuthority = artAuthority,
+                                isPinned = isPinned,
+                                downloadProgress = state.pinningTargets[target],
+                                fallbackKind = ArtworkFallbackKind.PLAYLIST,
+                                playlistSlug = pl.slug,
+                                playlistKind = pl.kind,
+                                isActive = isPlaylistActive,
+                                badgeLabel = tagLabel,
+                                badgeIcon = tagIcon,
+                                badgeColor = tagTint,
+                                badgeBackground = tagBg,
+                                onClick = { onOpenPlaylist(pl) },
+                                onTogglePin = { onTogglePin(target, pl.name) },
                             )
                         }
-                        val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
-                            isActiveMixSlug(
-                                state.activePlayingMixSlug,
-                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
-                            )
-                        PinnableContainerRow(
-                            title = pl.name,
-                            subtitle = "${pl.songCount} tracks",
-                            coverArtId = pl.coverArtId,
+                    }
+                    items(preparingMixes, key = { "preparing_mix_${it.slug}" }) { mix ->
+                        PreparingMixPlaylistRow(
+                            title = mix.title,
+                            mix = mix,
+                            coverArtId = null,
                             artAuthority = artAuthority,
-                            isPinned = isPinned,
-                            downloadProgress = state.pinningTargets[target],
-                            fallbackKind = ArtworkFallbackKind.PLAYLIST,
-                            playlistSlug = pl.slug,
-                            playlistKind = pl.kind,
-                            isActive = isPlaylistActive,
-                            badgeLabel = tagLabel,
-                            badgeIcon = tagIcon,
-                            badgeColor = tagTint,
-                            badgeBackground = tagBg,
-                            onClick = { onOpenPlaylist(pl) },
-                            onTogglePin = { onTogglePin(target, pl.name) },
+                            playlistSlug = mix.slug,
+                            playlistKind = mix.kind,
+                            onClick = { onOpenMix(mix) },
                         )
                     }
                 }
@@ -1116,6 +1150,148 @@ private fun PinnableContainerRow(
             onClick = onTogglePin,
             contentDescriptionTarget = title,
         )
+    }
+}
+
+@Composable
+private fun PreparingMixPlaylistRow(
+    title: String,
+    mix: ContextualMixUi,
+    coverArtId: String?,
+    artAuthority: String,
+    playlistSlug: String?,
+    playlistKind: String?,
+    onClick: () -> Unit,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val isActive = mix.isActivelyPreparing
+    val isQueued = mix.isQueued
+    val statusLabel = mix.preparationStatusLabel() ?: "Preparing"
+    val normalizedKind = (playlistKind ?: mix.kind).lowercase(java.util.Locale.ROOT)
+    val (categoryLabel, categoryIcon, categoryTint, categoryBg) = when (normalizedKind) {
+        "seasonal" -> Quad(
+            "SEASONAL",
+            Icons.Filled.CalendarMonth,
+            colors.gold,
+            colors.goldSurface,
+        )
+        "moment" -> Quad(
+            "MOMENT",
+            Icons.Filled.Schedule,
+            colors.leafText,
+            colors.leafSurface,
+        )
+        "discovery", "rolling" -> Quad(
+            "ROLLING",
+            Icons.Filled.AutoAwesome,
+            colors.accentText,
+            colors.accentSurface,
+        )
+        else -> Quad(
+            "SMART",
+            Icons.Filled.AutoAwesome,
+            colors.accentText,
+            colors.accentSurface,
+        )
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(SoulbeetShapes.sm)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.alpha(0.78f)) {
+            PlaylistArtwork(
+                name = title,
+                coverArtId = coverArtId,
+                artAuthority = artAuthority,
+                size = 48.dp,
+                slug = playlistSlug,
+                kind = playlistKind,
+                shape = SoulbeetShapes.xs,
+                isActive = false,
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = type.body,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PreparingPulseDot(
+                    color = if (isActive || isQueued) colors.accentText else colors.textMuted,
+                    size = 6.dp,
+                    animate = isActive,
+                )
+                Text(
+                    text = statusLabel,
+                    style = type.bodySm,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Surface(
+                    color = categoryBg,
+                    shape = SoulbeetShapes.full,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = categoryIcon,
+                            contentDescription = null,
+                            tint = categoryTint,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Text(
+                            text = categoryLabel,
+                            style = type.monoXs,
+                            color = categoryTint,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier.size(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isActive) {
+                CircularProgressIndicator(
+                    color = colors.accentText,
+                    trackColor = colors.surfaceHighest,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = statusLabel,
+                    tint = if (isQueued) colors.accentText else colors.textMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 

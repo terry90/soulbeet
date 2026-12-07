@@ -391,6 +391,10 @@ mod tests {
             track_count: 25,
             target_tracks: 25,
             valid_until_unix_ms: None,
+            preparation_state: None,
+            preparation_phase: None,
+            preparation_current: None,
+            preparation_total: None,
         }
     }
 

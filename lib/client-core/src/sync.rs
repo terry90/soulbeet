@@ -1056,13 +1056,34 @@ impl SyncEngine {
         now: i64,
         cancelled: &AtomicBool,
     ) -> CoreResult<usize> {
-        let url = format!("{}/api/discovery/triage", base.trim_end_matches('/'));
-        let mut req = self.http.get(&url);
-        if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
-            let (name, val) = auth.header_name_and_value();
+        let base_trimmed = base.trim_end_matches('/');
+        let auth_header = self
+            .soulbeet_auth
+            .read()
+            .await
+            .as_ref()
+            .map(SoulbeetAuth::header_name_and_value);
+
+        // Prefer `/api/discovery/pending` so local SQLite mirrors ALL pending discovery tracks
+        // (both rolling and seasonal) for `is_discovery` flags, Keep/Drop curation, and scrobble
+        // suppression even though `/api/discovery/triage` excludes seasonal tracks.
+        let pending_url = format!("{base_trimmed}/api/discovery/pending");
+        let mut req = self.http.get(&pending_url);
+        if let Some((name, ref val)) = auth_header {
             req = req.header(name, val);
         }
-        let resp = req.send().await?;
+        let mut resp = req.send().await?;
+        if matches!(
+            resp.status(),
+            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            let triage_url = format!("{base_trimmed}/api/discovery/triage");
+            let mut fallback_req = self.http.get(&triage_url);
+            if let Some((name, ref val)) = auth_header {
+                fallback_req = fallback_req.header(name, val);
+            }
+            resp = fallback_req.send().await?;
+        }
         if !resp.status().is_success() {
             return Err(CoreError::ServerHttp {
                 status: resp.status().as_u16(),
@@ -1070,7 +1091,8 @@ impl SyncEngine {
             });
         }
 
-        /// Matches PR #129's `GET /api/discovery/triage` (`Vec<shared::navidrome::DiscoveryTrack>`).
+        /// Matches `GET /api/discovery/pending` and `GET /api/discovery/triage`
+        /// (`Vec<shared::navidrome::DiscoveryTrack>`).
         #[derive(Deserialize)]
         struct TriageItem {
             id: String,
@@ -1132,6 +1154,7 @@ impl SyncEngine {
                 let album = item.album.filter(|a| !a.is_empty());
                 let folder_path = item.path.filter(|p| !p.is_empty());
                 let profile_slug = item.profile.filter(|p| !p.is_empty());
+                let mix_slug = item.pack_slug.filter(|s| !s.trim().is_empty());
                 let song_id_for_rating = item.song_id.clone();
                 let rating = item.rating;
 
@@ -1145,7 +1168,7 @@ impl SyncEngine {
                         album,
                         folder_path,
                         profile_slug,
-                        mix_slug: item.pack_slug,
+                        mix_slug,
                         status: normalized_status,
                         created_at: item.created_at,
                         expires_at: item.expires_at,
@@ -1856,17 +1879,25 @@ impl SyncEngine {
         Ok(())
     }
 
-    /// Syncs Soulbeet's active contextual mixes (including Drive Mix, seasonal packs, and moment
-    /// mixes) into the local `playlists` mirror so Android Auto's "For You" tab has instant,
-    /// zero-network access to Drive Mix and every active mix even when not materialized in Navidrome.
-    /// Returns the set of track IDs referenced by active synthetic `mix:*` playlists so full-sync
-    /// pruning preserves their cached rows and offline audio files.
-    async fn sync_contextual_mixes(
+    /// Fetches live contextual mix summaries (including any active preparation status) from
+    /// `GET /api/discovery/contextual-mixes`.
+    /// Returns an empty list if `soulbeet_base_url` is unset or the server returns HTTP 404.
+    pub async fn fetch_contextual_mixes(
+        &self,
+    ) -> CoreResult<Vec<shared::recommendation::ContextualMixSummary>> {
+        let Some(base) = self.soulbeet_base_url.as_deref() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .fetch_contextual_mixes_from(base)
+            .await?
+            .unwrap_or_default())
+    }
+
+    async fn fetch_contextual_mixes_from(
         &self,
         base: &str,
-        now: i64,
-        cancelled: &AtomicBool,
-    ) -> CoreResult<HashSet<String>> {
+    ) -> CoreResult<Option<Vec<shared::recommendation::ContextualMixSummary>>> {
         let local_now = Local::now();
         let local_hour = local_now.hour();
         let local_weekday = local_now.weekday().number_from_monday();
@@ -1882,7 +1913,7 @@ impl SyncEngine {
         }
         let resp = req.send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(HashSet::new());
+            return Ok(None);
         }
         if !resp.status().is_success() {
             return Err(CoreError::ServerHttp {
@@ -1892,6 +1923,23 @@ impl SyncEngine {
         }
 
         let mixes: Vec<shared::recommendation::ContextualMixSummary> = resp.json().await?;
+        Ok(Some(mixes))
+    }
+
+    /// Syncs Soulbeet's active contextual mixes (including Drive Mix, seasonal packs, and moment
+    /// mixes) into the local `playlists` mirror so Android Auto's "For You" tab has instant,
+    /// zero-network access to Drive Mix and every active mix even when not materialized in Navidrome.
+    /// Returns the set of track IDs referenced by active synthetic `mix:*` playlists so full-sync
+    /// pruning preserves their cached rows and offline audio files.
+    async fn sync_contextual_mixes(
+        &self,
+        base: &str,
+        now: i64,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<HashSet<String>> {
+        let Some(mixes) = self.fetch_contextual_mixes_from(base).await? else {
+            return Ok(HashSet::new());
+        };
         if let Some(valid_until) = mixes.iter().filter_map(|m| m.valid_until_unix_ms).min() {
             let _ = set_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS, &valid_until.to_string()).await;
         }

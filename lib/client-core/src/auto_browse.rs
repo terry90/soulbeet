@@ -3,7 +3,10 @@ use std::time::Instant;
 
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
-use crate::db::{hydrate_tracks_discovery_flags, load_playback_session, save_playback_session};
+use crate::db::{
+    hydrate_tracks_discovery_flags, load_playback_session, save_playback_session,
+    NON_SEASONAL_DISCOVERY_DT_SQL,
+};
 use crate::error::CoreResult;
 use crate::models::{
     AutoBrowseKind, AutoBrowseNode, LocalAlbum, LocalArtist, LocalPlaylist, LocalTrack,
@@ -325,44 +328,41 @@ impl AutoBrowseEngine {
         // Discovery Triage sits cleanly in "Discover" with a dedicated sleeve and 1-tap playability.
         if nodes.len() < AUTO_FOR_YOU_LIMIT {
             let pending_count: i64 = if offline_only {
-                sqlx::query_scalar(
+                let sql = format!(
                     r#"
                     SELECT COUNT(1)
                     FROM discovery_tracks dt
                     INNER JOIN tracks t ON t.id = dt.song_id
                     INNER JOIN offline_downloads od ON od.track_id = t.id
-                    WHERE dt.status = 'pending'
-                    "#,
-                )
-                .fetch_one(&self.pool)
-                .await?
+                    WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
+                    "#
+                );
+                sqlx::query_scalar(&sql).fetch_one(&self.pool).await?
             } else {
-                sqlx::query_scalar(
+                let sql = format!(
                     r#"
                     SELECT COUNT(1)
                     FROM discovery_tracks dt
                     INNER JOIN tracks t ON t.id = dt.song_id
-                    WHERE dt.status = 'pending'
-                    "#,
-                )
-                .fetch_one(&self.pool)
-                .await?
+                    WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
+                    "#
+                );
+                sqlx::query_scalar(&sql).fetch_one(&self.pool).await?
             };
             if pending_count > 0 {
                 let offline_pending: i64 = if offline_only {
                     pending_count
                 } else {
-                    sqlx::query_scalar(
+                    let sql = format!(
                         r#"
                         SELECT COUNT(1)
                         FROM discovery_tracks dt
                         INNER JOIN tracks t ON t.id = dt.song_id
                         INNER JOIN offline_downloads od ON od.track_id = t.id
-                        WHERE dt.status = 'pending'
-                        "#,
-                    )
-                    .fetch_one(&self.pool)
-                    .await?
+                        WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
+                        "#
+                    );
+                    sqlx::query_scalar(&sql).fetch_one(&self.pool).await?
                 };
                 nodes.push(AutoBrowseNode {
                     id: AUTO_FOR_YOU_TRIAGE.to_string(),
@@ -1514,32 +1514,34 @@ impl AutoBrowseEngine {
 
     async fn pending_triage_nodes(&self, offline_only: bool) -> CoreResult<Vec<AutoBrowseNode>> {
         let mut tracks = if offline_only {
-            sqlx::query_as::<_, LocalTrack>(
+            let sql = format!(
                 r#"
                 SELECT t.*
                 FROM discovery_tracks dt
                 INNER JOIN tracks t ON t.id = dt.song_id
                 INNER JOIN offline_downloads od ON od.track_id = t.id
-                WHERE LOWER(dt.status) = 'pending'
+                WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
                 ORDER BY dt.updated_at DESC
                 LIMIT 25
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
+                "#
+            );
+            sqlx::query_as::<_, LocalTrack>(&sql)
+                .fetch_all(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, LocalTrack>(
+            let sql = format!(
                 r#"
                 SELECT t.*
                 FROM discovery_tracks dt
                 INNER JOIN tracks t ON t.id = dt.song_id
-                WHERE LOWER(dt.status) = 'pending'
+                WHERE LOWER(dt.status) = 'pending' AND {NON_SEASONAL_DISCOVERY_DT_SQL}
                 ORDER BY dt.updated_at DESC
                 LIMIT 25
-                "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
+                "#
+            );
+            sqlx::query_as::<_, LocalTrack>(&sql)
+                .fetch_all(&self.pool)
+                .await?
         };
         hydrate_tracks_discovery_flags(&self.pool, &mut tracks).await?;
 

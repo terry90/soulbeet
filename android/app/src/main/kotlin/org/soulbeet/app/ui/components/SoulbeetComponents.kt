@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,6 +16,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
@@ -150,6 +155,90 @@ fun SeamLightBar(
                 ),
             ),
     )
+}
+
+@Composable
+internal fun PreparingPulseDot(
+    modifier: Modifier = Modifier,
+    color: Color = LocalSoulbeetColors.current.accentText,
+    size: Dp = 6.dp,
+    animate: Boolean = true,
+) {
+    val dotAlpha = if (animate) {
+        val infiniteTransition = rememberInfiniteTransition(label = "preparing_pulse")
+        infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "preparing_pulse_alpha",
+        ).value
+    } else {
+        1.0f
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(color.copy(alpha = dotAlpha)),
+    )
+}
+
+@Composable
+internal fun PreparingStatusChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    isActive: Boolean = true,
+    isQueued: Boolean = false,
+    compact: Boolean = false,
+    containerColor: Color = LocalSoulbeetColors.current.accentSurface,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val dotColor = when {
+        isActive || isQueued -> colors.accentText
+        else -> colors.textMuted
+    }
+    val borderColor = when {
+        isActive -> colors.accentText.copy(alpha = 0.45f)
+        isQueued -> colors.accentText.copy(alpha = 0.35f)
+        else -> colors.borderDefault
+    }
+    Surface(
+        modifier = modifier,
+        color = containerColor,
+        shape = SoulbeetShapes.full,
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 7.dp else 8.dp,
+                vertical = if (compact) 3.dp else 4.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            PreparingPulseDot(
+                color = dotColor,
+                size = 6.dp,
+                animate = isActive,
+            )
+            Text(
+                text = label.uppercase(Locale.ROOT),
+                style = if (compact) {
+                    type.monoXs.copy(fontSize = 10.sp, lineHeight = 12.sp)
+                } else {
+                    type.monoXs
+                },
+                color = colors.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 enum class ArtworkFallbackKind {
@@ -1187,6 +1276,7 @@ fun OfflineDownloadActionButton(
     downloadProgress: PinDownloadProgress?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     downloadedLabel: String = "Downloaded",
     idleLabel: String = "Download",
 ) {
@@ -1195,14 +1285,21 @@ fun OfflineDownloadActionButton(
     val isActive = downloadProgress != null || isPinned
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         shape = SoulbeetShapes.full,
         border = BorderStroke(
             1.dp,
-            if (isActive) colors.leafText.copy(alpha = 0.5f) else colors.borderDefault,
+            when {
+                !enabled -> colors.borderSubtle
+                isActive -> colors.leafText.copy(alpha = 0.5f)
+                else -> colors.borderDefault
+            },
         ),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (isActive) colors.leafSurface else Color.Transparent,
+            containerColor = if (isActive && enabled) colors.leafSurface else Color.Transparent,
             contentColor = if (isActive) colors.leafText else colors.textPrimary,
+            disabledContainerColor = Color.Transparent,
+            disabledContentColor = colors.textDisabled,
         ),
         modifier = modifier.heightIn(min = 48.dp),
     ) {
@@ -1244,14 +1341,14 @@ fun OfflineDownloadActionButton(
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = null,
-                    tint = colors.leafText,
+                    tint = if (enabled) colors.leafText else colors.textDisabled,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = downloadedLabel,
                     style = type.bodySm,
-                    color = colors.leafText,
+                    color = if (enabled) colors.leafText else colors.textDisabled,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -1259,17 +1356,18 @@ fun OfflineDownloadActionButton(
             }
 
             else -> {
+                val idleTint = if (enabled) colors.textPrimary else colors.textDisabled
                 Icon(
                     imageVector = Icons.Outlined.ArrowCircleDown,
                     contentDescription = null,
-                    tint = colors.textPrimary,
+                    tint = idleTint,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = idleLabel,
                     style = type.bodySm,
-                    color = colors.textPrimary,
+                    color = idleTint,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -1319,6 +1417,7 @@ fun SheetNoticeBanner(
  * Seasonal / Contextual Hero Card with adaptive OLED-aware scrim, live Culture Ratio Steering chips,
  * primary Play CTA, and offline download toggle.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SeasonalHeroCard(
     mix: ContextualMixUi,
@@ -1434,19 +1533,33 @@ fun SeasonalHeroCard(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Surface(
                         color = colors.accentSurface,
                         shape = SoulbeetShapes.full,
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     ) {
                         Text(
                             text = if (mix.kind == "seasonal") "SEASONAL PACK" else "CONTEXTUAL MIX",
                             style = type.monoXs,
                             color = colors.accentText,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (mix.isPreparing) {
+                        PreparingStatusChip(
+                            label = mix.preparationStatusLabel() ?: "Preparing",
+                            isActive = mix.isActivelyPreparing,
+                            isQueued = mix.isQueued,
+                            compact = false,
+                            containerColor = Color(0xCC1E0A33),
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                     if (localPct != null && intlPct != null) {
@@ -1454,11 +1567,14 @@ fun SeasonalHeroCard(
                             color = colors.surfaceHigh,
                             shape = SoulbeetShapes.full,
                             border = BorderStroke(1.dp, colors.borderSubtle),
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         ) {
                             Text(
                                 text = "$localPct% $country · $intlPct% INTL",
                                 style = type.monoXs,
                                 color = colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
@@ -1521,6 +1637,7 @@ fun SeasonalHeroCard(
                     }
                 }
 
+                val canPlayHero = !(mix.isPreparing && mix.trackCount == 0)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1530,27 +1647,86 @@ fun SeasonalHeroCard(
                 ) {
                     Button(
                         onClick = onPlay,
+                        enabled = canPlayHero,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.leafSolid,
                             contentColor = colors.leafInk,
+                            disabledContainerColor = colors.surfaceHigh,
+                            disabledContentColor = colors.textSecondary,
                         ),
                         shape = SoulbeetShapes.full,
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Play Mix", style = type.body)
+                        if (!canPlayHero) {
+                            when {
+                                mix.isActivelyPreparing -> {
+                                    CircularProgressIndicator(
+                                        color = colors.accentText,
+                                        trackColor = colors.surfaceHighest,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Preparing...",
+                                        style = type.body,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                mix.isQueued -> {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = colors.accentText,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Queued",
+                                        style = type.body,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = null,
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Awaiting Fill",
+                                        style = type.body,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Play Mix",
+                                style = type.body,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
 
                     OfflineDownloadActionButton(
                         isPinned = isPinned,
                         downloadProgress = downloadProgress,
                         onClick = onTogglePin,
+                        enabled = canPlayHero || isPinned || downloadProgress != null,
                         downloadedLabel = "Offline",
                         idleLabel = "Download",
                     )

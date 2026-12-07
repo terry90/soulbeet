@@ -29,15 +29,31 @@ pub(crate) async fn get_in(db: &SqlitePool, ctx: &UserCtx) -> Result<UserSetting
 }
 
 pub async fn update(ctx: &UserCtx, update: UpdateUserSettings) -> Result<UserSettings, Failure> {
-    (update_in(
+    let outcome = update_in_detailed(
         &crate::db::DB,
         &ServerNavidrome,
         crate::config::CONFIG.navidrome_music_path(),
         ctx,
         update,
     )
-    .await)
-        .map_err(|n| n.failure)
+    .await
+    .map_err(|n| n.failure)?;
+    if !outcome.empty_profiles_to_generate.is_empty() {
+        crate::server_fns::discovery::start_targeted_rolling_generation(
+            &ctx.user_id,
+            outcome.empty_profiles_to_generate,
+        )
+        .await;
+    }
+    Ok(outcome.settings)
+}
+
+/// Result of saving settings and syncing Navidrome playlists, including any newly enabled rolling
+/// discovery profiles that currently have zero pending tracks and need targeted generation.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UpdateOutcome {
+    pub settings: UserSettings,
+    pub empty_profiles_to_generate: Vec<DiscoveryProfile>,
 }
 
 /// A setting `update_in` checks, named in its refusal.
@@ -231,6 +247,7 @@ fn profile_values<T>(
 }
 
 /// Checks `update`, saves it, and syncs any Navidrome smart playlists it makes stale or re-enables.
+#[cfg(test)]
 pub(crate) async fn update_in(
     db: &SqlitePool,
     navidrome: &dyn NavidromeOf,
@@ -238,6 +255,21 @@ pub(crate) async fn update_in(
     ctx: &UserCtx,
     update: UpdateUserSettings,
 ) -> Result<UserSettings, NotSaved> {
+    update_in_detailed(db, navidrome, music_path, ctx, update)
+        .await
+        .map(|outcome| outcome.settings)
+}
+
+/// Checks `update`, saves it, syncs any Navidrome smart playlists it makes stale or re-enables,
+/// and returns both the saved settings and any newly enabled empty rolling profiles that need
+/// targeted generation (kept out of `update_in` so unit tests stay deterministic).
+pub(crate) async fn update_in_detailed(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
+    ctx: &UserCtx,
+    update: UpdateUserSettings,
+) -> Result<UpdateOutcome, NotSaved> {
     let mut update = checked(update)?;
     let unsaved = |failure| NotSaved {
         failure,
@@ -269,7 +301,13 @@ pub(crate) async fn update_in(
     let result = UserSettings::upsert_in(db, &ctx.user_id, update.clone())
         .await
         .map_err(|e| unsaved(database_failure(Stage::Input, e)))?;
-    cleanup_stale_discovery_playlists(db, navidrome, music_path, ctx, &old, &update).await;
+    let empty_profiles_to_generate =
+        cleanup_stale_discovery_playlists(db, navidrome, music_path, ctx, &old, &update).await;
+
+    // Re-read after cleanup/reconciliation so callers immediately see updated playlist IDs.
+    let saved = UserSettings::get_in(db, &ctx.user_id)
+        .await
+        .unwrap_or(result);
 
     let discovery_changed = update.discovery_enabled.is_some()
         || update.discovery_profiles.is_some()
@@ -289,7 +327,10 @@ pub(crate) async fn update_in(
     };
     crate::events::notify_user(&ctx.id(), domains, None, None);
 
-    Ok(result)
+    Ok(UpdateOutcome {
+        settings: saved,
+        empty_profiles_to_generate,
+    })
 }
 
 /// Sync Navidrome smart playlists after a settings change:
@@ -297,6 +338,10 @@ pub(crate) async fn update_in(
 ///   request queued behind a reconcile can never delete playlists newly re-enabled by a later ON
 ///   request.
 /// - Deletes rolling discovery playlists when discovery is off or profiles were dropped.
+/// - Reconciles rolling smart playlists immediately when profiles are re-enabled and already have
+///   pending rolling tracks on disk.
+/// - Returns any newly enabled rolling profiles that have 0 pending rolling tracks so the caller
+///   can kick off targeted rolling generation.
 /// - Deletes seasonal smart playlists (never Moment playlists) when seasonal mixes are off.
 /// - Reconciles seasonal smart playlists immediately when seasonal mixes are re-enabled and
 ///   pending seasonal tracks already exist on disk.
@@ -307,16 +352,18 @@ async fn cleanup_stale_discovery_playlists(
     ctx: &UserCtx,
     old: &UserSettings,
     update: &UpdateUserSettings,
-) {
+) -> Vec<DiscoveryProfile> {
+    use crate::core::discovery::parse_profiles;
     use dioxus::logger::tracing::{info, warn};
 
     let discovery_disabled = update.discovery_enabled == Some(false) && old.discovery_enabled;
+    let discovery_enabled_now = update.discovery_enabled == Some(true) && !old.discovery_enabled;
     let profiles_changed = update.discovery_profiles.is_some()
         && update.discovery_profiles.as_deref() != Some(&old.discovery_profiles);
     let seasonal_toggled = update.discovery_seasonal_enabled.is_some();
 
-    if !discovery_disabled && !profiles_changed && !seasonal_toggled {
-        return;
+    if !discovery_disabled && !discovery_enabled_now && !profiles_changed && !seasonal_toggled {
+        return Vec::new();
     }
 
     let user_id = ctx.user_id.as_str();
@@ -324,13 +371,20 @@ async fn cleanup_stale_discovery_playlists(
     // `old` was read, so derive every deletion/reconciliation from live DB state under this lock.
     let _reconciling = lock(&discovery_key(user_id)).await;
 
-    let current = match UserSettings::get_in(db, user_id).await {
+    let mut current = match UserSettings::get_in(db, user_id).await {
         Ok(settings) => settings,
         Err(e) => {
             warn!("Could not read current settings of user {user_id}: {e}");
-            return;
+            return Vec::new();
         }
     };
+
+    let enabled_profiles = parse_profiles(&current.discovery_profiles);
+    crate::server_fns::discovery::prune_pending_generation_profiles(
+        &ctx.user_id,
+        current.discovery_enabled,
+        &enabled_profiles,
+    );
 
     let old_ids: std::collections::HashMap<String, String> = current
         .discovery_navidrome_playlist_id
@@ -357,6 +411,49 @@ async fn cleanup_stale_discovery_playlists(
         Vec::new()
     };
 
+    let newly_enabled_profiles: Vec<DiscoveryProfile> =
+        if current.discovery_enabled && !old.discovery_enabled {
+            enabled_profiles
+        } else if current.discovery_enabled && profiles_changed {
+            let old_profiles = parse_profiles(&old.discovery_profiles);
+            enabled_profiles
+                .into_iter()
+                .filter(|p| !old_profiles.contains(p))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+    let mut folder_opt: Option<Folder> = None;
+    let mut profiles_with_tracks: Vec<DiscoveryProfile> = Vec::new();
+    let mut empty_profiles: Vec<DiscoveryProfile> = Vec::new();
+    if !newly_enabled_profiles.is_empty() {
+        match Folder::get_for_user_in(db, user_id).await {
+            Ok(Some(folder)) => {
+                for profile in newly_enabled_profiles {
+                    let pending_count = DiscoveryTrackRow::get_pending_by_folder_and_profile_in(
+                        db,
+                        &folder.id,
+                        profile.name(),
+                    )
+                    .await
+                    .map(|rows| rows.len())
+                    .unwrap_or(0);
+                    if pending_count > 0 {
+                        profiles_with_tracks.push(profile);
+                    } else {
+                        empty_profiles.push(profile);
+                    }
+                }
+                folder_opt = Some(folder);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                warn!("Could not read discovery folder of user {user_id}: {e}");
+            }
+        }
+    }
+
     let should_cleanup_seasonal = !current.discovery_seasonal_enabled
         && crate::core::contextual::has_stored_seasonal_playlist_ids_in(db, user_id)
             .await
@@ -369,13 +466,17 @@ async fn cleanup_stale_discovery_playlists(
             .map(|rows| rows.iter().any(|t| t.pack_slug.is_some()))
             .unwrap_or(false);
 
-    if profiles_to_delete.is_empty() && !should_cleanup_seasonal && !should_reconcile_seasonal {
-        return;
+    if profiles_to_delete.is_empty()
+        && profiles_with_tracks.is_empty()
+        && !should_cleanup_seasonal
+        && !should_reconcile_seasonal
+    {
+        return empty_profiles;
     }
 
     let navi = match navidrome.navidrome_of(&ctx.id()).await {
         Ok(c) => c,
-        Err(_) => return,
+        Err(_) => return empty_profiles,
     };
 
     if !profiles_to_delete.is_empty() {
@@ -423,6 +524,49 @@ async fn cleanup_stale_discovery_playlists(
         .await
         {
             warn!("Could not clear the discovery playlist ids of user {user_id}: {e}");
+        } else {
+            current.discovery_navidrome_playlist_id = new_json;
+        }
+    }
+
+    // Resolve the Navidrome discovery place once when either rolling or seasonal playlists need
+    // immediate reconciliation.
+    let needs_discovery_place = !profiles_with_tracks.is_empty()
+        || (!should_cleanup_seasonal && should_reconcile_seasonal);
+    let discovery_place = if needs_discovery_place {
+        let folder = match folder_opt {
+            Some(f) => Some(f),
+            None => Folder::get_for_user_in(db, user_id).await.ok().flatten(),
+        };
+        match folder {
+            Some(folder) => crate::core::discovery::discovery_place_in(
+                db, &navi, music_path, &folder,
+            )
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    if !profiles_with_tracks.is_empty() {
+        if let Some(ref discovery) = discovery_place {
+            if let Err(e) = crate::server_fns::discovery::reconcile_rolling_profiles_unlocked(
+                db,
+                &navi,
+                user_id,
+                &current,
+                discovery,
+                &profiles_with_tracks,
+            )
+            .await
+            {
+                warn!(
+                    "Could not restore rolling discovery playlists after re-enabling for user {user_id}: {e}"
+                );
+            }
         }
     }
 
@@ -433,26 +577,24 @@ async fn cleanup_stale_discovery_playlists(
             warn!("Could not clean up disabled seasonal playlists for user {user_id}: {e}");
         }
     } else if should_reconcile_seasonal {
-        if let Ok(Some(folder)) = Folder::get_for_user_in(db, user_id).await {
-            if let Ok(Some(discovery)) =
-                crate::core::discovery::discovery_place_in(db, &navi, music_path, &folder).await
+        if let Some(ref discovery) = discovery_place {
+            if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
+                db,
+                &navi,
+                user_id,
+                discovery,
+                chrono::Utc::now(),
+            )
+            .await
             {
-                if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
-                    db,
-                    &navi,
-                    user_id,
-                    &discovery,
-                    chrono::Utc::now(),
-                )
-                .await
-                {
-                    warn!(
-                        "Could not restore seasonal playlists after re-enabling for user {user_id}: {e}"
-                    );
-                }
+                warn!(
+                    "Could not restore seasonal playlists after re-enabling for user {user_id}: {e}"
+                );
             }
         }
     }
+
+    empty_profiles
 }
 
 #[cfg(test)]
@@ -948,5 +1090,253 @@ mod tests {
         .await
         .unwrap();
         assert!(!cleared.listenbrainz_publish_feedback);
+    }
+
+    #[tokio::test]
+    async fn reenabling_rolling_profile_with_pending_tracks_reconciles_playlist_immediately() {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let alice = test_ctx("alice");
+
+        // Start with Discovery enabled on Conservative + Balanced, and Balanced has a pending track.
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                discovery_profiles: Some("Conservative,Balanced".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE user_settings SET discovery_navidrome_playlist_id = ?")
+            .bind(format!(r#"{{"Balanced":"{ADVENT}"}}"#))
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug) \
+             VALUES ('dt-bal-1', 'nd-bal-1', 'Kept Gem', 'Indie Act', 'LP', \
+                     '/music/alice/Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending', NULL)",
+        )
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 1. Disable Balanced -> deletes its Navidrome smart playlist and clears its stored ID.
+        let navi_off = NavidromeStub::start();
+        let of_off = NavidromeFor(Ok(navi_off.client()));
+        let off_outcome = update_in_detailed(
+            &db,
+            &of_off,
+            Some(Path::new("/music")),
+            &alice,
+            UpdateUserSettings {
+                discovery_profiles: Some("Conservative".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(off_outcome.empty_profiles_to_generate.is_empty());
+        assert_eq!(
+            off_outcome.settings.discovery_navidrome_playlist_id,
+            None
+        );
+        assert_eq!(
+            navi_off.asked(),
+            ["/auth/login", format!("/api/playlist/{ADVENT}").as_str()]
+        );
+
+        // 2. Re-enable Balanced -> immediately recreates its Navidrome smart playlist and does NOT
+        //    queue Balanced as empty for targeted generation.
+        let navi_on = NavidromeStub::start();
+        let created = native_playlist("pl-bal-restored", "Fresh Picks", 1, false, Some(DISCOVERY_RULES));
+        navi_on.answer("/api/playlist", &[&created]);
+        let of_on = NavidromeFor(Ok(navi_on.client()));
+        let on_outcome = update_in_detailed(
+            &db,
+            &of_on,
+            Some(Path::new("/music")),
+            &alice,
+            UpdateUserSettings {
+                discovery_profiles: Some("Conservative,Balanced".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            on_outcome.empty_profiles_to_generate.is_empty(),
+            "profile with existing pending rolling tracks must not be queued as empty"
+        );
+        assert_eq!(
+            UserSettings::get_playlist_id_for_profile(
+                &on_outcome.settings.discovery_navidrome_playlist_id,
+                "Balanced",
+            )
+            .as_deref(),
+            Some("pl-bal-restored")
+        );
+        assert_eq!(navi_on.asked(), ["/auth/login", "/api/playlist"]);
+    }
+
+    #[tokio::test]
+    async fn enabling_empty_profiles_or_flipping_discovery_on_identifies_empty_profiles_for_generation()
+    {
+        let db = test_db::migrated().await;
+        let folder_id = folder_of(&db, "alice").await;
+        let alice = test_ctx("alice");
+
+        // Seed one rolling pending track for Balanced and one seasonal track (must not count as
+        // a rolling track for Adventurous).
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug) \
+             VALUES ('dt-bal-1', 'nd-bal-1', 'Balanced Gem', 'Artist A', 'LP', \
+                     '/music/alice/Discovery/Balanced/01.flac', ?, 'Balanced', 'Pending', NULL), \
+                    ('dt-seas-1', 'nd-seas-1', 'Seasonal Song', 'Artist B', 'EP', \
+                     '/music/alice/Discovery/Seasonal/winter_holiday/01.flac', ?, 'Adventurous', 'Pending', 'winter_holiday')",
+        )
+        .bind(&folder_id)
+        .bind(&folder_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Start with discovery_enabled = false and profiles = Balanced,Adventurous.
+        UserSettings::upsert_in(
+            &db,
+            "alice",
+            UpdateUserSettings {
+                discovery_enabled: Some(false),
+                discovery_profiles: Some("Balanced,Adventurous".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Flip discovery_enabled false -> true: Balanced has pending tracks (reconciles now),
+        //    Adventurous has 0 rolling tracks (queued for targeted generation, NOT reconciled as 0-track).
+        let navi = NavidromeStub::start();
+        let created = native_playlist("pl-bal-on", "Fresh Picks", 1, false, Some(DISCOVERY_RULES));
+        navi.answer("/api/playlist", &[&created]);
+        let of = NavidromeFor(Ok(navi.client()));
+        let flip_outcome = update_in_detailed(
+            &db,
+            &of,
+            Some(Path::new("/music")),
+            &alice,
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            flip_outcome.empty_profiles_to_generate,
+            vec![DiscoveryProfile::Adventurous]
+        );
+        assert_eq!(
+            UserSettings::get_playlist_id_for_profile(
+                &flip_outcome.settings.discovery_navidrome_playlist_id,
+                "Balanced",
+            )
+            .as_deref(),
+            Some("pl-bal-on")
+        );
+        assert_eq!(
+            UserSettings::get_playlist_id_for_profile(
+                &flip_outcome.settings.discovery_navidrome_playlist_id,
+                "Adventurous",
+            ),
+            None,
+            "empty newly enabled profile must not create a 0-track playlist while preparing"
+        );
+
+        // 2. While discovery_enabled is already true, adding Conservative (empty) returns only Conservative.
+        let add_outcome = update_in_detailed(
+            &db,
+            &NOT_LINKED,
+            Some(Path::new("/music")),
+            &alice,
+            UpdateUserSettings {
+                discovery_profiles: Some("Conservative,Balanced,Adventurous".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            add_outcome.empty_profiles_to_generate,
+            vec![DiscoveryProfile::Conservative]
+        );
+    }
+
+    #[tokio::test]
+    async fn disabling_discovery_or_profile_prunes_pending_generation_queue() {
+        use crate::server_fns::discovery::{
+            pending_generation_profiles_for, queue_pending_generation_profiles,
+        };
+
+        let db = test_db::migrated().await;
+        let uid = format!("test-settings-prune-{}", uuid::Uuid::new_v4());
+        folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+
+        UserSettings::upsert_in(
+            &db,
+            &uid,
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                discovery_profiles: Some("Conservative,Balanced,Adventurous".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        queue_pending_generation_profiles(
+            &uid,
+            vec![DiscoveryProfile::Conservative, DiscoveryProfile::Adventurous],
+        );
+
+        // Removing Adventurous prunes it from the pending generation queue while keeping Conservative.
+        update_in_detailed(
+            &db,
+            &NOT_LINKED,
+            None,
+            &ctx,
+            UpdateUserSettings {
+                discovery_profiles: Some("Conservative,Balanced".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            pending_generation_profiles_for(&uid),
+            vec![DiscoveryProfile::Conservative]
+        );
+
+        // Turning discovery off clears all queued profiles for the user.
+        update_in_detailed(
+            &db,
+            &NOT_LINKED,
+            None,
+            &ctx,
+            UpdateUserSettings {
+                discovery_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(pending_generation_profiles_for(&uid).is_empty());
     }
 }

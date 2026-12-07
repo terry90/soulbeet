@@ -16,6 +16,403 @@ static GENERATION_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[cfg(feature = "server")]
+static PENDING_GENERATION_PROFILES: LazyLock<
+    std::sync::Mutex<HashMap<String, Vec<shared::recommendation::DiscoveryProfile>>>,
+> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+#[cfg(feature = "server")]
+pub(crate) fn pending_generation_profiles_for(
+    user_id: &str,
+) -> Vec<shared::recommendation::DiscoveryProfile> {
+    PENDING_GENERATION_PROFILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(user_id)
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn queue_pending_generation_profiles(
+    user_id: &str,
+    profiles: Vec<shared::recommendation::DiscoveryProfile>,
+) {
+    if profiles.is_empty() {
+        return;
+    }
+    let mut map = PENDING_GENERATION_PROFILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = map.entry(user_id.to_string()).or_default();
+    for profile in profiles {
+        if !entry.contains(&profile) {
+            entry.push(profile);
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn drain_pending_generation_profiles(
+    user_id: &str,
+) -> Vec<shared::recommendation::DiscoveryProfile> {
+    PENDING_GENERATION_PROFILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(user_id)
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn prune_pending_generation_profiles(
+    user_id: &str,
+    discovery_enabled: bool,
+    enabled_profiles: &[shared::recommendation::DiscoveryProfile],
+) {
+    let mut map = PENDING_GENERATION_PROFILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !discovery_enabled {
+        map.remove(user_id);
+        return;
+    }
+    if let Some(entry) = map.get_mut(user_id) {
+        entry.retain(|p| enabled_profiles.contains(p));
+        if entry.is_empty() {
+            map.remove(user_id);
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+async fn filter_live_enabled_profiles_in(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+    profiles: Vec<shared::recommendation::DiscoveryProfile>,
+) -> Vec<shared::recommendation::DiscoveryProfile> {
+    if profiles.is_empty() {
+        return Vec::new();
+    }
+    let settings = match UserSettings::get_in(db, user_id).await {
+        Ok(settings) => settings,
+        Err(e) => {
+            warn!(
+                "Could not verify live discovery settings for user {} before targeted generation: {}",
+                user_id, e
+            );
+            return Vec::new();
+        }
+    };
+    if !settings.discovery_enabled {
+        return Vec::new();
+    }
+    let enabled = parse_profiles(&settings.discovery_profiles);
+    let mut filtered = Vec::new();
+    for profile in profiles {
+        if enabled.contains(&profile) && !filtered.contains(&profile) {
+            filtered.push(profile);
+        }
+    }
+    filtered
+}
+
+#[cfg(feature = "server")]
+fn build_initial_progress_for_profiles(
+    profiles: &[shared::recommendation::DiscoveryProfile],
+) -> shared::navidrome::DiscoveryProgress {
+    shared::navidrome::DiscoveryProgress {
+        status: shared::navidrome::GenerationStatus::Running,
+        profiles: profiles
+            .iter()
+            .map(|p| shared::navidrome::ProfileProgress {
+                profile: p.name().to_string(),
+                phase: shared::navidrome::ProfilePhase::Waiting,
+                current: 0,
+                total: 0,
+            })
+            .collect(),
+        started_at: Some(chrono::Utc::now().to_rfc3339()),
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "server")]
+pub(crate) enum FinalizedRun {
+    Complete(Option<shared::navidrome::DiscoveryProgress>),
+    Error(Option<shared::navidrome::DiscoveryProgress>),
+    Panicked(Option<shared::navidrome::DiscoveryProgress>),
+}
+
+/// Finalizes `user_id`'s `DISCOVERY_PROGRESS` entry and atomically drains any rolling profiles
+/// queued while this run was active (holding `DISCOVERY_PROGRESS` across both so a concurrent
+/// `start_targeted_rolling_generation` can never queue after drain).
+#[cfg(feature = "server")]
+pub(crate) async fn finalize_progress_and_drain(
+    user_id: &str,
+    outcome: Result<
+        Result<shared::navidrome::GenerationResult, Failure>,
+        Box<dyn std::any::Any + Send>,
+    >,
+) -> (FinalizedRun, Vec<shared::recommendation::DiscoveryProfile>) {
+    use shared::navidrome::{GenerationStatus, ProfilePhase};
+
+    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+    let finalized = match outcome {
+        Ok(Ok(result)) => {
+            let snapshot = map.get_mut(user_id).map(|p| {
+                p.status = GenerationStatus::Complete;
+                p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                for pp in &mut p.profiles {
+                    if pp.phase != ProfilePhase::Skipped {
+                        pp.phase = ProfilePhase::Done;
+                        pp.current = pp.total;
+                    }
+                }
+                p.result = Some(result);
+                p.clone()
+            });
+            FinalizedRun::Complete(snapshot)
+        }
+        Ok(Err(e)) => {
+            let snapshot = map.get_mut(user_id).map(|p| {
+                p.status = GenerationStatus::Error;
+                p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                p.failure = Some(e);
+                p.clone()
+            });
+            FinalizedRun::Error(snapshot)
+        }
+        Err(_) => {
+            warn!("Discovery generation task panicked for user {}", user_id);
+            let snapshot = map.get_mut(user_id).map(|p| {
+                p.status = GenerationStatus::Error;
+                p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                p.failure = Some(Failure::new(
+                    FailureCode::ServerRestarted,
+                    Stage::Playlist,
+                    RetryAdvice::SameSourceLater,
+                    "Discovery generation stopped unexpectedly",
+                ));
+                p.clone()
+            });
+            FinalizedRun::Panicked(snapshot)
+        }
+    };
+    let queued = drain_pending_generation_profiles(user_id);
+    (finalized, queued)
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn broadcast_finalized_progress(user_id: &str, finalized: FinalizedRun) {
+    let u = UserId::new(user_id);
+    match finalized {
+        FinalizedRun::Complete(snapshot) => {
+            if let Some(p) = snapshot {
+                crate::events::broadcast_discovery_progress(&u, p);
+            }
+            crate::events::notify_user(
+                &u,
+                &[
+                    shared::events::StateDomain::Discovery,
+                    shared::events::StateDomain::Mixes,
+                    shared::events::StateDomain::Playlists,
+                ],
+                None,
+                None,
+            );
+        }
+        FinalizedRun::Error(snapshot) => {
+            if let Some(p) = snapshot {
+                crate::events::broadcast_discovery_progress(&u, p);
+            }
+            crate::events::notify_user(
+                &u,
+                &[
+                    shared::events::StateDomain::Discovery,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+                None,
+            );
+        }
+        FinalizedRun::Panicked(snapshot) => {
+            if let Some(p) = snapshot {
+                crate::events::broadcast_discovery_progress(&u, p);
+            }
+            crate::events::notify_user(
+                &u,
+                &[
+                    shared::events::StateDomain::Discovery,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+                None,
+            );
+        }
+    }
+}
+
+/// Starts targeted rolling discovery generation for newly enabled empty `profiles`.
+///
+/// Re-verifies live `UserSettings` before claiming `DISCOVERY_PROGRESS`, claims synchronously, and
+/// broadcasts `DiscoveryProgress` + `StateDomain` updates before spawning the background task so
+/// clients immediately see `Pending`/`Preparing`. If another discovery run is already active for
+/// `user_id`, queues `profiles` in `PENDING_GENERATION_PROFILES` so they run right after the
+/// active run finishes.
+#[cfg(feature = "server")]
+pub(crate) async fn start_targeted_rolling_generation(
+    user_id: &str,
+    profiles: Vec<shared::recommendation::DiscoveryProfile>,
+) {
+    use futures::FutureExt;
+
+    let unique_profiles = filter_live_enabled_profiles_in(&crate::db::DB, user_id, profiles).await;
+    if unique_profiles.is_empty() {
+        return;
+    }
+
+    let initial_progress = build_initial_progress_for_profiles(&unique_profiles);
+    let mut prev_progress: Option<shared::navidrome::DiscoveryProgress> = None;
+    let claimed = {
+        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        let existing = map.get(user_id).cloned();
+        match claim_run(&mut map, user_id, initial_progress.clone()) {
+            Ok(()) => {
+                prev_progress = existing;
+                true
+            }
+            Err(_) => {
+                queue_pending_generation_profiles(user_id, unique_profiles.clone());
+                false
+            }
+        }
+    };
+
+    let u = UserId::new(user_id);
+    if !claimed {
+        crate::events::notify_user(
+            &u,
+            &[
+                shared::events::StateDomain::Mixes,
+                shared::events::StateDomain::Discovery,
+            ],
+            None,
+            None,
+        );
+        return;
+    }
+
+    crate::events::broadcast_discovery_progress(&u, initial_progress.clone());
+    crate::events::notify_user(
+        &u,
+        &[
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Playlists,
+        ],
+        None,
+        None,
+    );
+
+    let uid = user_id.to_string();
+    tokio::spawn(async move {
+        let mut targets = unique_profiles;
+        let mut claimed_started_at = initial_progress.started_at;
+        let mut prior_progress = prev_progress;
+        loop {
+            let outcome = std::panic::AssertUnwindSafe(
+                generate_discovery_playlist_for_profiles(&uid, Some(targets.clone()), false),
+            )
+            .catch_unwind()
+            .await;
+
+            if matches!(
+                &outcome,
+                Ok(Err(f)) if f.code == FailureCode::AlreadyRunning
+            ) {
+                let restored_broadcast = {
+                    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                    queue_pending_generation_profiles(&uid, targets);
+                    if map
+                        .get(&uid)
+                        .and_then(|p| p.started_at.as_deref())
+                        == claimed_started_at.as_deref()
+                    {
+                        match prior_progress.take() {
+                            Some(prev) => {
+                                map.insert(uid.clone(), prev.clone());
+                                Some(prev)
+                            }
+                            None => {
+                                map.remove(&uid);
+                                Some(shared::navidrome::DiscoveryProgress::default())
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                };
+                let next_u = UserId::new(&uid);
+                if let Some(p) = restored_broadcast {
+                    crate::events::broadcast_discovery_progress(&next_u, p);
+                }
+                crate::events::notify_user(
+                    &next_u,
+                    &[
+                        shared::events::StateDomain::Discovery,
+                        shared::events::StateDomain::Mixes,
+                    ],
+                    None,
+                    None,
+                );
+                break;
+            }
+
+            let (finalized, queued) = finalize_progress_and_drain(&uid, outcome).await;
+            broadcast_finalized_progress(&uid, finalized);
+            let next_targets =
+                filter_live_enabled_profiles_in(&crate::db::DB, &uid, queued).await;
+            if next_targets.is_empty() {
+                break;
+            }
+            let next_progress = build_initial_progress_for_profiles(&next_targets);
+            let mut next_prior = None;
+            let next_claimed = {
+                let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                let existing = map.get(&uid).cloned();
+                match claim_run(&mut map, &uid, next_progress.clone()) {
+                    Ok(()) => {
+                        next_prior = existing;
+                        true
+                    }
+                    Err(_) => {
+                        queue_pending_generation_profiles(&uid, next_targets.clone());
+                        false
+                    }
+                }
+            };
+            if !next_claimed {
+                break;
+            }
+            let next_u = UserId::new(&uid);
+            crate::events::broadcast_discovery_progress(&next_u, next_progress.clone());
+            crate::events::notify_user(
+                &next_u,
+                &[
+                    shared::events::StateDomain::Mixes,
+                    shared::events::StateDomain::Discovery,
+                    shared::events::StateDomain::Playlists,
+                ],
+                None,
+                None,
+            );
+            claimed_started_at = next_progress.started_at;
+            prior_progress = next_prior;
+            targets = next_targets;
+        }
+    });
+}
+
+#[cfg(feature = "server")]
 async fn update_progress(
     user_id: &str,
     profile: &str,
@@ -23,34 +420,33 @@ async fn update_progress(
     current: u32,
     total: u32,
 ) {
-    let snapshot = {
+    let (snapshot, phase_changed) = {
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
         if let Some(progress) = map.get_mut(user_id) {
+            let mut changed = false;
             if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
+                changed = pp.phase != phase;
                 pp.phase = phase;
                 pp.current = current;
                 pp.total = total;
             }
-            Some(progress.clone())
+            (Some(progress.clone()), changed)
         } else {
-            None
+            (None, false)
         }
     };
     if let Some(progress) = snapshot {
-        crate::events::broadcast_discovery_progress(&UserId::new(user_id), progress);
+        let u = UserId::new(user_id);
+        crate::events::broadcast_discovery_progress(&u, progress);
+        if phase_changed {
+            crate::events::notify_user(&u, &[shared::events::StateDomain::Mixes], None, None);
+        }
     }
 }
 
 #[cfg(feature = "server")]
 fn seasonal_progress_label(def: &shared::recommendation::ContextualMixDefinition) -> String {
-    format!(
-        "Seasonal: {}",
-        shared::recommendation::canonical_mix_title(
-            &def.slug,
-            Some(&def.i18n_key),
-            def.custom_name.as_deref(),
-        )
-    )
+    crate::core::contextual::seasonal_progress_label(def)
 }
 
 #[cfg(feature = "server")]
@@ -61,28 +457,36 @@ async fn upsert_progress(
     current: u32,
     total: u32,
 ) {
-    let snapshot = {
+    let (snapshot, phase_changed) = {
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
         if let Some(progress) = map.get_mut(user_id) {
-            if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
-                pp.phase = phase;
-                pp.current = current;
-                pp.total = total;
-            } else {
-                progress.profiles.push(shared::navidrome::ProfileProgress {
-                    profile: profile.to_string(),
-                    phase,
-                    current,
-                    total,
-                });
-            }
-            Some(progress.clone())
+            let changed =
+                if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
+                    let prev = pp.phase;
+                    pp.phase = phase;
+                    pp.current = current;
+                    pp.total = total;
+                    prev != phase
+                } else {
+                    progress.profiles.push(shared::navidrome::ProfileProgress {
+                        profile: profile.to_string(),
+                        phase,
+                        current,
+                        total,
+                    });
+                    true
+                };
+            (Some(progress.clone()), changed)
         } else {
-            None
+            (None, false)
         }
     };
     if let Some(progress) = snapshot {
-        crate::events::broadcast_discovery_progress(&UserId::new(user_id), progress);
+        let u = UserId::new(user_id);
+        crate::events::broadcast_discovery_progress(&u, progress);
+        if phase_changed {
+            crate::events::notify_user(&u, &[shared::events::StateDomain::Mixes], None, None);
+        }
     }
 }
 
@@ -98,11 +502,12 @@ async fn register_seasonal_progress_profiles(user_id: &str, work: &[SeasonalWork
     if work.is_empty() {
         return;
     }
-    let snapshot = {
+    let (snapshot, added) = {
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
         let Some(progress) = map.get_mut(user_id) else {
             return;
         };
+        let mut added = false;
         for (def, _, needed) in work {
             let label = seasonal_progress_label(def);
             if !progress.profiles.iter().any(|p| p.profile == label) {
@@ -112,11 +517,16 @@ async fn register_seasonal_progress_profiles(user_id: &str, work: &[SeasonalWork
                     current: 0,
                     total: *needed as u32,
                 });
+                added = true;
             }
         }
-        progress.clone()
+        (progress.clone(), added)
     };
-    crate::events::broadcast_discovery_progress(&UserId::new(user_id), snapshot);
+    let u = UserId::new(user_id);
+    crate::events::broadcast_discovery_progress(&u, snapshot);
+    if added {
+        crate::events::notify_user(&u, &[shared::events::StateDomain::Mixes], None, None);
+    }
 }
 
 #[cfg(feature = "server")]
@@ -886,6 +1296,18 @@ pub async fn list_triage_queue() -> Result<Vec<DiscoveryTrack>, ServerFnError> {
     .map_err(failure_error)
 }
 
+#[get("/api/discovery/pending", auth: AuthSession)]
+pub async fn list_pending_discovery_tracks() -> Result<Vec<DiscoveryTrack>, ServerFnError> {
+    crate::core::contextual::list_pending_discovery_in(
+        &crate::db::DB,
+        &crate::core::index::ServerNavidrome,
+        crate::config::CONFIG.navidrome_music_path(),
+        &auth.0.user_id,
+    )
+    .await
+    .map_err(failure_error)
+}
+
 #[post("/api/radio/start", auth: AuthSession)]
 pub async fn start_seed_radio(
     req: shared::recommendation::SeedRadioRequest,
@@ -908,6 +1330,7 @@ impl DiscoveryEffects for LiveDiscovery {
         claim_run(&mut map, &user.to_string(), progress.clone())?;
         drop(map);
         crate::events::broadcast_discovery_progress(user, progress);
+        crate::events::notify_user(user, &[shared::events::StateDomain::Mixes], None, None);
         Ok(())
     }
 
@@ -918,89 +1341,26 @@ impl DiscoveryEffects for LiveDiscovery {
 
     fn generate(&self, user: &UserId) {
         use futures::FutureExt;
-        use shared::navidrome::{GenerationStatus, ProfilePhase};
 
         let uid = user.to_string();
         tokio::spawn(async move {
             let outcome = std::panic::AssertUnwindSafe(generate_discovery_playlist_internal(&uid))
                 .catch_unwind()
                 .await;
-            match outcome {
-                Ok(Ok(result)) => {
-                    let snapshot = {
-                        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                        map.get_mut(&uid).map(|p| {
-                            p.status = GenerationStatus::Complete;
-                            p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                            for pp in &mut p.profiles {
-                                if pp.phase != ProfilePhase::Skipped {
-                                    pp.phase = ProfilePhase::Done;
-                                    pp.current = pp.total;
-                                }
-                            }
-                            p.result = Some(result);
-                            p.clone()
-                        })
-                    };
-                    let u = UserId::new(&uid);
-                    if let Some(p) = snapshot {
-                        crate::events::broadcast_discovery_progress(&u, p);
-                    }
-                    crate::events::notify_user(
-                        &u,
-                        &[
-                            shared::events::StateDomain::Discovery,
-                            shared::events::StateDomain::Mixes,
-                            shared::events::StateDomain::Playlists,
-                        ],
-                        None,
-                        None,
-                    );
-                }
-                Ok(Err(e)) => {
-                    let snapshot = {
-                        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                        map.get_mut(&uid).map(|p| {
-                            p.status = GenerationStatus::Error;
-                            p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                            p.failure = Some(e);
-                            p.clone()
-                        })
-                    };
-                    let u = UserId::new(&uid);
-                    if let Some(p) = snapshot {
-                        crate::events::broadcast_discovery_progress(&u, p);
-                    }
-                    crate::events::notify_user(
-                        &u,
-                        &[shared::events::StateDomain::Discovery],
-                        None,
-                        None,
-                    );
-                }
-                Err(_) => {
-                    warn!("Discovery generation task panicked for user {}", uid);
-                    let snapshot = {
-                        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                        map.get_mut(&uid).map(|p| {
-                            p.status = GenerationStatus::Error;
-                            p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                            p.failure = Some(Failure::new(
-                                FailureCode::ServerRestarted,
-                                Stage::Playlist,
-                                RetryAdvice::SameSourceLater,
-                                "Discovery generation stopped unexpectedly",
-                            ));
-                            p.clone()
-                        })
-                    };
-                    let u = UserId::new(&uid);
-                    if let Some(p) = snapshot {
-                        crate::events::broadcast_discovery_progress(&u, p);
-                    }
-                }
+            let (finalized, queued) = finalize_progress_and_drain(&uid, outcome).await;
+            broadcast_finalized_progress(&uid, finalized);
+            if !queued.is_empty() {
+                start_targeted_rolling_generation(&uid, queued).await;
             }
         });
+    }
+
+    async fn start_targeted_rolling(
+        &self,
+        user: &UserId,
+        profiles: Vec<shared::recommendation::DiscoveryProfile>,
+    ) {
+        start_targeted_rolling_generation(&user.to_string(), profiles).await;
     }
 
     async fn import(
@@ -1466,6 +1826,15 @@ async fn build_discovery_seen_set_in(
 pub async fn generate_discovery_playlist_internal(
     user_id: &str,
 ) -> Result<shared::navidrome::GenerationResult, Failure> {
+    generate_discovery_playlist_for_profiles(user_id, None, true).await
+}
+
+#[cfg(feature = "server")]
+pub async fn generate_discovery_playlist_for_profiles(
+    user_id: &str,
+    target_profiles: Option<Vec<shared::recommendation::DiscoveryProfile>>,
+    include_seasonal: bool,
+) -> Result<shared::navidrome::GenerationResult, Failure> {
     use crate::core::sources::Searched;
     use crate::models::discovery_candidate::DiscoveryCandidateRow;
     use crate::models::discovery_history::{seen_key, DiscoveryHistoryRow};
@@ -1496,12 +1865,40 @@ pub async fn generate_discovery_playlist_internal(
         .ok_or_else(discovery_folder_required)?;
     let folder_id = folder.id.as_str();
 
+    let enabled_profiles = parse_profiles(&settings.discovery_profiles);
+    let selected_profiles: Vec<shared::recommendation::DiscoveryProfile> = match target_profiles {
+        Some(targets) => targets
+            .into_iter()
+            .filter(|p| enabled_profiles.contains(p))
+            .collect(),
+        None => enabled_profiles,
+    };
+    if selected_profiles.is_empty() && !include_seasonal {
+        let snapshot = {
+            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+            map.get_mut(user_id).map(|p| {
+                for pp in &mut p.profiles {
+                    if pp.phase == shared::navidrome::ProfilePhase::Waiting {
+                        pp.phase = shared::navidrome::ProfilePhase::Skipped;
+                    }
+                }
+                p.clone()
+            })
+        };
+        if let Some(p) = snapshot {
+            crate::events::broadcast_discovery_progress(&UserId::new(user_id), p);
+        }
+        return Ok(GenerationResult {
+            total_imported: 0,
+            profiles: Vec::new(),
+        });
+    }
+
     // Shown as the run's error, so the user sees why nothing was imported.
     if let Some(failure) = crate::importer_health::blocking_failure().await {
         return Err(failure);
     }
 
-    let selected_profiles = parse_profiles(&settings.discovery_profiles);
     let track_counts = settings.parse_track_counts();
 
     let backend = download_backend(None)
@@ -1530,7 +1927,7 @@ pub async fn generate_discovery_playlist_internal(
 
     // Pre-register any calendar-active seasonal packs that need tracks in DISCOVERY_PROGRESS so
     // the progress bar reflects remaining seasonal work even if rolling profiles are skipped.
-    if settings.discovery_seasonal_enabled {
+    if include_seasonal && settings.discovery_seasonal_enabled {
         if let Ok((_, seasonal_work)) =
             collect_seasonal_work(user_id, folder_id, chrono::Utc::now()).await
         {
@@ -2126,6 +2523,17 @@ pub async fn generate_discovery_playlist_internal(
             profile_name, profile_downloads
         );
 
+        if importer_issue.is_none() {
+            update_progress(
+                user_id,
+                &profile_name,
+                shared::navidrome::ProfilePhase::Done,
+                profile_downloads,
+                tracks_per_profile as u32,
+            )
+            .await;
+        }
+
         total_downloads += profile_downloads;
         all_profile_stats.push(stats);
     }
@@ -2133,49 +2541,51 @@ pub async fn generate_discovery_playlist_internal(
     // Also build/top-up any calendar-active seasonal packs (e.g. Winter Holiday / Christmas)
     // as part of the same discovery run before scanning and reconciling playlists.
     // Re-read discovery_seasonal_enabled in case the user toggled it off mid-run.
-    let seasonal_still_enabled = UserSettings::get(user_id)
-        .await
-        .map(|s| s.discovery_seasonal_enabled)
-        .unwrap_or(settings.discovery_seasonal_enabled);
-    if importer_issue.is_none() && seasonal_still_enabled {
-        match generate_seasonal_packs_unlocked(user_id, &settings, &folder, &backend, &searched)
+    if include_seasonal {
+        let seasonal_still_enabled = UserSettings::get(user_id)
             .await
-        {
-            Ok(seasonal_imported) => {
-                if seasonal_imported > 0 {
-                    info!(
-                        "Discovery: imported {} seasonal tracks for user {}",
-                        seasonal_imported, user_id
-                    );
-                    total_downloads += seasonal_imported;
-                }
-            }
-            Err(f) if f.code == FailureCode::ImporterBroken => {
-                importer_issue = Some(f);
-            }
-            Err(f) => {
-                warn!(
-                    "Seasonal pack generation failed during discovery run for user {}: {}",
-                    user_id,
-                    crate::core::logged(&f)
-                );
-            }
-        }
-    } else if !seasonal_still_enabled {
-        // Transition any seasonal entries pre-registered before a mid-run toggle to Skipped.
-        let snapshot = {
-            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-            map.get_mut(user_id).map(|p| {
-                for pp in &mut p.profiles {
-                    if pp.phase == shared::navidrome::ProfilePhase::Waiting {
-                        pp.phase = shared::navidrome::ProfilePhase::Skipped;
+            .map(|s| s.discovery_seasonal_enabled)
+            .unwrap_or(settings.discovery_seasonal_enabled);
+        if importer_issue.is_none() && seasonal_still_enabled {
+            match generate_seasonal_packs_unlocked(user_id, &settings, &folder, &backend, &searched)
+                .await
+            {
+                Ok(seasonal_imported) => {
+                    if seasonal_imported > 0 {
+                        info!(
+                            "Discovery: imported {} seasonal tracks for user {}",
+                            seasonal_imported, user_id
+                        );
+                        total_downloads += seasonal_imported;
                     }
                 }
-                p.clone()
-            })
-        };
-        if let Some(p) = snapshot {
-            crate::events::broadcast_discovery_progress(&UserId::new(user_id), p);
+                Err(f) if f.code == FailureCode::ImporterBroken => {
+                    importer_issue = Some(f);
+                }
+                Err(f) => {
+                    warn!(
+                        "Seasonal pack generation failed during discovery run for user {}: {}",
+                        user_id,
+                        crate::core::logged(&f)
+                    );
+                }
+            }
+        } else if !seasonal_still_enabled {
+            // Transition any seasonal entries pre-registered before a mid-run toggle to Skipped.
+            let snapshot = {
+                let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                map.get_mut(user_id).map(|p| {
+                    for pp in &mut p.profiles {
+                        if pp.phase == shared::navidrome::ProfilePhase::Waiting {
+                            pp.phase = shared::navidrome::ProfilePhase::Skipped;
+                        }
+                    }
+                    p.clone()
+                })
+            };
+            if let Some(p) = snapshot {
+                crate::events::broadcast_discovery_progress(&UserId::new(user_id), p);
+            }
         }
     }
 
@@ -2197,6 +2607,48 @@ pub async fn generate_discovery_playlist_internal(
             None,
             None,
         );
+    } else if let Ok(live_settings) = UserSettings::get(user_id).await {
+        if live_settings.discovery_enabled {
+            let mut needs_reconcile = false;
+            for profile in parse_profiles(&live_settings.discovery_profiles) {
+                let profile_name = profile.name();
+                let has_playlist_id = UserSettings::get_playlist_id_for_profile(
+                    &live_settings.discovery_navidrome_playlist_id,
+                    profile_name,
+                )
+                .is_some();
+                if !has_playlist_id {
+                    let pending_count =
+                        DiscoveryTrackRow::get_pending_by_folder_and_profile(folder_id, profile_name)
+                            .await
+                            .map(|v| v.len())
+                            .unwrap_or(0);
+                    if pending_count > 0 {
+                        needs_reconcile = true;
+                        break;
+                    }
+                }
+            }
+            if needs_reconcile {
+                if let Err(e) = reconcile_discovery_playlists(user_id).await {
+                    warn!(
+                        "Playlist reconciliation after zero-import generation failed: {}",
+                        e
+                    );
+                } else {
+                    crate::events::notify_user(
+                        &UserId::new(user_id),
+                        &[
+                            shared::events::StateDomain::Discovery,
+                            shared::events::StateDomain::Mixes,
+                            shared::events::StateDomain::Playlists,
+                        ],
+                        None,
+                        None,
+                    );
+                }
+            }
+        }
     }
 
     run_outcome(
@@ -2304,18 +2756,8 @@ async fn generate_seasonal_packs_scoped(
 ) -> Result<SeasonalGenerationOutcome, Failure> {
     use crate::core::sources::Searched;
     use crate::services::{download_backend, DEFAULT_DOWNLOAD_BACKEND};
+    use futures::FutureExt;
     use shared::navidrome::{GenerationResult, GenerationStatus, ProfilePhase, ProfileProgress};
-
-    let user_lock = {
-        let mut locks = GENERATION_LOCKS.lock().await;
-        locks
-            .entry(user_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    };
-    let Ok(_guard) = user_lock.try_lock() else {
-        return Err(generation_running());
-    };
 
     let settings = UserSettings::get(user_id)
         .await
@@ -2363,80 +2805,93 @@ async fn generate_seasonal_packs_scoped(
         started_at: Some(chrono::Utc::now().to_rfc3339()),
         ..Default::default()
     };
-    {
+    let claimed_started_at = progress.started_at.clone();
+    let prev_progress = {
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        let prev = map.get(user_id).cloned();
         claim_run(&mut map, user_id, progress.clone())?;
-    }
-    crate::events::broadcast_discovery_progress(&UserId::new(user_id), progress);
+        prev
+    };
 
-    let outcome = generate_seasonal_packs_with_work(
-        user_id,
-        &settings,
-        &folder,
-        &backend,
-        &searched,
-        now,
-        stored_culture,
-        work,
-    )
-    .await;
+    let user_lock = {
+        let mut locks = GENERATION_LOCKS.lock().await;
+        locks
+            .entry(user_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let Ok(guard) = user_lock.try_lock() else {
+        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        if map
+            .get(user_id)
+            .and_then(|p| p.started_at.as_deref())
+            == claimed_started_at.as_deref()
+        {
+            match prev_progress {
+                Some(prev) => {
+                    map.insert(user_id.to_string(), prev);
+                }
+                None => {
+                    map.remove(user_id);
+                }
+            }
+        }
+        return Err(generation_running());
+    };
 
-    match outcome {
-        Ok(gen) => {
+    let u = UserId::new(user_id);
+    crate::events::broadcast_discovery_progress(&u, progress);
+    crate::events::notify_user(&u, &[shared::events::StateDomain::Mixes], None, None);
+
+    let seasonal_outcome = {
+        let _guard = guard;
+        std::panic::AssertUnwindSafe(async {
+            let gen = generate_seasonal_packs_with_work(
+                user_id,
+                &settings,
+                &folder,
+                &backend,
+                &searched,
+                now,
+                stored_culture,
+                work,
+            )
+            .await?;
             if gen.total_imported > 0 {
                 scan_reconcile_after_imports(user_id, gen.total_imported).await;
             }
-            let snapshot = {
-                let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                map.get_mut(user_id).map(|p| {
-                    p.status = GenerationStatus::Complete;
-                    p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                    for pp in &mut p.profiles {
-                        if pp.phase != ProfilePhase::Skipped {
-                            pp.phase = ProfilePhase::Done;
-                            pp.current = pp.total;
-                        }
-                    }
-                    p.result = Some(GenerationResult {
-                        total_imported: gen.total_imported,
-                        profiles: Vec::new(),
-                    });
-                    p.clone()
-                })
+            Ok::<_, Failure>(gen)
+        })
+        .catch_unwind()
+        .await
+    };
+
+    let (progress_outcome, return_result) = match seasonal_outcome {
+        Ok(Ok(gen)) => {
+            let gen_result = GenerationResult {
+                total_imported: gen.total_imported,
+                profiles: Vec::new(),
             };
-            let u = UserId::new(user_id);
-            if let Some(p) = snapshot {
-                crate::events::broadcast_discovery_progress(&u, p);
-            }
-            crate::events::notify_user(
-                &u,
-                &[
-                    shared::events::StateDomain::Discovery,
-                    shared::events::StateDomain::Mixes,
-                    shared::events::StateDomain::Playlists,
-                ],
-                None,
-                None,
-            );
-            Ok(gen)
+            (Ok(Ok(gen_result)), Ok(gen))
         }
-        Err(e) => {
-            let snapshot = {
-                let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                map.get_mut(user_id).map(|p| {
-                    p.status = GenerationStatus::Error;
-                    p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                    p.failure = Some(e.clone());
-                    p.clone()
-                })
-            };
-            let u = UserId::new(user_id);
-            if let Some(p) = snapshot {
-                crate::events::broadcast_discovery_progress(&u, p);
-            }
-            Err(e)
-        }
+        Ok(Err(e)) => (Ok(Err(e.clone())), Err(e)),
+        Err(panic_payload) => (
+            Err(panic_payload),
+            Err(Failure::new(
+                FailureCode::ServerRestarted,
+                Stage::Playlist,
+                RetryAdvice::SameSourceLater,
+                "Discovery generation stopped unexpectedly",
+            )),
+        ),
+    };
+
+    let (finalized, queued) = finalize_progress_and_drain(user_id, progress_outcome).await;
+    broadcast_finalized_progress(user_id, finalized);
+    if !queued.is_empty() {
+        start_targeted_rolling_generation(user_id, queued).await;
     }
+    return_result
 }
 
 /// Builds and downloads candidates for every calendar-active seasonal mix whose pending
@@ -3385,9 +3840,51 @@ async fn reconcile_in(
     };
 
     let selected_profiles = parse_profiles(&settings.discovery_profiles);
+    let rolling_result = reconcile_rolling_profiles_unlocked(
+        db,
+        &navi,
+        &user_id,
+        &settings,
+        &discovery,
+        &selected_profiles,
+    )
+    .await;
+
+    // Reconcile active seasonal packs and clean up expired seasonal playlists under the same
+    // per-user `discovery_key` lock so concurrent runs never create duplicate seasonal playlists.
+    if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
+        db,
+        &navi,
+        &user_id,
+        &discovery,
+        chrono::Utc::now(),
+    )
+    .await
+    {
+        warn!(
+            "Failed to reconcile seasonal playlists for user {}: {}",
+            user_id, e
+        );
+    }
+
+    rolling_result
+}
+
+/// Reconciles Navidrome smart playlists for the given rolling `profiles` while the caller already
+/// holds `lock(&discovery_key(user_id))`. Persists any newly created playlist IDs in
+/// `user_settings.discovery_navidrome_playlist_id`.
+#[cfg(feature = "server")]
+pub(crate) async fn reconcile_rolling_profiles_unlocked(
+    db: &sqlx::SqlitePool,
+    navi: &soulbeet::navidrome::NavidromeClient,
+    user_id: &str,
+    settings: &UserSettings,
+    discovery: &crate::core::library::NavidromePlace,
+    profiles: &[shared::recommendation::DiscoveryProfile],
+) -> Result<(), String> {
     let mut failed = Vec::new();
 
-    for profile in &selected_profiles {
+    for profile in profiles {
         let profile_name = profile.to_string();
         let stored_id = UserSettings::get_playlist_id_for_profile(
             &settings.discovery_navidrome_playlist_id,
@@ -3403,7 +3900,7 @@ async fn reconcile_in(
         let comment = format!("Soulbeet discovery ({})", profile_name);
 
         let reconciled = reconcile_playlist(
-            &navi,
+            navi,
             stored_id.as_deref(),
             &playlist_name,
             &comment,
@@ -3414,7 +3911,7 @@ async fn reconcile_in(
             Ok(Reconciled::Created(playlist_id)) => {
                 if let Err(e) = UserSettings::update_discovery_playlist_id_in(
                     db,
-                    &user_id,
+                    user_id,
                     &profile_name,
                     &playlist_id,
                 )
@@ -3454,23 +3951,6 @@ async fn reconcile_in(
                 failed.push(format!("{profile_name}: {e}"));
             }
         }
-    }
-
-    // Reconcile active seasonal packs and clean up expired seasonal playlists under the same
-    // per-user `discovery_key` lock so concurrent runs never create duplicate seasonal playlists.
-    if let Err(e) = crate::core::contextual::reconcile_seasonal_playlists_in(
-        db,
-        &navi,
-        &user_id,
-        &discovery,
-        chrono::Utc::now(),
-    )
-    .await
-    {
-        warn!(
-            "Failed to reconcile seasonal playlists for user {}: {}",
-            user_id, e
-        );
     }
 
     if failed.is_empty() {
@@ -5683,6 +6163,10 @@ mod tests {
                 track_count: 2,
                 target_tracks,
                 valid_until_unix_ms: None,
+                preparation_state: None,
+                preparation_phase: None,
+                preparation_current: None,
+                preparation_total: None,
             }
         };
         assert!(
@@ -5760,5 +6244,103 @@ mod tests {
             )
             .await
         );
+    }
+
+    #[test]
+    fn prune_pending_generation_profiles_drops_disabled_profiles_and_clears_when_discovery_disabled(
+    ) {
+        use super::{
+            pending_generation_profiles_for, prune_pending_generation_profiles,
+            queue_pending_generation_profiles,
+        };
+        use shared::recommendation::DiscoveryProfile;
+
+        let uid = format!("test-prune-pending-{}", uuid::Uuid::new_v4());
+        queue_pending_generation_profiles(
+            &uid,
+            vec![
+                DiscoveryProfile::Conservative,
+                DiscoveryProfile::Balanced,
+                DiscoveryProfile::Adventurous,
+            ],
+        );
+
+        prune_pending_generation_profiles(
+            &uid,
+            true,
+            &[DiscoveryProfile::Conservative, DiscoveryProfile::Adventurous],
+        );
+        assert_eq!(
+            pending_generation_profiles_for(&uid),
+            vec![DiscoveryProfile::Conservative, DiscoveryProfile::Adventurous]
+        );
+
+        prune_pending_generation_profiles(&uid, true, &[DiscoveryProfile::Balanced]);
+        assert!(pending_generation_profiles_for(&uid).is_empty());
+
+        queue_pending_generation_profiles(
+            &uid,
+            vec![DiscoveryProfile::Conservative, DiscoveryProfile::Balanced],
+        );
+        prune_pending_generation_profiles(
+            &uid,
+            false,
+            &[DiscoveryProfile::Conservative, DiscoveryProfile::Balanced],
+        );
+        assert!(pending_generation_profiles_for(&uid).is_empty());
+    }
+
+    #[tokio::test]
+    async fn filter_live_enabled_profiles_respects_live_settings() {
+        use super::filter_live_enabled_profiles_in;
+        use crate::models::user_settings::{UpdateUserSettings, UserSettings};
+        use shared::recommendation::DiscoveryProfile;
+
+        let db = crate::db::test_db::migrated().await;
+        let uid = format!("test-live-filter-{}", uuid::Uuid::new_v4());
+        crate::core::folder_of(&db, &uid).await;
+        UserSettings::upsert_in(
+            &db,
+            &uid,
+            UpdateUserSettings {
+                discovery_enabled: Some(true),
+                discovery_profiles: Some("Balanced".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let filtered = filter_live_enabled_profiles_in(
+            &db,
+            &uid,
+            vec![
+                DiscoveryProfile::Conservative,
+                DiscoveryProfile::Balanced,
+                DiscoveryProfile::Balanced,
+                DiscoveryProfile::Adventurous,
+            ],
+        )
+        .await;
+        assert_eq!(filtered, vec![DiscoveryProfile::Balanced]);
+
+        UserSettings::upsert_in(
+            &db,
+            &uid,
+            UpdateUserSettings {
+                discovery_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let disabled = filter_live_enabled_profiles_in(
+            &db,
+            &uid,
+            vec![DiscoveryProfile::Balanced],
+        )
+        .await;
+        assert!(disabled.is_empty());
     }
 }

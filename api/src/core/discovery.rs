@@ -54,6 +54,9 @@ pub(crate) trait DiscoveryEffects: Send + Sync {
     async fn current(&self, user: &UserId) -> Option<DiscoveryProgress>;
     /// Runs the generation for `user` in its own task and records its end.
     fn generate(&self, user: &UserId);
+    /// Starts targeted rolling generation for newly enabled empty profiles, or queues them if a
+    /// discovery run is already active for `user`.
+    async fn start_targeted_rolling(&self, _user: &UserId, _profiles: Vec<DiscoveryProfile>) {}
     /// Imports `src` into the library folder `target` for `actor` and waits for it.
     async fn import(
         &self,
@@ -1391,7 +1394,7 @@ mod tests {
             progress
                 .profiles
                 .iter()
-                .map(|p| (p.profile.as_str(), p.phase.clone()))
+                .map(|p| (p.profile.as_str(), p.phase))
                 .collect::<Vec<_>>(),
             vec![
                 ("Conservative", ProfilePhase::Waiting),

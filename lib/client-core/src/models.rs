@@ -287,6 +287,20 @@ pub struct LocalDiscoveryTrack {
     pub updated_at: i64,
 }
 
+impl LocalDiscoveryTrack {
+    /// Returns true when this discovery track belongs to a seasonal pack rather than a
+    /// rolling discovery profile.
+    pub fn is_seasonal(&self) -> bool {
+        self.mix_slug
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self
+                .profile_slug
+                .as_deref()
+                .is_some_and(|p| p.to_ascii_lowercase().starts_with("seasonal:"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct OfflineTrackEntry {
     pub track_id: String,

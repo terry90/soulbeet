@@ -186,14 +186,34 @@ class DiscoveryCacheStore(private val cacheFile: File) {
         put("track_count", mix.trackCount)
         put("target_tracks", mix.targetTracks)
         put("valid_until_unix_ms", mix.validUntilUnixMs ?: JSONObject.NULL)
+        val persistedPrepState = if (mix.preparationState != null &&
+            mix.trackCount == 0 &&
+            mix.kind.equals("rolling", ignoreCase = true)
+        ) {
+            "pending"
+        } else {
+            null
+        }
+        put("preparation_state", persistedPrepState ?: JSONObject.NULL)
     }
 
     private fun deserializeMix(obj: JSONObject): ContextualMixUi? {
         val slug = obj.optStringOrNull("slug").orEmpty()
         if (slug.isBlank()) return null
+        val kind = obj.optStringOrNull("kind") ?: "rolling"
+        val trackCount = obj.optInt("track_count", 0)
+        val rawPrepState = obj.optStringOrNull("preparation_state")
+        val sanitizedPrepState = if (rawPrepState != null &&
+            trackCount == 0 &&
+            kind.equals("rolling", ignoreCase = true)
+        ) {
+            "pending"
+        } else {
+            null
+        }
         return ContextualMixUi(
             slug = slug,
-            kind = obj.optStringOrNull("kind") ?: "rolling",
+            kind = kind,
             i18nKey = obj.optStringOrNull("i18n_key").orEmpty(),
             title = obj.optStringOrNull("title").orEmpty(),
             subtitle = obj.optStringOrNull("subtitle").orEmpty(),
@@ -207,9 +227,13 @@ class DiscoveryCacheStore(private val cacheFile: File) {
             activeUntil = obj.optStringOrNull("active_until"),
             expiresAt = obj.optStringOrNull("expires_at"),
             navidromePlaylistId = obj.optStringOrNull("navidrome_playlist_id"),
-            trackCount = obj.optInt("track_count", 0),
+            trackCount = trackCount,
             targetTracks = obj.optInt("target_tracks", 25),
             validUntilUnixMs = obj.optLongOrNull("valid_until_unix_ms"),
+            preparationState = sanitizedPrepState,
+            preparationPhase = null,
+            preparationCurrent = null,
+            preparationTotal = null,
         )
     }
 

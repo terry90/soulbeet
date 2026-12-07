@@ -645,10 +645,14 @@ pub fn HomePage() -> Element {
     let home_ready = readiness.is_ready();
 
     let offline_only = player.offline_only();
-    let mixes = studio.contextual_mixes.read().clone();
+    let mixes = {
+        let raw_mixes = studio.contextual_mixes.read();
+        let progress = studio.discovery_progress.read();
+        ui::overlay_mix_preparation(&raw_mixes, progress.as_ref())
+    };
     let seasonal = mixes
         .iter()
-        .find(|m| m.kind == ContextualMixKind::Seasonal && m.track_count > 0)
+        .find(|m| m.kind == ContextualMixKind::Seasonal && (m.track_count > 0 || m.is_preparing()))
         .cloned();
     let hero_slug = seasonal.as_ref().map(|h| h.slug.as_str());
     let moment_and_rolling: Vec<_> = mixes
@@ -968,6 +972,9 @@ pub fn HomePage() -> Element {
                             steering: pack.steering.unwrap_or(CultureSteering::Balanced),
                             exclude_from_core_taste: pack.exclude_from_core_taste,
                             is_active: hero_is_active,
+                            preparing_label: pack.preparation_status_label(),
+                            preparing_active: pack.is_actively_preparing(),
+                            preparing_queued: pack.is_queued(),
                             on_play: move |_| studio.play_contextual_mix(auth, player, slug_play.clone()),
                             on_open: move |_| {
                                 nav.push(Route::MixDetailPage { slug: slug_open.clone() });

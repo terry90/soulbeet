@@ -241,6 +241,19 @@ impl SoulbeetCore {
         self.sync.fetch_bootstrap().await
     }
 
+    /// Fetches live contextual mix summaries (including any active preparation status) from
+    /// Soulbeet (`GET /api/discovery/contextual-mixes`). Refused if `offline_only == true`.
+    pub async fn fetch_contextual_mixes(
+        &self,
+    ) -> CoreResult<Vec<shared::recommendation::ContextualMixSummary>> {
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "contextual mixes fetch disabled in offline_only mode".into(),
+            ));
+        }
+        self.sync.fetch_contextual_mixes().await
+    }
+
     /// Runs sync against Soulbeet + Navidrome (refused if `offline_only == true`).
     pub async fn sync_now(&self, force_full: bool) -> CoreResult<SyncReport> {
         if self.is_offline_only() {
@@ -383,6 +396,15 @@ impl SoulbeetCore {
         pending_only: bool,
     ) -> CoreResult<Vec<LocalDiscoveryTrack>> {
         db::list_discovery_triage(&self.pool, pending_only).await
+    }
+
+    /// Lists `discovery_tracks` belonging to the core Discovery Triage queue, excluding seasonal
+    /// pack tracks.
+    pub async fn list_triage_queue_only(
+        &self,
+        pending_only: bool,
+    ) -> CoreResult<Vec<LocalDiscoveryTrack>> {
+        db::list_triage_queue_only(&self.pool, pending_only).await
     }
 
     pub async fn library_stats(&self) -> CoreResult<LibraryStats> {

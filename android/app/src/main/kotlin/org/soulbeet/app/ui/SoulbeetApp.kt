@@ -473,6 +473,7 @@ private fun MainStudioShell(
                     onRetryLibraryTracks = viewModel::retryLibraryTracks,
                     onPlayAllLibraryTracks = viewModel::playAllLibraryTracks,
                     onPlayShuffledLibraryTracks = viewModel::playShuffledLibraryTracks,
+                    onOpenMix = viewModel::openMixDetail,
                     onTriggerSync = { viewModel.triggerManualSync() },
                 )
             }

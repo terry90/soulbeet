@@ -2137,9 +2137,98 @@ pub struct ContextualMixSummary {
     /// due to an hour-window transition, UTC midnight rollover, or live weather TTL expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_until_unix_ms: Option<i64>,
+    /// Live preparation state when an enabled Discover mix is pending its initial fill or
+    /// actively generating/downloading/importing tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_state: Option<MixPreparationState>,
+    /// Current generation phase when actively preparing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_phase: Option<crate::navidrome::ProfilePhase>,
+    /// Completed items in the active generation phase (e.g. tracks downloaded/imported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_current: Option<u32>,
+    /// Total items in the active generation phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preparation_total: Option<u32>,
+}
+
+/// Live preparation status for a Discover / Seasonal mix whose tracks are queued or filling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixPreparationState {
+    /// Enabled and awaiting fill (0 ready tracks or queued behind another profile).
+    Pending,
+    /// Actively curating, searching, downloading, or importing tracks right now.
+    Preparing,
 }
 
 impl ContextualMixSummary {
+    pub fn is_preparing(&self) -> bool {
+        self.preparation_state.is_some()
+    }
+
+    /// True ONLY when a generation job is actively running on this mix right now
+    /// (excluding idle `Pending` and `Waiting`/`Queued` states).
+    pub fn is_actively_preparing(&self) -> bool {
+        match self.preparation_state {
+            Some(MixPreparationState::Preparing) => !matches!(
+                self.preparation_phase,
+                Some(
+                    crate::navidrome::ProfilePhase::Waiting
+                        | crate::navidrome::ProfilePhase::Done
+                        | crate::navidrome::ProfilePhase::Skipped
+                )
+            ),
+            _ => false,
+        }
+    }
+
+    /// True when this mix is queued inside an active generation run (not yet running its phase).
+    pub fn is_queued(&self) -> bool {
+        matches!(
+            self.preparation_state,
+            Some(MixPreparationState::Pending | MixPreparationState::Preparing)
+        ) && matches!(
+            self.preparation_phase,
+            Some(crate::navidrome::ProfilePhase::Waiting)
+        )
+    }
+
+    /// Concise human-readable status label for preparing/pending mixes (e.g. `"Searching"`,
+    /// `"Downloading 3/15"`, `"Queued"`, `"Pending"`).
+    pub fn preparation_status_label(&self) -> Option<String> {
+        let state = self.preparation_state?;
+        match self.preparation_phase {
+            Some(phase) if phase.is_active() => {
+                let label = phase.short_label();
+                if matches!(phase, crate::navidrome::ProfilePhase::Waiting) {
+                    return Some(label.to_string());
+                }
+                match (self.preparation_current, self.preparation_total) {
+                    (Some(cur), Some(tot)) if tot > 0 => Some(format!("{label} {cur}/{tot}")),
+                    _ => Some(label.to_string()),
+                }
+            }
+            _ => match state {
+                MixPreparationState::Preparing => Some("Preparing".to_string()),
+                MixPreparationState::Pending => Some("Pending".to_string()),
+            },
+        }
+    }
+
+    /// Compact phase-only label for narrow square cards where `Downloading 12/15` would clip
+    /// (live `cur/tot` progress is displayed cleanly in the card's bottom readout instead).
+    pub fn compact_preparation_pill_label(&self) -> Option<String> {
+        let state = self.preparation_state?;
+        match self.preparation_phase {
+            Some(phase) if phase.is_active() => Some(phase.short_label().to_string()),
+            _ => match state {
+                MixPreparationState::Preparing => Some("Preparing".to_string()),
+                MixPreparationState::Pending => Some("Pending".to_string()),
+            },
+        }
+    }
+
     /// Compares all rendered fields while ignoring `valid_until_unix_ms` so silent background
     /// refreshes that only advance the validity timer do not trigger UI re-renders.
     pub fn same_display_content(&self, other: &Self) -> bool {
@@ -2162,6 +2251,10 @@ impl ContextualMixSummary {
             && self.weather_badge == other.weather_badge
             && self.track_count == other.track_count
             && self.target_tracks == other.target_tracks
+            && self.preparation_state == other.preparation_state
+            && self.preparation_phase == other.preparation_phase
+            && self.preparation_current == other.preparation_current
+            && self.preparation_total == other.preparation_total
     }
 }
 

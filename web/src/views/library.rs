@@ -1106,6 +1106,33 @@ pub fn LibraryPage() -> Element {
         .filter(|p| !(p.category == PlaylistCategory::Seasonal && p.song_count == 0))
         .cloned()
         .collect();
+    let overlaid_mixes = {
+        let raw_mixes = studio.contextual_mixes.read();
+        let progress = studio.discovery_progress.read();
+        ui::overlay_mix_preparation(&raw_mixes, progress.as_ref())
+    };
+    let user_playlists: Vec<&SubsonicPlaylistSummary> = playlists
+        .iter()
+        .filter(|pl| !pl.category.is_soulbeet_mix())
+        .collect();
+    let mut mix_playlists: Vec<&SubsonicPlaylistSummary> = playlists
+        .iter()
+        .filter(|pl| pl.category.is_soulbeet_mix())
+        .collect();
+    mix_playlists.sort_by_key(|pl| pl.category.sort_rank());
+    let matched_playlist_ids: HashSet<&str> =
+        mix_playlists.iter().map(|pl| pl.id.as_str()).collect();
+    let synth_preparing_mixes: Vec<_> = overlaid_mixes
+        .iter()
+        .filter(|m| {
+            m.is_preparing()
+                && m.navidrome_playlist_id
+                    .as_deref()
+                    .is_none_or(|pid| !matched_playlist_ids.contains(pid))
+        })
+        .cloned()
+        .collect();
+    let total_playlists_count = playlists.len() + synth_preparing_mixes.len();
     let albums: Vec<_> = albums_list
         .read()
         .iter()
@@ -1178,8 +1205,8 @@ pub fn LibraryPage() -> Element {
                             (
                                 LibraryTab::Playlists,
                                 "Playlists",
-                                (!playlists_loading && !playlists.is_empty())
-                                    .then(|| playlists.len().to_string()),
+                                (!playlists_loading && total_playlists_count > 0)
+                                    .then(|| total_playlists_count.to_string()),
                             ),
                             (
                                 LibraryTab::Tracks,
@@ -1296,25 +1323,18 @@ pub fn LibraryPage() -> Element {
                     LibraryTab::Playlists => rsx! {
                         if playlists_loading {
                             {render_playlist_grid_skeletons()}
-                        } else if playlists.is_empty() {
-                            div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
-                                "No Navidrome playlists loaded yet. Connect Navidrome in Settings or create a new playlist above."
-                            }
                         } else {
                             {
-                                let mixes_snapshot = studio.contextual_mixes.read().clone();
-                                let user_playlists: Vec<&SubsonicPlaylistSummary> = playlists
-                                    .iter()
-                                    .filter(|pl| !pl.category.is_soulbeet_mix())
-                                    .collect();
-                                let mut mix_playlists: Vec<&SubsonicPlaylistSummary> = playlists
-                                    .iter()
-                                    .filter(|pl| pl.category.is_soulbeet_mix())
-                                    .collect();
-                                mix_playlists.sort_by_key(|pl| pl.category.sort_rank());
                                 let active_mix_slug = player.active_mix_slug();
                                 let active_playlist_id = player.active_playlist_id();
 
+                                if playlists.is_empty() && synth_preparing_mixes.is_empty() {
+                                    rsx! {
+                                        div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center text-[13px] text-beet-text-secondary",
+                                            "No Navidrome playlists loaded yet. Connect Navidrome in Settings or create a new playlist above."
+                                        }
+                                    }
+                                } else {
                                 rsx! {
                                     div { class: "space-y-8",
                                         if !user_playlists.is_empty() {
@@ -1330,7 +1350,7 @@ pub fn LibraryPage() -> Element {
                                                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
                                                     for pl in user_playlists.iter() {
                                                         {
-                                                            let matched_slug = mixes_snapshot
+                                                            let matched_slug = overlaid_mixes
                                                                 .iter()
                                                                 .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()))
                                                                 .map(|m| m.slug.as_str());
@@ -1396,23 +1416,29 @@ pub fn LibraryPage() -> Element {
                                             }
                                         }
 
-                                        if !mix_playlists.is_empty() {
+                                        if !mix_playlists.is_empty() || !synth_preparing_mixes.is_empty() {
                                             section { class: "space-y-3",
                                                 div { class: "flex items-center justify-between gap-2",
                                                     h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                                                         "Discovery & Mixes"
                                                     }
                                                     span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                        "{mix_playlists.len()}"
+                                                        "{mix_playlists.len() + synth_preparing_mixes.len()}"
                                                     }
                                                 }
                                                 div { class: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5",
                                                     for pl in mix_playlists.iter() {
                                                         {
-                                                            let matched_slug = mixes_snapshot
+                                                            let matched_mix = overlaid_mixes
                                                                 .iter()
-                                                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()))
-                                                                .map(|m| m.slug.as_str());
+                                                                .find(|m| m.navidrome_playlist_id.as_deref() == Some(pl.id.as_str()));
+                                                            let matched_slug = matched_mix.map(|m| m.slug.as_str());
+                                                            let preparing_label = matched_mix
+                                                                .and_then(|m| m.preparation_status_label());
+                                                            let preparing_active = matched_mix
+                                                                .is_some_and(|m| m.is_actively_preparing());
+                                                            let preparing_queued = matched_mix
+                                                                .is_some_and(|m| m.is_queued());
                                                             let mix_slug = resolve_playlist_mix_sleeve_slug(
                                                                 matched_slug,
                                                                 &pl.name,
@@ -1430,6 +1456,9 @@ pub fn LibraryPage() -> Element {
                                                                     playlist: (*pl).clone(),
                                                                     mix_slug,
                                                                     is_active: pl_is_active,
+                                                                    preparing_label,
+                                                                    preparing_active,
+                                                                    preparing_queued,
                                                                     on_open: move |pid: String| {
                                                                         let mix_slug = studio
                                                                             .contextual_mixes
@@ -1448,10 +1477,61 @@ pub fn LibraryPage() -> Element {
                                                             }
                                                         }
                                                     }
+                                                    for mix in synth_preparing_mixes.iter() {
+                                                        {
+                                                            let synth_category = match mix.kind {
+                                                                shared::recommendation::ContextualMixKind::Seasonal => {
+                                                                    PlaylistCategory::Seasonal
+                                                                }
+                                                                shared::recommendation::ContextualMixKind::Rolling => {
+                                                                    PlaylistCategory::Discovery
+                                                                }
+                                                                shared::recommendation::ContextualMixKind::Moment => {
+                                                                    PlaylistCategory::MomentMix
+                                                                }
+                                                            };
+                                                            let synth_pl = SubsonicPlaylistSummary {
+                                                                id: format!("mix:{}", mix.slug),
+                                                                name: ui::format_mix_title(mix),
+                                                                song_count: mix.track_count,
+                                                                duration: 0,
+                                                                cover_art: None,
+                                                                comment: String::new(),
+                                                                owner: String::new(),
+                                                                public: false,
+                                                                is_smart: true,
+                                                                category: synth_category,
+                                                            };
+                                                            let slug_open = mix.slug.clone();
+                                                            let preparing_label = mix
+                                                                .preparation_status_label()
+                                                                .or_else(|| Some("Preparing".to_string()));
+                                                            let preparing_active = mix.is_actively_preparing();
+                                                            let preparing_queued = mix.is_queued();
+                                                            rsx! {
+                                                                PlaylistGridCard {
+                                                                    key: "lib-mix-prep-{mix.slug}",
+                                                                    playlist: synth_pl,
+                                                                    mix_slug: Some(mix.slug.clone()),
+                                                                    is_active: false,
+                                                                    preparing_label,
+                                                                    preparing_active,
+                                                                    preparing_queued,
+                                                                    on_open: move |_| {
+                                                                        navigator.push(Route::MixDetailPage {
+                                                                            slug: slug_open.clone(),
+                                                                        });
+                                                                    },
+                                                                    on_play: move |_| {},
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -2342,6 +2422,9 @@ fn PlaylistGridCard(
     playlist: SubsonicPlaylistSummary,
     #[props(default)] mix_slug: Option<String>,
     #[props(default)] is_active: bool,
+    #[props(default)] preparing_label: Option<String>,
+    #[props(default)] preparing_active: bool,
+    #[props(default)] preparing_queued: bool,
     #[props(default)] menu_open: bool,
     #[props(default)] on_toggle_menu: Option<EventHandler<()>>,
     #[props(default)] on_close_menu: Option<EventHandler<()>>,
@@ -2360,6 +2443,42 @@ fn PlaylistGridCard(
     let cover_art_url = playlist.cover_art_url(300);
     let has_menu = on_toggle_menu.is_some() && (on_edit.is_some() || on_delete.is_some());
     let mut menu_trigger_el = use_signal(|| None::<MenuTriggerRef>);
+    let clean_prep = preparing_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let is_empty_preparing = clean_prep.is_some() && playlist.song_count == 0;
+    let card_state_cls = if is_empty_preparing {
+        if preparing_active {
+            "opacity-85 hover:opacity-100 border-beet-accent/40 hover:border-beet-accent/55"
+        } else if preparing_queued {
+            "opacity-85 hover:opacity-100 border-beet-accent/30 hover:border-beet-accent/45"
+        } else {
+            "opacity-80 hover:opacity-100 border-beet-border-default hover:border-beet-border-strong"
+        }
+    } else {
+        "border-beet-border-subtle hover:border-beet-border-default"
+    };
+    let (prep_dot_cls, prep_text_cls, prep_badge_cls) = if preparing_active {
+        (
+            "bg-beet-accent animate-pulse motion-reduce:animate-none",
+            "text-beet-accent-text",
+            "bg-beet-accent-surface border-beet-accent/40 text-beet-accent-text",
+        )
+    } else if preparing_queued {
+        (
+            "bg-beet-accent",
+            "text-beet-accent-text",
+            "bg-beet-accent-surface border-beet-accent/30 text-beet-accent-text",
+        )
+    } else {
+        (
+            "bg-beet-text-tertiary",
+            "text-beet-text-secondary",
+            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
+        )
+    };
 
     let tag_cls = match category {
         PlaylistCategory::Seasonal | PlaylistCategory::Discovery => {
@@ -2375,7 +2494,7 @@ fn PlaylistGridCard(
 
     rsx! {
         article {
-            class: "group relative p-4 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors flex items-center justify-between gap-3",
+            class: "group relative p-4 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border {card_state_cls} text-left transition-[background-color,border-color,opacity] flex items-center justify-between gap-3",
             div { class: "flex items-center gap-3 min-w-0",
                 div { class: "w-11 h-11 rounded-[8px] overflow-hidden border border-beet-border-subtle flex items-center justify-center shrink-0",
                     PlaylistArtwork {
@@ -2394,9 +2513,26 @@ fn PlaylistGridCard(
                         onclick: move |_| on_open.call(pid_open.clone()),
                         "{playlist.name}"
                     }
-                    div { class: "flex items-center gap-1.5 flex-wrap",
-                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                            "{playlist.song_count} {track_word}"
+                    div { class: "flex items-center gap-1.5 flex-wrap min-w-0",
+                        if let Some(ref prep) = clean_prep {
+                            if playlist.song_count == 0 {
+                                span { class: "inline-flex items-center gap-1.5 min-w-0 max-w-full tabular-nums-mono text-[11px] font-semibold {prep_text_cls}",
+                                    span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                                    span { class: "truncate", "{prep}" }
+                                }
+                            } else {
+                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                    "{playlist.song_count} {track_word}"
+                                }
+                                span { class: "inline-flex items-center gap-1 min-w-0 max-w-full px-1.5 py-0.5 rounded border {prep_badge_cls} tabular-nums-mono text-[10px] font-semibold",
+                                    span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                                    span { class: "truncate", "{prep}" }
+                                }
+                            }
+                        } else {
+                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                "{playlist.song_count} {track_word}"
+                            }
                         }
                         if let Some(tag) = category.badge_label() {
                             span { class: "px-1.5 py-0.5 rounded border tabular-nums-mono text-[10px] font-semibold tracking-wider {tag_cls}",
@@ -2407,15 +2543,17 @@ fn PlaylistGridCard(
                 }
             }
             div { class: "flex items-center gap-1 shrink-0",
-                button {
-                    r#type: "button",
-                    aria_label: format!("Play {}", playlist.name),
-                    title: format!("Play {}", playlist.name),
-                    class: "relative z-10 hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                    onclick: move |_| {
-                        on_play.call((pid_play.clone(), name_play.clone()));
-                    },
-                    IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+                if !is_empty_preparing {
+                    button {
+                        r#type: "button",
+                        aria_label: format!("Play {}", playlist.name),
+                        title: format!("Play {}", playlist.name),
+                        class: "relative z-10 hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
+                        onclick: move |_| {
+                            on_play.call((pid_play.clone(), name_play.clone()));
+                        },
+                        IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+                    }
                 }
                 if has_menu {
                     div { class: "relative",
