@@ -17,6 +17,8 @@ mod auth;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;
+#[cfg(any(feature = "web", test))]
+mod media_session;
 mod navidrome_web;
 mod shortcuts;
 mod views;

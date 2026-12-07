@@ -4781,7 +4781,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     if studio_ref.controlled_device_id.peek().is_some() {
                         return;
                     }
-                    if state_sig.peek().status == PlaybackStatus::Playing {
+                    if matches!(
+                        state_sig.peek().status,
+                        PlaybackStatus::Playing | PlaybackStatus::Buffering
+                    ) {
                         state_sig.write().status = PlaybackStatus::Paused;
                         persist_engine_session_now(
                             auth,
@@ -5388,7 +5391,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
         if (dur - prev_dur).abs() > f64::EPSILON {
             duration_secs.set(dur);
         }
-        if matches!(cmd, PlayerCommand::Seek(_)) {
+        if matches!(cmd, PlayerCommand::Seek(_))
+            || (matches!(cmd, PlayerCommand::Previous) && (pos - prev_pos).abs() > f64::EPSILON)
+        {
             let next = seek_revision.peek().wrapping_add(1);
             seek_revision.set(next);
         }
@@ -5751,6 +5756,53 @@ pub fn WebStudioProvider(children: Element) -> Element {
     }
 
     let player_ctx = PlayerContext::new(player_state, position_secs, duration_secs, dispatcher);
+
+    // Sync browser Media Session API (`navigator.mediaSession`) for iOS Lock Screen,
+    // CarPlay, Android Chrome, and desktop OS media hubs.
+    #[cfg(feature = "web")]
+    {
+        let audio_for_ms = Rc::clone(&audio_handle);
+        let media_session: Rc<Option<crate::media_session::MediaSessionController>> =
+            use_hook(move || {
+                Rc::new(audio_for_ms.as_ref().as_ref().and_then(|engine| {
+                    crate::media_session::MediaSessionController::install(
+                        engine.audio.clone(),
+                        Rc::clone(&engine.load_gen),
+                        Rc::clone(&engine.loaded_track_id),
+                        Rc::clone(&engine.pending_seek_secs),
+                        player_state,
+                        position_secs,
+                        duration_secs,
+                        studio.controlled_device_id,
+                        dispatcher,
+                    )
+                }))
+            });
+
+        use_effect(move || {
+            let remote_controlled = studio.controlled_device_id.read().is_some();
+            let cur_seek_rev = seek_revision();
+            if let Some(ctrl) = media_session.as_ref().as_ref() {
+                let (snapshot, current_track_id) = {
+                    let state_ref = player_state.read();
+                    let snap = crate::media_session::build_media_session_snapshot(
+                        &state_ref,
+                        remote_controlled,
+                        ctrl.origin(),
+                    );
+                    let track_id = state_ref.current_track.as_ref().map(|t| t.id.clone());
+                    (snap, track_id)
+                };
+                ctrl.sync_snapshot(
+                    snapshot,
+                    current_track_id.as_deref(),
+                    cur_seek_rev,
+                    *position_secs.peek(),
+                    *duration_secs.peek(),
+                );
+            }
+        });
+    }
 
     // Connect UI action handler (`ControlDevice`, `ClaimActive`, `TransferTo`) with direct
     // access to `WebAudioEngine` and local playback backup signals.
