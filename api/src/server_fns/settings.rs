@@ -206,6 +206,7 @@ pub async fn update_app_config(config: AppConfigUpdate) -> Result<AppConfigState
         .map_err(server_error)?;
 
     reload_providers().await;
+    crate::events::notify_all_users(&[shared::events::StateDomain::Settings], None);
 
     get_app_config().await
 }

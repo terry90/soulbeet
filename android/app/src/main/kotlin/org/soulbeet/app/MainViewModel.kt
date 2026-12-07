@@ -54,6 +54,7 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.app.data.TrackLyricsData
 import org.soulbeet.app.data.UserCultureProfileUi
 import org.soulbeet.app.data.parseAudioQualityProfile
+import org.soulbeet.app.data.sameDisplayMixes
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
@@ -64,7 +65,9 @@ import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiscoveryTrack
+import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiOnlineAlbumMatch
@@ -724,6 +727,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var bannerClearJob: Job? = null
     private var discoveryMetaJob: Job? = null
     private var freshLocationMixesJob: Job? = null
+    private var mixesBoundaryTimerJob: Job? = null
+    private var coreDomainSyncJob: Job? = null
+    private var mixesDomainSyncJob: Job? = null
+    private var mixesBoundaryRetryAttempt: Int = 0
+    private var lastServerEpoch: String? = null
+    private var appliedRevisions: FfiDomainRevisions? = null
+    private var mixesValidUntilUnixMs: Long? = null
+    private var mixesLastLocalHour: Int? = null
+    private var mixesLastLocalWeekday: Int? = null
+    private var mixesLastDateKey: String? = null
     private val contextualMixesGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val cultureProfileGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var steerJob: Job? = null
@@ -941,6 +954,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is ConnectControllerEvent.SyncCompleted -> refreshLibrarySnapshot()
                     is ConnectControllerEvent.OutboxDrained -> refreshOutboxAndCacheStats()
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
+                    is ConnectControllerEvent.RevisionsSync -> onRevisionsSync(event.serverEpoch, event.revisions)
+                    is ConnectControllerEvent.DomainChanged -> onDomainChanged(
+                        domain = event.domain,
+                        rev = event.rev,
+                        curationPatch = event.curationPatch,
+                    )
                     is ConnectControllerEvent.Notice -> showNotice(event.message, isError = event.isError)
                     is ConnectControllerEvent.PlaybackHandedOffLocally -> {
                         setControlledDeviceInternal(null, clearDismissed = true)
@@ -995,6 +1014,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val cachedMixes = cachedDiscovery?.mixes?.filterNot {
                     it.kind == "seasonal" && it.trackCount == 0
+                }
+                if (cachedDiscovery != null) {
+                    mixesValidUntilUnixMs = cachedDiscovery.validUntilUnixMs
+                    mixesLastLocalHour = cachedDiscovery.localHour
+                    mixesLastLocalWeekday = cachedDiscovery.localWeekday
+                    mixesLastDateKey = cachedDiscovery.dateKey
                 }
                 _uiState.update { state ->
                     state.copy(
@@ -1293,6 +1318,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             discoveryMetaJob = null
             freshLocationMixesJob?.cancel()
             freshLocationMixesJob = null
+            mixesBoundaryTimerJob?.cancel()
+            mixesBoundaryTimerJob = null
+            coreDomainSyncJob?.cancel()
+            coreDomainSyncJob = null
+            mixesDomainSyncJob?.cancel()
+            mixesDomainSyncJob = null
+            mixesBoundaryRetryAttempt = 0
+            lastServerEpoch = null
+            appliedRevisions = null
+            mixesValidUntilUnixMs = null
+            mixesLastLocalHour = null
+            mixesLastLocalWeekday = null
+            mixesLastDateKey = null
             contextualMixesGen.incrementAndGet()
             cultureProfileGen.incrementAndGet()
             steerJob?.cancel()
@@ -1454,6 +1492,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             discoveryMetaJob = null
             freshLocationMixesJob?.cancel()
             freshLocationMixesJob = null
+            mixesBoundaryTimerJob?.cancel()
+            mixesBoundaryTimerJob = null
+            coreDomainSyncJob?.cancel()
+            coreDomainSyncJob = null
+            mixesDomainSyncJob?.cancel()
+            mixesDomainSyncJob = null
+            mixesBoundaryRetryAttempt = 0
             contextualMixesGen.incrementAndGet()
             cultureProfileGen.incrementAndGet()
             steerJob?.cancel()
@@ -1998,6 +2043,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showConnectSheet = show) }
         if (show) {
             reconnectConnect(force = false)
+        }
+    }
+
+    fun onAppForegrounded() {
+        reconnectConnect(force = false)
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        val nowMs = System.currentTimeMillis()
+        val curHour = LocalTime.now().hour
+        val curWeekday = SoulbeetApiClient.currentIsoWeekday()
+        val curDateKey = java.time.LocalDate.now().toString()
+        val mixesExpired = mixesValidUntilUnixMs?.let { nowMs >= it } == true
+        val clockRolled = (mixesLastLocalHour != null && mixesLastLocalHour != curHour) ||
+            (mixesLastLocalWeekday != null && mixesLastLocalWeekday != curWeekday) ||
+            (mixesLastDateKey != null && mixesLastDateKey != curDateKey)
+        if (mixesExpired || clockRolled) {
+            scheduleMixesDomainRefresh(alsoSyncCore = true)
+        } else {
+            scheduleMixesBoundaryTimer(mixesValidUntilUnixMs)
         }
     }
 
@@ -5821,19 +5885,199 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         connectController.attachCore(core)
     }
 
+    private fun onRevisionsSync(serverEpoch: String, revisions: FfiDomainRevisions) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        val prevEpoch = lastServerEpoch
+        val prevRevs = appliedRevisions
+        if (prevEpoch == null || prevRevs == null) {
+            // Initial connect: record baseline without duplicating boot fetches.
+            lastServerEpoch = serverEpoch
+            appliedRevisions = revisions
+            return
+        }
+        lastServerEpoch = serverEpoch
+        appliedRevisions = revisions
+        if (prevEpoch != serverEpoch) {
+            // Server restarted while disconnected: silently revalidate all domains once.
+            scheduleCoreDomainSync()
+            scheduleMixesDomainRefresh(alsoSyncCore = false)
+            return
+        }
+        val needsCoreSync = revisions.library > prevRevs.library ||
+            revisions.playlists > prevRevs.playlists ||
+            revisions.curation > prevRevs.curation ||
+            revisions.settings > prevRevs.settings
+        val mixesAdvanced = revisions.mixes > prevRevs.mixes ||
+            revisions.discovery > prevRevs.discovery
+        if (needsCoreSync) {
+            scheduleCoreDomainSync()
+        }
+        if (mixesAdvanced) {
+            scheduleMixesDomainRefresh(alsoSyncCore = !needsCoreSync)
+        }
+    }
+
+    private fun onDomainChanged(
+        domain: String,
+        rev: ULong,
+        curationPatch: FfiCurationPatch?,
+    ) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        val currentRev = appliedRevisions?.let { cur ->
+            when (domain) {
+                "library" -> cur.library
+                "playlists" -> cur.playlists
+                "curation" -> cur.curation
+                "mixes" -> cur.mixes
+                "discovery" -> cur.discovery
+                "settings" -> cur.settings
+                else -> null
+            }
+        }
+        if (currentRev != null && rev <= currentRev) {
+            return
+        }
+        if (curationPatch != null) {
+            applyRemoteCurationPatch(curationPatch)
+        }
+        appliedRevisions = appliedRevisions?.let { cur ->
+            when (domain) {
+                "library" -> cur.copy(library = rev)
+                "playlists" -> cur.copy(playlists = rev)
+                "curation" -> cur.copy(curation = rev)
+                "mixes" -> cur.copy(mixes = rev)
+                "discovery" -> cur.copy(discovery = rev)
+                "settings" -> cur.copy(settings = rev)
+                else -> cur
+            }
+        }
+        when (domain) {
+            "library", "playlists", "curation", "settings" -> scheduleCoreDomainSync()
+            "mixes", "discovery" -> scheduleMixesDomainRefresh(alsoSyncCore = true)
+        }
+    }
+
+    private fun applyRemoteCurationPatch(patch: FfiCurationPatch) {
+        val songId = patch.songId.trim()
+        if (songId.isEmpty()) return
+        val patchStarred = patch.starred
+        val patchRating = patch.rating?.toInt()?.coerceIn(0, 5)
+        val removedFromDiscovery = patch.kept == true || patch.dropped == true
+        if (removedFromDiscovery) {
+            hiddenTriageIds.update { it + songId }
+        }
+        // Patch active/remote track badges and library track rows in-place (audio-safe: never
+        // interrupts playback or alters queue order).
+        val patchRatingLong = patchRating?.toLong()
+        _uiState.update { state ->
+            val updatedCurrent = state.currentTrackDetails?.let { t ->
+                if (t.id == songId) {
+                    t.copy(
+                        starred = patchStarred ?: t.starred,
+                        userRating = patchRatingLong ?: t.userRating,
+                    )
+                } else {
+                    t
+                }
+            }
+            val updatedRemote = state.remoteTrackDetails?.let { t ->
+                if (t.id == songId) {
+                    t.copy(
+                        starred = patchStarred ?: t.starred,
+                        userRating = patchRatingLong ?: t.userRating,
+                    )
+                } else {
+                    t
+                }
+            }
+            val updatedLibraryTracks = if (patch.dropped == true) {
+                state.libraryTracks.filterNot { it.id == songId }
+            } else if (patchStarred != null || patchRatingLong != null) {
+                state.libraryTracks.map { t ->
+                    if (t.id == songId) {
+                        t.copy(
+                            starred = patchStarred ?: t.starred,
+                            userRating = patchRatingLong ?: t.userRating,
+                        )
+                    } else {
+                        t
+                    }
+                }
+            } else {
+                state.libraryTracks
+            }
+            state.copy(
+                currentTrackDetails = updatedCurrent,
+                remoteTrackDetails = updatedRemote,
+                libraryTracks = updatedLibraryTracks,
+            )
+        }
+    }
+
+    /**
+     * Single coalesced debounced runner for `core.syncNow(false)` across all reactive domain
+     * triggers so parallel domain invalidations never stack behind `sync_lock` or redundantly
+     * invoke `refreshLibrarySnapshot()` (`syncNow` already emits `SyncCompleted`).
+     */
+    private fun scheduleCoreDomainSync(delayMs: Long = 350L) {
+        val mySessionGen = sessionGen.get()
+        coreDomainSyncJob?.cancel()
+        coreDomainSyncJob = viewModelScope.launch {
+            delay(delayMs)
+            if (sessionGen.get() != mySessionGen) return@launch
+            val cfg = _uiState.value.config
+            if (!cfg.isConfigured || cfg.offlineOnly) return@launch
+            val activeCore = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            if (activeCore.isOfflineOnly()) return@launch
+            withContext(Dispatchers.IO) {
+                runCatching { activeCore.syncNow(forceFull = false) }
+            }
+        }
+    }
+
+    private fun scheduleMixesDomainRefresh(alsoSyncCore: Boolean) {
+        val mySessionGen = sessionGen.get()
+        mixesDomainSyncJob?.cancel()
+        mixesDomainSyncJob = viewModelScope.launch {
+            delay(350L)
+            if (sessionGen.get() != mySessionGen) return@launch
+            val cfg = _uiState.value.config
+            if (!cfg.isConfigured || cfg.offlineOnly) return@launch
+            refreshRemoteDiscoveryData(cfg)
+            if (alsoSyncCore) {
+                scheduleCoreDomainSync(delayMs = 0L)
+            }
+        }
+    }
+
+    private fun scheduleMixesBoundaryTimer(validUntilMs: Long?, overrideDelayMs: Long? = null) {
+        mixesBoundaryTimerJob?.cancel()
+        mixesBoundaryTimerJob = null
+        if (validUntilMs == null && overrideDelayMs == null) return
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        val mySessionGen = sessionGen.get()
+        val delayMs = (overrideDelayMs ?: ((validUntilMs!! - System.currentTimeMillis()) + 2_000L))
+            .coerceIn(60_000L, 6L * 3_600_000L)
+        mixesBoundaryTimerJob = viewModelScope.launch {
+            delay(delayMs)
+            if (sessionGen.get() != mySessionGen) return@launch
+            val latestCfg = _uiState.value.config
+            if (!latestCfg.isConfigured || latestCfg.offlineOnly) return@launch
+            refreshRemoteDiscoveryData(latestCfg)
+            scheduleCoreDomainSync(delayMs = 0L)
+        }
+    }
+
     private fun onTransferImportedDebounced(title: String) {
         viewModelScope.launch {
             pendingImportedTitles.add(title)
             transferSyncJob?.cancel()
             transferSyncJob = viewModelScope.launch {
                 delay(1500L)
-                val activeCore = SoulbeetCoreProvider.getOrNull()
-                if (activeCore != null && !activeCore.isOfflineOnly()) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { activeCore.syncNow(forceFull = false) }
-                    }
-                    refreshLibrarySnapshot()
-                }
+                scheduleCoreDomainSync(delayMs = 0L)
                 val imported = pendingImportedTitles.toList()
                 pendingImportedTitles.clear()
                 if (imported.isNotEmpty()) {
@@ -6156,11 +6400,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val hour = LocalTime.now().hour
+            val weekday = SoulbeetApiClient.currentIsoWeekday()
+            val dateKey = java.time.LocalDate.now().toString()
             val (mixesResult, profileResult) = coroutineScope {
                 val mixesDeferred = async {
                     apiClient.fetchContextualMixes(
                         config = cfg,
                         localHour = hour,
+                        localWeekday = weekday,
                         lat = cachedLoc?.lat,
                         lon = cachedLoc?.lon,
                     )
@@ -6188,6 +6435,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 null
             }
+            val validUntilMs = filteredMixes?.mapNotNull { it.validUntilUnixMs }?.minOrNull()
+            if (filteredMixes != null) {
+                mixesBoundaryRetryAttempt = 0
+                mixesValidUntilUnixMs = validUntilMs
+                mixesLastLocalHour = hour
+                mixesLastLocalWeekday = weekday
+                mixesLastDateKey = dateKey
+                scheduleMixesBoundaryTimer(validUntilMs)
+            } else if (mixesStillValid && mixesResult.isFailure) {
+                // Re-arm boundary refresh with bounded backoff (60s -> 120s -> 300s) on transient
+                // network failure so the timer does not die permanently after wake.
+                val backoffs = longArrayOf(60_000L, 120_000L, 300_000L)
+                val retryMs = backoffs[mixesBoundaryRetryAttempt.coerceAtMost(backoffs.lastIndex)]
+                mixesBoundaryRetryAttempt = (mixesBoundaryRetryAttempt + 1).coerceAtMost(backoffs.lastIndex)
+                scheduleMixesBoundaryTimer(validUntilMs = mixesValidUntilUnixMs, overrideDelayMs = retryMs)
+            }
 
             _uiState.update { state ->
                 if (sessionGen.get() != mySessionGen || !state.config.isConfigured) {
@@ -6196,10 +6459,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val applyMixes = contextualMixesGen.get() == mixesGen
                 val applyProfile = cultureProfileGen.get() == profileGen
                 if (!applyMixes && !applyProfile) return@update state
+                val nextMixes = if (applyMixes && filteredMixes != null && !sameDisplayMixes(state.contextualMixes, filteredMixes)) {
+                    filteredMixes
+                } else {
+                    state.contextualMixes
+                }
+                val nextProfile = if (applyProfile && fetchedProfile != null && state.cultureProfile != fetchedProfile) {
+                    fetchedProfile
+                } else {
+                    state.cultureProfile
+                }
                 state.copy(
-                    contextualMixes = if (applyMixes) (filteredMixes ?: state.contextualMixes) else state.contextualMixes,
+                    contextualMixes = nextMixes,
                     hasLoadedDiscoveryMeta = if (applyMixes) true else state.hasLoadedDiscoveryMeta,
-                    cultureProfile = if (applyProfile) (fetchedProfile ?: state.cultureProfile) else state.cultureProfile,
+                    cultureProfile = nextProfile,
                     hasLoadedCultureProfile = if (applyProfile) true else state.hasLoadedCultureProfile,
                 )
             }
@@ -6210,7 +6483,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@withContext
                     }
                     if (filteredMixes != null && contextualMixesGen.get() == mixesGen) {
-                        runCatching { discoveryCache.saveMixes(cfg.serverUrl, cfg.username, filteredMixes) }
+                        runCatching {
+                            discoveryCache.saveMixes(
+                                serverUrl = cfg.serverUrl,
+                                username = cfg.username,
+                                mixes = filteredMixes,
+                                validUntilUnixMs = validUntilMs,
+                                localHour = hour,
+                                localWeekday = weekday,
+                                dateKey = dateKey,
+                            )
+                        }
                     }
                     if (fetchedProfile != null && cultureProfileGen.get() == profileGen) {
                         runCatching { discoveryCache.saveCultureProfile(cfg.serverUrl, cfg.username, fetchedProfile) }
@@ -6248,9 +6531,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
 
+                    val freshHour = LocalTime.now().hour
+                    val freshWeekday = SoulbeetApiClient.currentIsoWeekday()
+                    val freshDateKey = java.time.LocalDate.now().toString()
                     val freshMixes = apiClient.fetchContextualMixes(
                         config = latestCfg,
-                        localHour = LocalTime.now().hour,
+                        localHour = freshHour,
+                        localWeekday = freshWeekday,
                         lat = freshCoords.first,
                         lon = freshCoords.second,
                     ).getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 }
@@ -6262,6 +6549,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ) {
                         return@launch
                     }
+                    val freshValidUntil = freshMixes.mapNotNull { it.validUntilUnixMs }.minOrNull()
+                    mixesValidUntilUnixMs = freshValidUntil
+                    mixesLastLocalHour = freshHour
+                    mixesLastLocalWeekday = freshWeekday
+                    mixesLastDateKey = freshDateKey
+                    scheduleMixesBoundaryTimer(freshValidUntil)
                     _uiState.update { state ->
                         if (contextualMixesGen.get() != mixesGen ||
                             sessionGen.get() != mySessionGen ||
@@ -6269,8 +6562,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ) {
                             return@update state
                         }
+                        val nextMixes = if (!sameDisplayMixes(state.contextualMixes, freshMixes)) {
+                            freshMixes
+                        } else {
+                            state.contextualMixes
+                        }
                         state.copy(
-                            contextualMixes = freshMixes,
+                            contextualMixes = nextMixes,
                             hasLoadedDiscoveryMeta = true,
                         )
                     }
@@ -6281,9 +6579,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ) {
                             runCatching {
                                 discoveryCache.saveMixes(
-                                    latestCfg.serverUrl,
-                                    latestCfg.username,
-                                    freshMixes,
+                                    serverUrl = latestCfg.serverUrl,
+                                    username = latestCfg.username,
+                                    mixes = freshMixes,
+                                    validUntilUnixMs = freshValidUntil,
+                                    localHour = freshHour,
+                                    localWeekday = freshWeekday,
+                                    dateKey = freshDateKey,
                                 )
                             }
                         }

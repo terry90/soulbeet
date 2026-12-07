@@ -231,6 +231,28 @@ impl DiscoverySongLookup {
             Self::Failing => Err("simulated database lookup error".into()),
         }
     }
+
+    async fn resolve_user_id(&self, username: &str) -> Option<crate::auth::UserId> {
+        let trimmed = username.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let pool: &sqlx::SqlitePool = match self {
+            Self::Database => &crate::db::DB,
+            #[cfg(test)]
+            Self::Sqlite(pool) => pool,
+            #[cfg(test)]
+            Self::Static(_) | Self::Failing => return None,
+        };
+        // Reuse `User::find_by_name_in` so exact matches win over case variants and
+        // ambiguous case collisions return `None` instead of picking an arbitrary user.
+        match crate::models::user::User::find_by_name_in(pool, trimmed).await {
+            Ok(crate::models::user::NameMatch::One(user)) => {
+                Some(crate::auth::UserId::new(&user.id))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -638,6 +660,156 @@ fn error_response(status: StatusCode) -> Response {
         .into_response()
 }
 
+/// Parses a Subsonic JSON, JSONP, or XML response body and returns `true` ONLY when the
+/// Subsonic envelope explicitly reports `status="ok"`. Prevents failed HTTP 200 Subsonic
+/// responses (e.g. bad credentials error 40) from triggering reactive invalidations or patches.
+fn subsonic_body_status_is_ok(bytes: &[u8]) -> bool {
+    let Ok(raw) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with('{') {
+        return json_subsonic_status_is_ok(trimmed);
+    }
+    if trimmed.starts_with('<') {
+        let lower = trimmed.to_ascii_lowercase();
+        let Some(tag_start) = lower.find("<subsonic-response") else {
+            return false;
+        };
+        let rest = &lower[tag_start..];
+        let Some(tag_end) = rest.find('>') else {
+            return false;
+        };
+        let open_tag = &rest[..tag_end];
+        let has_ok = open_tag.contains("status=\"ok\"") || open_tag.contains("status='ok'");
+        let has_failed =
+            open_tag.contains("status=\"failed\"") || open_tag.contains("status='failed'");
+        return has_ok && !has_failed;
+    }
+    // JSONP wrapper such as `callback({"subsonic-response":{"status":"ok"}});`
+    if let (Some(open), Some(close)) = (trimmed.find('('), trimmed.rfind(')')) {
+        if open < close {
+            let inner = trimmed[open + 1..close].trim();
+            if inner.starts_with('{') {
+                return json_subsonic_status_is_ok(inner);
+            }
+        }
+    }
+    false
+}
+
+fn json_subsonic_status_is_ok(json_str: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json_str)
+        .ok()
+        .and_then(|v| {
+            v.get("subsonic-response")
+                .and_then(|r| r.get("status"))
+                .and_then(|s| s.as_str())
+                .map(|s| s.eq_ignore_ascii_case("ok"))
+        })
+        .unwrap_or(false)
+}
+
+async fn notify_subsonic_mutation(
+    state: &ProxyState,
+    canonical: &str,
+    query_pairs: &[(String, String)],
+    authed_user_id: Option<crate::auth::UserId>,
+) {
+    let resolved_uid = match authed_user_id {
+        Some(uid) => Some(uid),
+        None => match subsonic_username(query_pairs) {
+            Some(u) => state.discovery.resolve_user_id(u).await,
+            None => None,
+        },
+    };
+    let Some(uid) = resolved_uid else {
+        return;
+    };
+    let song_ids: Vec<String> = query_pairs
+        .iter()
+        .filter(|(k, v)| k == "id" && !v.trim().is_empty())
+        .map(|(_, v)| v.clone())
+        .collect();
+    match canonical {
+        "star" | "unstar" => {
+            let starred = canonical == "star";
+            if song_ids.is_empty() {
+                crate::events::notify_user(
+                    &uid,
+                    &[
+                        shared::events::StateDomain::Curation,
+                        shared::events::StateDomain::Mixes,
+                    ],
+                    None,
+                    None,
+                );
+            } else {
+                for sid in &song_ids {
+                    crate::events::notify_user(
+                        &uid,
+                        &[shared::events::StateDomain::Curation],
+                        Some(shared::events::CurationPatch {
+                            song_id: sid.clone(),
+                            starred: Some(starred),
+                            rating: None,
+                            dropped: None,
+                            kept: None,
+                        }),
+                        Some(sid.clone()),
+                    );
+                }
+                crate::events::notify_user(
+                    &uid,
+                    &[shared::events::StateDomain::Mixes],
+                    None,
+                    song_ids.first().cloned(),
+                );
+            }
+        }
+        "setRating" => {
+            let rating = query_pairs
+                .iter()
+                .find(|(k, _)| k == "rating")
+                .and_then(|(_, v)| v.trim().parse::<u8>().ok())
+                .filter(|&r| r <= 5);
+            let patch = song_ids.first().and_then(|sid| {
+                rating.map(|r| shared::events::CurationPatch {
+                    song_id: sid.clone(),
+                    starred: None,
+                    rating: Some(r),
+                    dropped: None,
+                    kept: None,
+                })
+            });
+            crate::events::notify_user(
+                &uid,
+                &[
+                    shared::events::StateDomain::Curation,
+                    shared::events::StateDomain::Mixes,
+                ],
+                patch,
+                song_ids.first().cloned(),
+            );
+        }
+        "scrobble" => {
+            crate::events::notify_user(
+                &uid,
+                &[
+                    shared::events::StateDomain::Curation,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+                song_ids.first().cloned(),
+            );
+        }
+        _ => {}
+    }
+}
+
 async fn proxy_subsonic(
     State(state): State<ProxyState>,
     cookies: OptionalCookies,
@@ -668,6 +840,7 @@ async fn proxy_subsonic(
         .filter(|h| !h.is_empty());
 
     let mut injected_proxy_header: Option<(HeaderName, HeaderValue)> = None;
+    let mut authed_user_id: Option<crate::auth::UserId> = None;
 
     if !has_subsonic_auth(&query_pairs) {
         let Some(header_name_str) = configured_proxy_header else {
@@ -689,6 +862,7 @@ async fn proxy_subsonic(
             Ok(user) => user,
             Err((status, _)) => return error_response(status),
         };
+        authed_user_id = Some(auth_user.id());
 
         // Block cross-site CSRF on state-mutating GET endpoints authenticated via ambient cookies.
         if auth_via_cookie && is_mutating_endpoint(canonical) && is_cross_site_fetch(&req_headers) {
@@ -848,8 +1022,35 @@ async fn proxy_subsonic(
         }
     }
 
+    let is_now_playing_only = canonical == "scrobble"
+        && query_pairs
+            .iter()
+            .any(|(k, v)| k == "submission" && v.eq_ignore_ascii_case("false"));
+    let should_verify_mutation = method == Method::GET
+        && status.is_success()
+        && matches!(canonical, "scrobble" | "star" | "unstar" | "setRating")
+        && !is_now_playing_only;
+
     let body = if method == Method::HEAD {
         Body::empty()
+    } else if should_verify_mutation {
+        // Subsonic returns HTTP 200 even on auth/validation failures (`status="failed"`).
+        // Buffer the small mutation envelope and verify `status == "ok"` before emitting events.
+        let body_bytes = match upstream_resp.bytes().await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let sanitized = err.without_url();
+                tracing::warn!(
+                    endpoint = canonical,
+                    "Navidrome Subsonic mutation body read failed: {sanitized}"
+                );
+                return error_response(StatusCode::BAD_GATEWAY);
+            }
+        };
+        if subsonic_body_status_is_ok(&body_bytes) {
+            notify_subsonic_mutation(&state, canonical, &query_pairs, authed_user_id).await;
+        }
+        Body::from(body_bytes)
     } else {
         Body::from_stream(
             upstream_resp
@@ -2209,5 +2410,80 @@ mod tests {
         assert_eq!(subsonic_mut.status(), StatusCode::OK);
 
         assert_eq!(recorded.lock().await.len(), 4);
+    }
+
+    #[test]
+    fn subsonic_body_status_is_ok_handles_json_jsonp_and_xml() {
+        assert!(subsonic_body_status_is_ok(
+            br#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#
+        ));
+        assert!(!subsonic_body_status_is_ok(
+            br#"{"subsonic-response":{"status":"failed","error":{"code":40}}}"#
+        ));
+        assert!(subsonic_body_status_is_ok(
+            br#"cb({"subsonic-response":{"status":"ok"}});"#
+        ));
+        assert!(!subsonic_body_status_is_ok(
+            br#"cb({"subsonic-response":{"status":"failed"}});"#
+        ));
+        assert!(subsonic_body_status_is_ok(
+            br#"<?xml version="1.0"?><subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.16.1"/>"#
+        ));
+        assert!(!subsonic_body_status_is_ok(
+            br#"<?xml version="1.0"?><subsonic-response xmlns="http://subsonic.org/restapi" status="failed" version="1.16.1"><error code="40"/></subsonic-response>"#
+        ));
+        assert!(!subsonic_body_status_is_ok(b"not valid"));
+    }
+
+    #[tokio::test]
+    async fn subsonic_http_200_failed_body_does_not_emit_curation_notifications() {
+        let db = crate::db::test_db::migrated().await;
+        let uname = format!("proxy_user_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+        let user = crate::models::user::User::create_in(&db, &uname, "pw")
+            .await
+            .unwrap();
+
+        let (upstream_url, _recorded) = start_mock_navidrome().await;
+
+        let app = router_with_state(ProxyState {
+            upstream: fixed_upstream(Some(upstream_url)),
+            discovery: DiscoverySongLookup::Sqlite(db),
+        });
+
+        let user_id = crate::auth::UserId::new(&user.id);
+        let before = crate::events::current_revisions(&user_id);
+
+        // HTTP 200 with Subsonic status="failed" (mock fails on t=invalid) MUST NOT notify.
+        let failed_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/star?id=bad-auth&u={uname}&t=invalid&s=salt&v=1.16.1&c=app&f=json"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(failed_resp.status(), StatusCode::OK);
+        let after_failed = crate::events::current_revisions(&user_id);
+        assert_eq!(after_failed.curation, before.curation);
+        assert_eq!(after_failed.mixes, before.mixes);
+
+        // HTTP 200 with Subsonic status="ok" MUST notify Curation and Mixes.
+        let ok_resp = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/star?id=good-song&u={uname}&t=valid&s=salt&v=1.16.1&c=app&f=json"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let after_ok = crate::events::current_revisions(&user_id);
+        assert_eq!(after_ok.curation, before.curation + 1);
+        assert_eq!(after_ok.mixes, before.mixes + 1);
     }
 }

@@ -788,6 +788,7 @@ mod tests {
             weather_badge: None,
             track_count: 10,
             target_tracks: 10,
+            valid_until_unix_ms: None,
         }
     }
 

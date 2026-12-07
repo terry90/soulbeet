@@ -3855,7 +3855,44 @@ impl DesktopStudio {
             studio.transfers_snapshot.set(initial);
 
             let import_sync_gen = Arc::new(AtomicU64::new(0));
+            let domain_sync_gen = Arc::new(AtomicU64::new(0));
             let pending_import_titles: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let mut last_server_epoch: Option<String> = None;
+            let mut applied_revisions = shared::events::DomainRevisions::default();
+            let mut last_local_hour: u32 = chrono::Timelike::hour(&chrono::Local::now());
+            let mut mixes_valid_until_ms: Option<i64> =
+                core.mixes_valid_until_unix_ms().await.ok().flatten();
+            let mut boundary_interval = tokio::time::interval(Duration::from_secs(16));
+            boundary_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut liveness_interval = tokio::time::interval(Duration::from_secs(2));
+            liveness_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            let trigger_silent_domain_sync = |domain_sync_gen: &Arc<AtomicU64>,
+                                              core: &Arc<SoulbeetCore>,
+                                              gen_arc: &Arc<AtomicU64>,
+                                              my_gen: u64,
+                                              mut studio_sync: DesktopStudio| {
+                let my_sync = domain_sync_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                let sync_gen_bg = domain_sync_gen.clone();
+                let core_sync = core.clone();
+                let gen_arc_sync = gen_arc.clone();
+                spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    if sync_gen_bg.load(Ordering::SeqCst) != my_sync
+                        || gen_arc_sync.load(Ordering::SeqCst) != my_gen
+                        || core_sync.is_offline_only()
+                    {
+                        return;
+                    }
+                    if core_sync.sync_now(false).await.is_ok()
+                        && gen_arc_sync.load(Ordering::SeqCst) == my_gen
+                        && !core_sync.is_offline_only()
+                    {
+                        studio_sync.refresh_cache_and_playlists().await;
+                        studio_sync.bump_library();
+                    }
+                });
+            };
 
             loop {
                 if gen_arc.load(Ordering::SeqCst) != my_gen || core.is_offline_only() {
@@ -3919,6 +3956,7 @@ impl DesktopStudio {
                                     {
                                         return;
                                     }
+                                    studio_sync.refresh_cache_and_playlists().await;
                                     studio_sync.bump_library();
                                     studio_sync
                                         .status_toast
@@ -3934,6 +3972,69 @@ impl DesktopStudio {
                                 )
                                 .await;
                             }
+                            Ok(TransferEvent::RevisionsSync {
+                                server_epoch,
+                                revisions,
+                            }) => {
+                                match last_server_epoch.as_deref() {
+                                    None => {
+                                        last_server_epoch = Some(server_epoch);
+                                        applied_revisions = revisions;
+                                    }
+                                    Some(prev) if prev != server_epoch => {
+                                        last_server_epoch = Some(server_epoch);
+                                        applied_revisions = revisions;
+                                        trigger_silent_domain_sync(
+                                            &domain_sync_gen,
+                                            &core,
+                                            &gen_arc,
+                                            my_gen,
+                                            studio,
+                                        );
+                                    }
+                                    Some(_) => {
+                                        let missed = applied_revisions.advanced_domains(&revisions);
+                                        if !missed.is_empty() {
+                                            applied_revisions.merge_max(revisions);
+                                            trigger_silent_domain_sync(
+                                                &domain_sync_gen,
+                                                &core,
+                                                &gen_arc,
+                                                my_gen,
+                                                studio,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(TransferEvent::DomainChanged { domain, rev, .. }) => {
+                                if rev <= applied_revisions.get(domain) {
+                                    continue;
+                                }
+                                applied_revisions.set(domain, rev);
+                                trigger_silent_domain_sync(
+                                    &domain_sync_gen,
+                                    &core,
+                                    &gen_arc,
+                                    my_gen,
+                                    studio,
+                                );
+                            }
+                            Ok(TransferEvent::DiscoveryProgress(progress)) => {
+                                let (label, pct) = desktop_discovery_progress_summary(&progress);
+                                let running = progress.status == GenerationStatus::Running;
+                                let next_label = running.then_some(label);
+                                let next_pct = running.then_some(pct);
+                                if *studio.discovery_generating.peek() != running {
+                                    studio.discovery_generating.set(running);
+                                }
+                                if *studio.discovery_progress_label.peek() != next_label {
+                                    studio.discovery_progress_label.set(next_label);
+                                }
+                                if *studio.discovery_progress_pct.peek() != next_pct {
+                                    studio.discovery_progress_pct.set(next_pct);
+                                }
+                            }
                             Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
                             Err(broadcast::error::RecvError::Lagged(n)) => {
                                 tracing::debug!("Transfers WS lagged {n} events; continuing");
@@ -3941,7 +4042,29 @@ impl DesktopStudio {
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    _ = liveness_interval.tick() => {}
+                    _ = boundary_interval.tick() => {
+                        let cur_hour = chrono::Timelike::hour(&chrono::Local::now());
+                        let now_ms = Utc::now().timestamp_millis();
+                        let expired = mixes_valid_until_ms.is_some_and(|until| now_ms >= until);
+                        if cur_hour != last_local_hour || expired {
+                            last_local_hour = cur_hour;
+                            // Advance optimistically by 60s so we never tight-loop while sync runs
+                            // or if the sync transiently fails.
+                            mixes_valid_until_ms = Some(now_ms + 60_000);
+                            trigger_silent_domain_sync(
+                                &domain_sync_gen,
+                                &core,
+                                &gen_arc,
+                                my_gen,
+                                studio,
+                            );
+                        } else if let Ok(Some(fresh_until)) = core.mixes_valid_until_unix_ms().await {
+                            if mixes_valid_until_ms.is_none_or(|cur| fresh_until > cur) {
+                                mixes_valid_until_ms = Some(fresh_until);
+                            }
+                        }
+                    }
                 }
             }
 

@@ -152,6 +152,23 @@ pub(crate) async fn rate(
     navi.set_rating(target.id(), rating)
         .await
         .map_err(|e| NotSet::WriteFailed(write_failure(target, &e)))?;
+    let patch = matches!(target, Target::Song(_)).then(|| shared::events::CurationPatch {
+        song_id: target.id().to_string(),
+        starred: None,
+        rating: Some(rating),
+        dropped: None,
+        kept: None,
+    });
+    crate::events::notify_user(
+        user,
+        &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+        ],
+        patch,
+        Some(target.id().to_string()),
+    );
     Ok(annotated)
 }
 
@@ -756,6 +773,19 @@ pub(crate) async fn sync_in(
                 warn!("Could not trigger Navidrome scan after rating sync deletions: {e}");
             }
         }
+    }
+    if c.deleted_tracks > 0 || c.removed_tracks > 0 || c.promoted_tracks > 0 || c.kept_tracks > 0 {
+        crate::events::notify_user(
+            &user,
+            &[
+                shared::events::StateDomain::Curation,
+                shared::events::StateDomain::Library,
+                shared::events::StateDomain::Mixes,
+                shared::events::StateDomain::Discovery,
+            ],
+            None,
+            None,
+        );
     }
     info!(
         "Ratings sync complete: {} songs scanned, {} deleted, {} promoted, {} removed, {} kept",

@@ -11,6 +11,8 @@ use shared::download::{
     apply_snapshot, AcquireAndPlayEvent, AutoDownloadEvent, DownloadEvent, DownloadProgress,
     DownloadState, ImportChoice, IndexState, MatchChoices, SkipKind,
 };
+use shared::events::{CurationPatch, DomainRevisions, StateDomain};
+use shared::navidrome::DiscoveryProgress;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, watch, Mutex as TokioMutex, RwLock};
 use tokio::task::JoinHandle;
@@ -117,6 +119,17 @@ pub enum TransferEvent {
     },
     AcquireAndPlay(AcquireAndPlayEvent),
     AutoDownload(AutoDownloadEvent),
+    RevisionsSync {
+        server_epoch: String,
+        revisions: DomainRevisions,
+    },
+    DomainChanged {
+        domain: StateDomain,
+        rev: u64,
+        curation_patch: Option<CurationPatch>,
+        resource_id: Option<String>,
+    },
+    DiscoveryProgress(Box<DiscoveryProgress>),
 }
 
 #[derive(Default)]
@@ -185,7 +198,10 @@ impl TransfersClient {
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let ws_base = http_to_ws_url(base, "/api/downloads/updates")?;
         let mut ws_url = Url::parse(&ws_base)?;
-        ws_url.query_pairs_mut().append_pair("snapshot", "true");
+        ws_url
+            .query_pairs_mut()
+            .append_pair("snapshot", "true")
+            .append_pair("events", "true");
 
         let gen = {
             let _op_guard = self.connect_op_lock.lock().await;
@@ -923,6 +939,32 @@ async fn handle_download_event(
         }
         DownloadEvent::AutoDownload(ev) => {
             let _ = events_tx.send(TransferEvent::AutoDownload(ev));
+        }
+        DownloadEvent::Hello {
+            server_epoch,
+            revisions,
+            ..
+        } => {
+            let _ = events_tx.send(TransferEvent::RevisionsSync {
+                server_epoch,
+                revisions,
+            });
+        }
+        DownloadEvent::DomainChanged {
+            domain,
+            rev,
+            curation_patch,
+            resource_id,
+        } => {
+            let _ = events_tx.send(TransferEvent::DomainChanged {
+                domain,
+                rev,
+                curation_patch,
+                resource_id,
+            });
+        }
+        DownloadEvent::DiscoveryProgress(progress) => {
+            let _ = events_tx.send(TransferEvent::DiscoveryProgress(progress));
         }
         DownloadEvent::LibraryImport(_) | DownloadEvent::Build(_) => {}
     }

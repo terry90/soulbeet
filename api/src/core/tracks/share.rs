@@ -1403,6 +1403,23 @@ pub(crate) async fn share_tracks(
         .filter(|e| e.status == ShareItemStatus::Failed)
         .count();
 
+    if !req.dry_run && shared_count > 0 {
+        let mut affected: Vec<crate::auth::UserId> = vec![crate::auth::UserId::new(&ctx.user_id)];
+        for entry in &entries {
+            if entry.status == ShareItemStatus::Shared {
+                affected.push(crate::auth::UserId::new(&entry.recipient_user_id));
+            }
+        }
+        crate::events::notify_users(
+            &affected,
+            &[
+                shared::events::StateDomain::Library,
+                shared::events::StateDomain::Mixes,
+            ],
+            Some(batch_id.clone()),
+        );
+    }
+
     Ok(ShareTracksReport {
         batch_id,
         dry_run: req.dry_run,

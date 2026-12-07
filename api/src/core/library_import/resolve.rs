@@ -395,6 +395,15 @@ pub(crate) async fn resolve_item_in(
 
                 emit_batch_event(&updated_batch, Some(updated_item)).await;
                 if status == LibraryImportItemStatus::Imported {
+                    crate::events::notify_user(
+                        &user_id,
+                        &[
+                            shared::events::StateDomain::Library,
+                            shared::events::StateDomain::Mixes,
+                        ],
+                        None,
+                        Some(updated_batch.id.clone()),
+                    );
                     if !pending_restores.is_empty() {
                         restore_navidrome_annotations(
                             &db_bg,

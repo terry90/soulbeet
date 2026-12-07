@@ -4,6 +4,7 @@ pub mod backends;
 pub mod changelog;
 pub mod client;
 pub mod download;
+pub mod events;
 pub mod failure;
 pub mod gdstudio;
 pub mod library_import;

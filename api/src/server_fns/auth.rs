@@ -902,6 +902,16 @@ pub async fn connect_navidrome(password: String) -> Result<(), ServerFnError> {
     let _ = models::user_settings::UserSettings::reset_navidrome_banner(&auth.0.user_id).await;
     // A cached client still holds the old password.
     evict_navidrome_client(&auth.0.user_id).await;
+    crate::events::notify_user(
+        &auth.0.id(),
+        &[
+            shared::events::StateDomain::Settings,
+            shared::events::StateDomain::Library,
+            shared::events::StateDomain::Mixes,
+        ],
+        None,
+        None,
+    );
     Ok(())
 }
 

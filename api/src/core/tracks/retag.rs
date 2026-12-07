@@ -949,6 +949,16 @@ pub(crate) async fn retag_tracks(
         ));
     }
 
+    crate::events::notify_user(
+        &user,
+        &[
+            shared::events::StateDomain::Library,
+            shared::events::StateDomain::Mixes,
+        ],
+        None,
+        None,
+    );
+
     Ok(RetagReport {
         dry_run: false,
         relocated: any_relocated,

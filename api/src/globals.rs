@@ -374,7 +374,93 @@ pub fn start_channel_cleanup_task() {
             .await;
         });
         info!("Started low-priority archival FLAC upgrade worker");
+
+        tokio::spawn(async {
+            // Wait 30s after startup before starting the external Navidrome scan watcher.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let mut last_seen: HashMap<UserId, (chrono::DateTime<chrono::Utc>, i64)> =
+                HashMap::new();
+            let mut interval = tokio::time::interval(Duration::from_secs(SCAN_WATCHER_INTERVAL_SECS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                poll_active_users_navidrome_scans(&mut last_seen).await;
+            }
+        });
+        info!(
+            "Started external Navidrome scan watcher (interval: {}s, active WS users only)",
+            SCAN_WATCHER_INTERVAL_SECS
+        );
     });
+}
+
+#[cfg(feature = "server")]
+const SCAN_WATCHER_INTERVAL_SECS: u64 = 60;
+
+/// Evaluates whether a settled Navidrome scan status differs from the user's last recorded
+/// baseline `(last_scan, count)`. Returns `Some(true)` when an external scan completed with new
+/// state, `Some(false)` when establishing an initial baseline (no notification), or `None` while
+/// a scan is still running.
+#[cfg(feature = "server")]
+fn classify_scan_status(
+    prev: Option<(chrono::DateTime<chrono::Utc>, i64)>,
+    status: &soulbeet::navidrome::ScanStatus,
+) -> Option<((chrono::DateTime<chrono::Utc>, i64), bool)> {
+    if status.scanning {
+        return None;
+    }
+    let current = (status.last_scan, status.count);
+    match prev {
+        None => Some((current, false)),
+        Some(old) => Some((current, old != current)),
+    }
+}
+
+/// Polls Navidrome `getScanStatus` ONLY for users that currently have at least one active
+/// WebSocket subscriber in `USER_CHANNELS`, broadcasting `Library` + `Mixes` invalidations
+/// whenever an external scan finishes with a new `(last_scan, count)`.
+#[cfg(feature = "server")]
+async fn poll_active_users_navidrome_scans(
+    last_seen: &mut HashMap<UserId, (chrono::DateTime<chrono::Utc>, i64)>,
+) {
+    let active_users: Vec<UserId> = {
+        let channels = USER_CHANNELS.read().await;
+        channels
+            .iter()
+            .filter(|(_, ch)| ch.sender.receiver_count() > 0)
+            .map(|(uid, _)| uid.clone())
+            .collect()
+    };
+
+    last_seen.retain(|uid, _| active_users.contains(uid));
+
+    for user in active_users {
+        let Ok(navi) = crate::services::navidrome_client_for_user(user.as_str()).await else {
+            continue;
+        };
+        let Ok(status) = navi.get_scan_status().await else {
+            continue;
+        };
+        let prev = last_seen.get(&user).copied();
+        if let Some((next, changed)) = classify_scan_status(prev, &status) {
+            last_seen.insert(user.clone(), next);
+            if changed {
+                info!(
+                    "External Navidrome scan detected for user {} (count={}); notifying connected clients",
+                    user, status.count
+                );
+                crate::events::notify_user(
+                    &user,
+                    &[
+                        shared::events::StateDomain::Library,
+                        shared::events::StateDomain::Mixes,
+                    ],
+                    None,
+                    None,
+                );
+            }
+        }
+    }
 }
 
 /// Runs `cycle` forever and waits `period` after each one ends. A tokio interval, even
@@ -425,10 +511,21 @@ async fn run_recommendations() {
     for (user, profiles) in &due {
         let id = UserId::new(&user.id);
         match generate_in(&DB, &ServerNavidrome, &services, &id, profiles).await {
-            Ok(count) => info!(
-                "Recommendations: generated {} candidates for user {}",
-                count, user.username
-            ),
+            Ok(count) => {
+                info!(
+                    "Recommendations: generated {} candidates for user {}",
+                    count, user.username
+                );
+                crate::events::notify_user(
+                    &id,
+                    &[
+                        shared::events::StateDomain::Discovery,
+                        shared::events::StateDomain::Mixes,
+                    ],
+                    None,
+                    None,
+                );
+            }
             Err(f) => warn!(
                 "Recommendations: generation failed for {}: {}",
                 user.username,
@@ -750,5 +847,50 @@ mod tests {
         assert!(seasonal_pack_needs_fill(24, 25));
         assert!(!seasonal_pack_needs_fill(25, 25));
         assert!(!seasonal_pack_needs_fill(30, 25));
+    }
+
+    #[test]
+    fn external_scan_watcher_establishes_baseline_skips_in_progress_and_detects_changes() {
+        use chrono::TimeZone;
+
+        let t1 = chrono::Utc.with_ymd_and_hms(2026, 12, 7, 10, 0, 0).unwrap();
+        let t2 = chrono::Utc.with_ymd_and_hms(2026, 12, 7, 10, 5, 0).unwrap();
+
+        let scanning = soulbeet::navidrome::ScanStatus {
+            scanning: true,
+            count: 100,
+            last_scan: t1,
+            error: String::new(),
+            elapsed_time: 5,
+        };
+        assert_eq!(classify_scan_status(None, &scanning), None);
+
+        let settled1 = soulbeet::navidrome::ScanStatus {
+            scanning: false,
+            count: 100,
+            last_scan: t1,
+            error: String::new(),
+            elapsed_time: 10,
+        };
+        // First observation establishes baseline without firing a notification.
+        assert_eq!(classify_scan_status(None, &settled1), Some(((t1, 100), false)));
+        // Identical observation does not notify.
+        assert_eq!(
+            classify_scan_status(Some((t1, 100)), &settled1),
+            Some(((t1, 100), false))
+        );
+
+        let settled2 = soulbeet::navidrome::ScanStatus {
+            scanning: false,
+            count: 105,
+            last_scan: t2,
+            error: String::new(),
+            elapsed_time: 8,
+        };
+        // New (last_scan, count) fires a notification.
+        assert_eq!(
+            classify_scan_status(Some((t1, 100)), &settled2),
+            Some(((t2, 105), true))
+        );
     }
 }

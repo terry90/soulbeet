@@ -34,6 +34,14 @@ enum SettingsLoadState {
     Loaded(String),
 }
 
+/// Shared live discovery progress pushed over WebSocket so `ui` components (like
+/// `DiscoveryOverview`) consume pushed progress and skip polling while WS is connected.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveDiscoverySync {
+    pub progress: Signal<Option<shared::navidrome::DiscoveryProgress>>,
+    pub ws_connected: Signal<bool>,
+}
+
 /// Settings context that provides access to user settings throughout the app.
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
@@ -41,6 +49,7 @@ pub struct Settings {
     loaded: Signal<bool>,
     auth: Option<Auth>,
     load_state: Option<Signal<SettingsLoadState>>,
+    fetch_generation: Option<Signal<u64>>,
 }
 
 impl Settings {
@@ -50,6 +59,7 @@ impl Settings {
             loaded,
             auth: None,
             load_state: None,
+            fetch_generation: None,
         }
     }
 
@@ -61,6 +71,49 @@ impl Settings {
     fn with_load_state(mut self, load_state: Signal<SettingsLoadState>) -> Self {
         self.load_state = Some(load_state);
         self
+    }
+
+    fn with_fetch_generation(mut self, fetch_generation: Signal<u64>) -> Self {
+        self.fetch_generation = Some(fetch_generation);
+        self
+    }
+
+    /// Silently revalidates settings from the server without resetting `loaded` or clearing
+    /// current state, and writes only when the fetched settings differ.
+    pub fn refresh_silently(&self) {
+        let auth = self.auth;
+        let expected_user = auth.and_then(|a| a.peek_user_id());
+        if auth.is_some() && expected_user.is_none() {
+            return;
+        }
+        let generation = self.fetch_generation.map(|mut fg| {
+            let next = fg.peek().wrapping_add(1);
+            fg.set(next);
+            next
+        });
+        let mut state_sig = self.state;
+        let fetch_gen_sig = self.fetch_generation;
+        spawn(async move {
+            let result = match auth {
+                Some(a) => a.call(api::get_user_settings()).await,
+                None => api::get_user_settings().await,
+            };
+            if let (Some(fg), Some(expected_gen)) = (fetch_gen_sig, generation) {
+                if *fg.peek() != expected_gen {
+                    return;
+                }
+            }
+            if let (Some(a), Some(ref uid)) = (auth, expected_user) {
+                if a.peek_user_id().as_deref() != Some(uid.as_str()) {
+                    return;
+                }
+            }
+            if let Ok(settings) = result {
+                if state_sig.peek().as_ref() != Some(&settings) {
+                    state_sig.set(Some(settings));
+                }
+            }
+        });
     }
 
     /// Get the current user settings, if loaded.
@@ -214,6 +267,7 @@ pub fn SettingsProvider(children: Element) -> Element {
         Settings::new(settings_state, loaded_signal)
             .with_auth(auth)
             .with_load_state(load_state)
+            .with_fetch_generation(fetch_generation)
     });
 
     rsx! { {children} }

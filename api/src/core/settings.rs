@@ -216,6 +216,24 @@ pub(crate) async fn update_in(
         .map_err(|e| unsaved(database_failure(Stage::Input, e)))?;
     cleanup_stale_discovery_playlists(db, navidrome, music_path, ctx, &old, &update).await;
 
+    let discovery_changed = update.discovery_enabled.is_some()
+        || update.discovery_profiles.is_some()
+        || update.discovery_track_count.is_some()
+        || update.discovery_seasonal_enabled.is_some()
+        || update.discovery_lifetime_days.is_some()
+        || update.discovery_promote_threshold.is_some();
+    let domains: &[shared::events::StateDomain] = if discovery_changed {
+        &[
+            shared::events::StateDomain::Settings,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Playlists,
+        ]
+    } else {
+        &[shared::events::StateDomain::Settings]
+    };
+    crate::events::notify_user(&ctx.id(), domains, None, None);
+
     Ok(result)
 }
 

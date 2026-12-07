@@ -2160,11 +2160,66 @@ impl From<FfiImportChoice> for ImportChoice {
     }
 }
 
-/// Callback interface for live server transfer snapshot and import-completion notifications.
+/// Monotonic per-domain revision counters sent on WS Hello / post-lag recovery.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDomainRevisions {
+    pub library: u64,
+    pub playlists: u64,
+    pub curation: u64,
+    pub mixes: u64,
+    pub discovery: u64,
+    pub settings: u64,
+}
+
+impl From<shared::events::DomainRevisions> for FfiDomainRevisions {
+    fn from(r: shared::events::DomainRevisions) -> Self {
+        Self {
+            library: r.library,
+            playlists: r.playlists,
+            curation: r.curation,
+            mixes: r.mixes,
+            discovery: r.discovery,
+            settings: r.settings,
+        }
+    }
+}
+
+/// Fine-grained curation patch pushed immediately over WebSocket for zero-latency cross-device sync.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiCurationPatch {
+    pub song_id: String,
+    pub starred: Option<bool>,
+    pub rating: Option<u8>,
+    pub dropped: Option<bool>,
+    pub kept: Option<bool>,
+}
+
+impl From<shared::events::CurationPatch> for FfiCurationPatch {
+    fn from(p: shared::events::CurationPatch) -> Self {
+        Self {
+            song_id: p.song_id,
+            starred: p.starred,
+            rating: p.rating,
+            dropped: p.dropped,
+            kept: p.kept,
+        }
+    }
+}
+
+/// Callback interface for live server transfer snapshot, import-completion, and reactive domain
+/// invalidation notifications.
 #[uniffi::export(callback_interface)]
 pub trait TransferEventListener: Send + Sync {
     fn on_transfers_changed(&self, snapshot: FfiTransferSnapshot);
     fn on_transfer_imported(&self, item: String, title: String, batch_id: Option<String>);
+    fn on_revisions_sync(&self, server_epoch: String, revisions: FfiDomainRevisions);
+    fn on_domain_changed(
+        &self,
+        domain: String,
+        rev: u64,
+        curation_patch: Option<FfiCurationPatch>,
+        resource_id: Option<String>,
+    );
 }
 
 // ============================================================================
@@ -2482,6 +2537,16 @@ impl SoulbeetCoreHandle {
                         title: String,
                         batch_id: Option<String>,
                     },
+                    RevisionsSync {
+                        server_epoch: String,
+                        revisions: FfiDomainRevisions,
+                    },
+                    DomainChanged {
+                        domain: String,
+                        rev: u64,
+                        curation_patch: Option<FfiCurationPatch>,
+                        resource_id: Option<String>,
+                    },
                 }
 
                 let item = tokio::select! {
@@ -2499,6 +2564,23 @@ impl SoulbeetCoreHandle {
                         Ok(TransferEvent::Imported { item, title, batch_id }) => {
                             Some(TransferDispatch::Imported { item, title, batch_id })
                         }
+                        Ok(TransferEvent::RevisionsSync { server_epoch, revisions }) => {
+                            Some(TransferDispatch::RevisionsSync {
+                                server_epoch,
+                                revisions: revisions.into(),
+                            })
+                        }
+                        Ok(TransferEvent::DomainChanged {
+                            domain,
+                            rev,
+                            curation_patch,
+                            resource_id,
+                        }) => Some(TransferDispatch::DomainChanged {
+                            domain: domain.as_str().to_string(),
+                            rev,
+                            curation_patch: curation_patch.map(Into::into),
+                            resource_id,
+                        }),
                         Ok(_) => None,
                         Err(broadcast::error::RecvError::Lagged(_)) => None,
                         Err(broadcast::error::RecvError::Closed) => {
@@ -2529,6 +2611,16 @@ impl SoulbeetCoreHandle {
                         title,
                         batch_id,
                     } => cb.on_transfer_imported(item, title, batch_id),
+                    TransferDispatch::RevisionsSync {
+                        server_epoch,
+                        revisions,
+                    } => cb.on_revisions_sync(server_epoch, revisions),
+                    TransferDispatch::DomainChanged {
+                        domain,
+                        rev,
+                        curation_patch,
+                        resource_id,
+                    } => cb.on_domain_changed(domain, rev, curation_patch, resource_id),
                 })
                 .await;
                 if let Err(err) = res {
@@ -2751,6 +2843,18 @@ impl SoulbeetCoreHandle {
             guard.take()
         };
         drop(prev);
+    }
+
+    /// Returns the earliest Unix timestamp (ms) at which locally mirrored SQLite contextual
+    /// mixes become stale, or `None` if unknown.
+    pub async fn get_mixes_valid_until_unix_ms(&self) -> Result<Option<i64>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            core.mixes_valid_until_unix_ms()
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
     }
 
     /// Gracefully shuts down this handle: clears any registered event listener (breaking

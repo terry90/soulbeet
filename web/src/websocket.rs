@@ -62,6 +62,7 @@ fn next_retry_count(current: u32, received_any: bool) -> u32 {
 }
 
 #[cfg(feature = "web")]
+#[allow(dead_code)]
 pub fn use_resilient_websocket<T, F, Fut, C>(connect: C, on_message: F)
 where
     T: DeserializeOwned + 'static,
@@ -73,6 +74,7 @@ where
 }
 
 #[cfg(feature = "web")]
+#[allow(dead_code)]
 pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
     connect: C,
     on_message: F,
@@ -83,13 +85,31 @@ pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
     C: Fn() -> Fut + 'static,
     Fut: Future<Output = Result<dioxus::fullstack::Websocket<(), T>, ServerFnError>> + 'static,
 {
+    use_resilient_websocket_with_state(connect, on_message, |_| {}, config)
+}
+
+#[cfg(feature = "web")]
+pub fn use_resilient_websocket_with_state<T, F, S, Fut, C>(
+    connect: C,
+    on_message: F,
+    on_state_change: S,
+    config: ReconnectConfig,
+) where
+    T: DeserializeOwned + 'static,
+    F: FnMut(T) + 'static,
+    S: FnMut(bool) + 'static,
+    C: Fn() -> Fut + 'static,
+    Fut: Future<Output = Result<dioxus::fullstack::Websocket<(), T>, ServerFnError>> + 'static,
+{
     // Store callbacks in Rc<RefCell> to allow sharing across async boundaries
     let connect = use_hook(|| Rc::new(connect));
     let on_message = use_hook(|| Rc::new(RefCell::new(on_message)));
+    let on_state_change = use_hook(|| Rc::new(RefCell::new(on_state_change)));
 
     use_future(move || {
         let connect = Rc::clone(&connect);
         let on_message = Rc::clone(&on_message);
+        let on_state_change = Rc::clone(&on_state_change);
         let config = config.clone();
 
         async move {
@@ -104,12 +124,14 @@ pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
                 let mut received_any = false;
                 match connect().await {
                     Ok(socket) => {
-                        received_any = receive_messages(socket, &on_message).await;
+                        received_any =
+                            receive_messages(socket, &on_message, &on_state_change).await;
                     }
                     Err(e) => {
                         warn!("Failed to establish WebSocket connection: {:?}", e);
                     }
                 }
+                on_state_change.borrow_mut()(false);
 
                 retry_count = next_retry_count(retry_count, received_any);
                 let delay = config.calculate_delay(retry_count);
@@ -125,19 +147,24 @@ pub fn use_resilient_websocket_with_config<T, F, Fut, C>(
 }
 
 #[cfg(feature = "web")]
-async fn receive_messages<T, F>(
+async fn receive_messages<T, F, S>(
     socket: dioxus::fullstack::Websocket<(), T>,
     on_message: &Rc<RefCell<F>>,
+    on_state_change: &Rc<RefCell<S>>,
 ) -> bool
 where
     T: DeserializeOwned,
     F: FnMut(T),
+    S: FnMut(bool),
 {
     let mut received_any = false;
     loop {
         match socket.recv().await {
             Ok(data) => {
-                received_any = true;
+                if !received_any {
+                    received_any = true;
+                    on_state_change.borrow_mut()(true);
+                }
                 on_message.borrow_mut()(data);
             }
             Err(e) => {

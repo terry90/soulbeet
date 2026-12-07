@@ -149,7 +149,29 @@ async fn mark_upgrade_status_in(
         clear_track_context_in(db, upgrade_id).await;
     }
     ArchivalUpgradeRow::mark_status_in(db, upgrade_id, status, job_id, attempts_delta, last_error)
-        .await
+        .await?;
+    if let Ok(Some(uid)) =
+        sqlx::query_scalar::<_, String>("SELECT user_id FROM archival_upgrades WHERE id = ?")
+            .bind(upgrade_id)
+            .fetch_optional(db)
+            .await
+    {
+        let domains: &[shared::events::StateDomain] = match status {
+            ArchivalUpgradeStatus::Completed => &[
+                shared::events::StateDomain::Discovery,
+                shared::events::StateDomain::Library,
+                shared::events::StateDomain::Mixes,
+            ],
+            _ => &[shared::events::StateDomain::Discovery],
+        };
+        crate::events::notify_user(
+            &crate::auth::UserId::new(&uid),
+            domains,
+            None,
+            Some(upgrade_id.to_string()),
+        );
+    }
+    Ok(())
 }
 
 fn count_dir_audio_files(dir: &Path) -> usize {
@@ -1133,6 +1155,13 @@ pub async fn enqueue_on_keep_in(
     info!(
         "Queued archival FLAC upgrade {} for '{} - {}' (was {} from {}, reason: {})",
         inserted.id, inserted.artist, inserted.title, inserted.original_codec, inserted.original_backend, reason
+    );
+
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Discovery],
+        None,
+        Some(inserted.id.clone()),
     );
 
     Ok(ArchivalUpgradeOutcome::Enqueued {

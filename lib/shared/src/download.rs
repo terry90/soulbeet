@@ -4,6 +4,7 @@ use crate::failure::{Cause, Failure, Stage};
 use crate::metadata::{Album, Track};
 use std::collections::BTreeMap;
 
+pub use crate::events::{CurationPatch, DomainRevisions, StateDomain};
 pub use crate::slskd::SearchPriority;
 
 /// Scope for a catalog-free direct search across P2P and archive backends.
@@ -965,6 +966,24 @@ pub enum DownloadEvent {
     /// The server's build id, the first frame on a socket whose client asked
     /// for it. A bundle from another build may misread every event after it.
     Build(String),
+    /// Initial handshake and post-lag reconciliation frame carrying the server build id,
+    /// ephemeral process epoch, and the user's current monotonic domain revisions.
+    Hello {
+        build_id: String,
+        server_epoch: String,
+        revisions: DomainRevisions,
+    },
+    /// Monotonic domain invalidation event emitted whenever server-side state changes.
+    DomainChanged {
+        domain: StateDomain,
+        rev: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curation_patch: Option<CurationPatch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource_id: Option<String>,
+    },
+    /// Live discovery generation progress pushed directly over WebSocket.
+    DiscoveryProgress(Box<crate::navidrome::DiscoveryProgress>),
 }
 
 /// Request payload for `POST /api/acquire-and-play`.

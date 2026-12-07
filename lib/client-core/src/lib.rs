@@ -286,6 +286,13 @@ impl SoulbeetCore {
         db::list_playlists(&self.pool).await
     }
 
+    /// Returns the earliest Unix timestamp (ms) at which locally mirrored SQLite `mix:*`
+    /// contextual mixes become stale (persisted during `SyncEngine::sync_contextual_mixes`).
+    pub async fn mixes_valid_until_unix_ms(&self) -> CoreResult<Option<i64>> {
+        let raw = db::get_cursor(&self.pool, sync::CURSOR_MIXES_VALID_UNTIL_MS).await?;
+        Ok(raw.and_then(|s| s.trim().parse::<i64>().ok()))
+    }
+
     /// Removes a user playlist from the local SQLite mirror, including its track memberships
     /// and any playlist offline pin. Rejects empty IDs and synthetic `mix:*` playlists.
     pub async fn delete_playlist_local(&self, playlist_id: &str) -> CoreResult<bool> {

@@ -749,6 +749,12 @@ async fn create_held(
     let w = written(&playlist, &tracks, ctx);
     tracks_written(&w, &new.song_ids)?;
     shows(&w, &playlist, None, new.comment.as_deref(), new.public)?;
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Playlists],
+        None,
+        Some(w.playlist.playlist_id.clone()),
+    );
     Ok(w)
 }
 
@@ -782,6 +788,12 @@ pub(crate) async fn create_smart(
     w.playlist.smart = Some(true);
     w.playlist.rules = Some(new.rules.clone());
     shows(&w, &playlist, Some(name), new.comment.as_deref(), new.public)?;
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Playlists],
+        None,
+        Some(w.playlist.playlist_id.clone()),
+    );
     Ok(w)
 }
 
@@ -847,6 +859,12 @@ pub(crate) async fn update(
         w.playlist.smart = Some(true);
         w.playlist.rules = Some(rules.clone());
         shows(&w, &playlist, name, change.comment.as_deref(), change.public)?;
+        crate::events::notify_user(
+            &ctx.id(),
+            &[shared::events::StateDomain::Playlists],
+            None,
+            Some(id.to_string()),
+        );
         return Ok(w);
     }
     let meta = PlaylistMeta {
@@ -860,6 +878,12 @@ pub(crate) async fn update(
         .map_err(PlaylistRefusal::WriteFailed)?;
     let w = written(&playlist, &tracks, ctx);
     shows(&w, &playlist, name, meta.comment, meta.public)?;
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Playlists],
+        None,
+        Some(id.to_string()),
+    );
     Ok(w)
 }
 
@@ -874,7 +898,15 @@ pub(crate) async fn delete(
     let before = owned(navi, ctx, id).await?.playlist;
     wrote(navi.delete_playlist(id).await, id).map_err(PlaylistRefusal::WriteFailed)?;
     match navi.get_playlist(id).await {
-        Ok(None) => Ok(before),
+        Ok(None) => {
+            crate::events::notify_user(
+                &ctx.id(),
+                &[shared::events::StateDomain::Playlists],
+                None,
+                Some(id.to_string()),
+            );
+            Ok(before)
+        }
         Ok(Some(_)) => Err(PlaylistRefusal::NotWritten {
             playlist_id: id.to_string(),
             name: before.name,
@@ -970,6 +1002,12 @@ async fn write_tracks(
         ..written(&playlist, &tracks, ctx)
     };
     tracks_written(&w, &after)?;
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Playlists],
+        None,
+        Some(id.to_string()),
+    );
     Ok(w)
 }
 

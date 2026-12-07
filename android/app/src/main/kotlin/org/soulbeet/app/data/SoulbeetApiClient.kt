@@ -67,7 +67,30 @@ data class ContextualMixUi(
     val navidromePlaylistId: String?,
     val trackCount: Int,
     val targetTracks: Int,
-)
+    val validUntilUnixMs: Long? = null,
+) {
+    fun sameDisplayContent(other: ContextualMixUi): Boolean =
+        slug == other.slug &&
+            kind == other.kind &&
+            i18nKey == other.i18nKey &&
+            title == other.title &&
+            subtitle == other.subtitle &&
+            countryCode == other.countryCode &&
+            localPct == other.localPct &&
+            ownedPct == other.ownedPct &&
+            offlinePriority == other.offlinePriority &&
+            excludeFromCoreTaste == other.excludeFromCoreTaste &&
+            steering == other.steering &&
+            activeFrom == other.activeFrom &&
+            activeUntil == other.activeUntil &&
+            expiresAt == other.expiresAt &&
+            navidromePlaylistId == other.navidromePlaylistId &&
+            trackCount == other.trackCount &&
+            targetTracks == other.targetTracks
+}
+
+internal fun sameDisplayMixes(a: List<ContextualMixUi>, b: List<ContextualMixUi>): Boolean =
+    a.size == b.size && a.indices.all { i -> a[i].sameDisplayContent(b[i]) }
 
 data class ContextualMixTrackUi(
     val songId: String,
@@ -968,6 +991,11 @@ class SoulbeetApiClient(
             navidromePlaylistId = obj.optNonNullString("navidrome_playlist_id"),
             trackCount = obj.optInt("track_count", 0),
             targetTracks = obj.optInt("target_tracks", 25),
+            validUntilUnixMs = if (obj.has("valid_until_unix_ms") && !obj.isNull("valid_until_unix_ms")) {
+                obj.optLong("valid_until_unix_ms")
+            } else {
+                null
+            },
         )
     }
 

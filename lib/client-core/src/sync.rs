@@ -25,6 +25,7 @@ const CURSOR_LAST_FULL_SYNC: &str = "last_full_sync_unix";
 const CURSOR_LAST_ALBUM_CREATED: &str = "last_album_created_at";
 const CURSOR_GENRES_JSON: &str = "genres_json";
 pub const CURSOR_PROMOTE_THRESHOLD: &str = "promote_threshold";
+pub const CURSOR_MIXES_VALID_UNTIL_MS: &str = "mixes_valid_until_unix_ms";
 const ALBUM_PAGE_SIZE: usize = 250;
 const ALBUM_DETAIL_CONCURRENCY: usize = 4;
 const DELTA_PAGE_SIZE: usize = 50;
@@ -1108,6 +1109,9 @@ impl SyncEngine {
         }
 
         let mixes: Vec<shared::recommendation::ContextualMixSummary> = resp.json().await?;
+        if let Some(valid_until) = mixes.iter().filter_map(|m| m.valid_until_unix_ms).min() {
+            let _ = set_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS, &valid_until.to_string()).await;
+        }
         // Record ALL active synthetic IDs upfront (before capping or fetching /playlist) so
         // transient network failures or pagination caps never delete cached offline `mix:*` rows.
         let mut active_synthetic_ids: HashSet<String> = mixes

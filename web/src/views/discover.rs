@@ -241,10 +241,13 @@ pub fn DiscoverPage() -> Element {
     let mut observed_running = use_signal(|| false);
     let mut refresh_error = use_signal(|| None::<String>);
 
-    // Poll every 2.5s while a generation is active (also catches an already-running job on mount)
+    // Fallback poll every 2.5s ONLY while generation is active AND the live WebSocket is disconnected.
     use_future(move || async move {
         loop {
             gloo_timers::future::TimeoutFuture::new(2500).await;
+            if *studio.ws_connected.peek() {
+                continue;
+            }
             #[cfg(feature = "web")]
             if web_sys::window()
                 .and_then(|w| w.document())
@@ -253,10 +256,11 @@ pub fn DiscoverPage() -> Element {
             {
                 continue;
             }
-            let server_running = progress_res
+            let server_running = studio
+                .discovery_progress
                 .peek()
-                .as_ref()
-                .and_then(|p| p.as_ref())
+                .clone()
+                .or_else(|| progress_res.peek().as_ref().and_then(|p| p.clone()))
                 .is_some_and(|p| p.status == GenerationStatus::Running);
             if server_running || *starting_refresh.peek() || *awaiting_new_run.peek() {
                 poll_tick += 1;
@@ -264,10 +268,14 @@ pub fn DiscoverPage() -> Element {
         }
     });
 
-    // React to server progress transitions (Running -> Complete / Error), ignoring any stale
-    // terminal snapshot cached from a prior run before Refresh Discovery was clicked.
+    // React to server progress transitions (Running -> Complete / Error), preferring WS-pushed
+    // `studio.discovery_progress` and falling back to the initial HTTP snapshot on cold mount.
     use_effect(move || {
-        let current = progress_res.read().as_ref().and_then(|p| p.clone());
+        let current = studio
+            .discovery_progress
+            .read()
+            .clone()
+            .or_else(|| progress_res.read().as_ref().and_then(|p| p.clone()));
         let fresh_terminal = current.as_ref().is_some_and(|p| {
             is_fresh_terminal_progress(
                 p,
@@ -343,7 +351,11 @@ pub fn DiscoverPage() -> Element {
         Some(Ok(c)) => Some(c.clone()),
         _ => None,
     };
-    let current_progress = progress_res.read().as_ref().and_then(|p| p.clone());
+    let current_progress = studio
+        .discovery_progress
+        .read()
+        .clone()
+        .or_else(|| progress_res.read().as_ref().and_then(|p| p.clone()));
     let is_generating = starting_refresh()
         || awaiting_new_run()
         || current_progress
@@ -370,11 +382,12 @@ pub fn DiscoverPage() -> Element {
         if refresh_disabled {
             return;
         }
-        let prev_started = progress_res
+        let prev_started = studio
+            .discovery_progress
             .peek()
-            .as_ref()
-            .and_then(|p| p.as_ref())
-            .and_then(|p| p.started_at.clone());
+            .clone()
+            .or_else(|| progress_res.peek().as_ref().and_then(|p| p.clone()))
+            .and_then(|p| p.started_at);
         pre_click_started_at.set(prev_started);
         refresh_error.set(None);
         starting_refresh.set(true);
