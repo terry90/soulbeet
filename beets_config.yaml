@@ -22,8 +22,18 @@ match:
   strong_rec_thresh: 0.10
   max_rec:
     missing_tracks: low
+  # Disable beets 2.11+ data_source mismatch penalties for untagged downloads.
+  # On :medium and :full tiers, chroma (AcoustidPlugin) and musicbrainz both
+  # inherit MetadataSourcePlugin, so beets sees len(metadata_source_plugins) > 1
+  # and penalizes every track and album where before=None and after=MusicBrainz,
+  # pushing exact matches above strong_rec_thresh (0.10) into manual review.
+  # Setting distance_weights.data_source to 0.0 zeroes both raw and max distance
+  # impact; musicbrainz.data_source_mismatch_penalty reinforces this at the source.
+  distance_weights:
+    data_source: 0.0
 musicbrainz:
-  searchlimit: 20            # Recommendation from: https://github.com/kernitus/beets-oldestdate
+  search_limit: 20           # Recommendation from: https://github.com/kernitus/beets-oldestdate
+  data_source_mismatch_penalty: 0.0
   extra_tags:                # Enable improved MediaBrainz queries from tags.
     [
       catalognum,

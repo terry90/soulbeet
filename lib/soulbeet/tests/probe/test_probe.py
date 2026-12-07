@@ -1,5 +1,8 @@
+import json
 import os
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -40,6 +43,7 @@ def test_shipped_config_is_clean(run_probe, tmp_path):
     assert "mbtwopass" in report["loaded"]
     assert report["plugin_errors"] == []
     assert "MusicBrainz" in report["metadata_sources"]
+    assert report["data_source_penalty_sources"] == []
     assert report["pluginpath"] == [str(REPO_PLUGINS)]
     assert report["autotag"] is True
     assert report["import_hook"] is True
@@ -285,3 +289,218 @@ def test_probe_reuses_instances_and_ignores_non_string_cls_name(run_probe, tmp_p
     errs = errors_by_plugin(report)
     assert "badnamecrash" in errs
     assert "non-string name descriptor crash" in errs["badnamecrash"]
+
+
+def test_shipped_config_medium_tier_has_no_data_source_penalty(run_probe, tmp_path):
+    cfg = yaml.safe_load((REPO / "beets_config.yaml").read_text())
+    cfg["plugins"] = tier_plugins("medium")
+    cfg["pluginpath"] = [str(REPO_PLUGINS)]
+    path = tmp_path / "shipped-medium.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+
+    report = run_probe(path)
+    assert report["fatal"] is None
+    assert report["plugin_errors"] == []
+    assert set(report["metadata_sources"]) == {"Acoustid", "MusicBrainz"}
+    assert report["data_source_penalty_sources"] == []
+
+
+def test_custom_config_chroma_and_musicbrainz_flags_data_source_penalty(
+    run_probe, tmp_path
+):
+    cfg = tmp_path / "custom-medium.yaml"
+    cfg.write_text(yaml.safe_dump({"plugins": "chroma musicbrainz"}))
+
+    report = run_probe(cfg)
+    assert report["fatal"] is None
+    assert set(report["metadata_sources"]) == {"Acoustid", "MusicBrainz"}
+    assert report["data_source_penalty_sources"] == ["MusicBrainz"]
+
+
+def test_custom_config_zeroing_weight_or_penalty_clears_data_source_warning(
+    run_probe, tmp_path
+):
+    weight_zero = tmp_path / "weight-zero.yaml"
+    weight_zero.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": "chroma musicbrainz",
+                "match": {"distance_weights": {"data_source": 0.0}},
+            }
+        )
+    )
+    report_w = run_probe(weight_zero)
+    assert report_w["fatal"] is None
+    assert report_w["data_source_penalty_sources"] == []
+
+    penalty_zero = tmp_path / "penalty-zero.yaml"
+    penalty_zero.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": "chroma musicbrainz",
+                "musicbrainz": {"data_source_mismatch_penalty": 0.0},
+            }
+        )
+    )
+    report_p = run_probe(penalty_zero)
+    assert report_p["fatal"] is None
+    assert report_p["data_source_penalty_sources"] == []
+
+
+def test_invalid_data_source_weight_type_is_fatal(run_probe, tmp_path):
+    bad_weight = tmp_path / "bad-weight.yaml"
+    bad_weight.write_text(
+        yaml.safe_dump(
+            {
+                "plugins": "chroma musicbrainz",
+                "match": {"distance_weights": {"data_source": "0.0"}},
+            }
+        )
+    )
+    report = run_probe(bad_weight)
+    assert report["fatal"] is not None
+    assert report["fatal"].startswith("configuration error:"), report["fatal"]
+
+
+def test_shipped_config_medium_tier_scores_clean_album_and_singleton_as_strong(
+    tmp_path,
+):
+    """Regression test for beets 2.11+ data_source mismatch penalty when chroma
+    and musicbrainz are both enabled."""
+    measure_script = """
+import json, optparse, sys
+import beets.ui as ui
+from beets import metadata_plugins, plugins
+from beets.autotag.distance import distance as album_distance, track_distance
+from beets.autotag.hooks import AlbumInfo, AlbumMatch, TrackInfo, TrackMatch
+from beets.autotag.match import _recommendation
+from beets.library import Item
+
+ui._configure(optparse.Values({"config": sys.argv[1]}))
+plugins.load_plugins()
+
+tracks = [
+    TrackInfo(
+        title=f"Track {i}",
+        track_id=f"rec-{i}",
+        artist="Test Artist",
+        length=200.0,
+        index=i,
+        medium=1,
+        medium_index=i,
+        data_source="MusicBrainz",
+    )
+    for i in range(1, 4)
+]
+album_info = AlbumInfo(
+    tracks=tracks,
+    album="Test Album",
+    album_id="rel-1",
+    artist="Test Artist",
+    artist_id="art-1",
+    data_source="MusicBrainz",
+    mediums=1,
+)
+items = [
+    Item(
+        artist="Test Artist",
+        albumartist="Test Artist",
+        album="Test Album",
+        title=f"Track {i}",
+        track=i,
+        tracktotal=3,
+        disc=1,
+        disctotal=1,
+        length=200.0,
+    )
+    for i in range(1, 4)
+]
+pairs = list(zip(items, tracks))
+a_dist = album_distance(items, album_info, pairs)
+a_rec = _recommendation([AlbumMatch(a_dist, album_info, dict(pairs), [], [])])
+
+t_dist = track_distance(items[0], tracks[0], incl_artist=True)
+t_rec = _recommendation([TrackMatch(t_dist, tracks[0], items[0])])
+
+mb = next(
+    p
+    for p in metadata_plugins.find_metadata_source_plugins()
+    if p.data_source == "MusicBrainz"
+)
+print(
+    json.dumps(
+        {
+            "sources": [
+                p.data_source for p in metadata_plugins.find_metadata_source_plugins()
+            ],
+            "album_dist": float(a_dist),
+            "album_ds_penalty": (
+                float(a_dist["data_source"]) if "data_source" in a_dist._penalties else 0.0
+            ),
+            "album_keys": list(a_dist.keys()),
+            "album_rec": a_rec.name,
+            "track_dist": float(t_dist),
+            "track_ds_penalty": (
+                float(t_dist["data_source"]) if "data_source" in t_dist._penalties else 0.0
+            ),
+            "track_keys": list(t_dist.keys()),
+            "track_rec": t_rec.name,
+            "mb_search_limit": mb.config["search_limit"].get(int),
+        }
+    )
+)
+"""
+
+    def measure(cfg_path):
+        home = tmp_path / f"home-{cfg_path.stem}"
+        beetsdir = tmp_path / f"beetsdir-{cfg_path.stem}"
+        home.mkdir()
+        beetsdir.mkdir()
+        env = dict(os.environ)
+        env.update(
+            HOME=str(home),
+            BEETSDIR=str(beetsdir),
+            NO_COLOR="1",
+            HTTP_PROXY="http://127.0.0.1:9",
+            HTTPS_PROXY="http://127.0.0.1:9",
+        )
+        out = subprocess.check_output(
+            [sys.executable, "-P", "-c", measure_script, str(cfg_path)],
+            env=env,
+            cwd=tmp_path,
+            text=True,
+            timeout=60,
+        )
+        return json.loads(out.strip().splitlines()[-1])
+
+    # Without the fix, chroma + musicbrainz pushes a clean album above 0.10.
+    unfixed = tmp_path / "unfixed.yaml"
+    unfixed.write_text(
+        yaml.safe_dump(
+            {"plugins": "chroma musicbrainz", "match": {"strong_rec_thresh": 0.10}}
+        )
+    )
+    before = measure(unfixed)
+    assert set(before["sources"]) == {"Acoustid", "MusicBrainz"}
+    assert before["album_dist"] > 0.10
+    assert "data_source" in before["album_keys"]
+    assert before["album_rec"] != "strong"
+    assert before["track_ds_penalty"] > 0.0
+
+    # With shipped beets_config.yaml + medium tier plugins, penalty is 0.0 and both are strong.
+    shipped = yaml.safe_load((REPO / "beets_config.yaml").read_text())
+    shipped["plugins"] = tier_plugins("medium")
+    shipped["pluginpath"] = [str(REPO_PLUGINS)]
+    fixed = tmp_path / "fixed.yaml"
+    fixed.write_text(yaml.safe_dump(shipped))
+    after = measure(fixed)
+    assert set(after["sources"]) == {"Acoustid", "MusicBrainz"}
+    assert after["album_ds_penalty"] == 0.0
+    assert "data_source" not in after["album_keys"]
+    assert after["album_dist"] < 0.10
+    assert after["album_rec"] == "strong"
+    assert after["track_ds_penalty"] == 0.0
+    assert "data_source" not in after["track_keys"]
+    assert after["track_dist"] < 0.10
+    assert after["track_rec"] == "strong"
+    assert after["mb_search_limit"] == 20
