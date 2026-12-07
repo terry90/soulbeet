@@ -47,7 +47,11 @@ pub(crate) fn settings_fields(s: &UserSettings) -> Map<String, Value> {
     let Value::Object(fields) = json!({
         "auto_delete_enabled": s.auto_delete_enabled,
         "accept_shares": s.accept_shares,
-        "listenbrainz": {"username": s.listenbrainz_username, "token_saved": saved(&s.listenbrainz_token)},
+        "listenbrainz": {
+            "username": s.listenbrainz_username,
+            "token_saved": saved(&s.listenbrainz_token),
+            "publish_feedback": s.listenbrainz_publish_feedback,
+        },
         "discovery": {
             "enabled": s.discovery_enabled,
             "seasonal_enabled": s.discovery_seasonal_enabled,
@@ -285,6 +289,8 @@ fn argument_of(setting: Setting) -> &'static str {
         Setting::EndlessFeel => "endless_feel",
         Setting::EndlessBatchSize => "endless_batch_size",
         Setting::EndlessTriggerRemaining => "endless_trigger_remaining",
+        // Not exposed in MCP `update_settings` (read-only in `get_settings`, managed in Settings UI).
+        Setting::ListenBrainzPublishFeedback => "listenbrainz_publish_feedback",
     }
 }
 
@@ -390,7 +396,7 @@ mod tests {
             json!({
                 "auto_delete_enabled": false,
                 "accept_shares": true,
-                "listenbrainz": {"username": "alice_lb", "token_saved": true},
+                "listenbrainz": {"username": "alice_lb", "token_saved": true, "publish_feedback": false},
                 "discovery": {"enabled": false, "seasonal_enabled": true, "profiles": ["Conservative", "Balanced", "Adventurous"],
                     "track_count": {"Conservative": 10, "Balanced": 10, "Adventurous": 10},
                     "lifetime_days": {"Conservative": 7, "Balanced": 7, "Adventurous": 7},

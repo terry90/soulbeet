@@ -176,8 +176,62 @@ impl ListeningHistory for ListenBrainzHistory {
                             .and_then(|m| m.artist_mbids.first().cloned()),
                     },
                     title: meta.track_name,
-                    mbid: mapping.and_then(|m| m.recording_mbid),
+                    mbid: mapping.and_then(|m| m.recording_mbid).or(f.recording_mbid),
                 })
+            })
+            .collect())
+    }
+
+    async fn hated(&self) -> Result<Vec<TrackRef>, HistoryError> {
+        Ok(self
+            .client
+            .user_hated(&self.user)
+            .await?
+            .into_iter()
+            .filter_map(|f| {
+                let top_mbid = f
+                    .recording_mbid
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                match f.track_metadata {
+                    Some(meta) => {
+                        let mapping = meta.mbid_mapping;
+                        let mbid = top_mbid.or_else(|| {
+                            mapping
+                                .as_ref()
+                                .and_then(|m| m.recording_mbid.as_deref())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string)
+                        });
+                        if mbid.is_none()
+                            && (meta.artist_name.trim().is_empty()
+                                || meta.track_name.trim().is_empty())
+                        {
+                            return None;
+                        }
+                        Some(TrackRef {
+                            artist: ArtistRef {
+                                name: meta.artist_name,
+                                mbid: mapping
+                                    .as_ref()
+                                    .and_then(|m| m.artist_mbids.first().cloned()),
+                            },
+                            title: meta.track_name,
+                            mbid,
+                        })
+                    }
+                    None => top_mbid.map(|mbid| TrackRef {
+                        artist: ArtistRef {
+                            name: String::new(),
+                            mbid: None,
+                        },
+                        title: String::new(),
+                        mbid: Some(mbid),
+                    }),
+                }
             })
             .collect())
     }
@@ -415,5 +469,46 @@ mod tests {
         assert!(known
             .recording_mbids
             .contains("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+    }
+
+    #[tokio::test]
+    async fn hated_reads_mbid_only_and_metadata_entries() {
+        let hated_body = serde_json::json!({
+            "feedback": [
+                {
+                    "recording_mbid": "11111111-1111-4111-8111-111111111111",
+                    "track_metadata": {
+                        "artist_name": "Vela Norte",
+                        "track_name": "Skip Me",
+                        "mbid_mapping": {
+                            "artist_mbids": ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+                            "recording_mbid": "11111111-1111-4111-8111-111111111111"
+                        }
+                    }
+                },
+                {
+                    "recording_mbid": "22222222-2222-4222-8222-222222222222",
+                    "track_metadata": null
+                }
+            ]
+        })
+        .to_string();
+
+        let (base, _) = serve(vec![ok(&hated_body)]);
+        let client = ListenBrainzClient::new(&base, None, Pace::immediate()).unwrap();
+        let h = ListenBrainzHistory::new(Arc::new(client), "rob");
+        let hated = h.hated().await.unwrap();
+        assert_eq!(hated.len(), 2);
+        assert_eq!(hated[0].artist.name, "Vela Norte");
+        assert_eq!(hated[0].title, "Skip Me");
+        assert_eq!(
+            hated[0].mbid.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+        assert_eq!(hated[1].artist.name, "");
+        assert_eq!(
+            hated[1].mbid.as_deref(),
+            Some("22222222-2222-4222-8222-222222222222")
+        );
     }
 }

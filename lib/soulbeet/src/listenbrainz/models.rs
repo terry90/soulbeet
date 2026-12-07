@@ -29,6 +29,39 @@ pub(crate) struct FeedbackPage {
     pub feedback: Vec<LbFeedback>,
 }
 
+/// ListenBrainz recording feedback score (`POST /1/feedback/recording-feedback`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedbackScore {
+    /// Loved (`1`).
+    Love,
+    /// Hated (`-1`).
+    Hate,
+    /// Remove any existing feedback (`0`).
+    Clear,
+}
+
+impl FeedbackScore {
+    pub const fn as_i8(self) -> i8 {
+        match self {
+            Self::Love => 1,
+            Self::Hate => -1,
+            Self::Clear => 0,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct RecordingFeedbackSubmission<'a> {
+    pub recording_mbid: &'a str,
+    pub score: i8,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct StatusOk {
+    #[allow(dead_code)]
+    pub status: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct ArtistMbids<'a> {
     pub artist_mbids: &'a [String],
@@ -100,13 +133,16 @@ pub struct LbFeedback {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FeedbackTrack {
+    #[serde(default, deserialize_with = "null_as_default")]
     pub artist_name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
     pub track_name: String,
     pub mbid_mapping: Option<MbidMapping>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct MbidMapping {
+    #[serde(default, deserialize_with = "null_as_default")]
     pub artist_mbids: Vec<String>,
     pub recording_mbid: Option<String>,
 }

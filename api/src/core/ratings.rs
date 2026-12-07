@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
 use shared::navidrome::{DeletionReason, DiscoveryTrack, SyncResult};
+use soulbeet::listenbrainz::models::FeedbackScore;
 use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::navidrome::{NavidromeClient, StarTarget};
 use soulbeet::NavidromeError;
@@ -15,7 +16,7 @@ use tracing::{debug, info, warn};
 
 use crate::auth::{UserCtx, UserId};
 use crate::core::delete_guard::paths::NO_LIBRARY_ROOT;
-use crate::core::delete_guard::staging::{remove_staged_in, StagedOutcome};
+use crate::core::delete_guard::staging::{remove_staged_with_mbid_in, StagedOutcome};
 use crate::core::delete_guard::{paths, pending_track_of, song_not_found};
 use crate::core::delete_guard::{ForgetVia, Guard, NotRemoved, Origin, Verdict};
 use crate::core::discovery::{
@@ -24,6 +25,7 @@ use crate::core::discovery::{
 use crate::core::folders::folder_not_found;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library::{album_not_found, navidrome_failure, navidrome_for};
+use crate::core::listenbrainz_feedback;
 use crate::core::{database_failure, logged};
 use crate::import_queue::{ImportQueue, IMPORT_QUEUE};
 use crate::models::deletion_block::{DeletionBlockRow, KeptTrack};
@@ -67,6 +69,8 @@ pub(crate) struct Annotated {
     pub album: Option<String>,
     pub previous_rating: Option<u8>,
     pub previously_starred: bool,
+    /// MusicBrainz recording ID when the target is a song and Navidrome reported one.
+    pub recording_mbid: Option<String>,
 }
 
 /// Why a rating or star was not made.
@@ -146,12 +150,25 @@ pub(crate) async fn rate(
     rating: u8,
 ) -> Result<Annotated, NotSet> {
     let (annotated, song) = read(navi, target).await.map_err(NotSet::Refused)?;
-    if let Some(song) = song.filter(|_| rating > 0) {
-        rating_refusal(guard, user, &song, rating).await?;
+    if let Some(ref song) = song {
+        if rating > 0 {
+            rating_refusal(guard, user, song, rating).await?;
+        }
     }
     navi.set_rating(target.id(), rating)
         .await
         .map_err(|e| NotSet::WriteFailed(write_failure(target, &e)))?;
+    if let Some(ref song) = song {
+        listenbrainz_feedback::spawn_publish_transition(
+            guard.db.clone(),
+            user.as_str(),
+            song.music_brainz_id.as_deref(),
+            song.starred.is_some(),
+            song.user_rating,
+            song.starred.is_some(),
+            (rating > 0).then_some(rating),
+        );
+    }
     let patch = matches!(target, Target::Song(_)).then(|| shared::events::CurationPatch {
         song_id: target.id().to_string(),
         starred: None,
@@ -205,6 +222,7 @@ async fn read(
                 album: song.album.clone(),
                 previous_rating: rated(song.user_rating),
                 previously_starred: song.starred.is_some(),
+                recording_mbid: song.music_brainz_id.clone(),
             };
             Ok((annotated, Some(song)))
         }
@@ -218,6 +236,7 @@ async fn read(
                 album: None,
                 previous_rating: rated(album.user_rating),
                 previously_starred: album.starred.is_some(),
+                recording_mbid: None,
             };
             Ok((annotated, None))
         }
@@ -671,7 +690,20 @@ pub(crate) async fn sync_in(
                         info!("Skipped promoting track {}: {}", track.title, e.message)
                     }
                     Err(e) => warn!("Failed to promote track {}: {}", track.title, e.message),
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if listenbrainz_feedback::effective_feedback_state(
+                            song.starred.is_some(),
+                            song.user_rating,
+                        ) == Some(FeedbackScore::Love)
+                        {
+                            listenbrainz_feedback::spawn_publish_if_enabled(
+                                deps.db.clone(),
+                                &ctx.user_id,
+                                song.music_brainz_id.as_deref(),
+                                FeedbackScore::Love,
+                            );
+                        }
+                    }
                 }
                 // The owner rated it to keep, so a promote that failed leaves it for the next sync.
                 // A file already gone holds nothing to keep, and expiry ends its track.
@@ -882,11 +914,19 @@ pub(crate) async fn remove_disliked_pending_in(
         else {
             continue;
         };
+        let mbid = listenbrainz_feedback::normalize_recording_mbid(song.music_brainz_id.as_deref());
         let (folder_user_id, result) = match Folder::get_by_id_in(db, &track.folder_id).await {
             Ok(Some(folder)) => {
                 let uid = folder.user_id.clone();
-                let res =
-                    remove_staged_in(db, queue, track, &folder, StagedOutcome::Removed).await;
+                let res = remove_staged_with_mbid_in(
+                    db,
+                    queue,
+                    track,
+                    &folder,
+                    StagedOutcome::Removed,
+                    mbid.as_deref(),
+                )
+                .await;
                 (Some(uid), res)
             }
             Ok(None) => (None, Err(folder_not_found())),
@@ -898,6 +938,14 @@ pub(crate) async fn remove_disliked_pending_in(
             }
             Err(f) => warn!("Failed to remove track {}: {}", track.title, logged(f)),
             Ok(()) => {
+                if let Some(uid) = folder_user_id.as_deref() {
+                    listenbrainz_feedback::spawn_publish_if_enabled(
+                        db.clone(),
+                        uid,
+                        mbid.as_deref(),
+                        FeedbackScore::Hate,
+                    );
+                }
                 if !song.id.is_empty() && track.song_id.as_deref() != Some(song.id.as_str()) {
                     crate::core::sonic::SONIC
                         .remove_song_ids_in(db, std::slice::from_ref(&song.id))
@@ -973,6 +1021,11 @@ async fn auto_delete_songs_with_options(
         }
         let entry = match guard.check_song(actor, &song.id).await {
             Ok(Verdict::Library(checked)) if checked.song.rating == 1 => {
+                let mbid = checked
+                    .song
+                    .mbz_recording_id
+                    .clone()
+                    .or_else(|| song.music_brainz_id.clone());
                 let forget = ForgetVia::Queue(queue.clone());
                 let reason = DeletionReason::Disliked;
                 // Its only warning, an unrecorded deletion, is logged where it happens.
@@ -980,6 +1033,14 @@ async fn auto_delete_songs_with_options(
                     .carry_out(actor, checked, reason, origin, forget)
                     .await;
                 let failure = done.err().map(NotRemoved::into_failure);
+                if failure.is_none() {
+                    listenbrainz_feedback::spawn_publish_if_enabled(
+                        guard.db.clone(),
+                        actor.as_str(),
+                        mbid.as_deref(),
+                        FeedbackScore::Hate,
+                    );
+                }
                 if failure.as_ref().map(|f| f.code) == Some(FailureCode::DeleteDailyLimit) {
                     room_used_up = failure.clone();
                 }
@@ -999,14 +1060,32 @@ async fn auto_delete_songs_with_options(
                 } else {
                     let remove =
                         SyncedTrack::of(song, SyncAction::RemoveFromDiscovery, Some(&track));
+                    let mbid = listenbrainz_feedback::normalize_recording_mbid(
+                        song.music_brainz_id.as_deref(),
+                    );
                     let result = match Folder::get_by_id_in(guard.db, &track.folder_id).await {
                         Ok(Some(folder)) => {
-                            remove_staged_in(guard.db, queue, &track, &folder, StagedOutcome::Removed)
-                                .await
+                            remove_staged_with_mbid_in(
+                                guard.db,
+                                queue,
+                                &track,
+                                &folder,
+                                StagedOutcome::Removed,
+                                mbid.as_deref(),
+                            )
+                            .await
                         }
                         Ok(None) => Err(folder_not_found()),
                         Err(e) => Err(database_failure(Stage::Delete, e)),
                     };
+                    if result.is_ok() {
+                        listenbrainz_feedback::spawn_publish_if_enabled(
+                            guard.db.clone(),
+                            actor.as_str(),
+                            mbid.as_deref(),
+                            FeedbackScore::Hate,
+                        );
+                    }
                     if result.is_ok()
                         && !song.id.is_empty()
                         && track.song_id.as_deref() != Some(song.id.as_str())
@@ -1156,6 +1235,7 @@ mod tests {
                 album: Some("Winter Songs".into()),
                 previous_rating: Some(4),
                 previously_starred: false,
+                recording_mbid: Some("0a2f7e4b-6c1d-4e8a-9b3f-5d7c1e2a4b6c".into()),
             }
         );
         // A setting that cannot be read refuses too; clearing a rating reads none.
@@ -1360,6 +1440,7 @@ mod tests {
                 album: None,
                 previous_rating: None,
                 previously_starred: true,
+                recording_mbid: None,
             }
         );
         assert_eq!(

@@ -41,6 +41,15 @@ impl Pace {
         timeout: Duration::from_secs(60),
     };
 
+    /// Tighter pace for fire-and-forget ListenBrainz recording feedback writes so transient
+    /// outages do not stall the shared MetaBrainz host gate.
+    pub const METABRAINZ_FEEDBACK: Pace = Pace {
+        min_interval: Duration::from_millis(1000),
+        backoff: Duration::from_millis(1000),
+        retries: 1,
+        timeout: Duration::from_secs(15),
+    };
+
     pub const DEEZER: Pace = Pace {
         min_interval: Duration::from_millis(250),
         backoff: Duration::from_millis(5000),

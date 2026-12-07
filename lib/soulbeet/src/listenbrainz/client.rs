@@ -113,6 +113,45 @@ impl ListenBrainzClient {
         Ok(page.map(|p| p.feedback).unwrap_or_default())
     }
 
+    pub async fn user_hated(&self, user: &str) -> Result<Vec<LbFeedback>, RemoteError> {
+        let path = format!(
+            "/1/feedback/user/{}/get-feedback?score=-1&metadata=true&count=1000",
+            path_segment(user)
+        );
+        let page: Option<FeedbackPage> = self.http.get(&path).await?;
+        Ok(page.map(|p| p.feedback).unwrap_or_default())
+    }
+
+    /// Submits recording feedback (`1` loved, `-1` hated, `0` clear) to ListenBrainz.
+    /// Requires a saved user token.
+    pub async fn submit_recording_feedback(
+        &self,
+        recording_mbid: &str,
+        score: FeedbackScore,
+    ) -> Result<(), RemoteError> {
+        if !self.has_token() {
+            return Err(RemoteError::Status {
+                service: "ListenBrainz",
+                status: 401,
+                body: "ListenBrainz token is required to submit recording feedback".into(),
+            });
+        }
+        let mbid = recording_mbid.trim();
+        if mbid.is_empty() {
+            return Err(RemoteError::Status {
+                service: "ListenBrainz",
+                status: 400,
+                body: "recording_mbid must not be empty".into(),
+            });
+        }
+        let body = RecordingFeedbackSubmission {
+            recording_mbid: mbid,
+            score: score.as_i8(),
+        };
+        let _: Option<StatusOk> = self.http.post("/1/feedback/recording-feedback", &body).await?;
+        Ok(())
+    }
+
     pub async fn similar_users(&self, user: &str) -> Result<Vec<SimilarUser>, RemoteError> {
         let path = format!("/1/user/{}/similar-users", path_segment(user));
         let page: Option<Payload<Vec<SimilarUser>>> = self.http.get(&path).await?;
@@ -640,6 +679,50 @@ mod tests {
         assert_eq!(
             mapping.recording_mbid.as_deref(),
             Some("40313583-d07e-4ed3-a2db-1a6d3f63906e")
+        );
+    }
+
+    #[tokio::test]
+    async fn hated_tracks_hit_score_minus_one_endpoint() {
+        let body = r#"{"feedback":[{"recording_mbid":"11111111-1111-4111-8111-111111111111","track_metadata":{"artist_name":"Static Harbor","track_name":"Bad Signal"}}]}"#;
+        let (base, seen) = serve(vec![ok(body)]);
+        let lb = ListenBrainzClient::new(&base, None, Pace::immediate()).unwrap();
+        let hated = lb.user_hated("rob").await.unwrap();
+        assert_eq!(
+            seen.lock().unwrap()[0].target,
+            "/1/feedback/user/rob/get-feedback?score=-1&metadata=true&count=1000"
+        );
+        assert_eq!(hated.len(), 1);
+        assert_eq!(
+            hated[0].recording_mbid.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+    }
+
+    #[tokio::test]
+    async fn submit_recording_feedback_requires_token_and_posts_score() {
+        let (base, seen) = serve(vec![ok(r#"{"status":"ok"}"#)]);
+        let no_token = ListenBrainzClient::new(&base, None, Pace::immediate()).unwrap();
+        let err = no_token
+            .submit_recording_feedback("45f17c9f-41d0-42b7-82d4-f2be545aadbb", FeedbackScore::Love)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RemoteError::Status { status: 401, .. }));
+        assert!(seen.lock().unwrap().is_empty());
+
+        let with_token =
+            ListenBrainzClient::new(&base, Some("my-secret".into()), Pace::immediate()).unwrap();
+        with_token
+            .submit_recording_feedback("45f17c9f-41d0-42b7-82d4-f2be545aadbb", FeedbackScore::Love)
+            .await
+            .unwrap();
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].target, "/1/feedback/recording-feedback");
+        assert_eq!(reqs[0].authorization.as_deref(), Some("Token my-secret"));
+        assert_eq!(
+            reqs[0].body,
+            r#"{"recording_mbid":"45f17c9f-41d0-42b7-82d4-f2be545aadbb","score":1}"#
         );
     }
 

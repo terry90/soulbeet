@@ -627,6 +627,7 @@ impl DiscoveryRejectionRow {
                 (id, user_id, artist_key, track_key, artist, track, recording_mbid, reason) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(user_id, artist_key, track_key) DO UPDATE SET \
+                recording_mbid = COALESCE(excluded.recording_mbid, discovery_rejections.recording_mbid), \
                 reason = excluded.reason, \
                 created_at = CURRENT_TIMESTAMP",
         )

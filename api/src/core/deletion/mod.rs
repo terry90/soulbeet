@@ -204,7 +204,17 @@ pub(crate) async fn confirm(
                     let removed =
                         guard.carry_out(&app.user, checked, taken.reason, &origin, forget);
                     match removed.await {
-                        Ok(warnings) => ConfirmOutcome::Deleted { song, warnings },
+                        Ok(warnings) => {
+                            if taken.reason == DeletionReason::Disliked {
+                                crate::core::listenbrainz_feedback::spawn_publish_if_enabled(
+                                    guard.db.clone(),
+                                    app.user.as_str(),
+                                    song.mbz_recording_id.as_deref(),
+                                    soulbeet::listenbrainz::models::FeedbackScore::Hate,
+                                );
+                            }
+                            ConfirmOutcome::Deleted { song, warnings }
+                        }
                         Err(not_removed) => ConfirmOutcome::Refused(not_removed.into_failure()),
                     }
                 }

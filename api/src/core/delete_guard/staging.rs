@@ -48,8 +48,21 @@ pub(crate) async fn remove_staged_in(
     folder: &Folder,
     outcome: StagedOutcome,
 ) -> Result<(), Failure> {
+    remove_staged_with_mbid_in(db, queue, track, folder, outcome, None).await
+}
+
+/// Like `remove_staged_in`, preserving `recording_mbid` on the recorded `discovery_rejections`
+/// entry when `outcome == StagedOutcome::Removed`.
+pub(crate) async fn remove_staged_with_mbid_in(
+    db: &SqlitePool,
+    queue: &ImportQueue,
+    track: &DiscoveryTrack,
+    folder: &Folder,
+    outcome: StagedOutcome,
+    recording_mbid: Option<&str>,
+) -> Result<(), Failure> {
     claim_removal_in(db, track).await?;
-    remove_claimed_in(db, queue, track, folder, outcome).await
+    remove_claimed_with_mbid_in(db, queue, track, folder, outcome, recording_mbid).await
 }
 
 /// Claims `track` for its removal, Pending to Removing (D16): `track_not_pending` when another
@@ -77,12 +90,13 @@ pub(crate) async fn claim_removal_in(
 /// another user; a file already gone is only marked. The file goes through unlink_if_same with
 /// the identity read just before; empty parents are pruned up to the profile folder, and the
 /// file's item is dropped from the profile folder's library through `queue` (forget_detached).
-pub(crate) async fn remove_claimed_in(
+pub(crate) async fn remove_claimed_with_mbid_in(
     db: &SqlitePool,
     queue: &ImportQueue,
     track: &DiscoveryTrack,
     folder: &Folder,
     outcome: StagedOutcome,
+    recording_mbid: Option<&str>,
 ) -> Result<(), Failure> {
     let stored = Path::new(&track.path);
     let removed = match tokio::fs::canonicalize(stored).await {
@@ -132,7 +146,7 @@ pub(crate) async fn remove_claimed_in(
             &folder.user_id,
             &track.artist,
             &track.title,
-            None,
+            recording_mbid,
             outcome.as_str(),
         )
         .await
