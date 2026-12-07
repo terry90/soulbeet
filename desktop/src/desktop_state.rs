@@ -3844,7 +3844,10 @@ impl DesktopStudio {
             let mut last_local_hour: u32 = chrono::Timelike::hour(&chrono::Local::now());
             let mut mixes_valid_until_ms: Option<i64> =
                 core.mixes_valid_until_unix_ms().await.ok().flatten();
-            let mut boundary_tick_count: u32 = 0;
+            let mut boundary_interval = tokio::time::interval(Duration::from_secs(16));
+            boundary_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut liveness_interval = tokio::time::interval(Duration::from_secs(2));
+            liveness_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
             let trigger_silent_domain_sync = |domain_sync_gen: &Arc<AtomicU64>,
                                               core: &Arc<SoulbeetCore>,
@@ -3987,9 +3990,10 @@ impl DesktopStudio {
                                 }
                             }
                             Ok(TransferEvent::DomainChanged { domain, rev, .. }) => {
-                                if rev >= applied_revisions.get(domain) {
-                                    applied_revisions.set(domain, rev);
+                                if rev <= applied_revisions.get(domain) {
+                                    continue;
                                 }
+                                applied_revisions.set(domain, rev);
                                 trigger_silent_domain_sync(
                                     &domain_sync_gen,
                                     &core,
@@ -4020,24 +4024,25 @@ impl DesktopStudio {
                             Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
-                    _ = tokio::time::sleep(Duration::from_secs(2)) => {
-                        boundary_tick_count = boundary_tick_count.wrapping_add(1);
-                        if boundary_tick_count % 8 == 0 {
-                            let cur_hour = chrono::Timelike::hour(&chrono::Local::now());
-                            let now_ms = Utc::now().timestamp_millis();
-                            let expired = mixes_valid_until_ms.is_some_and(|until| now_ms >= until);
-                            if cur_hour != last_local_hour || expired {
-                                last_local_hour = cur_hour;
-                                // Advance optimistically by 60s so we never tight-loop while sync runs.
-                                mixes_valid_until_ms = Some(now_ms + 60_000);
-                                trigger_silent_domain_sync(
-                                    &domain_sync_gen,
-                                    &core,
-                                    &gen_arc,
-                                    my_gen,
-                                    studio,
-                                );
-                            } else if let Ok(Some(fresh_until)) = core.mixes_valid_until_unix_ms().await {
+                    _ = liveness_interval.tick() => {}
+                    _ = boundary_interval.tick() => {
+                        let cur_hour = chrono::Timelike::hour(&chrono::Local::now());
+                        let now_ms = Utc::now().timestamp_millis();
+                        let expired = mixes_valid_until_ms.is_some_and(|until| now_ms >= until);
+                        if cur_hour != last_local_hour || expired {
+                            last_local_hour = cur_hour;
+                            // Advance optimistically by 60s so we never tight-loop while sync runs
+                            // or if the sync transiently fails.
+                            mixes_valid_until_ms = Some(now_ms + 60_000);
+                            trigger_silent_domain_sync(
+                                &domain_sync_gen,
+                                &core,
+                                &gen_arc,
+                                my_gen,
+                                studio,
+                            );
+                        } else if let Ok(Some(fresh_until)) = core.mixes_valid_until_unix_ms().await {
+                            if mixes_valid_until_ms.is_none_or(|cur| fresh_until > cur) {
                                 mixes_valid_until_ms = Some(fresh_until);
                             }
                         }

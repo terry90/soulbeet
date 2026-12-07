@@ -391,10 +391,7 @@ pub async fn delete_any_folder(folder_id: String) -> Result<(), ServerFnError> {
     models::folder::Folder::delete(&folder_id)
         .await
         .map_err(server_error)?;
-    crate::events::notify_all_users(
-        &[shared::events::StateDomain::Settings],
-        Some(folder_id),
-    );
+    crate::events::notify_all_users(&[shared::events::StateDomain::Settings], None);
     Ok(())
 }
 

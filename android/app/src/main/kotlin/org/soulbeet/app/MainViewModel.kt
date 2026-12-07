@@ -726,9 +726,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var discoveryMetaJob: Job? = null
     private var freshLocationMixesJob: Job? = null
     private var mixesBoundaryTimerJob: Job? = null
-    private var libraryDomainSyncJob: Job? = null
+    private var coreDomainSyncJob: Job? = null
     private var mixesDomainSyncJob: Job? = null
-    private var curationDomainSyncJob: Job? = null
+    private var mixesBoundaryRetryAttempt: Int = 0
     private var lastServerEpoch: String? = null
     private var appliedRevisions: FfiDomainRevisions? = null
     private var mixesValidUntilUnixMs: Long? = null
@@ -1314,12 +1314,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             freshLocationMixesJob = null
             mixesBoundaryTimerJob?.cancel()
             mixesBoundaryTimerJob = null
-            libraryDomainSyncJob?.cancel()
-            libraryDomainSyncJob = null
+            coreDomainSyncJob?.cancel()
+            coreDomainSyncJob = null
             mixesDomainSyncJob?.cancel()
             mixesDomainSyncJob = null
-            curationDomainSyncJob?.cancel()
-            curationDomainSyncJob = null
+            mixesBoundaryRetryAttempt = 0
             lastServerEpoch = null
             appliedRevisions = null
             mixesValidUntilUnixMs = null
@@ -1489,12 +1488,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             freshLocationMixesJob = null
             mixesBoundaryTimerJob?.cancel()
             mixesBoundaryTimerJob = null
-            libraryDomainSyncJob?.cancel()
-            libraryDomainSyncJob = null
+            coreDomainSyncJob?.cancel()
+            coreDomainSyncJob = null
             mixesDomainSyncJob?.cancel()
             mixesDomainSyncJob = null
-            curationDomainSyncJob?.cancel()
-            curationDomainSyncJob = null
+            mixesBoundaryRetryAttempt = 0
             contextualMixesGen.incrementAndGet()
             cultureProfileGen.incrementAndGet()
             steerJob?.cancel()
@@ -5869,25 +5867,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastServerEpoch = serverEpoch
         appliedRevisions = revisions
         if (prevEpoch != serverEpoch) {
-            // Server restarted while disconnected: silently revalidate all domains.
-            scheduleLibraryDomainSync()
+            // Server restarted while disconnected: silently revalidate all domains once.
+            scheduleCoreDomainSync()
             scheduleMixesDomainRefresh(alsoSyncCore = false)
             return
         }
-        val libraryAdvanced = revisions.library > prevRevs.library ||
+        val needsCoreSync = revisions.library > prevRevs.library ||
             revisions.playlists > prevRevs.playlists ||
+            revisions.curation > prevRevs.curation ||
             revisions.settings > prevRevs.settings
-        val curationAdvanced = revisions.curation > prevRevs.curation
         val mixesAdvanced = revisions.mixes > prevRevs.mixes ||
             revisions.discovery > prevRevs.discovery
-        if (libraryAdvanced) {
-            scheduleLibraryDomainSync()
-        }
-        if (curationAdvanced) {
-            scheduleCurationDomainSync()
+        if (needsCoreSync) {
+            scheduleCoreDomainSync()
         }
         if (mixesAdvanced) {
-            scheduleMixesDomainRefresh(alsoSyncCore = !libraryAdvanced)
+            scheduleMixesDomainRefresh(alsoSyncCore = !needsCoreSync)
         }
     }
 
@@ -5898,23 +5893,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
+        val currentRev = appliedRevisions?.let { cur ->
+            when (domain) {
+                "library" -> cur.library
+                "playlists" -> cur.playlists
+                "curation" -> cur.curation
+                "mixes" -> cur.mixes
+                "discovery" -> cur.discovery
+                "settings" -> cur.settings
+                else -> null
+            }
+        }
+        if (currentRev != null && rev <= currentRev) {
+            return
+        }
         if (curationPatch != null) {
             applyRemoteCurationPatch(curationPatch)
         }
         appliedRevisions = appliedRevisions?.let { cur ->
             when (domain) {
-                "library" -> cur.copy(library = maxOf(cur.library, rev))
-                "playlists" -> cur.copy(playlists = maxOf(cur.playlists, rev))
-                "curation" -> cur.copy(curation = maxOf(cur.curation, rev))
-                "mixes" -> cur.copy(mixes = maxOf(cur.mixes, rev))
-                "discovery" -> cur.copy(discovery = maxOf(cur.discovery, rev))
-                "settings" -> cur.copy(settings = maxOf(cur.settings, rev))
+                "library" -> cur.copy(library = rev)
+                "playlists" -> cur.copy(playlists = rev)
+                "curation" -> cur.copy(curation = rev)
+                "mixes" -> cur.copy(mixes = rev)
+                "discovery" -> cur.copy(discovery = rev)
+                "settings" -> cur.copy(settings = rev)
                 else -> cur
             }
         }
         when (domain) {
-            "library", "playlists", "settings" -> scheduleLibraryDomainSync()
-            "curation" -> scheduleCurationDomainSync()
+            "library", "playlists", "curation", "settings" -> scheduleCoreDomainSync()
             "mixes", "discovery" -> scheduleMixesDomainRefresh(alsoSyncCore = true)
         }
     }
@@ -5976,11 +5984,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun scheduleLibraryDomainSync() {
+    /**
+     * Single coalesced debounced runner for `core.syncNow(false)` across all reactive domain
+     * triggers so parallel domain invalidations never stack behind `sync_lock` or redundantly
+     * invoke `refreshLibrarySnapshot()` (`syncNow` already emits `SyncCompleted`).
+     */
+    private fun scheduleCoreDomainSync(delayMs: Long = 350L) {
         val mySessionGen = sessionGen.get()
-        libraryDomainSyncJob?.cancel()
-        libraryDomainSyncJob = viewModelScope.launch {
-            delay(350L)
+        coreDomainSyncJob?.cancel()
+        coreDomainSyncJob = viewModelScope.launch {
+            delay(delayMs)
             if (sessionGen.get() != mySessionGen) return@launch
             val cfg = _uiState.value.config
             if (!cfg.isConfigured || cfg.offlineOnly) return@launch
@@ -5988,28 +6001,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (activeCore.isOfflineOnly()) return@launch
             withContext(Dispatchers.IO) {
                 runCatching { activeCore.syncNow(forceFull = false) }
-            }
-            if (sessionGen.get() == mySessionGen) {
-                refreshLibrarySnapshot()
-            }
-        }
-    }
-
-    private fun scheduleCurationDomainSync() {
-        val mySessionGen = sessionGen.get()
-        curationDomainSyncJob?.cancel()
-        curationDomainSyncJob = viewModelScope.launch {
-            delay(350L)
-            if (sessionGen.get() != mySessionGen) return@launch
-            val cfg = _uiState.value.config
-            if (!cfg.isConfigured || cfg.offlineOnly) return@launch
-            val activeCore = SoulbeetCoreProvider.getOrNull() ?: return@launch
-            if (activeCore.isOfflineOnly()) return@launch
-            withContext(Dispatchers.IO) {
-                runCatching { activeCore.syncNow(forceFull = false) }
-            }
-            if (sessionGen.get() == mySessionGen) {
-                refreshLibrarySnapshot()
             }
         }
     }
@@ -6024,43 +6015,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!cfg.isConfigured || cfg.offlineOnly) return@launch
             refreshRemoteDiscoveryData(cfg)
             if (alsoSyncCore) {
-                val activeCore = SoulbeetCoreProvider.getOrNull()
-                if (activeCore != null && !activeCore.isOfflineOnly()) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { activeCore.syncNow(forceFull = false) }
-                    }
-                    if (sessionGen.get() == mySessionGen) {
-                        refreshLibrarySnapshot()
-                    }
-                }
+                scheduleCoreDomainSync(delayMs = 0L)
             }
         }
     }
 
-    private fun scheduleMixesBoundaryTimer(validUntilMs: Long?) {
+    private fun scheduleMixesBoundaryTimer(validUntilMs: Long?, overrideDelayMs: Long? = null) {
         mixesBoundaryTimerJob?.cancel()
         mixesBoundaryTimerJob = null
-        if (validUntilMs == null) return
+        if (validUntilMs == null && overrideDelayMs == null) return
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
         val mySessionGen = sessionGen.get()
-        val delayMs = (validUntilMs - System.currentTimeMillis() + 2_000L)
-            .coerceIn(5_000L, 6L * 3_600_000L)
+        val delayMs = (overrideDelayMs ?: ((validUntilMs!! - System.currentTimeMillis()) + 2_000L))
+            .coerceIn(60_000L, 6L * 3_600_000L)
         mixesBoundaryTimerJob = viewModelScope.launch {
             delay(delayMs)
             if (sessionGen.get() != mySessionGen) return@launch
             val latestCfg = _uiState.value.config
             if (!latestCfg.isConfigured || latestCfg.offlineOnly) return@launch
             refreshRemoteDiscoveryData(latestCfg)
-            val activeCore = SoulbeetCoreProvider.getOrNull()
-            if (activeCore != null && !activeCore.isOfflineOnly()) {
-                withContext(Dispatchers.IO) {
-                    runCatching { activeCore.syncNow(forceFull = false) }
-                }
-                if (sessionGen.get() == mySessionGen) {
-                    refreshLibrarySnapshot()
-                }
-            }
+            scheduleCoreDomainSync(delayMs = 0L)
         }
     }
 
@@ -6070,13 +6045,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             transferSyncJob?.cancel()
             transferSyncJob = viewModelScope.launch {
                 delay(1500L)
-                val activeCore = SoulbeetCoreProvider.getOrNull()
-                if (activeCore != null && !activeCore.isOfflineOnly()) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { activeCore.syncNow(forceFull = false) }
-                    }
-                    refreshLibrarySnapshot()
-                }
+                scheduleCoreDomainSync(delayMs = 0L)
                 val imported = pendingImportedTitles.toList()
                 pendingImportedTitles.clear()
                 if (imported.isNotEmpty()) {
@@ -6436,11 +6405,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val validUntilMs = filteredMixes?.mapNotNull { it.validUntilUnixMs }?.minOrNull()
             if (filteredMixes != null) {
+                mixesBoundaryRetryAttempt = 0
                 mixesValidUntilUnixMs = validUntilMs
                 mixesLastLocalHour = hour
                 mixesLastLocalWeekday = weekday
                 mixesLastDateKey = dateKey
                 scheduleMixesBoundaryTimer(validUntilMs)
+            } else if (mixesStillValid && mixesResult.isFailure) {
+                // Re-arm boundary refresh with bounded backoff (60s -> 120s -> 300s) on transient
+                // network failure so the timer does not die permanently after wake.
+                val backoffs = longArrayOf(60_000L, 120_000L, 300_000L)
+                val retryMs = backoffs[mixesBoundaryRetryAttempt.coerceAtMost(backoffs.lastIndex)]
+                mixesBoundaryRetryAttempt = (mixesBoundaryRetryAttempt + 1).coerceAtMost(backoffs.lastIndex)
+                scheduleMixesBoundaryTimer(validUntilMs = mixesValidUntilUnixMs, overrideDelayMs = retryMs)
             }
 
             _uiState.update { state ->

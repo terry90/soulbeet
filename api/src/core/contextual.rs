@@ -2307,6 +2307,7 @@ pub(crate) async fn list_calendar_active_seasonal_defs_in(
 }
 
 const MIN_MIX_VALIDITY_MS: i64 = 60 * 1_000;
+const WEATHER_NEGATIVE_RETRY_MS: i64 = 5 * 60 * 1_000;
 const MAX_MIX_VALIDITY_MS: i64 = 6 * 3_600 * 1_000;
 
 fn time_schedule_matches(def: &ContextualMixDefinition, hour: u32, weekday: u32) -> bool {
@@ -2380,6 +2381,13 @@ pub(crate) fn compute_mixes_valid_until_unix_ms(
                 continue;
             }
         }
+        // Skip definitions whose calendar window is not currently active today (UTC midnight
+        // already covers calendar window transitions).
+        if let Some(ref cal) = def.calendar_window {
+            if !cal.is_active(now.month(), now.day()) {
+                continue;
+            }
+        }
         if !def.weather_conditions.is_empty() {
             has_enabled_weather_def = true;
         }
@@ -2411,11 +2419,13 @@ pub(crate) fn compute_mixes_valid_until_unix_ms(
         }
     }
 
-    // 3. Weather cache expiry when weather data was checked for weather-reactive mixes.
+    // 3. Weather cache expiry when weather-reactive mixes are enabled. When weather lookup
+    //    temporarily failed (`weather_expiry_ms == None`), cap to the 5-minute negative TTL so
+    //    weather mixes recover promptly instead of waiting up to 6 hours.
     if has_enabled_weather_def {
-        if let Some(exp_ms) = weather_expiry_ms {
-            earliest = earliest.min(exp_ms);
-        }
+        let weather_cap = weather_expiry_ms
+            .unwrap_or_else(|| now_ms.saturating_add(WEATHER_NEGATIVE_RETRY_MS));
+        earliest = earliest.min(weather_cap);
     }
 
     earliest.clamp(min_ms, max_ms)
@@ -6324,19 +6334,20 @@ mod tests {
     #[tokio::test]
     async fn native_library_snapshot_caches_and_filters_stale_song_ids() {
         let db = test_db::migrated().await;
-        let folder_id = folder_of(&db, "alice").await;
-        let ctx = test_ctx("alice");
+        let uid = format!("alice-cache-{}", uuid::Uuid::new_v4());
+        let folder_id = folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
 
         sqlx::query(
             "INSERT INTO discovery_tracks \
                 (id, song_id, title, artist, album, path, folder_id, profile, status, pack_slug) \
              VALUES \
-                ('dt-live', 'nd-live-1', 'Live Song', 'Good Act', 'EP', \
-                 '/music/alice/Discovery/Seasonal/winter_holiday/live.flac', ?, 'Balanced', 'Pending', 'winter_holiday'), \
-                ('dt-stale', 'nd-deleted-99', 'Gone Song', 'Old Act', 'EP', \
-                 '/music/alice/Discovery/Seasonal/winter_holiday/gone.flac', ?, 'Balanced', 'Pending', 'winter_holiday')",
+                ('dt-live', 'nd-live-1', 'Live Song', 'Good Act', 'EP', ?, ?, 'Balanced', 'Pending', 'winter_holiday'), \
+                ('dt-stale', 'nd-deleted-99', 'Gone Song', 'Old Act', 'EP', ?, ?, 'Balanced', 'Pending', 'winter_holiday')",
         )
+        .bind(format!("/music/{uid}/Discovery/Seasonal/winter_holiday/live.flac"))
         .bind(&folder_id)
+        .bind(format!("/music/{uid}/Discovery/Seasonal/winter_holiday/gone.flac"))
         .bind(&folder_id)
         .execute(&db)
         .await
@@ -6347,7 +6358,7 @@ mod tests {
             "[{}]",
             serde_json::json!({
                 "id": "nd-live-1",
-                "path": "alice/Discovery/Seasonal/winter_holiday/live.flac",
+                "path": format!("{uid}/Discovery/Seasonal/winter_holiday/live.flac"),
                 "title": "Live Song",
                 "size": 1000,
                 "libraryId": 1,
@@ -7028,6 +7039,44 @@ mod tests {
         assert_eq!(
             compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_0800, 8, 1, None),
             now_0800.timestamp_millis() + MAX_MIX_VALIDITY_MS
+        );
+
+        // 7. Out-of-season calendar definition with an hour window does not pull boundary early.
+        let mut summer_only = make_moment("summer_eve", Some(HourWindow::new(18, 21)), vec![], vec![]);
+        summer_only.calendar_window = Some(CalendarWindow {
+            start_month: 6,
+            start_day: 1,
+            end_month: 8,
+            end_day: 31,
+            cleanup_grace_days: 7,
+        });
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(
+                &[summer_only],
+                &empty_states,
+                &settings,
+                None,
+                now,
+                17,
+                1,
+                None,
+            ),
+            now.timestamp_millis() + MAX_MIX_VALIDITY_MS
+        );
+
+        // 8. Transient weather lookup failure (`None`) caps to 5-min negative TTL retry.
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(
+                &weather_defs,
+                &empty_states,
+                &settings,
+                None,
+                now_1400,
+                14,
+                1,
+                None,
+            ),
+            now_1400.timestamp_millis() + WEATHER_NEGATIVE_RETRY_MS
         );
     }
 }

@@ -1247,12 +1247,16 @@ pub struct WebStudioContext {
     pub library_rev: Signal<u64>,
     pub playlists_rev: Signal<u64>,
     pub mixes_rev: Signal<u64>,
+    #[allow(dead_code)]
     pub discovery_rev: Signal<u64>,
+    #[allow(dead_code)]
     pub curation_rev: Signal<u64>,
+    #[allow(dead_code)]
     pub settings_rev: Signal<u64>,
     pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub mixes_valid_until_unix_ms: Signal<Option<i64>>,
     pub mixes_last_local_clock: Signal<Option<(u8, u8)>>,
+    pub session_gen: Signal<u64>,
 }
 
 pub fn use_studio() -> WebStudioContext {
@@ -1406,6 +1410,8 @@ impl WebStudioContext {
         self.discovery_progress.set(None);
         self.mixes_valid_until_unix_ms.set(None);
         self.mixes_last_local_clock.set(None);
+        let next_session = self.session_gen.peek().wrapping_add(1);
+        self.session_gen.set(next_session);
     }
 
     /// Applies an authoritative cross-device `CurationPatch` immediately in-memory without
@@ -1471,10 +1477,10 @@ impl WebStudioContext {
         }
 
         // Prune immediately from starred list if unstarred or dropped.
-        if patch.starred == Some(false) || patch.dropped == Some(true) {
-            if self.starred_tracks.peek().iter().any(|t| t.id == song_id) {
-                self.starred_tracks.write().retain(|t| t.id != song_id);
-            }
+        if (patch.starred == Some(false) || patch.dropped == Some(true))
+            && self.starred_tracks.peek().iter().any(|t| t.id == song_id)
+        {
+            self.starred_tracks.write().retain(|t| t.id != song_id);
         }
 
         // Prune immediately from pending discovery triage if kept or dropped.
@@ -3953,6 +3959,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let mixes_valid_until_unix_ms = use_signal(|| None::<i64>);
     let mixes_last_local_clock = use_signal(|| None::<(u8, u8)>);
+    let session_gen = use_signal(|| 0u64);
 
     #[allow(unused_mut)]
     let mut auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
@@ -4043,6 +4050,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         discovery_progress,
         mixes_valid_until_unix_ms,
         mixes_last_local_clock,
+        session_gen,
     });
 
     // Browser HTML5 <audio> engine
@@ -5930,7 +5938,11 @@ pub fn WebStudioProvider(children: Element) -> Element {
         let set_debounce_gen = use_signal(|| 0u64);
 
         let schedule_domain_refresh = move |domain: StateDomain| {
+            let Some(expected_user) = auth.peek_user_id() else {
+                return;
+            };
             let mut s = studio;
+            let expected_session = *s.session_gen.peek();
             s.dirty_domains.write().insert(domain);
             match domain {
                 StateDomain::Library => {
@@ -5939,7 +5951,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     gen_sig.set(my_gen);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(300).await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         s.dirty_domains.write().remove(&StateDomain::Library);
@@ -5948,7 +5963,12 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         if *s.browse_loaded.peek() {
                             if let Some(info) = s.navidrome_info() {
                                 if let Ok(albs) = fetch_recent_albums(&info, 12).await {
-                                    if *gen_sig.peek() == my_gen && *s.recent_albums.peek() != albs {
+                                    if *gen_sig.peek() == my_gen
+                                        && *s.session_gen.peek() == expected_session
+                                        && auth.peek_user_id().as_deref()
+                                            == Some(expected_user.as_str())
+                                        && *s.recent_albums.peek() != albs
+                                    {
                                         s.recent_albums.set(albs);
                                     }
                                 }
@@ -5962,7 +5982,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     gen_sig.set(my_gen);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(300).await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         s.dirty_domains.write().remove(&StateDomain::Playlists);
@@ -5971,7 +5994,11 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         if *s.browse_loaded.peek() {
                             if let Some(info) = s.navidrome_info() {
                                 if let Ok(pls) = fetch_playlists(&info).await {
-                                    if *gen_sig.peek() == my_gen {
+                                    if *gen_sig.peek() == my_gen
+                                        && *s.session_gen.peek() == expected_session
+                                        && auth.peek_user_id().as_deref()
+                                            == Some(expected_user.as_str())
+                                    {
                                         s.set_classified_playlists(pls);
                                     }
                                 }
@@ -5985,7 +6012,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     gen_sig.set(my_gen);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(300).await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         s.dirty_domains.write().remove(&StateDomain::Curation);
@@ -5995,6 +6025,9 @@ pub fn WebStudioProvider(children: Element) -> Element {
                             if let Some(info) = s.navidrome_info() {
                                 if let Ok(stars) = fetch_starred_tracks(&info).await {
                                     if *gen_sig.peek() == my_gen
+                                        && *s.session_gen.peek() == expected_session
+                                        && auth.peek_user_id().as_deref()
+                                            == Some(expected_user.as_str())
                                         && *s.starred_tracks.peek() != stars
                                     {
                                         s.starred_tracks.set(stars);
@@ -6010,7 +6043,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     gen_sig.set(my_gen);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(300).await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         s.dirty_domains.write().remove(&StateDomain::Mixes);
@@ -6023,6 +6059,11 @@ pub fn WebStudioProvider(children: Element) -> Element {
                             auth.call(api::get_culture_profile()),
                         )
                         .await;
+                        if *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
+                            return;
+                        }
                         if perm_denied {
                             s.set_live_weather_location(false);
                         }
@@ -6044,7 +6085,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     gen_sig.set(my_gen);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(300).await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         s.dirty_domains.write().remove(&StateDomain::Discovery);
@@ -6055,7 +6099,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                             auth.call(api::list_archival_upgrades()),
                         )
                         .await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         if let Ok(tracks) = triage_res {
@@ -6076,7 +6123,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     gen_sig.set(my_gen);
                     spawn(async move {
                         gloo_timers::future::TimeoutFuture::new(300).await;
-                        if *gen_sig.peek() != my_gen {
+                        if *gen_sig.peek() != my_gen
+                            || *s.session_gen.peek() != expected_session
+                            || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                        {
                             return;
                         }
                         s.dirty_domains.write().remove(&StateDomain::Settings);
@@ -6087,6 +6137,8 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         }
                         if let Ok(boot) = auth.call(api::get_client_bootstrap()).await {
                             if *gen_sig.peek() == my_gen
+                                && *s.session_gen.peek() == expected_session
+                                && auth.peek_user_id().as_deref() == Some(expected_user.as_str())
                                 && s.bootstrap.peek().as_ref() != Some(&boot)
                             {
                                 s.bootstrap.set(Some(boot));
@@ -6102,6 +6154,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                 let mut dl_loaded_err = dl_loaded_sig;
                 async move {
                     let res = api::download_updates_ws(
+                        Some(true),
                         Some(true),
                         Some(true),
                         dioxus::fullstack::WebSocketOptions::new(),
@@ -6221,13 +6274,14 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         ..
                     } => {
                         let mut s = studio;
+                        let current_rev = s.applied_revisions.peek().get(domain);
+                        if rev <= current_rev {
+                            return;
+                        }
                         if let Some(ref patch) = curation_patch {
                             s.apply_remote_curation_patch(player_state, patch);
                         }
-                        let current_rev = s.applied_revisions.peek().get(domain);
-                        if rev >= current_rev {
-                            s.applied_revisions.write().set(domain, rev);
-                        }
+                        s.applied_revisions.write().set(domain, rev);
                         schedule_domain_refresh(domain);
                     }
                     DownloadEvent::DiscoveryProgress(progress) => {
@@ -6248,37 +6302,84 @@ pub fn WebStudioProvider(children: Element) -> Element {
         );
 
         // Clock + Weather + Visibility Boundary Scheduler:
-        // Schedules a single generation-guarded timer to `mixes_valid_until_unix_ms` (+2s jitter)
-        // so time-of-day, weekday, midnight, and weather mixes transition smoothly with zero flashes.
+        // Schedules a single generation-guarded timer to `mixes_valid_until_unix_ms` (+2s jitter,
+        // minimum 60s to prevent clock-skew poll loops) with bounded retry backoff on transient
+        // fetch failure, and bumps `mixes_rev` so open MixDetailPage views stay fresh.
         let mut boundary_timer_gen = use_signal(|| 0u64);
         use_effect(move || {
             let valid_until = (studio.mixes_valid_until_unix_ms)();
             let Some(target_ms) = valid_until else {
                 return;
             };
+            let Some(expected_user) = auth.peek_user_id() else {
+                return;
+            };
+            let expected_session = *studio.session_gen.peek();
             let my_gen = boundary_timer_gen.peek().wrapping_add(1);
             boundary_timer_gen.set(my_gen);
             let now_ms = js_sys::Date::now() as i64;
-            let delay_ms = target_ms
+            let initial_delay_ms = target_ms
                 .saturating_sub(now_ms)
                 .saturating_add(2_000)
-                .clamp(5_000, 6 * 3_600 * 1_000) as u32;
+                .clamp(60_000, 6 * 3_600 * 1_000) as u32;
             spawn(async move {
-                gloo_timers::future::TimeoutFuture::new(delay_ms).await;
-                if *boundary_timer_gen.peek() != my_gen {
-                    return;
+                let mut wait_ms = initial_delay_ms;
+                let backoffs: [u32; 3] = [60_000, 120_000, 300_000];
+                let mut attempt = 0usize;
+                loop {
+                    gloo_timers::future::TimeoutFuture::new(wait_ms).await;
+                    if *boundary_timer_gen.peek() != my_gen
+                        || *studio.session_gen.peek() != expected_session
+                        || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                    {
+                        return;
+                    }
+                    let mut s = studio;
+                    let mix_gen = s.next_contextual_mixes_gen();
+                    let live_location = *s.live_weather_location.peek();
+                    let (res, perm_denied) =
+                        fetch_contextual_mixes_with_context(&auth, live_location).await;
+                    if *boundary_timer_gen.peek() != my_gen
+                        || *s.session_gen.peek() != expected_session
+                        || auth.peek_user_id().as_deref() != Some(expected_user.as_str())
+                    {
+                        return;
+                    }
+                    if perm_denied {
+                        s.set_live_weather_location(false);
+                    }
+                    match res {
+                        Ok(mixes) => {
+                            let new_valid_until =
+                                mixes.iter().filter_map(|m| m.valid_until_unix_ms).min();
+                            if s.apply_contextual_mixes_if_current(mix_gen, mixes) {
+                                let next_rev = s.mixes_rev.peek().wrapping_add(1);
+                                s.mixes_rev.set(next_rev);
+                            }
+                            if new_valid_until != Some(target_ms) {
+                                return;
+                            }
+                            // Clock skew kept the same target timestamp: back off cleanly instead
+                            // of tight-looping.
+                            wait_ms = backoffs[attempt.min(backoffs.len() - 1)];
+                            attempt = attempt.saturating_add(1);
+                        }
+                        Err(_) => {
+                            wait_ms = backoffs[attempt.min(backoffs.len() - 1)];
+                            attempt = attempt.saturating_add(1);
+                        }
+                    }
                 }
-                let mut s = studio;
-                s.refresh_contextual_mixes();
             });
         });
 
         // Visibility, Focus, and Online listeners: silently refresh contextual mixes whenever the
         // user returns to an open tab after a validity boundary or local hour/weekday rollover.
+        type EventCb = wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>;
         struct BoundaryListenerGuard {
-            doc_cb: Option<(web_sys::Document, wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>)>,
-            win_focus_cb: Option<(web_sys::Window, wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>)>,
-            win_online_cb: Option<(web_sys::Window, wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>)>,
+            doc_cb: Option<(web_sys::Document, EventCb)>,
+            win_focus_cb: Option<(web_sys::Window, EventCb)>,
+            win_online_cb: Option<(web_sys::Window, EventCb)>,
         }
         impl Drop for BoundaryListenerGuard {
             fn drop(&mut self) {
@@ -6308,12 +6409,17 @@ pub fn WebStudioProvider(children: Element) -> Element {
             use wasm_bindgen::JsCast;
             let rt = dioxus::core::Runtime::current();
             let scope = dioxus::core::current_scope_id();
+            let last_resume_refresh_ms = Rc::new(Cell::new(0.0_f64));
             let check_stale_and_refresh = move || {
+                let now_f64 = js_sys::Date::now();
+                if now_f64 - last_resume_refresh_ms.get() < 10_000.0 {
+                    return;
+                }
                 rt.in_scope(scope, || {
-                    if !*studio.mixes_loaded.peek() {
+                    if !*studio.mixes_loaded.peek() || auth.peek_user_id().is_none() {
                         return;
                     }
-                    let now_ms = js_sys::Date::now() as i64;
+                    let now_ms = now_f64 as i64;
                     let expired = studio
                         .mixes_valid_until_unix_ms
                         .peek()
@@ -6324,6 +6430,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                             _ => false,
                         };
                     if expired || clock_rolled {
+                        last_resume_refresh_ms.set(now_f64);
                         let mut s = studio;
                         s.refresh_contextual_mixes();
                     }
@@ -7928,7 +8035,7 @@ pub async fn fetch_browser_coarse_coords(interactive_prompt: bool) -> BrowserGeo
             fn drop(&mut self) {
                 // Cancel the browser watch BEFORE dropping the JS closures so late
                 // callbacks cannot fire after timeout, completion, or unmount.
-                let _ = self.geolocation.clear_watch(self.watch_id);
+                self.geolocation.clear_watch(self.watch_id);
             }
         }
 

@@ -951,45 +951,65 @@ pub fn LibraryPage() -> Element {
                 let sort = *tracks_sort.peek();
                 let ascending = *tracks_ascending.peek();
                 let current_len = tracks_items.peek().len();
-                let limit = (current_len as u32).max(TRACKS_PAGE_SIZE);
+                let target_len = (current_len as u32).max(TRACKS_PAGE_SIZE);
                 let req_id = tracks_req_id.peek().wrapping_add(1);
                 tracks_req_id.set(req_id);
                 let query_param = (!applied_query.is_empty()).then_some(applied_query);
                 let is_unfiltered = query_param.is_none();
-                let req = LibrarySongsQuery {
-                    query: query_param,
-                    sort,
-                    ascending,
-                    starred_only: false,
-                    offset: 0,
-                    limit,
-                };
                 spawn(async move {
-                    if let Ok(page) = auth.call(api::get_library_songs(req)).await {
+                    const MAX_SONGS_PAGE: u32 = 200;
+                    let mut next = Vec::new();
+                    let mut offset = 0u32;
+                    let mut total = 0u64;
+                    let mut has_more = false;
+                    while offset < target_len {
+                        let page_limit = target_len
+                            .saturating_sub(offset)
+                            .clamp(1, MAX_SONGS_PAGE);
+                        let req = LibrarySongsQuery {
+                            query: query_param.clone(),
+                            sort,
+                            ascending,
+                            starred_only: false,
+                            offset,
+                            limit: page_limit,
+                        };
+                        let Ok(page) = auth.call(api::get_library_songs(req)).await else {
+                            return;
+                        };
                         if *tracks_req_id.peek() != req_id {
                             return;
                         }
-                        let mut next = Vec::new();
-                        let (next_offset, has_more) =
-                            merge_library_song_page(&mut next, page.songs, 0, page.total);
-                        if *tracks_items.peek() != next {
-                            tracks_items.set(next);
+                        let raw_len = page.songs.len();
+                        total = page.total;
+                        let (next_offset, page_has_more) =
+                            merge_library_song_page(&mut next, page.songs, offset, total);
+                        offset = next_offset;
+                        has_more = page_has_more;
+                        if raw_len == 0 || !has_more {
+                            break;
                         }
-                        if *tracks_total.peek() != Some(page.total) {
-                            tracks_total.set(Some(page.total));
-                        }
-                        if is_unfiltered && *tracks_unfiltered_total.peek() != Some(page.total) {
-                            tracks_unfiltered_total.set(Some(page.total));
-                        }
-                        if *tracks_offset.peek() != next_offset {
-                            tracks_offset.set(next_offset);
-                        }
-                        if *tracks_has_more.peek() != has_more {
-                            tracks_has_more.set(has_more);
-                        }
-                        if tracks_error.peek().is_some() {
-                            tracks_error.set(None);
-                        }
+                    }
+                    if *tracks_req_id.peek() != req_id {
+                        return;
+                    }
+                    if *tracks_items.peek() != next {
+                        tracks_items.set(next);
+                    }
+                    if *tracks_total.peek() != Some(total) {
+                        tracks_total.set(Some(total));
+                    }
+                    if is_unfiltered && *tracks_unfiltered_total.peek() != Some(total) {
+                        tracks_unfiltered_total.set(Some(total));
+                    }
+                    if *tracks_offset.peek() != offset {
+                        tracks_offset.set(offset);
+                    }
+                    if *tracks_has_more.peek() != has_more {
+                        tracks_has_more.set(has_more);
+                    }
+                    if tracks_error.peek().is_some() {
+                        tracks_error.set(None);
                     }
                 });
             }
@@ -1000,29 +1020,47 @@ pub fn LibraryPage() -> Element {
                 albums_synced_rev.set(rev);
                 let sort = *album_sort.peek();
                 let current_len = albums_list.peek().len();
-                let page_size = (current_len as u32).max(ALBUM_LIST_PAGE_SIZE);
+                let target_len = (current_len as u32).max(ALBUM_LIST_PAGE_SIZE);
                 let req_id = albums_req_id.peek().wrapping_add(1);
                 albums_req_id.set(req_id);
                 spawn(async move {
-                    if let Ok(page) = fetch_album_list(&info, sort, page_size, 0).await {
+                    const MAX_ALBUMS_PAGE: u32 = 200;
+                    let mut next = Vec::new();
+                    let mut offset = 0u32;
+                    let mut has_more = false;
+                    while offset < target_len {
+                        let chunk = target_len
+                            .saturating_sub(offset)
+                            .clamp(1, MAX_ALBUMS_PAGE);
+                        let Ok(page) = fetch_album_list(&info, sort, chunk, offset).await else {
+                            return;
+                        };
                         if *albums_req_id.peek() != req_id {
                             return;
                         }
-                        let mut next = Vec::new();
-                        let (next_offset, has_more) =
-                            merge_album_page(&mut next, page, 0, page_size);
-                        if *albums_list.peek() != next {
-                            albums_list.set(next);
+                        let raw_len = page.len();
+                        let (next_offset, page_has_more) =
+                            merge_album_page(&mut next, page, offset, chunk);
+                        offset = next_offset;
+                        has_more = page_has_more;
+                        if raw_len == 0 || !has_more {
+                            break;
                         }
-                        if *albums_next_offset.peek() != next_offset {
-                            albums_next_offset.set(next_offset);
-                        }
-                        if *albums_has_more.peek() != has_more {
-                            albums_has_more.set(has_more);
-                        }
-                        if albums_error.peek().is_some() {
-                            albums_error.set(None);
-                        }
+                    }
+                    if *albums_req_id.peek() != req_id {
+                        return;
+                    }
+                    if *albums_list.peek() != next {
+                        albums_list.set(next);
+                    }
+                    if *albums_next_offset.peek() != offset {
+                        albums_next_offset.set(offset);
+                    }
+                    if *albums_has_more.peek() != has_more {
+                        albums_has_more.set(has_more);
+                    }
+                    if albums_error.peek().is_some() {
+                        albums_error.set(None);
                     }
                 });
             }

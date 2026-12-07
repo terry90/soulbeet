@@ -191,7 +191,10 @@ fn StudioShellContent() -> Element {
                 studio.set_live_weather_location(false);
             }
             if let Ok(mixes) = res {
-                studio.apply_contextual_mixes_if_current(gen, mixes);
+                if studio.apply_contextual_mixes_if_current(gen, mixes) {
+                    let next_rev = studio.mixes_rev.peek().wrapping_add(1);
+                    studio.mixes_rev.set(next_rev);
+                }
             }
         });
     });
