@@ -207,6 +207,27 @@ impl PlayerState {
         }
     }
 
+    /// Returns `true` when dispatching [`PlayerCommand::Next`] will advance to another track
+    /// in the queue (respecting active shuffle order and [`RepeatMode::All`] wrap-around).
+    pub fn has_next_track(&self) -> bool {
+        if self.queue.is_empty() {
+            return false;
+        }
+        if self.shuffle && !self.shuffle_order.is_empty() {
+            match self.shuffle_cursor {
+                Some(cur) if cur + 1 < self.shuffle_order.len() => true,
+                None => true,
+                Some(_) => self.repeat == RepeatMode::All && self.shuffle_order.len() > 1,
+            }
+        } else {
+            match self.queue_index {
+                Some(cur) if cur + 1 < self.queue.len() => true,
+                None => true,
+                Some(_) => self.repeat == RepeatMode::All && self.queue.len() > 1,
+            }
+        }
+    }
+
     fn clear_playback_source(&mut self) {
         self.source_mix_slug = None;
         self.source_playlist_id = None;
@@ -2135,5 +2156,46 @@ mod tests {
         state.apply_local_command(&PlayerCommand::EnqueueNext(other), &mut pos, &mut dur);
         assert_eq!(state.source_album_id, None);
         assert!(!state.is_album_context());
+    }
+
+    #[test]
+    fn has_next_track_matches_linear_shuffle_and_repeat_modes() {
+        let mut state = PlayerState::default();
+        let mut pos = 0.0;
+        let mut dur = 0.0;
+        assert!(!state.has_next_track());
+
+        // Single track cannot advance to a distinct next track even under RepeatMode::All.
+        state.apply_local_command(&PlayerCommand::PlayTrack(track("a", 180)), &mut pos, &mut dur);
+        assert!(!state.has_next_track());
+        state.repeat = RepeatMode::All;
+        assert!(!state.has_next_track());
+        state.repeat = RepeatMode::Off;
+
+        // Multi-track linear queue.
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("a", 180), track("b", 200)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert!(state.has_next_track());
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert!(!state.has_next_track());
+        state.repeat = RepeatMode::One;
+        assert!(!state.has_next_track());
+        state.repeat = RepeatMode::All;
+        assert!(state.has_next_track());
+
+        // Shuffle mode respects shuffle_cursor and RepeatMode::All.
+        state.repeat = RepeatMode::Off;
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert!(state.has_next_track());
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert!(!state.has_next_track());
+        state.repeat = RepeatMode::All;
+        assert!(state.has_next_track());
     }
 }
