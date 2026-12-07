@@ -1562,6 +1562,17 @@ async fn run_batch_worker(
         if let Ok(Some(b)) = cancel_batch_cas_in(&db, &batch_id).await {
             emit_batch_event(&b, None).await;
         }
+        if imported_in_run {
+            crate::events::notify_user(
+                &user_id,
+                &[
+                    shared::events::StateDomain::Library,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+                Some(batch_id.clone()),
+            );
+        }
         if imported_in_run && !restored_via_scan {
             trigger_navidrome_scan_best_effort(db, navidrome, user_id);
         }
@@ -1570,6 +1581,17 @@ async fn run_batch_worker(
     if control.paused.load(Ordering::SeqCst)
         && coordinator.try_release_if_paused(&batch_id, &initial_batch.user_id, &control)
     {
+        if imported_in_run {
+            crate::events::notify_user(
+                &user_id,
+                &[
+                    shared::events::StateDomain::Library,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+                Some(batch_id.clone()),
+            );
+        }
         if imported_in_run && !restored_via_scan {
             trigger_navidrome_scan_best_effort(db, navidrome, user_id);
         }
@@ -1588,6 +1610,17 @@ async fn run_batch_worker(
     {
         if let Ok(Some(final_batch)) = get_batch_in(&db, &batch_id).await {
             emit_batch_event(&final_batch, None).await;
+            if imported_in_run {
+                crate::events::notify_user(
+                    &UserId::new(&final_batch.user_id),
+                    &[
+                        shared::events::StateDomain::Library,
+                        shared::events::StateDomain::Mixes,
+                    ],
+                    None,
+                    Some(final_batch.id.clone()),
+                );
+            }
             if imported_in_run && !restored_via_scan {
                 trigger_navidrome_scan_best_effort(db, navidrome, UserId::new(&final_batch.user_id));
             }

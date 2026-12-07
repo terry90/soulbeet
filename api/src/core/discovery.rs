@@ -420,6 +420,18 @@ pub(crate) async fn expire_in(
             ),
         }
     }
+    if expired > 0 {
+        crate::events::notify_user(
+            &UserId::new(&folder.user_id),
+            &[
+                shared::events::StateDomain::Discovery,
+                shared::events::StateDomain::Mixes,
+                shared::events::StateDomain::Playlists,
+            ],
+            None,
+            None,
+        );
+    }
     Ok(expired)
 }
 
@@ -852,6 +864,16 @@ async fn promote_claimed(
         "Promoted discovery track: {} -> {}",
         track.title, target_folder.path
     );
+    crate::events::notify_user(
+        user,
+        &[
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Library,
+            shared::events::StateDomain::Mixes,
+        ],
+        None,
+        Some(track.id.clone()),
+    );
     Ok((
         DiscoveryTrack {
             status: DiscoveryStatus::Promoted,
@@ -877,6 +899,15 @@ pub(crate) async fn remove_in(
         .map_err(NotDone::Unclaimed)?;
     (remove_claimed_in(db, queue, &track, &folder, StagedOutcome::Removed).await)
         .map_err(NotDone::Claimed)?;
+    crate::events::notify_user(
+        user,
+        &[
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Mixes,
+        ],
+        None,
+        Some(track.id.clone()),
+    );
     Ok(DiscoveryTrack {
         status: DiscoveryStatus::Removed,
         ..track

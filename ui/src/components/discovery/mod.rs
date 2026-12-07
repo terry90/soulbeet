@@ -50,7 +50,9 @@ pub fn DiscoveryOverview() -> Element {
         _ => None,
     };
 
-    // Poll tick drives progress refetch
+    // Prefer WebSocket-pushed progress when LiveDiscoverySync is provided; fall back to HTTP
+    // polling only when WS is disconnected or LiveDiscoverySync is absent.
+    let live_sync = try_use_context::<crate::LiveDiscoverySync>();
     let mut poll_tick = use_signal(|| 0u32);
 
     let progress = use_resource(move || {
@@ -58,22 +60,27 @@ pub fn DiscoveryOverview() -> Element {
         async move { api::get_discovery_progress().await.ok().flatten() }
     });
 
+    let current_progress = live_sync
+        .and_then(|sync| sync.progress.read().clone())
+        .or_else(|| progress.read().as_ref().and_then(|p| p.clone()));
+
     // Derive generating state from server progress (survives page reload per DISC-03)
-    let is_generating = progress
-        .read()
+    let is_generating = current_progress
         .as_ref()
-        .and_then(|p| p.as_ref())
         .map(|p| p.status == GenerationStatus::Running)
         .unwrap_or(false);
 
-    // Poll every 2.5s while generation is active
+    // Poll every 2.5s ONLY while generation is active and WebSocket push is unavailable.
     use_future(move || async move {
         loop {
             crate::sleep_ms(2500).await;
-            let is_active = progress
-                .read()
-                .as_ref()
-                .and_then(|p| p.as_ref())
+            let ws_live = live_sync.is_some_and(|sync| *sync.ws_connected.peek());
+            if ws_live {
+                continue;
+            }
+            let is_active = live_sync
+                .and_then(|sync| sync.progress.peek().clone())
+                .or_else(|| progress.peek().as_ref().and_then(|p| p.clone()))
                 .map(|p| p.status == GenerationStatus::Running)
                 .unwrap_or(false);
             if is_active {
@@ -84,11 +91,15 @@ pub fn DiscoveryOverview() -> Element {
 
     // Refresh track list when generation completes
     use_effect(move || {
-        let status = progress
-            .read()
-            .as_ref()
-            .and_then(|p| p.as_ref())
-            .map(|p| p.status.clone());
+        let status = live_sync
+            .and_then(|sync| sync.progress.read().as_ref().map(|p| p.status.clone()))
+            .or_else(|| {
+                progress
+                    .read()
+                    .as_ref()
+                    .and_then(|p| p.as_ref())
+                    .map(|p| p.status.clone())
+            });
         if matches!(status, Some(GenerationStatus::Complete)) {
             config.restart();
         }
@@ -107,8 +118,6 @@ pub fn DiscoveryOverview() -> Element {
             }
         }
     };
-
-    let current_progress = progress.read().as_ref().and_then(|p| p.clone()).clone();
 
     let auth = use_auth();
     let nav_status = auth.navidrome_status();

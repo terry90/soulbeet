@@ -143,7 +143,10 @@ pub fn PlaylistDetailPage(id: String) -> Element {
     use_effect(move || {
         let pid = target_id();
         let _tick = reload_tick();
+        let _pl_rev = (studio.playlists_rev)();
+        let _lib_rev = (studio.library_rev)();
         let route_changed = last_loaded_id.peek().as_deref() != Some(pid.as_str());
+        let has_existing = !route_changed && summary.peek().is_some();
         if route_changed {
             last_loaded_id.set(Some(pid.clone()));
             summary.set(None);
@@ -157,11 +160,13 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
             if boot_loaded {
-                error.set(Some(
-                    "Failed to load server configuration. Try refreshing.".to_string(),
-                ));
+                if !has_existing {
+                    error.set(Some(
+                        "Failed to load server configuration. Try refreshing.".to_string(),
+                    ));
+                }
                 loading.set(false);
-            } else {
+            } else if !has_existing {
                 loading.set(true);
             }
             return;
@@ -179,8 +184,10 @@ pub fn PlaylistDetailPage(id: String) -> Element {
         };
         let next_req = req_id.peek().wrapping_add(1);
         req_id.set(next_req);
-        loading.set(true);
-        error.set(None);
+        if !has_existing {
+            loading.set(true);
+            error.set(None);
+        }
         spawn(async move {
             match fetch_playlist_detail(&info, &pid).await {
                 Ok(Some((mut pl, list))) => {
@@ -193,9 +200,18 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                             &mixes,
                         );
                         studio.sync_playlist_count(&pid, list.len() as u32);
-                        summary.set(Some(pl));
-                        tracks.set(list);
-                        loading.set(false);
+                        if summary.peek().as_ref() != Some(&pl) {
+                            summary.set(Some(pl));
+                        }
+                        if *tracks.peek() != list {
+                            tracks.set(list);
+                        }
+                        if error.peek().is_some() {
+                            error.set(None);
+                        }
+                        if *loading.peek() {
+                            loading.set(false);
+                        }
                     }
                 }
                 Ok(None) => {
@@ -208,7 +224,9 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                 }
                 Err(e) => {
                     if *req_id.peek() == next_req {
-                        error.set(Some(e));
+                        if !has_existing {
+                            error.set(Some(e));
+                        }
                         loading.set(false);
                     }
                 }
@@ -776,37 +794,42 @@ pub fn AlbumDetailPage(id: String) -> Element {
 
     use_effect(move || {
         let aid = target_id();
-        if last_loaded_id.peek().as_deref() != Some(aid.as_str()) {
+        let _lib_rev = (studio.library_rev)();
+        let route_changed = last_loaded_id.peek().as_deref() != Some(aid.as_str());
+        let has_existing = !route_changed && album.peek().is_some();
+        if route_changed {
             last_loaded_id.set(Some(aid.clone()));
+            album.set(None);
+            tracks.set(Vec::new());
+            error.set(None);
+            art_failed.set(false);
+            album_menu_open.set(false);
+            editions_open.set(false);
+            editions_loading.set(false);
+            editions_list.set(Vec::new());
+            editions_error.set(None);
+            editions_loaded_for.set(None);
+            active_edition.set(None);
+            edition_detail.set(None);
+            edition_detail_loading.set(false);
+            edition_detail_error.set(None);
+            edition_downloading.set(false);
+            let next_ed = editions_req_id.peek().wrapping_add(1);
+            editions_req_id.set(next_ed);
+            let next_ed_det = edition_detail_req_id.peek().wrapping_add(1);
+            edition_detail_req_id.set(next_ed_det);
         }
-        album.set(None);
-        tracks.set(Vec::new());
-        error.set(None);
-        art_failed.set(false);
-        album_menu_open.set(false);
-        editions_open.set(false);
-        editions_loading.set(false);
-        editions_list.set(Vec::new());
-        editions_error.set(None);
-        editions_loaded_for.set(None);
-        active_edition.set(None);
-        edition_detail.set(None);
-        edition_detail_loading.set(false);
-        edition_detail_error.set(None);
-        edition_downloading.set(false);
-        let next_ed = editions_req_id.peek().wrapping_add(1);
-        editions_req_id.set(next_ed);
-        let next_ed_det = edition_detail_req_id.peek().wrapping_add(1);
-        edition_detail_req_id.set(next_ed_det);
         let boot = studio.bootstrap.read().clone();
         let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
             if boot_loaded {
-                error.set(Some(
-                    "Failed to load server configuration. Try refreshing.".to_string(),
-                ));
+                if !has_existing {
+                    error.set(Some(
+                        "Failed to load server configuration. Try refreshing.".to_string(),
+                    ));
+                }
                 loading.set(false);
-            } else {
+            } else if !has_existing {
                 loading.set(true);
             }
             return;
@@ -814,6 +837,8 @@ pub fn AlbumDetailPage(id: String) -> Element {
         let Some(info) = boot.navidrome else {
             let next_req = req_id.peek().wrapping_add(1);
             req_id.set(next_req);
+            album.set(None);
+            tracks.set(Vec::new());
             error.set(Some(
                 "Connect Navidrome in Settings to view albums.".to_string(),
             ));
@@ -822,25 +847,41 @@ pub fn AlbumDetailPage(id: String) -> Element {
         };
         let next_req = req_id.peek().wrapping_add(1);
         req_id.set(next_req);
-        loading.set(true);
+        if !has_existing {
+            loading.set(true);
+            error.set(None);
+        }
         spawn(async move {
             match fetch_album_detail(&info, &aid).await {
                 Ok(Some((alb, list))) => {
                     if *req_id.peek() == next_req {
-                        album.set(Some(alb));
-                        tracks.set(list);
-                        loading.set(false);
+                        if album.peek().as_ref() != Some(&alb) {
+                            album.set(Some(alb));
+                        }
+                        if *tracks.peek() != list {
+                            tracks.set(list);
+                        }
+                        if error.peek().is_some() {
+                            error.set(None);
+                        }
+                        if *loading.peek() {
+                            loading.set(false);
+                        }
                     }
                 }
                 Ok(None) => {
                     if *req_id.peek() == next_req {
+                        album.set(None);
+                        tracks.set(Vec::new());
                         error.set(Some("Album not found.".to_string()));
                         loading.set(false);
                     }
                 }
                 Err(e) => {
                     if *req_id.peek() == next_req {
-                        error.set(Some(e));
+                        if !has_existing {
+                            error.set(Some(e));
+                        }
                         loading.set(false);
                     }
                 }
@@ -1437,24 +1478,29 @@ pub fn ArtistDetailPage(id: String) -> Element {
 
     use_effect(move || {
         let artist_id = target_id();
-        if last_loaded_id.peek().as_deref() != Some(artist_id.as_str()) {
+        let _lib_rev = (studio.library_rev)();
+        let route_changed = last_loaded_id.peek().as_deref() != Some(artist_id.as_str());
+        let has_existing = !route_changed && artist.peek().is_some();
+        if route_changed {
             last_loaded_id.set(Some(artist_id.clone()));
+            artist.set(None);
+            albums.set(Vec::new());
+            error.set(None);
+            art_failed.set(false);
+            radio_busy.set(false);
+            open_album_menu.set(None);
         }
-        artist.set(None);
-        albums.set(Vec::new());
-        error.set(None);
-        art_failed.set(false);
-        radio_busy.set(false);
-        open_album_menu.set(None);
         let boot = studio.bootstrap.read().clone();
         let boot_loaded = (studio.bootstrap_loaded)();
         let Some(boot) = boot else {
             if boot_loaded {
-                error.set(Some(
-                    "Failed to load server configuration. Try refreshing.".to_string(),
-                ));
+                if !has_existing {
+                    error.set(Some(
+                        "Failed to load server configuration. Try refreshing.".to_string(),
+                    ));
+                }
                 loading.set(false);
-            } else {
+            } else if !has_existing {
                 loading.set(true);
             }
             return;
@@ -1462,6 +1508,8 @@ pub fn ArtistDetailPage(id: String) -> Element {
         let Some(info) = boot.navidrome else {
             let next_req = req_id.peek().wrapping_add(1);
             req_id.set(next_req);
+            artist.set(None);
+            albums.set(Vec::new());
             error.set(Some(
                 "Connect Navidrome in Settings to view artists.".to_string(),
             ));
@@ -1470,25 +1518,41 @@ pub fn ArtistDetailPage(id: String) -> Element {
         };
         let next_req = req_id.peek().wrapping_add(1);
         req_id.set(next_req);
-        loading.set(true);
+        if !has_existing {
+            loading.set(true);
+            error.set(None);
+        }
         spawn(async move {
             match fetch_artist_detail(&info, &artist_id).await {
                 Ok(Some((art, list))) => {
                     if *req_id.peek() == next_req {
-                        artist.set(Some(art));
-                        albums.set(list);
-                        loading.set(false);
+                        if artist.peek().as_ref() != Some(&art) {
+                            artist.set(Some(art));
+                        }
+                        if *albums.peek() != list {
+                            albums.set(list);
+                        }
+                        if error.peek().is_some() {
+                            error.set(None);
+                        }
+                        if *loading.peek() {
+                            loading.set(false);
+                        }
                     }
                 }
                 Ok(None) => {
                     if *req_id.peek() == next_req {
+                        artist.set(None);
+                        albums.set(Vec::new());
                         error.set(Some("Artist not found.".to_string()));
                         loading.set(false);
                     }
                 }
                 Err(e) => {
                     if *req_id.peek() == next_req {
-                        error.set(Some(e));
+                        if !has_existing {
+                            error.set(Some(e));
+                        }
                         loading.set(false);
                     }
                 }

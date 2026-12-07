@@ -14,6 +14,8 @@ pub mod core;
 pub mod cover_art;
 pub mod crypto;
 pub mod db;
+#[cfg(feature = "server")]
+pub mod events;
 pub mod folder_policy;
 pub mod globals;
 #[cfg(feature = "server")]

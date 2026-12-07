@@ -193,6 +193,12 @@ pub async fn create_user_folder(
     tokio::spawn(async move {
         crate::core::navidrome_libraries::sync_single_user_library_best_effort(&uid).await;
     });
+    crate::events::notify_user(
+        &auth.0.id(),
+        &[shared::events::StateDomain::Settings],
+        None,
+        Some(folder.id.clone()),
+    );
     Ok(folder)
 }
 
@@ -347,6 +353,12 @@ pub async fn update_folder(
     tokio::spawn(async move {
         crate::core::navidrome_libraries::sync_single_user_library_best_effort(&uid).await;
     });
+    crate::events::notify_user(
+        &auth.0.id(),
+        &[shared::events::StateDomain::Settings],
+        None,
+        Some(folder_id),
+    );
     Ok(())
 }
 
@@ -354,7 +366,14 @@ pub async fn update_folder(
 pub async fn delete_folder(folder_id: String) -> Result<(), ServerFnError> {
     crate::core::folders::delete(&auth.0, &folder_id)
         .await
-        .map_err(failure_error)
+        .map_err(failure_error)?;
+    crate::events::notify_user(
+        &auth.0.id(),
+        &[shared::events::StateDomain::Settings],
+        None,
+        Some(folder_id),
+    );
+    Ok(())
 }
 
 #[get("/api/folders/admin", _: AdminSession)]
@@ -371,7 +390,12 @@ pub async fn get_folder_admin() -> Result<FolderAdminView, ServerFnError> {
 pub async fn delete_any_folder(folder_id: String) -> Result<(), ServerFnError> {
     models::folder::Folder::delete(&folder_id)
         .await
-        .map_err(server_error)
+        .map_err(server_error)?;
+    crate::events::notify_all_users(
+        &[shared::events::StateDomain::Settings],
+        Some(folder_id),
+    );
+    Ok(())
 }
 
 #[post("/api/folders/roots", _: AdminSession)]
@@ -379,17 +403,28 @@ pub async fn add_folder_root(path: String) -> Result<(), ServerFnError> {
     let canonical = canonical_folder_path_async(PathBuf::from(&path)).await?;
     FolderRoot::add(path_str(&canonical))
         .await
-        .map_err(server_error)
+        .map_err(server_error)?;
+    crate::events::notify_all_users(&[shared::events::StateDomain::Settings], None);
+    Ok(())
 }
 
 #[delete("/api/folders/roots", _: AdminSession)]
 pub async fn remove_folder_root(path: String) -> Result<(), ServerFnError> {
-    FolderRoot::remove(&path).await.map_err(server_error)
+    FolderRoot::remove(&path).await.map_err(server_error)?;
+    crate::events::notify_all_users(&[shared::events::StateDomain::Settings], None);
+    Ok(())
 }
 
 #[post("/api/admin/navidrome/sync-libraries", _: AdminSession)]
 pub async fn sync_navidrome_libraries() -> Result<NavidromeLibrarySyncReportDto, ServerFnError> {
     let report = crate::core::navidrome_libraries::sync_all_user_libraries().await;
+    crate::events::notify_all_users(
+        &[
+            shared::events::StateDomain::Settings,
+            shared::events::StateDomain::Library,
+        ],
+        None,
+    );
     Ok(NavidromeLibrarySyncReportDto {
         has_admin: report.has_admin,
         entries: report

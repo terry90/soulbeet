@@ -909,6 +909,127 @@ pub fn LibraryPage() -> Element {
         }
     });
 
+    // Mounted-only silent revalidation when `studio.library_rev` advances (for example after an
+    // import, retag, delete, or external Navidrome scan). Never flips loading spinners or clears
+    // existing rows; unmounted tabs are marked dirty by rev mismatch and silently revalidate on visit.
+    let mut artists_synced_rev = use_signal(|| *studio.library_rev.peek());
+    let mut tracks_synced_rev = use_signal(|| *studio.library_rev.peek());
+    let mut albums_synced_rev = use_signal(|| *studio.library_rev.peek());
+
+    use_effect(move || {
+        let rev = (studio.library_rev)();
+        let tab = active_tab();
+        if player.offline_only() {
+            return;
+        }
+        let Some(info) = studio.navidrome_info() else {
+            return;
+        };
+        match tab {
+            LibraryTab::Artists => {
+                if *artists_synced_rev.peek() == rev || loaded_artists_key.peek().is_none() {
+                    return;
+                }
+                artists_synced_rev.set(rev);
+                let req_id = artists_req_id.peek().wrapping_add(1);
+                artists_req_id.set(req_id);
+                spawn(async move {
+                    if let Ok(list) = fetch_artists(&info).await {
+                        if *artists_req_id.peek() == req_id && *artists_list.peek() != list {
+                            artists_list.set(list);
+                            artists_error.set(None);
+                        }
+                    }
+                });
+            }
+            LibraryTab::Tracks => {
+                if *tracks_synced_rev.peek() == rev || loaded_tracks_key.peek().is_none() {
+                    return;
+                }
+                tracks_synced_rev.set(rev);
+                let applied_query = tracks_applied_query.peek().trim().to_string();
+                let sort = *tracks_sort.peek();
+                let ascending = *tracks_ascending.peek();
+                let current_len = tracks_items.peek().len();
+                let limit = (current_len as u32).max(TRACKS_PAGE_SIZE);
+                let req_id = tracks_req_id.peek().wrapping_add(1);
+                tracks_req_id.set(req_id);
+                let query_param = (!applied_query.is_empty()).then_some(applied_query);
+                let is_unfiltered = query_param.is_none();
+                let req = LibrarySongsQuery {
+                    query: query_param,
+                    sort,
+                    ascending,
+                    starred_only: false,
+                    offset: 0,
+                    limit,
+                };
+                spawn(async move {
+                    if let Ok(page) = auth.call(api::get_library_songs(req)).await {
+                        if *tracks_req_id.peek() != req_id {
+                            return;
+                        }
+                        let mut next = Vec::new();
+                        let (next_offset, has_more) =
+                            merge_library_song_page(&mut next, page.songs, 0, page.total);
+                        if *tracks_items.peek() != next {
+                            tracks_items.set(next);
+                        }
+                        if *tracks_total.peek() != Some(page.total) {
+                            tracks_total.set(Some(page.total));
+                        }
+                        if is_unfiltered && *tracks_unfiltered_total.peek() != Some(page.total) {
+                            tracks_unfiltered_total.set(Some(page.total));
+                        }
+                        if *tracks_offset.peek() != next_offset {
+                            tracks_offset.set(next_offset);
+                        }
+                        if *tracks_has_more.peek() != has_more {
+                            tracks_has_more.set(has_more);
+                        }
+                        if tracks_error.peek().is_some() {
+                            tracks_error.set(None);
+                        }
+                    }
+                });
+            }
+            LibraryTab::Albums => {
+                if *albums_synced_rev.peek() == rev || loaded_albums_key.peek().is_none() {
+                    return;
+                }
+                albums_synced_rev.set(rev);
+                let sort = *album_sort.peek();
+                let current_len = albums_list.peek().len();
+                let page_size = (current_len as u32).max(ALBUM_LIST_PAGE_SIZE);
+                let req_id = albums_req_id.peek().wrapping_add(1);
+                albums_req_id.set(req_id);
+                spawn(async move {
+                    if let Ok(page) = fetch_album_list(&info, sort, page_size, 0).await {
+                        if *albums_req_id.peek() != req_id {
+                            return;
+                        }
+                        let mut next = Vec::new();
+                        let (next_offset, has_more) =
+                            merge_album_page(&mut next, page, 0, page_size);
+                        if *albums_list.peek() != next {
+                            albums_list.set(next);
+                        }
+                        if *albums_next_offset.peek() != next_offset {
+                            albums_next_offset.set(next_offset);
+                        }
+                        if *albums_has_more.peek() != has_more {
+                            albums_has_more.set(has_more);
+                        }
+                        if albums_error.peek().is_some() {
+                            albums_error.set(None);
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+    });
+
     let offline_only = player.offline_only();
     let bootstrap_pending = !(studio.bootstrap_loaded)();
     let browse_loaded = (studio.browse_loaded)();
@@ -2370,10 +2491,36 @@ fn LibraryStatsPanel() -> Element {
         });
     });
 
+    let mut last_stats_rev = use_signal(|| *studio.library_rev.peek());
+    let mut stats_req_id = use_signal(|| 0u64);
     use_effect(move || {
         if stats_state.peek().is_none() {
             fetch_stats.call(());
         }
+    });
+
+    use_effect(move || {
+        let rev = (studio.library_rev)();
+        if *last_stats_rev.peek() == rev || stats_state.peek().is_none() {
+            return;
+        }
+        last_stats_rev.set(rev);
+        let req_id = stats_req_id.peek().wrapping_add(1);
+        stats_req_id.set(req_id);
+        spawn(async move {
+            if let Ok(fresh) = auth.call(api::get_library_stats()).await {
+                if *stats_req_id.peek() != req_id {
+                    return;
+                }
+                let unchanged = matches!(
+                    stats_state.peek().as_ref(),
+                    Some(Ok(existing)) if existing == &fresh
+                );
+                if !unchanged {
+                    stats_state.set(Some(Ok(fresh)));
+                }
+            }
+        });
     });
 
     let on_play_track = use_callback(move |clicked: TopPlayedTrack| {

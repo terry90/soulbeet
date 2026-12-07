@@ -170,6 +170,14 @@ pub(crate) fn invalidate_library_snapshot_cache(user_id: &str) {
     cache.retain(|(uid, _), _| uid != user_id);
 }
 
+/// Drops all cached Navidrome library snapshots across all users (called on global broadcasts).
+pub(crate) fn invalidate_all_library_snapshot_caches() {
+    let mut cache = LIBRARY_SNAPSHOT_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    cache.clear();
+}
+
 /// Clears stale `song_id` values on pending discovery tracks when the stored `song_id` no longer
 /// exists in the live `library` snapshot (e.g. deleted or rescanned under a new ID), so subsequent
 /// reconciliation can re-match them and mixes never emit unplayable rows.
@@ -315,9 +323,16 @@ where
         }
     }
 
-    UserCultureProfileRow::upsert_in(db, user_id, &current)
+    let saved = UserCultureProfileRow::upsert_in(db, user_id, &current)
         .await
-        .map_err(|e| database_failure(Stage::Input, e))
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    crate::events::notify_user(
+        &crate::auth::UserId::new(user_id),
+        &[shared::events::StateDomain::Mixes],
+        None,
+        None,
+    );
+    Ok(saved)
 }
 
 /// Validates and normalizes a contextual mix slug (`[a-z0-9_-]`, 2..=48 chars).
@@ -1074,9 +1089,22 @@ pub(crate) async fn upsert_mix_definition_in(
         selection_rules: req.selection_rules,
     };
 
-    ContextualMixDefinitionRow::upsert_in(db, &def)
+    let saved = ContextualMixDefinitionRow::upsert_in(db, &def)
         .await
-        .map_err(|e| database_failure(Stage::Input, e))
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    match saved.owner_user_id.as_deref() {
+        None => crate::events::notify_all_users(
+            &[shared::events::StateDomain::Mixes],
+            Some(saved.slug.clone()),
+        ),
+        Some(owner) => crate::events::notify_user(
+            &crate::auth::UserId::new(owner),
+            &[shared::events::StateDomain::Mixes],
+            None,
+            Some(saved.slug.clone()),
+        ),
+    }
+    Ok(saved)
 }
 
 /// Deletes a non-built-in custom contextual mix definition owned by `ctx` (or global if admin).
@@ -1120,6 +1148,18 @@ pub(crate) async fn delete_mix_definition_in(
     ContextualMixDefinitionRow::delete_by_slug_in(db, &slug)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
+    match existing.owner_user_id.as_deref() {
+        None => crate::events::notify_all_users(
+            &[shared::events::StateDomain::Mixes],
+            Some(slug),
+        ),
+        Some(owner) => crate::events::notify_user(
+            &crate::auth::UserId::new(owner),
+            &[shared::events::StateDomain::Mixes],
+            None,
+            Some(slug),
+        ),
+    }
     Ok(())
 }
 
@@ -1145,6 +1185,12 @@ pub(crate) async fn set_mix_enabled_in(
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     def.enabled = req.enabled;
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Mixes],
+        None,
+        Some(def.slug.clone()),
+    );
     Ok(def)
 }
 
@@ -2102,6 +2148,7 @@ fn summarize_definition(
         weather_badge,
         track_count,
         target_tracks: def.target_tracks,
+        valid_until_unix_ms: None,
     }
 }
 
@@ -2204,6 +2251,7 @@ fn summarize_rolling_profile(
         weather_badge: None,
         track_count,
         target_tracks: target,
+        valid_until_unix_ms: None,
     }
 }
 
@@ -2258,6 +2306,121 @@ pub(crate) async fn list_calendar_active_seasonal_defs_in(
     Ok((culture, active))
 }
 
+const MIN_MIX_VALIDITY_MS: i64 = 60 * 1_000;
+const MAX_MIX_VALIDITY_MS: i64 = 6 * 3_600 * 1_000;
+
+fn time_schedule_matches(def: &ContextualMixDefinition, hour: u32, weekday: u32) -> bool {
+    let hour_ok = def
+        .hour_window
+        .as_ref()
+        .is_none_or(|w| w.is_active(hour));
+    let weekday_ok = def.days_of_week.is_empty()
+        || def.days_of_week.iter().any(|&d| u32::from(d) == weekday);
+    hour_ok && weekday_ok
+}
+
+/// Computes the earliest Unix timestamp (ms) when the active contextual mixes for `now` may change:
+/// 1. Next client-local `HourWindow` or `days_of_week` transition across enabled definitions.
+/// 2. Next UTC midnight (`daily_track_hash` and `CalendarWindow` rollover).
+/// 3. Live weather cache expiry (`WEATHER_CACHE` 30-minute TTL) when weather was resolved or
+///    weather-reactive mixes are enabled with a known expiry timestamp.
+///
+/// Clamps the result to `[now + 60s, now + 6h]` so clients never tight-loop or wait forever.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_mixes_valid_until_unix_ms(
+    defs: &[ContextualMixDefinition],
+    state_by_slug: &HashMap<&str, &ContextualMixStateRow>,
+    settings: &UserSettings,
+    effective_country: Option<&str>,
+    now: chrono::DateTime<Utc>,
+    local_hour: u32,
+    local_weekday: u32,
+    weather_expiry_ms: Option<i64>,
+) -> i64 {
+    let now_ms = now.timestamp_millis();
+    let min_ms = now_ms.saturating_add(MIN_MIX_VALIDITY_MS);
+    let max_ms = now_ms.saturating_add(MAX_MIX_VALIDITY_MS);
+
+    // 1. Next UTC midnight (daily_track_hash + CalendarWindow rollover).
+    let next_utc_midnight_ms = now
+        .date_naive()
+        .succ_opt()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|dt| dt.and_utc().timestamp_millis())
+        .unwrap_or(max_ms);
+    let mut earliest = next_utc_midnight_ms;
+
+    // 2. Earliest client-local hour or weekday transition across enabled definitions.
+    let ms_into_hour = ((i64::from(now.minute()) * 60 + i64::from(now.second())) * 1_000)
+        + i64::from(now.timestamp_subsec_millis().min(999));
+    let ms_to_next_hour = (3_600_000_i64 - ms_into_hour).max(0);
+
+    let mut has_enabled_weather_def = false;
+    let mut scheduled_defs: Vec<&ContextualMixDefinition> = Vec::new();
+    for def in defs {
+        if def.kind == ContextualMixKind::Seasonal && !settings.discovery_seasonal_enabled {
+            continue;
+        }
+        let state = state_by_slug.get(def.slug.as_str()).copied();
+        let enabled_override = state.and_then(|s| s.enabled_override).map(|v| v != 0);
+        if enabled_override == Some(false) {
+            continue;
+        }
+        let explicitly_enabled = enabled_override == Some(true) || !def.built_in;
+        if !def.enabled && !explicitly_enabled {
+            continue;
+        }
+        if !def.countries.is_empty() {
+            let country_ok = effective_country.is_some_and(|c| {
+                def.countries
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(c))
+            });
+            if !country_ok {
+                continue;
+            }
+        }
+        if !def.weather_conditions.is_empty() {
+            has_enabled_weather_def = true;
+        }
+        if def.hour_window.is_some() || !def.days_of_week.is_empty() {
+            scheduled_defs.push(def);
+        }
+    }
+
+    if !scheduled_defs.is_empty() {
+        for step in 1..=24_u32 {
+            let total_hours = local_hour + step;
+            let future_hour = total_hours % 24;
+            let future_weekday = if total_hours >= 24 {
+                (local_weekday % 7) + 1
+            } else {
+                local_weekday
+            };
+            let any_changed = scheduled_defs.iter().any(|def| {
+                time_schedule_matches(def, local_hour, local_weekday)
+                    != time_schedule_matches(def, future_hour, future_weekday)
+            });
+            if any_changed {
+                let transition_ms = now_ms
+                    .saturating_add(ms_to_next_hour)
+                    .saturating_add((i64::from(step) - 1) * 3_600_000);
+                earliest = earliest.min(transition_ms);
+                break;
+            }
+        }
+    }
+
+    // 3. Weather cache expiry when weather data was checked for weather-reactive mixes.
+    if has_enabled_weather_def {
+        if let Some(exp_ms) = weather_expiry_ms {
+            earliest = earliest.min(exp_ms);
+        }
+    }
+
+    earliest.clamp(min_ms, max_ms)
+}
+
 /// Lists active contextual mixes for `ctx` as pure structured client-i18n summaries:
 /// 1. Active calendar Seasonal Packs that currently have at least one playable track (staged or owned),
 ///    sorted by narrowest calendar window first so event packs lead broad seasons
@@ -2274,6 +2437,36 @@ pub(crate) async fn list_active_contextual_mixes_in(
     local_hour: Option<u8>,
     local_weekday: Option<u8>,
     weather: Option<WeatherSnapshot>,
+) -> Result<Vec<ContextualMixSummary>, Failure> {
+    let weather_expiry_ms = weather.as_ref().map(|_| {
+        now.timestamp_millis()
+            .saturating_add(crate::core::weather::WEATHER_HIT_TTL.as_millis() as i64)
+    });
+    list_active_contextual_mixes_with_weather_expiry_in(
+        db,
+        navidrome,
+        music_path,
+        ctx,
+        now,
+        local_hour,
+        local_weekday,
+        weather,
+        weather_expiry_ms,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
+    ctx: &UserCtx,
+    now: chrono::DateTime<Utc>,
+    local_hour: Option<u8>,
+    local_weekday: Option<u8>,
+    weather: Option<WeatherSnapshot>,
+    weather_expiry_ms: Option<i64>,
 ) -> Result<Vec<ContextualMixSummary>, Failure> {
     let hour = match local_hour {
         Some(h) if h <= 23 => u32::from(h),
@@ -2459,6 +2652,20 @@ pub(crate) async fn list_active_contextual_mixes_in(
         mixes.push(summarize_rolling_profile(profile, &settings, playable_count));
     }
 
+    let valid_until = compute_mixes_valid_until_unix_ms(
+        &defs,
+        &state_by_slug,
+        &settings,
+        effective_country,
+        now,
+        hour,
+        weekday,
+        weather_expiry_ms,
+    );
+    for mix in &mut mixes {
+        mix.valid_until_unix_ms = Some(valid_until);
+    }
+
     Ok(mixes)
 }
 
@@ -2545,7 +2752,7 @@ pub(crate) async fn steer_seasonal_pack_in(
             reconcile_discovery_song_ids_in(db, songs, music_path, &mut pending).await;
         }
     }
-    Ok(summarize_definition(
+    let summary = summarize_definition(
         &ctx.user_id,
         &def,
         &culture,
@@ -2555,7 +2762,14 @@ pub(crate) async fn steer_seasonal_pack_in(
         now,
         None,
         None,
-    ))
+    );
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Mixes],
+        None,
+        Some(def.slug.clone()),
+    );
+    Ok(summary)
 }
 
 /// Reconciles active Seasonal contextual mixes into real Navidrome smart playlists pointing to
@@ -6715,5 +6929,105 @@ mod tests {
         assert!(mixes_reenabled
             .iter()
             .any(|m| m.kind == ContextualMixKind::Seasonal && m.slug == "winter_holiday"));
+    }
+
+    #[test]
+    fn compute_mixes_valid_until_hits_exact_hour_midnight_weather_and_clamps() {
+        use chrono::TimeZone;
+
+        let settings = UserSettings::defaults("alice");
+        let empty_states = HashMap::new();
+        let make_moment = |slug: &str, hour_window: Option<HourWindow>, days: Vec<u8>, weather: Vec<WeatherCondition>| {
+            ContextualMixDefinition {
+                slug: slug.into(),
+                owner_user_id: None,
+                kind: ContextualMixKind::Moment,
+                i18n_key: format!("mix.moment.{slug}"),
+                custom_name: None,
+                custom_description: None,
+                built_in: true,
+                enabled: true,
+                theme_tags: vec![],
+                international_queries: vec![],
+                calendar_window: None,
+                hour_window,
+                days_of_week: days,
+                weather_conditions: weather,
+                always_surfaced: false,
+                countries: vec![],
+                owned_ratio: 1.0,
+                default_local_ratio: None,
+                exclude_from_core_taste: false,
+                offline_priority: false,
+                target_tracks: 20,
+                sync_to_navidrome: false,
+                selection_rules: None,
+            }
+        };
+
+        // 1. Exact hour boundary: at 17:42:00 with an 18..=21 window, valid_until is 18:00:00.
+        let now = Utc.with_ymd_and_hms(2026, 12, 7, 17, 42, 0).unwrap();
+        let defs = vec![make_moment(
+            "evening",
+            Some(HourWindow::new(18, 21)),
+            vec![],
+            vec![],
+        )];
+        let expected_18 = Utc.with_ymd_and_hms(2026, 12, 7, 18, 0, 0).unwrap().timestamp_millis();
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now, 17, 1, None),
+            expected_18
+        );
+
+        // 2. Inclusive end_hour exit: at 21:15:00 with 18..=21, expires at 22:00:00.
+        let now_2115 = Utc.with_ymd_and_hms(2026, 12, 7, 21, 15, 0).unwrap();
+        let expected_22 = Utc.with_ymd_and_hms(2026, 12, 7, 22, 0, 0).unwrap().timestamp_millis();
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now_2115, 21, 1, None),
+            expected_22
+        );
+
+        // 3. UTC midnight wins when closer than any hour window (23:30 with no scheduled mixes).
+        let now_2330 = Utc.with_ymd_and_hms(2026, 12, 7, 23, 30, 0).unwrap();
+        let expected_midnight = Utc.with_ymd_and_hms(2026, 12, 8, 0, 0, 0).unwrap().timestamp_millis();
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_2330, 23, 1, None),
+            expected_midnight
+        );
+
+        // 4. Weather TTL wins when earlier than hour window & midnight.
+        let weather_defs = vec![
+            make_moment("evening", Some(HourWindow::new(18, 21)), vec![], vec![]),
+            make_moment("rainy", None, vec![], vec![WeatherCondition::Rainy]),
+        ];
+        let now_1400 = Utc.with_ymd_and_hms(2026, 12, 7, 14, 0, 0).unwrap();
+        let weather_exp = now_1400.timestamp_millis() + 18 * 60 * 1_000;
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(
+                &weather_defs,
+                &empty_states,
+                &settings,
+                None,
+                now_1400,
+                14,
+                1,
+                Some(weather_exp),
+            ),
+            weather_exp
+        );
+
+        // 5. Lower clamp to 60s when boundary is 15s away.
+        let now_175945 = Utc.with_ymd_and_hms(2026, 12, 7, 17, 59, 45).unwrap();
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(&defs, &empty_states, &settings, None, now_175945, 17, 1, None),
+            now_175945.timestamp_millis() + MIN_MIX_VALIDITY_MS
+        );
+
+        // 6. Upper clamp to 6h when next boundary (midnight) is > 6h away.
+        let now_0800 = Utc.with_ymd_and_hms(2026, 12, 7, 8, 0, 0).unwrap();
+        assert_eq!(
+            compute_mixes_valid_until_unix_ms(&[], &empty_states, &settings, None, now_0800, 8, 1, None),
+            now_0800.timestamp_millis() + MAX_MIX_VALIDITY_MS
+        );
     }
 }

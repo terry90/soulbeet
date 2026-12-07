@@ -363,6 +363,13 @@ pub(crate) async fn commit_playlist_import(
         }
     }
 
+    crate::events::notify_user(
+        &ctx.id(),
+        &[shared::events::StateDomain::Playlists],
+        None,
+        Some(written.playlist.playlist_id.clone()),
+    );
+
     Ok(CommitPlaylistImportResponse {
         batch_id: ensured.batch_id,
         playlist_id: written.playlist.playlist_id,

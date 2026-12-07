@@ -116,9 +116,27 @@ async fn set_star(
         Err(e) => return failed(e),
     };
     let call = args.as_value();
+    let caller_user = caller.ctx.id();
     let work = async move {
         match ratings::star(&navi, &target, starred).await {
             Ok(a) => {
+                let patch = matches!(target, Target::Song(_)).then(|| shared::events::CurationPatch {
+                    song_id: target.id().to_string(),
+                    starred: Some(starred),
+                    rating: None,
+                    dropped: None,
+                    kept: None,
+                });
+                crate::events::notify_user(
+                    &caller_user,
+                    &[
+                        shared::events::StateDomain::Curation,
+                        shared::events::StateDomain::Mixes,
+                        shared::events::StateDomain::Discovery,
+                    ],
+                    patch,
+                    Some(target.id().to_string()),
+                );
                 let mut fields = annotated_fields(&a);
                 fields.insert("starred".into(), json!(starred));
                 Keyed::Kept(success(fields))

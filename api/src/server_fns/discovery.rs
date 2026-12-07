@@ -23,13 +23,21 @@ async fn update_progress(
     current: u32,
     total: u32,
 ) {
-    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-    if let Some(progress) = map.get_mut(user_id) {
-        if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
-            pp.phase = phase;
-            pp.current = current;
-            pp.total = total;
+    let snapshot = {
+        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        if let Some(progress) = map.get_mut(user_id) {
+            if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
+                pp.phase = phase;
+                pp.current = current;
+                pp.total = total;
+            }
+            Some(progress.clone())
+        } else {
+            None
         }
+    };
+    if let Some(progress) = snapshot {
+        crate::events::broadcast_discovery_progress(&UserId::new(user_id), progress);
     }
 }
 
@@ -53,20 +61,28 @@ async fn upsert_progress(
     current: u32,
     total: u32,
 ) {
-    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-    if let Some(progress) = map.get_mut(user_id) {
-        if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
-            pp.phase = phase;
-            pp.current = current;
-            pp.total = total;
+    let snapshot = {
+        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        if let Some(progress) = map.get_mut(user_id) {
+            if let Some(pp) = progress.profiles.iter_mut().find(|p| p.profile == profile) {
+                pp.phase = phase;
+                pp.current = current;
+                pp.total = total;
+            } else {
+                progress.profiles.push(shared::navidrome::ProfileProgress {
+                    profile: profile.to_string(),
+                    phase,
+                    current,
+                    total,
+                });
+            }
+            Some(progress.clone())
         } else {
-            progress.profiles.push(shared::navidrome::ProfileProgress {
-                profile: profile.to_string(),
-                phase,
-                current,
-                total,
-            });
+            None
         }
+    };
+    if let Some(progress) = snapshot {
+        crate::events::broadcast_discovery_progress(&UserId::new(user_id), progress);
     }
 }
 
@@ -82,21 +98,25 @@ async fn register_seasonal_progress_profiles(user_id: &str, work: &[SeasonalWork
     if work.is_empty() {
         return;
     }
-    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-    let Some(progress) = map.get_mut(user_id) else {
-        return;
-    };
-    for (def, _, needed) in work {
-        let label = seasonal_progress_label(def);
-        if !progress.profiles.iter().any(|p| p.profile == label) {
-            progress.profiles.push(shared::navidrome::ProfileProgress {
-                profile: label,
-                phase: shared::navidrome::ProfilePhase::Waiting,
-                current: 0,
-                total: *needed as u32,
-            });
+    let snapshot = {
+        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+        let Some(progress) = map.get_mut(user_id) else {
+            return;
+        };
+        for (def, _, needed) in work {
+            let label = seasonal_progress_label(def);
+            if !progress.profiles.iter().any(|p| p.profile == label) {
+                progress.profiles.push(shared::navidrome::ProfileProgress {
+                    profile: label,
+                    phase: shared::navidrome::ProfilePhase::Waiting,
+                    current: 0,
+                    total: *needed as u32,
+                });
+            }
         }
-    }
+        progress.clone()
+    };
+    crate::events::broadcast_discovery_progress(&UserId::new(user_id), snapshot);
 }
 
 #[cfg(feature = "server")]
@@ -702,9 +722,14 @@ pub async fn list_active_contextual_mixes(
         .await
         .unwrap_or_default();
     let client_ip = crate::core::weather::extract_public_client_ip(&headers);
-    let weather =
-        crate::core::weather::resolve_weather_for_profile(&culture, client_coords, client_ip).await;
-    crate::core::contextual::list_active_contextual_mixes_in(
+    let (weather, weather_expiry_ms) =
+        crate::core::weather::resolve_weather_for_profile_with_expiry(
+            &culture,
+            client_coords,
+            client_ip,
+        )
+        .await;
+    crate::core::contextual::list_active_contextual_mixes_with_weather_expiry_in(
         &crate::db::DB,
         &crate::core::index::ServerNavidrome,
         crate::config::CONFIG.navidrome_music_path(),
@@ -713,6 +738,7 @@ pub async fn list_active_contextual_mixes(
         local_hour,
         local_weekday,
         weather,
+        weather_expiry_ms,
     )
     .await
     .map_err(failure_error)
@@ -869,7 +895,10 @@ pub(crate) struct LiveDiscovery;
 impl DiscoveryEffects for LiveDiscovery {
     async fn claim(&self, user: &UserId, progress: DiscoveryProgress) -> Result<(), Failure> {
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-        claim_run(&mut map, &user.to_string(), progress)
+        claim_run(&mut map, &user.to_string(), progress.clone())?;
+        drop(map);
+        crate::events::broadcast_discovery_progress(user, progress);
+        Ok(())
     }
 
     async fn current(&self, user: &UserId) -> Option<DiscoveryProgress> {
@@ -888,39 +917,76 @@ impl DiscoveryEffects for LiveDiscovery {
                 .await;
             match outcome {
                 Ok(Ok(result)) => {
-                    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                    if let Some(p) = map.get_mut(&uid) {
-                        p.status = GenerationStatus::Complete;
-                        p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                        for pp in &mut p.profiles {
-                            if pp.phase != ProfilePhase::Skipped {
-                                pp.phase = ProfilePhase::Done;
-                                pp.current = pp.total;
+                    let snapshot = {
+                        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                        map.get_mut(&uid).map(|p| {
+                            p.status = GenerationStatus::Complete;
+                            p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                            for pp in &mut p.profiles {
+                                if pp.phase != ProfilePhase::Skipped {
+                                    pp.phase = ProfilePhase::Done;
+                                    pp.current = pp.total;
+                                }
                             }
-                        }
-                        p.result = Some(result);
+                            p.result = Some(result);
+                            p.clone()
+                        })
+                    };
+                    let u = UserId::new(&uid);
+                    if let Some(p) = snapshot {
+                        crate::events::broadcast_discovery_progress(&u, p);
                     }
+                    crate::events::notify_user(
+                        &u,
+                        &[
+                            shared::events::StateDomain::Discovery,
+                            shared::events::StateDomain::Mixes,
+                            shared::events::StateDomain::Playlists,
+                        ],
+                        None,
+                        None,
+                    );
                 }
                 Ok(Err(e)) => {
-                    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                    if let Some(p) = map.get_mut(&uid) {
-                        p.status = GenerationStatus::Error;
-                        p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                        p.failure = Some(e);
+                    let snapshot = {
+                        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                        map.get_mut(&uid).map(|p| {
+                            p.status = GenerationStatus::Error;
+                            p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                            p.failure = Some(e);
+                            p.clone()
+                        })
+                    };
+                    let u = UserId::new(&uid);
+                    if let Some(p) = snapshot {
+                        crate::events::broadcast_discovery_progress(&u, p);
                     }
+                    crate::events::notify_user(
+                        &u,
+                        &[shared::events::StateDomain::Discovery],
+                        None,
+                        None,
+                    );
                 }
                 Err(_) => {
                     warn!("Discovery generation task panicked for user {}", uid);
-                    let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-                    if let Some(p) = map.get_mut(&uid) {
-                        p.status = GenerationStatus::Error;
-                        p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                        p.failure = Some(Failure::new(
-                            FailureCode::ServerRestarted,
-                            Stage::Playlist,
-                            RetryAdvice::SameSourceLater,
-                            "Discovery generation stopped unexpectedly",
-                        ));
+                    let snapshot = {
+                        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                        map.get_mut(&uid).map(|p| {
+                            p.status = GenerationStatus::Error;
+                            p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                            p.failure = Some(Failure::new(
+                                FailureCode::ServerRestarted,
+                                Stage::Playlist,
+                                RetryAdvice::SameSourceLater,
+                                "Discovery generation stopped unexpectedly",
+                            ));
+                            p.clone()
+                        })
+                    };
+                    let u = UserId::new(&uid);
+                    if let Some(p) = snapshot {
+                        crate::events::broadcast_discovery_progress(&u, p);
                     }
                 }
             }
@@ -2087,13 +2153,19 @@ pub async fn generate_discovery_playlist_internal(
         }
     } else if !seasonal_still_enabled {
         // Transition any seasonal entries pre-registered before a mid-run toggle to Skipped.
-        let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-        if let Some(p) = map.get_mut(user_id) {
-            for pp in &mut p.profiles {
-                if pp.phase == shared::navidrome::ProfilePhase::Waiting {
-                    pp.phase = shared::navidrome::ProfilePhase::Skipped;
+        let snapshot = {
+            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+            map.get_mut(user_id).map(|p| {
+                for pp in &mut p.profiles {
+                    if pp.phase == shared::navidrome::ProfilePhase::Waiting {
+                        pp.phase = shared::navidrome::ProfilePhase::Skipped;
+                    }
                 }
-            }
+                p.clone()
+            })
+        };
+        if let Some(p) = snapshot {
+            crate::events::broadcast_discovery_progress(&UserId::new(user_id), p);
         }
     }
 
@@ -2104,6 +2176,17 @@ pub async fn generate_discovery_playlist_internal(
     // Trigger a Navidrome scan then wait for it to finish so playlists can be created.
     if total_downloads > 0 {
         scan_reconcile_after_imports(user_id, total_downloads).await;
+        crate::events::notify_user(
+            &UserId::new(user_id),
+            &[
+                shared::events::StateDomain::Discovery,
+                shared::events::StateDomain::Mixes,
+                shared::events::StateDomain::Playlists,
+                shared::events::StateDomain::Library,
+            ],
+            None,
+            None,
+        );
     }
 
     run_outcome(
@@ -2272,8 +2355,9 @@ async fn generate_seasonal_packs_scoped(
     };
     {
         let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-        claim_run(&mut map, user_id, progress)?;
+        claim_run(&mut map, user_id, progress.clone())?;
     }
+    crate::events::broadcast_discovery_progress(&UserId::new(user_id), progress);
 
     let outcome = generate_seasonal_packs_with_work(
         user_id,
@@ -2292,29 +2376,53 @@ async fn generate_seasonal_packs_scoped(
             if gen.total_imported > 0 {
                 scan_reconcile_after_imports(user_id, gen.total_imported).await;
             }
-            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-            if let Some(p) = map.get_mut(user_id) {
-                p.status = GenerationStatus::Complete;
-                p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                for pp in &mut p.profiles {
-                    if pp.phase != ProfilePhase::Skipped {
-                        pp.phase = ProfilePhase::Done;
-                        pp.current = pp.total;
+            let snapshot = {
+                let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                map.get_mut(user_id).map(|p| {
+                    p.status = GenerationStatus::Complete;
+                    p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                    for pp in &mut p.profiles {
+                        if pp.phase != ProfilePhase::Skipped {
+                            pp.phase = ProfilePhase::Done;
+                            pp.current = pp.total;
+                        }
                     }
-                }
-                p.result = Some(GenerationResult {
-                    total_imported: gen.total_imported,
-                    profiles: Vec::new(),
-                });
+                    p.result = Some(GenerationResult {
+                        total_imported: gen.total_imported,
+                        profiles: Vec::new(),
+                    });
+                    p.clone()
+                })
+            };
+            let u = UserId::new(user_id);
+            if let Some(p) = snapshot {
+                crate::events::broadcast_discovery_progress(&u, p);
             }
+            crate::events::notify_user(
+                &u,
+                &[
+                    shared::events::StateDomain::Discovery,
+                    shared::events::StateDomain::Mixes,
+                    shared::events::StateDomain::Playlists,
+                ],
+                None,
+                None,
+            );
             Ok(gen)
         }
         Err(e) => {
-            let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
-            if let Some(p) = map.get_mut(user_id) {
-                p.status = GenerationStatus::Error;
-                p.completed_at = Some(chrono::Utc::now().to_rfc3339());
-                p.failure = Some(e.clone());
+            let snapshot = {
+                let mut map = crate::globals::DISCOVERY_PROGRESS.write().await;
+                map.get_mut(user_id).map(|p| {
+                    p.status = GenerationStatus::Error;
+                    p.completed_at = Some(chrono::Utc::now().to_rfc3339());
+                    p.failure = Some(e.clone());
+                    p.clone()
+                })
+            };
+            let u = UserId::new(user_id);
+            if let Some(p) = snapshot {
+                crate::events::broadcast_discovery_progress(&u, p);
             }
             Err(e)
         }
@@ -3462,14 +3570,25 @@ pub async fn generate_recommendations_internal(user_id: &str) -> Result<u32, Fai
     use crate::core::recommend::{generate_in, DiscoveryServices};
     use shared::recommendation::DiscoveryProfile;
 
-    generate_in(
+    let user = UserId::new(user_id);
+    let count = generate_in(
         &crate::db::DB,
         &ServerNavidrome,
         &DiscoveryServices::live(),
-        &UserId::new(user_id),
+        &user,
         &DiscoveryProfile::ALL,
     )
-    .await
+    .await?;
+    crate::events::notify_user(
+        &user,
+        &[
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Mixes,
+        ],
+        None,
+        None,
+    );
+    Ok(count)
 }
 
 #[cfg(feature = "server")]
@@ -3480,14 +3599,25 @@ pub async fn generate_recommendations_for_user(
     use crate::core::index::ServerNavidrome;
     use crate::core::recommend::{generate_in, DiscoveryServices};
 
-    generate_in(
+    let user = UserId::new(user_id);
+    let count = generate_in(
         &crate::db::DB,
         &ServerNavidrome,
         &DiscoveryServices::live(),
-        &UserId::new(user_id),
+        &user,
         &[discovery_profile],
     )
-    .await
+    .await?;
+    crate::events::notify_user(
+        &user,
+        &[
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Mixes,
+        ],
+        None,
+        None,
+    );
+    Ok(count)
 }
 
 #[get("/api/discovery/report", auth: AuthSession)]
@@ -5542,6 +5672,7 @@ mod tests {
                 weather_badge: None,
                 track_count: 2,
                 target_tracks,
+                valid_until_unix_ms: None,
             }
         };
         assert!(

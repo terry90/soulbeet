@@ -36,7 +36,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_millis(2_500);
 const MAX_WEATHER_JSON_BYTES: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 512;
 const GEO_HIT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const WEATHER_HIT_TTL: Duration = Duration::from_secs(30 * 60);
+pub(crate) const WEATHER_HIT_TTL: Duration = Duration::from_secs(30 * 60);
 const NEGATIVE_TTL: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) const MAX_WEATHER_CITY_CHARS: usize = 100;
@@ -94,11 +94,19 @@ where
     K: Eq + std::hash::Hash,
     V: Clone,
 {
+    cache_get_with_expiry(cache, key).map(|(value, _)| value)
+}
+
+fn cache_get_with_expiry<K, V>(cache: &BoundedCache<K, V>, key: &K) -> Option<(V, Instant)>
+where
+    K: Eq + std::hash::Hash,
+    V: Clone,
+{
     let now = Instant::now();
     let guard = cache.read().ok()?;
     let entry = guard.get(key)?;
     if now < entry.expires_at {
-        Some(entry.value.clone())
+        Some((entry.value.clone(), entry.expires_at))
     } else {
         None
     }
@@ -427,10 +435,13 @@ async fn fetch_raw_weather_from(
     })
 }
 
-async fn cached_raw_weather(lat_tenths: i32, lon_tenths: i32) -> Option<RawWeather> {
+async fn cached_raw_weather_with_expiry(
+    lat_tenths: i32,
+    lon_tenths: i32,
+) -> (Option<RawWeather>, Instant) {
     let key = (lat_tenths, lon_tenths);
-    if let Some(cached) = cache_get(&WEATHER_CACHE, &key) {
-        return cached;
+    if let Some((cached, expires_at)) = cache_get_with_expiry(&WEATHER_CACHE, &key) {
+        return (cached, expires_at);
     }
     let fetched = fetch_raw_weather_from(
         &WEATHER_HTTP_CLIENT,
@@ -444,8 +455,9 @@ async fn cached_raw_weather(lat_tenths: i32, lon_tenths: i32) -> Option<RawWeath
     } else {
         NEGATIVE_TTL
     };
+    let expires_at = Instant::now() + ttl;
     cache_insert(&WEATHER_CACHE, key, fetched, ttl);
-    fetched
+    (fetched, expires_at)
 }
 
 fn round_coords_tenths(lat: f64, lon: f64) -> (i32, i32) {
@@ -482,16 +494,14 @@ fn snapshot_from_raw(raw: RawWeather, label: Option<String>) -> Option<WeatherSn
     })
 }
 
-/// Resolves live local weather for `profile` (using opted-in live `client_coords` first, then
-/// saved city coordinates, then cached GeoJS IP geolocation) and classifies it via
-/// `classify_wmo_weather`. Enforces a strict combined `HTTP_TIMEOUT` (2.5s) ceiling across both
-/// hops and returns `None` cleanly if weather is neutral or upstream services are slow/unreachable.
-pub(crate) async fn resolve_weather_for_profile(
+/// Resolves live local weather for `profile` along with the wall-clock Unix timestamp (ms)
+/// when the weather cache entry expires (even when current conditions are neutral).
+pub(crate) async fn resolve_weather_for_profile_with_expiry(
     profile: &UserCultureProfile,
     client_coords: Option<(f64, f64)>,
     client_ip: Option<IpAddr>,
-) -> Option<WeatherSnapshot> {
-    tokio::time::timeout(HTTP_TIMEOUT, async move {
+) -> (Option<WeatherSnapshot>, Option<i64>) {
+    let resolved = tokio::time::timeout(HTTP_TIMEOUT, async move {
         let loc = if let Some((lat, lon)) = client_coords.filter(|&(la, lo)| valid_coords(la, lo)) {
             WeatherLocation {
                 lat,
@@ -504,12 +514,38 @@ pub(crate) async fn resolve_weather_for_profile(
             cached_geo_location(client_ip).await?
         };
         let (lat_tenths, lon_tenths) = round_coords_tenths(loc.lat, loc.lon);
-        let raw = cached_raw_weather(lat_tenths, lon_tenths).await?;
-        snapshot_from_raw(raw, loc.label)
+        let (raw, expires_at) = cached_raw_weather_with_expiry(lat_tenths, lon_tenths).await;
+        let remaining_ms = expires_at
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        let expires_unix_ms = chrono::Utc::now()
+            .timestamp_millis()
+            .saturating_add(remaining_ms);
+        Some((
+            raw.and_then(|r| snapshot_from_raw(r, loc.label)),
+            Some(expires_unix_ms),
+        ))
     })
     .await
     .ok()
-    .flatten()
+    .flatten();
+    resolved.unwrap_or((None, None))
+}
+
+/// Resolves live local weather for `profile` (using opted-in live `client_coords` first, then
+/// saved city coordinates, then cached GeoJS IP geolocation) and classifies it via
+/// `classify_wmo_weather`. Enforces a strict combined `HTTP_TIMEOUT` (2.5s) ceiling across both
+/// hops and returns `None` cleanly if weather is neutral or upstream services are slow/unreachable.
+#[allow(dead_code)]
+pub(crate) async fn resolve_weather_for_profile(
+    profile: &UserCultureProfile,
+    client_coords: Option<(f64, f64)>,
+    client_ip: Option<IpAddr>,
+) -> Option<WeatherSnapshot> {
+    resolve_weather_for_profile_with_expiry(profile, client_coords, client_ip)
+        .await
+        .0
 }
 
 /// Uncached variant of [`resolve_weather_for_profile`] with injectable upstream base URLs

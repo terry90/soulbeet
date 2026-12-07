@@ -26,7 +26,8 @@ use shared::download::{
     AcquireAndPlayInitialStatus, AcquireAndPlayRequest, ArchivalUpgradeJob, DownloadProgress,
     DownloadableGroup,
 };
-use shared::navidrome::DiscoveryTrack;
+use shared::events::{CurationPatch, DomainRevisions, StateDomain};
+use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::recommendation::{
     ContextualMixSummary, ContextualMixTrack, CultureSteering, SeedRadioRequest,
     SteerSeasonalPackRequest, UserCultureProfile,
@@ -1239,6 +1240,19 @@ pub struct WebStudioContext {
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
     pub library_import_event: Signal<Option<shared::library_import::LibraryImportEvent>>,
     pub live_weather_location: Signal<bool>,
+    pub ws_connected: Signal<bool>,
+    pub server_epoch: Signal<Option<String>>,
+    pub applied_revisions: Signal<DomainRevisions>,
+    pub dirty_domains: Signal<HashSet<StateDomain>>,
+    pub library_rev: Signal<u64>,
+    pub playlists_rev: Signal<u64>,
+    pub mixes_rev: Signal<u64>,
+    pub discovery_rev: Signal<u64>,
+    pub curation_rev: Signal<u64>,
+    pub settings_rev: Signal<u64>,
+    pub discovery_progress: Signal<Option<DiscoveryProgress>>,
+    pub mixes_valid_until_unix_ms: Signal<Option<i64>>,
+    pub mixes_last_local_clock: Signal<Option<(u8, u8)>>,
 }
 
 pub fn use_studio() -> WebStudioContext {
@@ -1334,14 +1348,32 @@ impl WebStudioContext {
         if *self.contextual_mixes_gen.peek() != gen {
             return false;
         }
-        let mut sig = self.contextual_mixes;
-        sig.set(mixes);
+        let valid_until = mixes.iter().filter_map(|m| m.valid_until_unix_ms).min();
+        if *self.mixes_valid_until_unix_ms.peek() != valid_until {
+            let mut valid_sig = self.mixes_valid_until_unix_ms;
+            valid_sig.set(valid_until);
+        }
+        if let (Some(h), Some(wd)) = (local_browser_hour(), local_browser_weekday()) {
+            let next_clock = Some((h, wd));
+            if *self.mixes_last_local_clock.peek() != next_clock {
+                let mut clock_sig = self.mixes_last_local_clock;
+                clock_sig.set(next_clock);
+            }
+        }
+        let changed =
+            !shared::recommendation::same_display_mixes(&self.contextual_mixes.peek(), &mixes);
+        if changed {
+            let mut sig = self.contextual_mixes;
+            sig.set(mixes);
+        }
         if !*self.mixes_loaded.peek() {
             let mut loaded = self.mixes_loaded;
             loaded.set(true);
         }
-        let mut this = *self;
-        this.reclassify_playlists();
+        if changed {
+            let mut this = *self;
+            this.reclassify_playlists();
+        }
         true
     }
 
@@ -1364,9 +1396,109 @@ impl WebStudioContext {
         self.discovery_lifetimes.set(HashMap::new());
         self.contextual_mixes.set(Vec::new());
         self.culture_profile.set(UserCultureProfile::default());
+        self.curation_overrides.write().clear();
         self.archival_upgrades.set(Vec::new());
         self.controlled_device_id.set(None);
         self.downloads.write().clear();
+        self.server_epoch.set(None);
+        self.applied_revisions.set(DomainRevisions::default());
+        self.dirty_domains.write().clear();
+        self.discovery_progress.set(None);
+        self.mixes_valid_until_unix_ms.set(None);
+        self.mixes_last_local_clock.set(None);
+    }
+
+    /// Applies an authoritative cross-device `CurationPatch` immediately in-memory without
+    /// interrupting, seeking, or resetting active playback or the user's current play queue.
+    #[cfg_attr(not(feature = "web"), allow(dead_code))]
+    pub fn apply_remote_curation_patch(
+        &mut self,
+        mut player_state: Signal<PlayerState>,
+        patch: &CurationPatch,
+    ) {
+        let song_id = patch.song_id.trim();
+        if song_id.is_empty() {
+            return;
+        }
+        let is_discovery = if patch.kept == Some(true) || patch.dropped == Some(true) {
+            Some(false)
+        } else {
+            None
+        };
+        self.record_curation_override_with_discovery(
+            song_id,
+            patch.starred,
+            patch.rating,
+            is_discovery,
+        );
+
+        // Patch active playback metadata badges in-place (audio-safe: never touch audio/queue order).
+        {
+            let needs_player_patch = {
+                let st = player_state.peek();
+                let cur_match = st
+                    .current_track
+                    .as_ref()
+                    .is_some_and(|t| t.id == song_id);
+                let queue_match = st.queue.iter().any(|t| t.id == song_id);
+                cur_match || queue_match
+            };
+            if needs_player_patch {
+                let mut st = player_state.write();
+                let patch_track = |t: &mut PlayerTrack| {
+                    if t.id != song_id {
+                        return;
+                    }
+                    if let Some(s) = patch.starred {
+                        t.starred = s;
+                    }
+                    if let Some(r) = patch.rating {
+                        t.rating = r.min(5);
+                    }
+                    if is_discovery == Some(false) {
+                        t.is_discovery = false;
+                        t.discovery_track_id = None;
+                        t.days_remaining = None;
+                    }
+                };
+                if let Some(ref mut cur) = st.current_track {
+                    patch_track(cur);
+                }
+                for item in st.queue.iter_mut() {
+                    patch_track(item);
+                }
+            }
+        }
+
+        // Prune immediately from starred list if unstarred or dropped.
+        if patch.starred == Some(false) || patch.dropped == Some(true) {
+            if self.starred_tracks.peek().iter().any(|t| t.id == song_id) {
+                self.starred_tracks.write().retain(|t| t.id != song_id);
+            }
+        }
+
+        // Prune immediately from pending discovery triage if kept or dropped.
+        if patch.kept == Some(true) || patch.dropped == Some(true) {
+            if self.pending_discovery_songs.peek().contains_key(song_id) {
+                self.pending_discovery_songs.write().remove(song_id);
+            }
+            if self
+                .triage_tracks
+                .peek()
+                .iter()
+                .any(|t| t.song_id.as_deref() == Some(song_id))
+            {
+                self.triage_tracks
+                    .write()
+                    .retain(|t| t.song_id.as_deref() != Some(song_id));
+            }
+        }
+
+        if patch.dropped == Some(true)
+            && !self.deleted_song_ids.peek().iter().any(|id| id == song_id)
+        {
+            self.deleted_song_ids.write().push(song_id.to_string());
+        }
     }
 
     pub fn has_active_acquisitions(&self) -> bool {
@@ -1982,7 +2114,9 @@ impl WebStudioContext {
     pub fn set_classified_playlists(&mut self, mut list: Vec<SubsonicPlaylistSummary>) {
         let mixes = self.contextual_mixes.peek().clone();
         classify_playlists_in_place(&mut list, &mixes);
-        self.playlists.set(list);
+        if *self.playlists.peek() != list {
+            self.playlists.set(list);
+        }
     }
 
     pub fn fetch_lyrics_for(&mut self, auth: Auth, track: PlayerTrack) {
@@ -3806,10 +3940,27 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let library_import_event =
         use_signal(|| None::<shared::library_import::LibraryImportEvent>);
     let live_weather_location = use_signal(load_live_weather_location);
+    let ws_connected = use_signal(|| false);
+    let server_epoch = use_signal(|| None::<String>);
+    let applied_revisions = use_signal(DomainRevisions::default);
+    let dirty_domains = use_signal(HashSet::<StateDomain>::new);
+    let library_rev = use_signal(|| 0u64);
+    let playlists_rev = use_signal(|| 0u64);
+    let mixes_rev = use_signal(|| 0u64);
+    let discovery_rev = use_signal(|| 0u64);
+    let curation_rev = use_signal(|| 0u64);
+    let settings_rev = use_signal(|| 0u64);
+    let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
+    let mixes_valid_until_unix_ms = use_signal(|| None::<i64>);
+    let mixes_last_local_clock = use_signal(|| None::<(u8, u8)>);
 
     #[allow(unused_mut)]
     let mut auto_download_signal = use_signal(|| None::<shared::download::AutoDownloadEvent>);
     use_context_provider(|| AutoDownloadSignal(auto_download_signal));
+    use_context_provider(|| ui::LiveDiscoverySync {
+        progress: discovery_progress,
+        ws_connected,
+    });
 
     let studio = use_context_provider(|| WebStudioContext {
         bootstrap,
@@ -3879,6 +4030,19 @@ pub fn WebStudioProvider(children: Element) -> Element {
         archival_upgrades,
         library_import_event,
         live_weather_location,
+        ws_connected,
+        server_epoch,
+        applied_revisions,
+        dirty_domains,
+        library_rev,
+        playlists_rev,
+        mixes_rev,
+        discovery_rev,
+        curation_rev,
+        settings_rev,
+        discovery_progress,
+        mixes_valid_until_unix_ms,
+        mixes_last_local_clock,
     });
 
     // Browser HTML5 <audio> engine
@@ -5745,15 +5909,195 @@ pub fn WebStudioProvider(children: Element) -> Element {
         }
     });
 
-    // Download & Acquire-and-Play WebSocket (`/api/downloads/updates`)
+    // Download, Acquire-and-Play & Reactive State Sync WebSocket (`/api/downloads/updates`)
     #[cfg(feature = "web")]
     {
         let mut dl_sig = downloads;
         let mut dl_loaded_sig = downloads_loaded;
         let mut outdated_sig = outdated;
         let mut lib_import_sig = library_import_event;
+        let mut ws_conn_sig = ws_connected;
         let mut completed_import_toasts = use_signal(HashSet::<String>::new);
-        crate::websocket::use_resilient_websocket(
+        let settings_ctx = try_use_context::<ui::Settings>();
+
+        // Per-domain debounce generation tokens so burst invalidations coalesce cleanly into
+        // one silent background refresh after ~300ms and older slow responses are discarded.
+        let lib_debounce_gen = use_signal(|| 0u64);
+        let pl_debounce_gen = use_signal(|| 0u64);
+        let cur_debounce_gen = use_signal(|| 0u64);
+        let mix_debounce_gen = use_signal(|| 0u64);
+        let disc_debounce_gen = use_signal(|| 0u64);
+        let set_debounce_gen = use_signal(|| 0u64);
+
+        let schedule_domain_refresh = move |domain: StateDomain| {
+            let mut s = studio;
+            s.dirty_domains.write().insert(domain);
+            match domain {
+                StateDomain::Library => {
+                    let mut gen_sig = lib_debounce_gen;
+                    let my_gen = gen_sig.peek().wrapping_add(1);
+                    gen_sig.set(my_gen);
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(300).await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        s.dirty_domains.write().remove(&StateDomain::Library);
+                        let next_rev = s.library_rev.peek().wrapping_add(1);
+                        s.library_rev.set(next_rev);
+                        if *s.browse_loaded.peek() {
+                            if let Some(info) = s.navidrome_info() {
+                                if let Ok(albs) = fetch_recent_albums(&info, 12).await {
+                                    if *gen_sig.peek() == my_gen && *s.recent_albums.peek() != albs {
+                                        s.recent_albums.set(albs);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+                StateDomain::Playlists => {
+                    let mut gen_sig = pl_debounce_gen;
+                    let my_gen = gen_sig.peek().wrapping_add(1);
+                    gen_sig.set(my_gen);
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(300).await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        s.dirty_domains.write().remove(&StateDomain::Playlists);
+                        let next_rev = s.playlists_rev.peek().wrapping_add(1);
+                        s.playlists_rev.set(next_rev);
+                        if *s.browse_loaded.peek() {
+                            if let Some(info) = s.navidrome_info() {
+                                if let Ok(pls) = fetch_playlists(&info).await {
+                                    if *gen_sig.peek() == my_gen {
+                                        s.set_classified_playlists(pls);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+                StateDomain::Curation => {
+                    let mut gen_sig = cur_debounce_gen;
+                    let my_gen = gen_sig.peek().wrapping_add(1);
+                    gen_sig.set(my_gen);
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(300).await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        s.dirty_domains.write().remove(&StateDomain::Curation);
+                        let next_rev = s.curation_rev.peek().wrapping_add(1);
+                        s.curation_rev.set(next_rev);
+                        if *s.browse_loaded.peek() {
+                            if let Some(info) = s.navidrome_info() {
+                                if let Ok(stars) = fetch_starred_tracks(&info).await {
+                                    if *gen_sig.peek() == my_gen
+                                        && *s.starred_tracks.peek() != stars
+                                    {
+                                        s.starred_tracks.set(stars);
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+                StateDomain::Mixes => {
+                    let mut gen_sig = mix_debounce_gen;
+                    let my_gen = gen_sig.peek().wrapping_add(1);
+                    gen_sig.set(my_gen);
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(300).await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        s.dirty_domains.write().remove(&StateDomain::Mixes);
+                        let next_rev = s.mixes_rev.peek().wrapping_add(1);
+                        s.mixes_rev.set(next_rev);
+                        let mix_gen = s.next_contextual_mixes_gen();
+                        let live_location = *s.live_weather_location.peek();
+                        let ((mix_res, perm_denied), culture_res) = futures::future::join(
+                            fetch_contextual_mixes_with_context(&auth, live_location),
+                            auth.call(api::get_culture_profile()),
+                        )
+                        .await;
+                        if perm_denied {
+                            s.set_live_weather_location(false);
+                        }
+                        if let Ok(mixes) = mix_res {
+                            s.apply_contextual_mixes_if_current(mix_gen, mixes);
+                        }
+                        if *gen_sig.peek() == my_gen {
+                            if let Ok(profile) = culture_res {
+                                if *s.culture_profile.peek() != profile {
+                                    s.culture_profile.set(profile);
+                                }
+                            }
+                        }
+                    });
+                }
+                StateDomain::Discovery => {
+                    let mut gen_sig = disc_debounce_gen;
+                    let my_gen = gen_sig.peek().wrapping_add(1);
+                    gen_sig.set(my_gen);
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(300).await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        s.dirty_domains.write().remove(&StateDomain::Discovery);
+                        let next_rev = s.discovery_rev.peek().wrapping_add(1);
+                        s.discovery_rev.set(next_rev);
+                        let (triage_res, upgrades_res) = futures::future::join(
+                            auth.call(api::list_triage_queue()),
+                            auth.call(api::list_archival_upgrades()),
+                        )
+                        .await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        if let Ok(tracks) = triage_res {
+                            if *s.triage_tracks.peek() != tracks {
+                                s.triage_tracks.set(tracks);
+                            }
+                        }
+                        if let Ok(upgrades) = upgrades_res {
+                            if *s.archival_upgrades.peek() != upgrades {
+                                s.archival_upgrades.set(upgrades);
+                            }
+                        }
+                    });
+                }
+                StateDomain::Settings => {
+                    let mut gen_sig = set_debounce_gen;
+                    let my_gen = gen_sig.peek().wrapping_add(1);
+                    gen_sig.set(my_gen);
+                    spawn(async move {
+                        gloo_timers::future::TimeoutFuture::new(300).await;
+                        if *gen_sig.peek() != my_gen {
+                            return;
+                        }
+                        s.dirty_domains.write().remove(&StateDomain::Settings);
+                        let next_rev = s.settings_rev.peek().wrapping_add(1);
+                        s.settings_rev.set(next_rev);
+                        if let Some(settings) = settings_ctx {
+                            settings.refresh_silently();
+                        }
+                        if let Ok(boot) = auth.call(api::get_client_bootstrap()).await {
+                            if *gen_sig.peek() == my_gen
+                                && s.bootstrap.peek().as_ref() != Some(&boot)
+                            {
+                                s.bootstrap.set(Some(boot));
+                            }
+                        }
+                    });
+                }
+            }
+        };
+
+        crate::websocket::use_resilient_websocket_with_state(
             move || {
                 let mut dl_loaded_err = dl_loaded_sig;
                 async move {
@@ -5833,9 +6177,203 @@ pub fn WebStudioProvider(children: Element) -> Element {
                             outdated_sig.set(true);
                         }
                     }
+                    DownloadEvent::Hello {
+                        build_id,
+                        server_epoch: incoming_epoch,
+                        revisions,
+                    } => {
+                        if !api::build_id::is_current(&build_id) {
+                            outdated_sig.set(true);
+                            return;
+                        }
+                        let mut s = studio;
+                        let prev_epoch = s.server_epoch.peek().clone();
+                        match prev_epoch {
+                            None => {
+                                // First connect on boot: record baseline without duplicating boot fetches.
+                                s.server_epoch.set(Some(incoming_epoch));
+                                s.applied_revisions.set(revisions);
+                            }
+                            Some(prev) if prev != incoming_epoch => {
+                                // Server restarted while disconnected: revalidate all domains silently.
+                                s.server_epoch.set(Some(incoming_epoch));
+                                s.applied_revisions.set(revisions);
+                                for domain in StateDomain::ALL {
+                                    schedule_domain_refresh(domain);
+                                }
+                            }
+                            Some(_) => {
+                                // Reconnect or post-lag recovery within same epoch: revalidate missed domains only.
+                                let missed = s.applied_revisions.peek().advanced_domains(&revisions);
+                                if !missed.is_empty() {
+                                    s.applied_revisions.write().merge_max(revisions);
+                                    for domain in missed {
+                                        schedule_domain_refresh(domain);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    DownloadEvent::DomainChanged {
+                        domain,
+                        rev,
+                        curation_patch,
+                        ..
+                    } => {
+                        let mut s = studio;
+                        if let Some(ref patch) = curation_patch {
+                            s.apply_remote_curation_patch(player_state, patch);
+                        }
+                        let current_rev = s.applied_revisions.peek().get(domain);
+                        if rev >= current_rev {
+                            s.applied_revisions.write().set(domain, rev);
+                        }
+                        schedule_domain_refresh(domain);
+                    }
+                    DownloadEvent::DiscoveryProgress(progress) => {
+                        let mut s = studio;
+                        let next = Some(*progress);
+                        if *s.discovery_progress.peek() != next {
+                            s.discovery_progress.set(next);
+                        }
+                    }
                 }
             },
+            move |connected| {
+                if *ws_conn_sig.peek() != connected {
+                    ws_conn_sig.set(connected);
+                }
+            },
+            crate::websocket::ReconnectConfig::default(),
         );
+
+        // Clock + Weather + Visibility Boundary Scheduler:
+        // Schedules a single generation-guarded timer to `mixes_valid_until_unix_ms` (+2s jitter)
+        // so time-of-day, weekday, midnight, and weather mixes transition smoothly with zero flashes.
+        let mut boundary_timer_gen = use_signal(|| 0u64);
+        use_effect(move || {
+            let valid_until = (studio.mixes_valid_until_unix_ms)();
+            let Some(target_ms) = valid_until else {
+                return;
+            };
+            let my_gen = boundary_timer_gen.peek().wrapping_add(1);
+            boundary_timer_gen.set(my_gen);
+            let now_ms = js_sys::Date::now() as i64;
+            let delay_ms = target_ms
+                .saturating_sub(now_ms)
+                .saturating_add(2_000)
+                .clamp(5_000, 6 * 3_600 * 1_000) as u32;
+            spawn(async move {
+                gloo_timers::future::TimeoutFuture::new(delay_ms).await;
+                if *boundary_timer_gen.peek() != my_gen {
+                    return;
+                }
+                let mut s = studio;
+                s.refresh_contextual_mixes();
+            });
+        });
+
+        // Visibility, Focus, and Online listeners: silently refresh contextual mixes whenever the
+        // user returns to an open tab after a validity boundary or local hour/weekday rollover.
+        struct BoundaryListenerGuard {
+            doc_cb: Option<(web_sys::Document, wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>)>,
+            win_focus_cb: Option<(web_sys::Window, wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>)>,
+            win_online_cb: Option<(web_sys::Window, wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>)>,
+        }
+        impl Drop for BoundaryListenerGuard {
+            fn drop(&mut self) {
+                use wasm_bindgen::JsCast;
+                if let Some((doc, cb)) = self.doc_cb.take() {
+                    let _ = doc.remove_event_listener_with_callback(
+                        "visibilitychange",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+                if let Some((win, cb)) = self.win_focus_cb.take() {
+                    let _ = win.remove_event_listener_with_callback(
+                        "focus",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+                if let Some((win, cb)) = self.win_online_cb.take() {
+                    let _ = win.remove_event_listener_with_callback(
+                        "online",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+        }
+        let _boundary_listeners = use_hook(move || {
+            use wasm_bindgen::closure::Closure;
+            use wasm_bindgen::JsCast;
+            let rt = dioxus::core::Runtime::current();
+            let scope = dioxus::core::current_scope_id();
+            let check_stale_and_refresh = move || {
+                rt.in_scope(scope, || {
+                    if !*studio.mixes_loaded.peek() {
+                        return;
+                    }
+                    let now_ms = js_sys::Date::now() as i64;
+                    let expired = studio
+                        .mixes_valid_until_unix_ms
+                        .peek()
+                        .is_some_and(|until| now_ms >= until);
+                    let clock_rolled =
+                        match (local_browser_hour(), local_browser_weekday(), *studio.mixes_last_local_clock.peek()) {
+                            (Some(h), Some(wd), Some((prev_h, prev_wd))) => h != prev_h || wd != prev_wd,
+                            _ => false,
+                        };
+                    if expired || clock_rolled {
+                        let mut s = studio;
+                        s.refresh_contextual_mixes();
+                    }
+                });
+            };
+            let mut guard = BoundaryListenerGuard {
+                doc_cb: None,
+                win_focus_cb: None,
+                win_online_cb: None,
+            };
+            if let Some(win) = web_sys::window() {
+                if let Some(doc) = win.document() {
+                    let doc_clone = doc.clone();
+                    let check = check_stale_and_refresh.clone();
+                    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                        if !doc_clone.hidden() {
+                            check();
+                        }
+                    });
+                    let _ = doc.add_event_listener_with_callback(
+                        "visibilitychange",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                    guard.doc_cb = Some((doc, cb));
+                }
+                {
+                    let check = check_stale_and_refresh.clone();
+                    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                        check();
+                    });
+                    let _ = win.add_event_listener_with_callback(
+                        "focus",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                    guard.win_focus_cb = Some((win.clone(), cb));
+                }
+                {
+                    let check = check_stale_and_refresh;
+                    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                        check();
+                    });
+                    let _ = win.add_event_listener_with_callback(
+                        "online",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                    guard.win_online_cb = Some((win, cb));
+                }
+            }
+            Rc::new(guard)
+        });
     }
 
     // Soulbeet Connect bidirectional WebSocket (`/api/ws/connect`)

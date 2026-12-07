@@ -101,7 +101,7 @@ pub struct LibraryStats {
     pub top_played_tracks: Vec<TopPlayedTrack>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryTrack {
     pub id: String,
     pub song_id: Option<String>,

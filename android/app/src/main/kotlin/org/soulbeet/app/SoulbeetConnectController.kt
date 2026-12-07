@@ -33,6 +33,8 @@ import org.soulbeet.core.FfiConnectEvent
 import org.soulbeet.core.FfiConnectQueueItem
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
+import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
@@ -58,6 +60,16 @@ sealed class ConnectControllerEvent {
     data class SyncCompleted(val report: FfiSyncReport) : ConnectControllerEvent()
     data class OutboxDrained(val report: FfiDrainReport) : ConnectControllerEvent()
     data class TransferImported(val title: String) : ConnectControllerEvent()
+    data class RevisionsSync(
+        val serverEpoch: String,
+        val revisions: FfiDomainRevisions,
+    ) : ConnectControllerEvent()
+    data class DomainChanged(
+        val domain: String,
+        val rev: ULong,
+        val curationPatch: FfiCurationPatch?,
+        val resourceId: String?,
+    ) : ConnectControllerEvent()
     data class Notice(val message: String, val isError: Boolean = false) : ConnectControllerEvent()
     data class PlaybackHandedOffLocally(
         val queueIds: List<String> = emptyList(),
@@ -488,6 +500,31 @@ class SoulbeetConnectController internal constructor(
 
                 override fun onTransferImported(item: String, title: String, batchId: String?) {
                     _events.tryEmit(ConnectControllerEvent.TransferImported(title))
+                }
+
+                override fun onRevisionsSync(
+                    serverEpoch: String,
+                    revisions: FfiDomainRevisions,
+                ) {
+                    if (!attached.get()) return
+                    _events.tryEmit(ConnectControllerEvent.RevisionsSync(serverEpoch, revisions))
+                }
+
+                override fun onDomainChanged(
+                    domain: String,
+                    rev: ULong,
+                    curationPatch: FfiCurationPatch?,
+                    resourceId: String?,
+                ) {
+                    if (!attached.get()) return
+                    _events.tryEmit(
+                        ConnectControllerEvent.DomainChanged(
+                            domain = domain,
+                            rev = rev,
+                            curationPatch = curationPatch,
+                            resourceId = resourceId,
+                        ),
+                    )
                 }
             },
         )

@@ -231,6 +231,31 @@ impl DiscoverySongLookup {
             Self::Failing => Err("simulated database lookup error".into()),
         }
     }
+
+    async fn resolve_user_id(&self, username: &str) -> Option<crate::auth::UserId> {
+        let trimmed = username.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let pool: &sqlx::SqlitePool = match self {
+            Self::Database => &crate::db::DB,
+            #[cfg(test)]
+            Self::Sqlite(pool) => pool,
+            #[cfg(test)]
+            Self::Static(_) | Self::Failing => return None,
+        };
+        if let Ok(Some(id)) = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM users WHERE navidrome_username = ? COLLATE NOCASE OR username = ? COLLATE NOCASE LIMIT 1",
+        )
+        .bind(trimmed)
+        .bind(trimmed)
+        .fetch_optional(pool)
+        .await
+        {
+            return Some(crate::auth::UserId::new(&id));
+        }
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -668,6 +693,7 @@ async fn proxy_subsonic(
         .filter(|h| !h.is_empty());
 
     let mut injected_proxy_header: Option<(HeaderName, HeaderValue)> = None;
+    let mut authed_user_id: Option<crate::auth::UserId> = None;
 
     if !has_subsonic_auth(&query_pairs) {
         let Some(header_name_str) = configured_proxy_header else {
@@ -689,6 +715,7 @@ async fn proxy_subsonic(
             Ok(user) => user,
             Err((status, _)) => return error_response(status),
         };
+        authed_user_id = Some(auth_user.id());
 
         // Block cross-site CSRF on state-mutating GET endpoints authenticated via ambient cookies.
         if auth_via_cookie && is_mutating_endpoint(canonical) && is_cross_site_fetch(&req_headers) {
@@ -831,6 +858,105 @@ async fn proxy_subsonic(
     };
 
     let status = upstream_resp.status();
+    if method == Method::GET
+        && status.is_success()
+        && matches!(canonical, "scrobble" | "star" | "unstar" | "setRating")
+    {
+        let is_now_playing_only = canonical == "scrobble"
+            && query_pairs
+                .iter()
+                .any(|(k, v)| k == "submission" && v.eq_ignore_ascii_case("false"));
+        if !is_now_playing_only {
+            let resolved_uid = match authed_user_id {
+                Some(uid) => Some(uid),
+                None => match subsonic_username(&query_pairs) {
+                    Some(u) => state.discovery.resolve_user_id(u).await,
+                    None => None,
+                },
+            };
+            if let Some(uid) = resolved_uid {
+                let song_ids: Vec<String> = query_pairs
+                    .iter()
+                    .filter(|(k, v)| k == "id" && !v.trim().is_empty())
+                    .map(|(_, v)| v.clone())
+                    .collect();
+                match canonical {
+                    "star" | "unstar" => {
+                        let starred = canonical == "star";
+                        if song_ids.is_empty() {
+                            crate::events::notify_user(
+                                &uid,
+                                &[
+                                    shared::events::StateDomain::Curation,
+                                    shared::events::StateDomain::Mixes,
+                                ],
+                                None,
+                                None,
+                            );
+                        } else {
+                            for sid in &song_ids {
+                                crate::events::notify_user(
+                                    &uid,
+                                    &[shared::events::StateDomain::Curation],
+                                    Some(shared::events::CurationPatch {
+                                        song_id: sid.clone(),
+                                        starred: Some(starred),
+                                        rating: None,
+                                        dropped: None,
+                                        kept: None,
+                                    }),
+                                    Some(sid.clone()),
+                                );
+                            }
+                            crate::events::notify_user(
+                                &uid,
+                                &[shared::events::StateDomain::Mixes],
+                                None,
+                                song_ids.first().cloned(),
+                            );
+                        }
+                    }
+                    "setRating" => {
+                        let rating = query_pairs
+                            .iter()
+                            .find(|(k, _)| k == "rating")
+                            .and_then(|(_, v)| v.trim().parse::<u8>().ok())
+                            .filter(|&r| r <= 5);
+                        let patch = song_ids.first().and_then(|sid| {
+                            rating.map(|r| shared::events::CurationPatch {
+                                song_id: sid.clone(),
+                                starred: None,
+                                rating: Some(r),
+                                dropped: None,
+                                kept: None,
+                            })
+                        });
+                        crate::events::notify_user(
+                            &uid,
+                            &[
+                                shared::events::StateDomain::Curation,
+                                shared::events::StateDomain::Mixes,
+                            ],
+                            patch,
+                            song_ids.first().cloned(),
+                        );
+                    }
+                    "scrobble" => {
+                        crate::events::notify_user(
+                            &uid,
+                            &[
+                                shared::events::StateDomain::Curation,
+                                shared::events::StateDomain::Mixes,
+                            ],
+                            None,
+                            song_ids.first().cloned(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     let mut builder = Response::builder().status(status);
     if let Some(headers) = builder.headers_mut() {
         for header_name in FORWARDED_RESPONSE_HEADERS {

@@ -125,53 +125,66 @@ pub(crate) async fn session_still_valid(
         .is_ok_and(|ctx| ctx.id() == *user)
 }
 
+#[cfg(feature = "server")]
+fn hello_frame(user: &UserId) -> DownloadEvent {
+    DownloadEvent::Hello {
+        build_id: crate::build_id::BUILD_ID.to_string(),
+        server_epoch: crate::events::server_epoch().to_string(),
+        revisions: crate::events::current_revisions(user),
+    }
+}
+
 /// What a new download socket sends before the live events. A frame goes only to a client that
 /// asked for it: a bundle older than the variant does not ask, since it cannot decode it and
-/// would reconnect on every try. The build frame comes first, then the user's unfinished files:
-/// as a snapshot, empty or not, since it replaces whatever an earlier socket left in the panel,
-/// or to an older bundle as progress rows when there are any.
+/// would reconnect on every try. The build frame comes first, then a Hello frame with the
+/// server epoch and current domain revisions for modern clients, then the user's unfinished
+/// files as a snapshot (or progress rows for older bundles).
 #[cfg(feature = "server")]
 fn first_frames(
     build_frame: Option<bool>,
     snapshot: Option<bool>,
+    user: &UserId,
     rows: Vec<DownloadProgress>,
 ) -> Vec<DownloadEvent> {
     let build = (build_frame == Some(true))
         .then(|| DownloadEvent::Build(crate::build_id::BUILD_ID.to_string()));
+    let hello = (build_frame == Some(true) || snapshot == Some(true)).then(|| hello_frame(user));
     let rows = if snapshot == Some(true) {
         Some(DownloadEvent::Snapshot(rows))
     } else {
         (!rows.is_empty()).then_some(DownloadEvent::Progress(rows))
     };
-    build.into_iter().chain(rows).collect()
+    build.into_iter().chain(hello).chain(rows).collect()
 }
 
 /// What a socket sends for one receive from `user`'s channel, or why it closes. Events carry
-/// changed rows only, and the ones a lag skipped may hold a file's last row, so after a lag a
-/// client that asked for snapshots gets the snapshot again; the events kept after the skipped
-/// ones still follow it. An older bundle cannot decode one, so its socket closes and the client
-/// reconnects onto the unfinished rows.
+/// changed rows only, and the ones a lag skipped may hold a file's last row or a domain
+/// invalidation, so after a lag a client that asked for snapshots gets fresh revisions via
+/// `Hello` and the snapshot again; the events kept after the skipped ones still follow it. An
+/// older bundle cannot decode one, so its socket closes and the client reconnects onto the
+/// unfinished rows.
 #[cfg(feature = "server")]
-async fn frame_for(
+async fn frames_for(
     received: Result<DownloadEvent, broadcast::error::RecvError>,
     snapshot: Option<bool>,
     db: &sqlx::SqlitePool,
     user: &UserId,
-) -> Result<DownloadEvent, String> {
+) -> Result<Vec<DownloadEvent>, String> {
     match received {
-        Ok(event) => Ok(event),
+        Ok(event) => Ok(vec![event]),
         Err(broadcast::error::RecvError::Lagged(skipped)) => {
             warn!("Download updates of user {user} lagged, {skipped} events skipped");
             if snapshot != Some(true) {
                 return Err("it lagged and its client takes no snapshot".to_string());
             }
-            crate::ledger::store::open_rows(db, user)
+            let snap = crate::ledger::store::open_rows(db, user)
                 .await
                 .map(DownloadEvent::Snapshot)
                 .map_err(|e| {
                     warn!("Could not read the unfinished downloads of user {user}: {e}");
                     "its snapshot could not be read".to_string()
-                })
+                })?;
+            Ok(vec![hello_frame(user), snap])
         }
         Err(broadcast::error::RecvError::Closed) => Err("the broadcast channel closed".to_string()),
     }
@@ -243,7 +256,7 @@ pub async fn download_updates_ws(
             const KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25);
             let mut rx = rx;
             info!("WebSocket connected for user: {}", user);
-            for frame in first_frames(build_frame, snapshot, rows) {
+            for frame in first_frames(build_frame, snapshot, &user, rows) {
                 // A client already gone ends the loop below at its first receive.
                 let _ = socket.send(frame).await;
             }
@@ -286,15 +299,22 @@ pub async fn download_updates_ws(
                     // Only the receive races the other arms: a snapshot read once a lag was taken
                     // must not be dropped for a tick.
                     result = rx.recv() => {
-                        let frame = match frame_for(result, snapshot, &crate::db::DB, &user).await {
-                            Ok(frame) => frame,
+                        let frames = match frames_for(result, snapshot, &crate::db::DB, &user).await {
+                            Ok(frames) => frames,
                             Err(why) => {
                                 info!("WebSocket closed for user {}: {}", user, why);
                                 break;
                             }
                         };
-                        if socket.send(frame).await.is_err() {
-                            info!("WebSocket closed (client disconnected)");
+                        let mut disconnected = false;
+                        for frame in frames {
+                            if socket.send(frame).await.is_err() {
+                                info!("WebSocket closed (client disconnected)");
+                                disconnected = true;
+                                break;
+                            }
+                        }
+                        if disconnected {
                             break;
                         }
                     }
@@ -397,6 +417,7 @@ mod tests {
     #[test]
     fn a_socket_opens_with_the_build_then_the_unfinished_rows_as_its_client_asked() {
         let row = DownloadProgress::queued("t-1".into(), "peer_a".into(), "01.flac".into(), 100);
+        let alice = UserId::new("alice");
         let kinds = |frames: Vec<DownloadEvent>| {
             frames
                 .into_iter()
@@ -404,6 +425,15 @@ mod tests {
                     DownloadEvent::Build(id) => {
                         format!("build {}", id == crate::build_id::BUILD_ID)
                     }
+                    DownloadEvent::Hello {
+                        build_id,
+                        server_epoch,
+                        ..
+                    } => format!(
+                        "hello {} {}",
+                        build_id == crate::build_id::BUILD_ID,
+                        !server_epoch.is_empty()
+                    ),
                     DownloadEvent::Snapshot(rows) => format!("snapshot {}", rows.len()),
                     DownloadEvent::Progress(rows) => format!("rows {}", rows.len()),
                     other => format!("{other:?}"),
@@ -411,28 +441,33 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            kinds(first_frames(Some(true), Some(true), vec![row.clone()])),
-            vec!["build true", "snapshot 1"]
+            kinds(first_frames(
+                Some(true),
+                Some(true),
+                &alice,
+                vec![row.clone()]
+            )),
+            vec!["build true", "hello true true", "snapshot 1"]
         );
         assert_eq!(
-            kinds(first_frames(None, Some(true), vec![row.clone()])),
-            vec!["snapshot 1"]
+            kinds(first_frames(None, Some(true), &alice, vec![row.clone()])),
+            vec!["hello true true", "snapshot 1"]
         );
         // Empty, it still clears what an earlier socket left in the panel.
         assert_eq!(
-            kinds(first_frames(Some(false), Some(true), vec![])),
-            vec!["snapshot 0"]
+            kinds(first_frames(Some(false), Some(true), &alice, vec![])),
+            vec!["hello true true", "snapshot 0"]
         );
         // A bundle older than the snapshot cannot decode one.
         assert_eq!(
-            kinds(first_frames(Some(true), None, vec![row.clone()])),
-            vec!["build true", "rows 1"]
+            kinds(first_frames(Some(true), None, &alice, vec![row.clone()])),
+            vec!["build true", "hello true true", "rows 1"]
         );
         assert_eq!(
-            kinds(first_frames(None, Some(false), vec![row])),
+            kinds(first_frames(None, Some(false), &alice, vec![row])),
             vec!["rows 1"]
         );
-        assert!(first_frames(None, None, vec![]).is_empty());
+        assert!(first_frames(None, None, &alice, vec![]).is_empty());
     }
 
     #[tokio::test]
@@ -485,25 +520,35 @@ mod tests {
         tx.send(DownloadEvent::Progress(vec![running.clone()]))
             .unwrap();
 
-        match frame_for(rx.recv().await, Some(true), &db, &alice).await {
-            Ok(DownloadEvent::Snapshot(rows)) => assert_eq!(
-                rows.iter()
-                    .map(|r| (r.item.as_str(), r.state.clone()))
-                    .collect::<Vec<_>>(),
-                vec![("dirA/aaa.flac", DownloadState::InProgress)]
-            ),
-            other => panic!("not a snapshot: {other:?}"),
+        match frames_for(rx.recv().await, Some(true), &db, &alice).await {
+            Ok(frames) => {
+                assert_eq!(frames.len(), 2);
+                assert!(matches!(frames[0], DownloadEvent::Hello { .. }));
+                match &frames[1] {
+                    DownloadEvent::Snapshot(rows) => assert_eq!(
+                        rows.iter()
+                            .map(|r| (r.item.as_str(), r.state.clone()))
+                            .collect::<Vec<_>>(),
+                        vec![("dirA/aaa.flac", DownloadState::InProgress)]
+                    ),
+                    other => panic!("not a snapshot: {other:?}"),
+                }
+            }
+            other => panic!("not hello + snapshot: {other:?}"),
         }
-        match frame_for(rx.recv().await, Some(true), &db, &alice).await {
-            Ok(DownloadEvent::Progress(rows)) => assert_eq!(rows, vec![running]),
+        match frames_for(rx.recv().await, Some(true), &db, &alice).await {
+            Ok(frames) => match frames.as_slice() {
+                [DownloadEvent::Progress(rows)] => assert_eq!(rows, &vec![running]),
+                other => panic!("not the kept event: {other:?}"),
+            },
             other => panic!("not the kept event: {other:?}"),
         }
         // A bundle older than the snapshot cannot decode one: its socket closes instead.
-        assert!(frame_for(older_bundle.recv().await, None, &db, &alice)
+        assert!(frames_for(older_bundle.recv().await, None, &db, &alice)
             .await
             .is_err());
         drop(tx);
-        assert!(frame_for(rx.recv().await, Some(true), &db, &alice)
+        assert!(frames_for(rx.recv().await, Some(true), &db, &alice)
             .await
             .is_err());
     }

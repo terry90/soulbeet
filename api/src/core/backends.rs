@@ -92,6 +92,10 @@ pub(crate) async fn set_enabled_in(
     if !enabled {
         life.stop(id).await;
     }
+    crate::events::notify_all_users(
+        &[shared::events::StateDomain::Settings],
+        Some(id.to_string()),
+    );
     Ok(())
 }
 

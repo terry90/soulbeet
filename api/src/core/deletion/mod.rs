@@ -216,6 +216,37 @@ pub(crate) async fn confirm(
             outcome,
         });
     }
+    let deleted_ids: Vec<String> = entries
+        .iter()
+        .filter(|e| matches!(e.outcome, ConfirmOutcome::Deleted { .. }))
+        .map(|e| e.song_id.clone())
+        .collect();
+    if !deleted_ids.is_empty() {
+        for sid in &deleted_ids {
+            crate::events::notify_user(
+                &app.user,
+                &[shared::events::StateDomain::Curation],
+                Some(shared::events::CurationPatch {
+                    song_id: sid.clone(),
+                    starred: None,
+                    rating: None,
+                    dropped: Some(true),
+                    kept: None,
+                }),
+                Some(sid.clone()),
+            );
+        }
+        crate::events::notify_user(
+            &app.user,
+            &[
+                shared::events::StateDomain::Library,
+                shared::events::StateDomain::Mixes,
+                shared::events::StateDomain::Discovery,
+            ],
+            None,
+            None,
+        );
+    }
     Ok(Confirmed {
         reason: taken.reason,
         entries,

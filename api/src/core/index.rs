@@ -839,6 +839,15 @@ async fn end(
                 rows: rows.clone(),
                 results,
             });
+            crate::events::notify_user(
+                user,
+                &[
+                    shared::events::StateDomain::Library,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+                None,
+            );
             rows
         }
     };

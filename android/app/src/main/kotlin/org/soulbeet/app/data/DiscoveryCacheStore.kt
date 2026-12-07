@@ -8,6 +8,10 @@ import java.io.File
 data class CachedDiscoverySnapshot(
     val mixes: List<ContextualMixUi>?,
     val cultureProfile: UserCultureProfileUi?,
+    val validUntilUnixMs: Long? = null,
+    val localHour: Int? = null,
+    val localWeekday: Int? = null,
+    val dateKey: String? = null,
 )
 
 /**
@@ -26,13 +30,27 @@ class DiscoveryCacheStore(private val cacheFile: File) {
     fun load(serverUrl: String, username: String): CachedDiscoverySnapshot =
         synchronized(lock) { loadLocked(serverUrl, username) }
 
-    fun saveMixes(serverUrl: String, username: String, mixes: List<ContextualMixUi>) {
+    fun saveMixes(
+        serverUrl: String,
+        username: String,
+        mixes: List<ContextualMixUi>,
+        validUntilUnixMs: Long? = mixes.mapNotNull { it.validUntilUnixMs }.minOrNull(),
+        localHour: Int? = null,
+        localWeekday: Int? = null,
+        dateKey: String? = null,
+    ) {
         synchronized(lock) {
             val existing = loadLocked(serverUrl, username)
             writeLocked(
                 serverUrl = serverUrl,
                 username = username,
-                snapshot = existing.copy(mixes = mixes),
+                snapshot = existing.copy(
+                    mixes = mixes,
+                    validUntilUnixMs = validUntilUnixMs,
+                    localHour = localHour,
+                    localWeekday = localWeekday,
+                    dateKey = dateKey,
+                ),
             )
         }
     }
@@ -101,6 +119,10 @@ class DiscoveryCacheStore(private val cacheFile: File) {
             CachedDiscoverySnapshot(
                 mixes = mixes,
                 cultureProfile = cultureProfile,
+                validUntilUnixMs = root.optLongOrNull("valid_until_unix_ms"),
+                localHour = root.optIntOrNull("local_hour"),
+                localWeekday = root.optIntOrNull("local_weekday"),
+                dateKey = root.optStringOrNull("date_key"),
             )
         }.getOrDefault(EMPTY_SNAPSHOT)
     }
@@ -129,6 +151,10 @@ class DiscoveryCacheStore(private val cacheFile: File) {
                 } else {
                     put("culture_profile", JSONObject.NULL)
                 }
+                put("valid_until_unix_ms", snapshot.validUntilUnixMs ?: JSONObject.NULL)
+                put("local_hour", snapshot.localHour ?: JSONObject.NULL)
+                put("local_weekday", snapshot.localWeekday ?: JSONObject.NULL)
+                put("date_key", snapshot.dateKey ?: JSONObject.NULL)
             }
             val payload = root.toString()
             cacheFile.parentFile?.mkdirs()
@@ -159,6 +185,7 @@ class DiscoveryCacheStore(private val cacheFile: File) {
         put("navidrome_playlist_id", mix.navidromePlaylistId ?: JSONObject.NULL)
         put("track_count", mix.trackCount)
         put("target_tracks", mix.targetTracks)
+        put("valid_until_unix_ms", mix.validUntilUnixMs ?: JSONObject.NULL)
     }
 
     private fun deserializeMix(obj: JSONObject): ContextualMixUi? {
@@ -182,6 +209,7 @@ class DiscoveryCacheStore(private val cacheFile: File) {
             navidromePlaylistId = obj.optStringOrNull("navidrome_playlist_id"),
             trackCount = obj.optInt("track_count", 0),
             targetTracks = obj.optInt("target_tracks", 25),
+            validUntilUnixMs = obj.optLongOrNull("valid_until_unix_ms"),
         )
     }
 
@@ -263,6 +291,9 @@ class DiscoveryCacheStore(private val cacheFile: File) {
 
     private fun JSONObject.optIntOrNull(key: String): Int? =
         if (has(key) && !isNull(key)) optInt(key) else null
+
+    private fun JSONObject.optLongOrNull(key: String): Long? =
+        if (has(key) && !isNull(key)) optLong(key) else null
 
     companion object {
         private const val CACHE_VERSION = 1

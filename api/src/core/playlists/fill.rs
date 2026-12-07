@@ -369,6 +369,14 @@ pub(crate) async fn fill_in(
         .set_playlist_order(batch, order, hidden_dropped)
         .await)
         .map_err(|e| unstored(e.to_string()))?;
+    if settled > 0 {
+        crate::events::notify_user(
+            &ctx.id(),
+            &[shared::events::StateDomain::Playlists],
+            None,
+            Some(playlist_id.to_string()),
+        );
+    }
     Ok(settled)
 }
 

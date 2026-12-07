@@ -946,6 +946,7 @@ class ShareViewModelTest {
         override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit
         override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
         override fun setTransferListener(listener: TransferEventListener) = Unit
+        override suspend fun getMixesValidUntilUnixMs(): Long? = null
         override suspend fun shutdown() = Unit
         override suspend fun syncNow(forceFull: Boolean): FfiSyncReport = throw UnsupportedOperationException()
         override suspend fun transferSnapshot(): FfiTransferSnapshot = FfiTransferSnapshot(

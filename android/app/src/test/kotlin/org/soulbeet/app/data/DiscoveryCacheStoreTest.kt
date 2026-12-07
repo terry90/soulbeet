@@ -319,4 +319,50 @@ class DiscoveryCacheStoreTest {
         assertNotNull(lowRatioLoaded.cultureProfile)
         assertEquals(0.0f, lowRatioLoaded.cultureProfile!!.localCultureRatio)
     }
+
+    @Test
+    fun `persists mix validity boundary and local clock metadata while reading legacy json`() {
+        val (store, file) = newStore()
+        val validUntil = 1_796_666_400_000L
+        val mix = sampleMixes().first().copy(validUntilUnixMs = validUntil)
+
+        store.saveMixes(
+            serverUrl = "https://music.local",
+            username = "alice",
+            mixes = listOf(mix),
+            validUntilUnixMs = validUntil,
+            localHour = 17,
+            localWeekday = 1,
+            dateKey = "2026-12-07",
+        )
+
+        val loaded = store.load("https://music.local", "alice")
+        assertEquals(validUntil, loaded.validUntilUnixMs)
+        assertEquals(17, loaded.localHour)
+        assertEquals(1, loaded.localWeekday)
+        assertEquals("2026-12-07", loaded.dateKey)
+        assertEquals(validUntil, loaded.mixes?.single()?.validUntilUnixMs)
+
+        // Legacy payload without validity metadata still loads cleanly.
+        file.writeText(
+            """
+            {
+              "version": 1,
+              "server_url": "https://music.local",
+              "username": "alice",
+              "mixes": [
+                {"slug": "balanced", "kind": "rolling", "title": "Fresh Picks", "track_count": 20, "target_tracks": 25}
+              ],
+              "culture_profile": null
+            }
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        val legacyLoaded = store.load("https://music.local", "alice")
+        assertEquals(listOf("balanced"), legacyLoaded.mixes?.map { it.slug })
+        assertNull(legacyLoaded.validUntilUnixMs)
+        assertNull(legacyLoaded.localHour)
+        assertNull(legacyLoaded.localWeekday)
+        assertNull(legacyLoaded.dateKey)
+    }
 }

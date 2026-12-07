@@ -138,15 +138,11 @@ pub fn MixDetailPage(slug: String) -> Element {
         refreshing.set(false);
         steering_busy.set(false);
         spawn(async move {
-            let mut baseline_len: Option<usize> = None;
-            let mut is_seasonal_mix = false;
             if let Ok(data) = auth
                 .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
                 .await
             {
                 if *req_id.peek() == next_req && *target_slug.peek() == target {
-                    baseline_len = Some(data.tracks.len());
-                    is_seasonal_mix = data.summary.kind == ContextualMixKind::Seasonal;
                     let summary = data.summary.clone();
                     playlist.set(Some(data));
                     loading.set(false);
@@ -158,35 +154,37 @@ pub fn MixDetailPage(slug: String) -> Element {
                     }
                 }
             }
+        });
+    });
 
-            // For seasonal mixes, poll gently past the server's 12s refill debounce so newly
-            // auto-replaced tracks appear live without requiring a manual page reload.
-            if !is_seasonal_mix {
-                return;
-            }
-            for delay_ms in [15_000_u32, 10_000, 10_000, 15_000, 20_000] {
-                ui::sleep_ms(delay_ms).await;
-                if *req_id.peek() != next_req || *target_slug.peek() != target {
-                    return;
-                }
-                if let Ok(data) = auth
-                    .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
-                    .await
-                {
-                    if *req_id.peek() != next_req || *target_slug.peek() != target {
-                        return;
-                    }
-                    let new_len = data.tracks.len();
-                    let summary = data.summary.clone();
-                    playlist.set(Some(data));
-                    {
-                        let mut mixes = studio.contextual_mixes.write();
-                        if let Some(slot) = mixes.iter_mut().find(|m| m.slug == target) {
-                            *slot = summary;
-                        }
-                    }
-                    if baseline_len.is_some_and(|prev| new_len > prev) {
-                        return;
+    // Silently revalidate in-place whenever `studio.mixes_rev` advances (e.g. seasonal refill,
+    // curation, or clock/weather boundary) without flashing skeletons or polling loops.
+    let mut last_seen_mixes_rev = use_signal(|| *studio.mixes_rev.peek());
+    use_effect(move || {
+        let rev = (studio.mixes_rev)();
+        if *last_seen_mixes_rev.peek() == rev {
+            return;
+        }
+        last_seen_mixes_rev.set(rev);
+        if *loading.peek() || *refreshing.peek() || *steering_busy.peek() || playlist.peek().is_none()
+        {
+            return;
+        }
+        let target = target_slug.peek().clone();
+        let next_req = req_id.peek().wrapping_add(1);
+        req_id.set(next_req);
+        spawn(async move {
+            if let Ok(data) = auth
+                .call(api::get_contextual_mix_playlist(target.clone(), Some(false)))
+                .await
+            {
+                if *req_id.peek() == next_req && *target_slug.peek() == target {
+                    let unchanged = playlist.peek().as_ref().is_some_and(|cur| {
+                        cur.summary.same_display_content(&data.summary)
+                            && cur.tracks == data.tracks
+                    });
+                    if !unchanged {
+                        playlist.set(Some(data));
                     }
                 }
             }

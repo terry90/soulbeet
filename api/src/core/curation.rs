@@ -433,15 +433,32 @@ pub(crate) async fn keep_track_in(
             .await
             {
                 Ok((promoted, _, archival_queued)) => {
-                    crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
-                    return Ok(kept_discovery_result(
+                    let result = kept_discovery_result(
                         navi,
                         ctx,
                         &req.song_id,
                         &promoted,
                         archival_queued,
                     )
-                    .await);
+                    .await;
+                    crate::events::notify_user(
+                        &ctx.id(),
+                        &[
+                            shared::events::StateDomain::Curation,
+                            shared::events::StateDomain::Mixes,
+                            shared::events::StateDomain::Discovery,
+                            shared::events::StateDomain::Library,
+                        ],
+                        Some(shared::events::CurationPatch {
+                            song_id: result.song_id.clone(),
+                            starred: result.starred,
+                            rating: result.rating,
+                            dropped: Some(false),
+                            kept: Some(true),
+                        }),
+                        Some(result.song_id.clone()),
+                    );
+                    return Ok(result);
                 }
                 Err(not_done) => {
                     let failure = not_done.into_failure();
@@ -495,14 +512,31 @@ pub(crate) async fn keep_track_in(
         "keep",
     )
     .await;
-    crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+    let starred = Some(song.starred.is_some());
+    let rating = song.user_rating.filter(|r| *r > 0);
+    crate::events::notify_user(
+        &ctx.id(),
+        &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+        ],
+        Some(shared::events::CurationPatch {
+            song_id: req.song_id.clone(),
+            starred,
+            rating,
+            dropped: Some(false),
+            kept: Some(true),
+        }),
+        Some(req.song_id.clone()),
+    );
 
     Ok(CurationResult {
         song_id: req.song_id.clone(),
         action: CurationAction::Kept,
         promoted_discovery: false,
-        starred: Some(song.starred.is_some()),
-        rating: song.user_rating.filter(|r| *r > 0),
+        starred,
+        rating,
         deleted_from_disk: false,
         archival_upgrade_queued,
         guard_preview: None,
@@ -629,7 +663,32 @@ pub(crate) async fn star_track_in(
             }
         }
     }
-    crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+    let domains: &[shared::events::StateDomain] = if promoted_discovery {
+        &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+            shared::events::StateDomain::Library,
+        ]
+    } else {
+        &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+        ]
+    };
+    crate::events::notify_user(
+        &ctx.id(),
+        domains,
+        Some(shared::events::CurationPatch {
+            song_id: song_id.clone(),
+            starred: Some(req.starred),
+            rating: applied_rating,
+            dropped: None,
+            kept: promoted_discovery.then_some(true),
+        }),
+        Some(song_id.clone()),
+    );
 
     let (action, message) = if req.starred && promoted_discovery {
         (
@@ -728,7 +787,22 @@ pub(crate) async fn rate_track_in(
         None
     };
 
-    crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+    crate::events::notify_user(
+        &ctx.id(),
+        &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+        ],
+        Some(shared::events::CurationPatch {
+            song_id: effective_id.clone(),
+            starred: Some(song.starred.is_some()),
+            rating: Some(req.rating),
+            dropped: None,
+            kept: None,
+        }),
+        Some(effective_id.clone()),
+    );
 
     Ok(CurationResult {
         song_id: effective_id,
@@ -858,7 +932,23 @@ pub(crate) async fn drop_track_with_outcome_in(
                 )
                 .await
                 .map_err(|e| e.into_failure())?;
-            crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+            crate::events::notify_user(
+                &ctx.id(),
+                &[
+                    shared::events::StateDomain::Curation,
+                    shared::events::StateDomain::Library,
+                    shared::events::StateDomain::Mixes,
+                    shared::events::StateDomain::Discovery,
+                ],
+                Some(shared::events::CurationPatch {
+                    song_id: req.song_id.clone(),
+                    starred: None,
+                    rating: None,
+                    dropped: Some(true),
+                    kept: None,
+                }),
+                Some(req.song_id.clone()),
+            );
 
             Ok(DropOutcome {
                 result: CurationResult {
@@ -918,7 +1008,22 @@ pub(crate) async fn drop_track_with_outcome_in(
                     None
                 }
             };
-            crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+            crate::events::notify_user(
+                &ctx.id(),
+                &[
+                    shared::events::StateDomain::Curation,
+                    shared::events::StateDomain::Mixes,
+                    shared::events::StateDomain::Discovery,
+                ],
+                Some(shared::events::CurationPatch {
+                    song_id: req.song_id.clone(),
+                    starred,
+                    rating,
+                    dropped: Some(false),
+                    kept: None,
+                }),
+                Some(req.song_id.clone()),
+            );
 
             Ok(DropOutcome {
                 result: CurationResult {
@@ -985,7 +1090,29 @@ async fn drop_pending_discovery(
         None
     };
 
-    crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+    let patch_song_id = if !song_id.is_empty() {
+        song_id.to_string()
+    } else {
+        track.song_id.clone().unwrap_or_default()
+    };
+    let patch = (!patch_song_id.is_empty()).then(|| shared::events::CurationPatch {
+        song_id: patch_song_id.clone(),
+        starred,
+        rating: None,
+        dropped: Some(true),
+        kept: None,
+    });
+    crate::events::notify_user(
+        &ctx.id(),
+        &[
+            shared::events::StateDomain::Curation,
+            shared::events::StateDomain::Library,
+            shared::events::StateDomain::Mixes,
+            shared::events::StateDomain::Discovery,
+        ],
+        patch,
+        (!patch_song_id.is_empty()).then_some(patch_song_id),
+    );
     let dropped_seasonal_pack_slug = track
         .pack_slug
         .as_deref()
@@ -1231,7 +1358,29 @@ pub(crate) async fn drop_album_with_outcome_in(
             protected_tracks += 1;
             protected_song_ids.push(song.id.clone());
         }
-        crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+        for pid in &protected_song_ids {
+            crate::events::notify_user(
+                &ctx.id(),
+                &[shared::events::StateDomain::Curation],
+                Some(shared::events::CurationPatch {
+                    song_id: pid.clone(),
+                    starred: Some(false),
+                    rating: Some(1),
+                    dropped: Some(false),
+                    kept: None,
+                }),
+                Some(pid.clone()),
+            );
+        }
+        crate::events::notify_user(
+            &ctx.id(),
+            &[
+                shared::events::StateDomain::Mixes,
+                shared::events::StateDomain::Discovery,
+            ],
+            None,
+            Some(album.id.clone()),
+        );
         return Ok(AlbumDropOutcome {
             result: AlbumCurationResult {
                 album_id: album.id,

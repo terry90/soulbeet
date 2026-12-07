@@ -2120,6 +2120,45 @@ pub struct ContextualMixSummary {
     pub weather_badge: Option<WeatherSnapshot>,
     pub track_count: u32,
     pub target_tracks: u32,
+    /// Earliest Unix timestamp (milliseconds) when the active contextual mix set may become stale
+    /// due to an hour-window transition, UTC midnight rollover, or live weather TTL expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_unix_ms: Option<i64>,
+}
+
+impl ContextualMixSummary {
+    /// Compares all rendered fields while ignoring `valid_until_unix_ms` so silent background
+    /// refreshes that only advance the validity timer do not trigger UI re-renders.
+    pub fn same_display_content(&self, other: &Self) -> bool {
+        self.slug == other.slug
+            && self.kind == other.kind
+            && self.i18n_key == other.i18n_key
+            && self.custom_name == other.custom_name
+            && self.custom_description == other.custom_description
+            && self.built_in == other.built_in
+            && self.country_code == other.country_code
+            && self.local_pct == other.local_pct
+            && self.owned_pct == other.owned_pct
+            && self.offline_priority == other.offline_priority
+            && self.exclude_from_core_taste == other.exclude_from_core_taste
+            && self.steering == other.steering
+            && self.active_from == other.active_from
+            && self.active_until == other.active_until
+            && self.expires_at == other.expires_at
+            && self.navidrome_playlist_id == other.navidrome_playlist_id
+            && self.weather_badge == other.weather_badge
+            && self.track_count == other.track_count
+            && self.target_tracks == other.target_tracks
+    }
+}
+
+/// Returns true when two contextual mix slices have identical display content (ignoring
+/// `valid_until_unix_ms`).
+pub fn same_display_mixes(a: &[ContextualMixSummary], b: &[ContextualMixSummary]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(lhs, rhs)| lhs.same_display_content(rhs))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
