@@ -99,7 +99,7 @@ checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
 
 [[package]]
 name = "api"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -835,7 +835,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "client-core"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "axum",
  "chrono",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "chrono",
  "client-core",
@@ -6435,7 +6435,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -6602,7 +6602,7 @@ dependencies = [
 
 [[package]]
 name = "soulbeet"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7903,7 +7903,7 @@ checksum = "1dccffe3ce07af9386bfd29e80c0ab1a8205a2fc34e4bcd40364df902cfa8f3f"
 
 [[package]]
 name = "ui"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "api",
  "chrono",
@@ -8343,7 +8343,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "1.0.0-alpha-10"
+version = "1.0.0-alpha-11"
 dependencies = [
  "api",
  "axum",
