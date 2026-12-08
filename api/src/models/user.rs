@@ -297,6 +297,16 @@ impl User {
         id: &str,
         new_username: &str,
     ) -> Result<(), UserChangeError> {
+        if new_username.trim().is_empty() || new_username != new_username.trim() {
+            return Err(UserChangeError::InvalidInput(
+                "Username cannot be empty or have leading/trailing whitespace".to_string(),
+            ));
+        }
+        if !username_fits(new_username) {
+            return Err(UserChangeError::InvalidInput(format!(
+                "Username must be at most {MAX_USERNAME_BYTES} bytes"
+            )));
+        }
         sqlx::query("UPDATE users SET username = ? WHERE id = ?")
             .bind(new_username)
             .bind(id)
@@ -1010,6 +1020,26 @@ mod tests {
             User::create_in(&db, "BOB", "pw").await.unwrap_err(),
             UserChangeError::UsernameTaken
         );
+    }
+
+    #[tokio::test]
+    async fn update_username_rejects_empty_or_padded_names() {
+        let db = test_db::migrated().await;
+        let user = User::create_in(&db, "alice", "pw").await.unwrap();
+        for bad in ["", "   ", " alice", "alice ", "\talice\n"] {
+            assert!(
+                matches!(
+                    User::update_username_in(&db, &user.id, bad).await,
+                    Err(UserChangeError::InvalidInput(_))
+                ),
+                "expected InvalidInput for {bad:?}"
+            );
+        }
+        let oversized = "a".repeat(MAX_USERNAME_BYTES + 1);
+        assert!(matches!(
+            User::update_username_in(&db, &user.id, &oversized).await,
+            Err(UserChangeError::InvalidInput(_))
+        ));
     }
 
     #[tokio::test]

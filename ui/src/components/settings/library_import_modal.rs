@@ -595,6 +595,7 @@ pub fn LibraryImportModal(
                                             id: "library-import-source-path",
                                             value: custom_path_val.clone(),
                                             placeholder: "/music/old-collection",
+                                            no_autocorrect: true,
                                             class: "tabular-nums-mono text-[13px]",
                                             oninput: move |v: String| custom_source_path.set(v),
                                             on_enter: move |_| trigger_rescan(),

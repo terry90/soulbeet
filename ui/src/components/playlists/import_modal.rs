@@ -377,6 +377,7 @@ pub fn PlaylistImportModal(props: PlaylistImportModalProps) -> Element {
                                 id: "playlist-import-url",
                                 class: "text-[13px] rounded-[8px] text-beet-text-primary placeholder:text-beet-text-tertiary",
                                 placeholder: "Paste a Spotify, YouTube Music, Deezer, or ListenBrainz playlist link",
+                                no_autocorrect: true,
                                 value: url_input(),
                                 oninput: move |val: String| {
                                     url_input.set(val);

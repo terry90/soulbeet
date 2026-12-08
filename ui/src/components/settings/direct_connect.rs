@@ -71,8 +71,8 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
         saving.set(true);
         let password = submitted_text(&e, PASSWORD);
         let update = SidecarSettingsUpdate {
-            url: submitted_text(&e, URL),
-            username: submitted_text(&e, USERNAME),
+            url: submitted_text(&e, URL).trim().to_string(),
+            username: submitted_text(&e, USERNAME).trim().to_string(),
             password: (!password.is_empty()).then_some(password),
         };
         error.set(String::new());
@@ -125,6 +125,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             value: settings.url.clone(),
                             placeholder: "http://airdcpp:5600",
                             aria_label: "AirDC++ address",
+                            no_autocorrect: true,
                         }
                     }
                     div {
@@ -135,6 +136,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             value: settings.username.clone(),
                             placeholder: "The web user Soulbeet signs in as",
                             aria_label: "AirDC++ user name",
+                            no_autocorrect: true,
                         }
                     }
                     div {

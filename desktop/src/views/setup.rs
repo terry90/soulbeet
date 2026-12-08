@@ -121,6 +121,9 @@ pub fn SetupView() -> Element {
                         span { class: "text-[12px] text-beet-text-secondary", "Soulbeet Server URL" }
                         input {
                             r#type: "url",
+                            autocapitalize: "none",
+                            "autocorrect": "off",
+                            spellcheck: "false",
                             value: "{soulbeet_url}",
                             placeholder: "https://soulbeet.example.com",
                             class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
@@ -137,6 +140,9 @@ pub fn SetupView() -> Element {
                                     value: "{login_username}",
                                     placeholder: "alice",
                                     autocomplete: "username",
+                                    autocapitalize: "none",
+                                    "autocorrect": "off",
+                                    spellcheck: "false",
                                     class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
                                     oninput: move |evt| login_username.set(evt.value()),
                                 }
@@ -148,6 +154,9 @@ pub fn SetupView() -> Element {
                                     value: "{login_password}",
                                     placeholder: "••••••••",
                                     autocomplete: "current-password",
+                                    autocapitalize: "none",
+                                    "autocorrect": "off",
+                                    spellcheck: "false",
                                     class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
                                     oninput: move |evt| login_password.set(evt.value()),
                                 }
@@ -162,6 +171,9 @@ pub fn SetupView() -> Element {
                                 span { class: "text-[12px] text-beet-text-secondary", "Auth Token / Session Cookie" }
                                 input {
                                     r#type: "password",
+                                    autocapitalize: "none",
+                                    "autocorrect": "off",
+                                    spellcheck: "false",
                                     value: "{auth_token}",
                                     placeholder: "Bearer token or auth_token cookie value",
                                     class: "w-full h-10 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[14px] text-beet-text-primary placeholder:text-beet-text-disabled focus:border-beet-leaf-solid outline-none",
@@ -213,6 +225,9 @@ pub fn SetupView() -> Element {
                                     span { class: "text-[12px] text-beet-text-secondary", "Navidrome URL" }
                                     input {
                                         r#type: "url",
+                                        autocapitalize: "none",
+                                        "autocorrect": "off",
+                                        spellcheck: "false",
                                         value: "{nav_url}",
                                         placeholder: "https://navidrome.example.com",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
@@ -223,6 +238,9 @@ pub fn SetupView() -> Element {
                                     span { class: "text-[12px] text-beet-text-secondary", "Username" }
                                     input {
                                         r#type: "text",
+                                        autocapitalize: "none",
+                                        "autocorrect": "off",
+                                        spellcheck: "false",
                                         value: "{nav_user}",
                                         placeholder: "listener",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
@@ -233,6 +251,9 @@ pub fn SetupView() -> Element {
                                     span { class: "text-[12px] text-beet-text-secondary", "Subsonic Token (md5)" }
                                     input {
                                         r#type: "password",
+                                        autocapitalize: "none",
+                                        "autocorrect": "off",
+                                        spellcheck: "false",
                                         value: "{nav_token}",
                                         placeholder: "Subsonic t= token",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",
@@ -243,6 +264,9 @@ pub fn SetupView() -> Element {
                                     span { class: "text-[12px] text-beet-text-secondary", "Subsonic Salt" }
                                     input {
                                         r#type: "text",
+                                        autocapitalize: "none",
+                                        "autocorrect": "off",
+                                        spellcheck: "false",
                                         value: "{nav_salt}",
                                         placeholder: "Subsonic s= salt",
                                         class: "w-full h-9 px-3 rounded-[8px] bg-beet-surface-low border border-beet-border-default text-[13px] text-beet-text-primary placeholder:text-beet-text-disabled outline-none",

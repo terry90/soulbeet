@@ -73,7 +73,7 @@ impl SyncEngine {
         Self {
             pool,
             http,
-            soulbeet_base_url,
+            soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
             navidrome,
             cache,

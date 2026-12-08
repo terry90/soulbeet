@@ -62,14 +62,16 @@ fn AppConfigForm(
         error.set(String::new());
         success_msg.set(String::new());
 
+        let raw_url = slskd_url();
         let entered_key = slskd_api_key();
+        let trimmed_key = entered_key.trim();
         let clear_key = clear_slskd_api_key();
         let config = api::AppConfigUpdate {
-            slskd_url: Some(slskd_url()),
-            slskd_api_key: if clear_key || entered_key.trim().is_empty() {
+            slskd_url: Some(raw_url.trim().to_string()),
+            slskd_api_key: if clear_key || trimmed_key.is_empty() {
                 None
             } else {
-                Some(entered_key)
+                Some(trimmed_key.to_string())
             },
             clear_slskd_api_key: clear_key,
         };
@@ -77,7 +79,12 @@ fn AppConfigForm(
         spawn(async move {
             match auth.call(api::update_app_config(config)).await {
                 Ok(updated) => {
-                    slskd_api_key.set(String::new());
+                    if *slskd_url.peek() == raw_url {
+                        slskd_url.set(updated.slskd_url.unwrap_or_default());
+                    }
+                    if *slskd_api_key.peek() == entered_key {
+                        slskd_api_key.set(String::new());
+                    }
                     slskd_api_key_configured.set(updated.slskd_api_key_configured);
                     clear_slskd_api_key.set(false);
                     success_msg.set("Configuration saved".to_string());
@@ -113,6 +120,7 @@ fn AppConfigForm(
                                     value: slskd_url(),
                                     oninput: move |v| slskd_url.set(v),
                                     placeholder: "http://localhost:5030",
+                                    no_autocorrect: true,
                                     class: "tabular-nums-mono",
                                 }
                             }

@@ -174,8 +174,9 @@ pub(crate) async fn save_app_config_in(
     if config.clear_slskd_api_key {
         AppConfig::delete_in(db, keys::SLSKD_API_KEY).await?;
     } else if let Some(v) = &config.slskd_api_key {
-        if !v.trim().is_empty() {
-            let encrypted = crate::crypto::encrypt(key, v)?;
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            let encrypted = crate::crypto::encrypt(key, trimmed)?;
             AppConfig::set_in(db, keys::SLSKD_API_KEY, &encrypted).await?;
         }
     }
@@ -387,5 +388,23 @@ mod tests {
         let after_clear = load_app_config_in(&db).await.unwrap();
         assert_eq!(after_clear.slskd_api_key, None);
         assert!(!after_clear.slskd_api_key_configured);
+
+        // Leading/trailing whitespace around slskd_api_key is trimmed before encryption.
+        save_app_config_in(
+            &db,
+            &key,
+            &AppConfigUpdate {
+                slskd_url: None,
+                slskd_api_key: Some("  trimmed-key \n".to_string()),
+                clear_slskd_api_key: false,
+            },
+        )
+        .await
+        .unwrap();
+        let stored_trimmed = AppConfig::get_in(&db, keys::SLSKD_API_KEY)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(decrypt_slskd_api_key(&key, &stored_trimmed), "trimmed-key");
     }
 }

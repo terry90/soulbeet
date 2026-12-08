@@ -72,7 +72,12 @@ pub async fn create_user_folder(
     name: String,
     path: String,
 ) -> Result<models::folder::Folder, ServerFnError> {
-    let candidate = canonical_folder_path_async(PathBuf::from(&path)).await?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(refusal_error("Folder name cannot be empty"));
+    }
+    let path = path.trim();
+    let candidate = canonical_folder_path_async(PathBuf::from(path)).await?;
 
     // Pre-check folder policy outside any write transaction so invalid/unauthorized
     // paths never create directories on disk and filesystem I/O never runs inside
@@ -147,7 +152,7 @@ pub async fn create_user_folder(
             sqlx::query_as::<_, models::folder::Folder>(
                 "UPDATE folders SET name = ?, path = ? WHERE id = ? AND user_id = ? RETURNING *",
             )
-            .bind(&name)
+            .bind(name)
             .bind(path_str(&created))
             .bind(&existing.id)
             .bind(&auth.0.user_id)
@@ -160,7 +165,7 @@ pub async fn create_user_folder(
             )
             .bind(&id)
             .bind(&auth.0.user_id)
-            .bind(&name)
+            .bind(name)
             .bind(path_str(&created))
             .fetch_one(&mut *tx)
             .await
@@ -242,7 +247,12 @@ pub async fn update_folder(
     name: String,
     path: String,
 ) -> Result<(), ServerFnError> {
-    let candidate = canonical_folder_path_async(PathBuf::from(&path)).await?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(refusal_error("Folder name cannot be empty"));
+    }
+    let path = path.trim();
+    let candidate = canonical_folder_path_async(PathBuf::from(path)).await?;
 
     // Pre-check ownership and folder policy outside any write transaction.
     let pre_existing = sqlx::query_as::<_, models::folder::Folder>(
@@ -326,7 +336,7 @@ pub async fn update_folder(
 
         if let Err(e) =
             sqlx::query("UPDATE folders SET name = ?, path = ? WHERE id = ? AND user_id = ?")
-                .bind(&name)
+                .bind(name)
                 .bind(path_str(&created))
                 .bind(&folder_id)
                 .bind(&auth.0.user_id)
@@ -397,7 +407,7 @@ pub async fn delete_any_folder(folder_id: String) -> Result<(), ServerFnError> {
 
 #[post("/api/folders/roots", _: AdminSession)]
 pub async fn add_folder_root(path: String) -> Result<(), ServerFnError> {
-    let canonical = canonical_folder_path_async(PathBuf::from(&path)).await?;
+    let canonical = canonical_folder_path_async(PathBuf::from(path.trim())).await?;
     FolderRoot::add(path_str(&canonical))
         .await
         .map_err(server_error)?;
@@ -407,7 +417,9 @@ pub async fn add_folder_root(path: String) -> Result<(), ServerFnError> {
 
 #[delete("/api/folders/roots", _: AdminSession)]
 pub async fn remove_folder_root(path: String) -> Result<(), ServerFnError> {
-    FolderRoot::remove(&path).await.map_err(server_error)?;
+    FolderRoot::remove(path.trim())
+        .await
+        .map_err(server_error)?;
     crate::events::notify_all_users(&[shared::events::StateDomain::Settings], None);
     Ok(())
 }

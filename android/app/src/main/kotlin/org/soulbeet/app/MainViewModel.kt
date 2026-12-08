@@ -1215,7 +1215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =========================================================================
 
     fun connectWithPassword(serverUrl: String, username: String, password: String) {
-        if (serverUrl.isBlank() || username.isBlank() || password.isBlank()) {
+        if (serverUrl.isBlank() || username.isBlank() || password.isEmpty()) {
             _uiState.update { it.copy(connectError = "Server URL, username, and password are required.") }
             return
         }

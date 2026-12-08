@@ -108,6 +108,10 @@ pub struct TextInputProps {
     pub aria_label: Option<String>,
     #[props(default)]
     pub kind: FieldKind,
+    /// Disables mobile keyboard auto-capitalization, autocorrect, and spellcheck.
+    /// Automatically enabled for password fields and fields with `autofill`.
+    #[props(default)]
+    pub no_autocorrect: bool,
     /// What the Enter key on a phone keyboard says, such as "search".
     #[props(default)]
     pub enterkeyhint: Option<&'static str>,
@@ -133,6 +137,8 @@ pub fn TextInput(props: TextInputProps) -> Element {
         true => props.look.class().to_string(),
         false => format!("{} {}", props.look.class(), props.class),
     };
+    let disable_autocorrect =
+        props.no_autocorrect || props.kind == FieldKind::Password || props.autofill.is_some();
     rsx! {
         input {
             class,
@@ -141,6 +147,9 @@ pub fn TextInput(props: TextInputProps) -> Element {
             r#type: props.kind.input_type(),
             enterkeyhint: props.enterkeyhint,
             autocomplete: props.autofill.map(Autofill::token),
+            autocapitalize: disable_autocorrect.then_some("none"),
+            "autocorrect": disable_autocorrect.then_some("off"),
+            spellcheck: disable_autocorrect.then_some("false"),
             placeholder: props.placeholder,
             aria_label: props.aria_label,
             value: props.value,
@@ -201,6 +210,9 @@ mod tests {
         assert!(!html.contains("id="), "{html}");
         assert!(!html.contains("name="), "{html}");
         assert!(!html.contains("autocomplete"), "{html}");
+        assert!(!html.contains("autocapitalize"), "{html}");
+        assert!(!html.contains("autocorrect"), "{html}");
+        assert!(!html.contains("spellcheck"), "{html}");
         assert!(!html.contains("enterkeyhint"), "{html}");
     }
 
@@ -224,10 +236,34 @@ mod tests {
             "name=\"secret\"",
             "type=\"password\"",
             "autocomplete=\"current-password\"",
+            "autocapitalize=\"none\"",
+            "autocorrect=\"off\"",
+            "spellcheck=\"false\"",
         ] {
             assert!(html.contains(attribute), "{attribute} in {html}");
         }
         assert!(!html.contains("value"), "{html}");
+    }
+
+    #[test]
+    fn no_autocorrect_disables_mobile_text_helpers_on_plain_text_fields() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                TextInput {
+                    placeholder: "Server URL",
+                    no_autocorrect: true,
+                }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for attribute in [
+            "autocapitalize=\"none\"",
+            "autocorrect=\"off\"",
+            "spellcheck=\"false\"",
+        ] {
+            assert!(html.contains(attribute), "{attribute} in {html}");
+        }
     }
 
     #[test]

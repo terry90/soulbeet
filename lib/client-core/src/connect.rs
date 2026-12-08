@@ -772,7 +772,7 @@ fn build_connect_ws_url(
 }
 
 pub(crate) fn http_to_ws_url(base_url: &str, path: &str) -> CoreResult<String> {
-    let trimmed = base_url.trim_end_matches('/');
+    let trimmed = base_url.trim().trim_end_matches('/');
     let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
         format!("wss://{rest}")
     } else if let Some(rest) = trimmed.strip_prefix("http://") {
@@ -945,5 +945,27 @@ mod tests {
 
         client.disconnect().await;
         server.await.unwrap();
+    }
+
+    #[test]
+    fn base_url_helpers_trim_leading_and_trailing_whitespace() {
+        assert_eq!(
+            http_to_ws_url("  https://music.example.com/  ", "/api/connect/ws").unwrap(),
+            "wss://music.example.com/api/connect/ws"
+        );
+        assert_eq!(
+            crate::normalize_base_url(Some("  http://localhost:8080/  ".into())).as_deref(),
+            Some("http://localhost:8080")
+        );
+        assert_eq!(crate::normalize_base_url(Some("   ".into())), None);
+        let creds = crate::models::NavidromeCredentials {
+            base_url: "  https://nav.example.com/  ".into(),
+            username: "alice".into(),
+            subsonic_salt: "salt".into(),
+            subsonic_token: "tok".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+        };
+        assert_eq!(creds.normalized_base_url(), "https://nav.example.com");
     }
 }

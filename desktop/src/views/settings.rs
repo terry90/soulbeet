@@ -1493,6 +1493,9 @@ pub fn SettingsView() -> Element {
                     div { class: "grid grid-cols-1 sm:grid-cols-3 gap-2.5",
                         input {
                             r#type: "password",
+                            autocapitalize: "none",
+                            "autocorrect": "off",
+                            spellcheck: "false",
                             value: "{pw_current}",
                             disabled: offline_only || pw_saving(),
                             placeholder: "Current password",
@@ -1504,6 +1507,9 @@ pub fn SettingsView() -> Element {
                         }
                         input {
                             r#type: "password",
+                            autocapitalize: "none",
+                            "autocorrect": "off",
+                            spellcheck: "false",
                             value: "{pw_next}",
                             disabled: offline_only || pw_saving(),
                             placeholder: "New password",
@@ -1515,6 +1521,9 @@ pub fn SettingsView() -> Element {
                         }
                         input {
                             r#type: "password",
+                            autocapitalize: "none",
+                            "autocorrect": "off",
+                            spellcheck: "false",
                             value: "{pw_confirm}",
                             disabled: offline_only || pw_saving(),
                             placeholder: "Confirm new password",

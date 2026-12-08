@@ -297,16 +297,15 @@ pub async fn register(username: String, password: String) -> Result<(), ServerFn
         return Err(refusal_error(msg));
     }
     check_register_rate_limit()?;
-    if username.trim().is_empty() || username != username.trim() {
-        return Err(refusal_error(
-            "Username cannot be empty or have leading/trailing whitespace",
-        ));
+    let username = username.trim();
+    if username.is_empty() {
+        return Err(refusal_error("Username cannot be empty"));
     }
     if password.is_empty() {
         return Err(refusal_error("Password cannot be empty"));
     }
-    super::user::check_username_length(&username)?;
-    let user = models::user::User::create(&username, &password)
+    super::user::check_username_length(username)?;
+    let user = models::user::User::create(username, &password)
         .await
         .map_err(super::user::user_change_error)?;
     name_taken_by_account(&user.username);
@@ -431,9 +430,12 @@ async fn authenticate_in(
     use models::user::NameMatch;
     use shared::system::NavidromeStatus;
 
-    // No account has a longer name, so nothing is counted for it: the limiter
-    // never holds an attacker's oversized names.
-    if !models::user::username_fits(username) {
+    let username = username.trim();
+
+    // No account has an empty or overlong name, so nothing is counted for it:
+    // the limiter never holds blank submits or an attacker's oversized names,
+    // and Navidrome is never pinged with an empty username.
+    if username.is_empty() || !models::user::username_fits(username) {
         return Err(unauthorized_error("Invalid username or password"));
     }
     let attempt = limiter
@@ -585,6 +587,13 @@ pub(crate) async fn apply_navidrome_login(
     use models::user::{NameMatch, User};
     use shared::system::NavidromeStatus;
 
+    let username = username.trim();
+    if username.is_empty() {
+        return Ok(LoginOutcome::Refused(
+            "Username cannot be empty".to_string(),
+        ));
+    }
+
     let existing = match User::find_by_name_in(db, username).await? {
         NameMatch::None => None,
         NameMatch::One(user) => Some(*user),
@@ -656,14 +665,15 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
 
     let session = SessionCookie::for_login_request(&headers, &uri)?;
     let rename_allowed = CONFIG.navidrome_url().is_none();
+    let username = username.trim();
 
     let credentials = authenticate_in(
         &DB,
         &LOGIN_LIMITER,
-        &username,
+        username,
         &password,
         Instant::now,
-        try_navidrome_auth(&username, &password),
+        try_navidrome_auth(username, &password),
     )
     .await?;
 
@@ -673,7 +683,7 @@ pub async fn login(username: String, password: String) -> Result<AuthResponse, S
                 crypto::encrypt(crate::secret_key::current(), &password).map_err(server_error)?;
             let user = match apply_navidrome_login(
                 &DB,
-                &username,
+                username,
                 &password,
                 &encrypted,
                 CONFIG.registration(),
@@ -1495,6 +1505,75 @@ mod tests {
         result: NavidromeAuthResult,
     ) -> Result<Credentials, ServerFnError> {
         authenticate_in(db, limiter, name, password, || now, async { result }).await
+    }
+
+    #[tokio::test]
+    async fn sign_in_trims_username_and_preserves_password_spaces() {
+        let db = test_db::migrated().await;
+        User::create_in(&db, "ann", " padded pass ").await.unwrap();
+        let limiter = LoginLimiter::new();
+        let now = Instant::now();
+
+        let creds = sign_in(
+            &db,
+            &limiter,
+            "  ann  ",
+            " padded pass ",
+            now,
+            NavidromeAuthResult::NotConfigured,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(creds, Credentials::Local { user, .. } if user.username == "ann"));
+
+        // Trimming must not silently strip leading/trailing spaces from the password.
+        let wrong = sign_in(
+            &db,
+            &limiter,
+            "  ann  ",
+            "padded pass",
+            now,
+            NavidromeAuthResult::NotConfigured,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(code(&wrong), 401);
+
+        // Navidrome login application also trims padded usernames.
+        let outcome = apply_navidrome_login(
+            &db,
+            "  bob  ",
+            "nav-pw",
+            "enc",
+            RegistrationMode::Navidrome,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, LoginOutcome::SignedIn(u) if u.username == "bob"));
+
+        // Blank/whitespace-only usernames return 401 without touching the limiter or Navidrome.
+        let navidrome_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_flag = navidrome_called.clone();
+        for _ in 0..=FREE_FAILURES + 2 {
+            let called = called_flag.clone();
+            let err = authenticate_in(&db, &limiter, "   ", "pw", || now, async move {
+                called.store(true, std::sync::atomic::Ordering::SeqCst);
+                NavidromeAuthResult::AuthFailed
+            })
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(code(&err), 401);
+        }
+        assert!(!navidrome_called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(limiter.begin("", now).is_ok());
+
+        // Blank username passed to apply_navidrome_login is refused cleanly (not HTTP 500).
+        let refused = apply_navidrome_login(&db, "   ", "pw", "enc", RegistrationMode::Navidrome)
+            .await
+            .unwrap();
+        assert!(matches!(refused, LoginOutcome::Refused(_)));
     }
 
     #[tokio::test]

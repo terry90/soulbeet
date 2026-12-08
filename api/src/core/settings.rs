@@ -203,6 +203,12 @@ pub(crate) fn checked(mut update: UpdateUserSettings) -> Result<UpdateUserSettin
             )));
         }
     }
+    if let Some(username) = &mut update.listenbrainz_username {
+        *username = username.trim().to_string();
+    }
+    if let Some(token) = &mut update.listenbrainz_token {
+        *token = token.trim().to_string();
+    }
     Ok(update)
 }
 
@@ -1338,5 +1344,30 @@ mod tests {
         .await
         .unwrap();
         assert!(pending_generation_profiles_for(&uid).is_empty());
+    }
+
+    #[tokio::test]
+    async fn listenbrainz_username_and_token_are_trimmed_on_save() {
+        let db = test_db::migrated().await;
+        let uid = format!("test-settings-lb-trim-{}", uuid::Uuid::new_v4());
+        folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+
+        let saved = update_in(
+            &db,
+            &NOT_LINKED,
+            None,
+            &ctx,
+            UpdateUserSettings {
+                listenbrainz_username: Some("  alice_lb  ".into()),
+                listenbrainz_token: Some("\t secret-token \n".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(saved.listenbrainz_username.as_deref(), Some("alice_lb"));
+        assert_eq!(saved.listenbrainz_token.as_deref(), Some("secret-token"));
     }
 }
