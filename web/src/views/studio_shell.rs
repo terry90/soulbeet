@@ -489,11 +489,11 @@ fn StudioShellContent() -> Element {
                     on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
                     on_album_click: move |album| studio.navigate_to_album(nav, album),
                     on_save_queue_as_playlist: move |_| {
-                        let ids: Vec<String> = player
-                            .snapshot()
-                            .queue
+                        let st = player.snapshot();
+                        let ids: Vec<String> = st
+                            .effective_queue_indices()
                             .into_iter()
-                            .map(|t| t.id)
+                            .filter_map(|i| st.queue.get(i).map(|t| t.id.clone()))
                             .filter(|id| !id.trim().is_empty())
                             .collect();
                         if ids.is_empty() {

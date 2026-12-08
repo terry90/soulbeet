@@ -11,7 +11,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,10 +25,12 @@ import org.soulbeet.app.ui.components.MixMotif
 import org.soulbeet.app.ui.components.MixSleeveAnimScratch
 import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.MixSleeveSizeCache
+import org.soulbeet.app.ui.components.ViewBoxScaleMode
 import org.soulbeet.app.ui.components.buildDecadeFoilBrush
 import org.soulbeet.app.ui.components.drawAnimatedMixMotif
 import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.isAnimationAllowed
+import org.soulbeet.app.ui.components.motifViewBoxSpecFor
 import org.soulbeet.app.ui.components.viewBoxMapperFor
 import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.media.MediaPlaybackUiState
@@ -44,6 +48,7 @@ class MixSleeveAnimationsTest {
         val layouts = listOf(
             MixSleeveLayout.WIDE to Size(400f, 200f),
             MixSleeveLayout.SQUARE to Size(200f, 200f),
+            MixSleeveLayout.SQUARE to Size(88f, 88f),
         )
 
         for ((layout, sz) in layouts) {
@@ -301,5 +306,65 @@ class MixSleeveAnimationsTest {
         )
         assertEquals(PlaybackOrigin.Mix(slug = "morning", playlistId = "pl-morning"), committedOrigin)
         assertNull(clearedPending)
+    }
+
+    @Test
+    fun decadeRestBrushIsReusedWhenIdleAndWideViewBoxSpecsMatchWeb() {
+        for (motif in listOf(MixMotif.DECADE_80S, MixMotif.DECADE_90S, MixMotif.DECADE_2000S)) {
+            val cache = MixSleeveSizeCache(motif, MixSleeveLayout.WIDE, 400f, 200f)
+            val rest = cache.decadeRestBrush
+            assertNotNull("Expected cached resting brush for $motif", rest)
+
+            val atZero = buildDecadeFoilBrush(
+                motif = motif,
+                canvasW = 400f,
+                canvasH = 200f,
+                textTopLeft = Offset(120f, 50f),
+                isSquare = false,
+                elapsedMs = 0L,
+                restBrush = rest,
+            )
+            val atRestPhase = buildDecadeFoilBrush(
+                motif = motif,
+                canvasW = 400f,
+                canvasH = 200f,
+                textTopLeft = Offset(120f, 50f),
+                isSquare = false,
+                elapsedMs = 7000L,
+                restBrush = rest,
+            )
+            val atActiveSweep = buildDecadeFoilBrush(
+                motif = motif,
+                canvasW = 400f,
+                canvasH = 200f,
+                textTopLeft = Offset(120f, 50f),
+                isSquare = false,
+                elapsedMs = 2400L,
+                restBrush = rest,
+            )
+
+            assertSame("Idle t=0 should reuse cached resting brush", rest, atZero)
+            assertSame("Idle rest phase should reuse cached resting brush", rest, atRestPhase)
+            assertNotSame("Active sweep should build moving foil brush", rest, atActiveSweep)
+        }
+
+        // Storm Night Wide uses MEET to prevent top bolt clipping.
+        val stormSpec = motifViewBoxSpecFor(MixMotif.STORM_NIGHT)
+        assertEquals(ViewBoxScaleMode.MEET, stormSpec.scaleMode)
+
+        // Fresh Arrivals + Rolling Wide sleeves center on vbY = -18, vbH = 212.
+        for (motif in listOf(
+            MixMotif.FRESH_ARRIVALS,
+            MixMotif.ROLLING_COMFORT,
+            MixMotif.ROLLING_RADAR,
+            MixMotif.ROLLING_DEEP_CUTS,
+        )) {
+            val spec = motifViewBoxSpecFor(motif)
+            assertEquals(-18f, spec.viewY, 0.001f)
+            assertEquals(212f, spec.height, 0.001f)
+            val mapper = viewBoxMapperFor(motif, 400f, 200f, MixSleeveLayout.WIDE)
+            assertEquals(-18f, mapper.viewY, 0.001f)
+            assertEquals(212f, mapper.viewH, 0.001f)
+        }
     }
 }

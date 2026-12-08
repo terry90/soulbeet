@@ -198,6 +198,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let inspector_guard_loading = use_signal(|| false);
     let guard_preview_req_id = use_signal(|| 0u64);
     let transfer_gen = use_signal(|| 0u64);
+    let radio_req_gen = use_signal(|| 0u64);
     let search_query_override = use_signal(|| None::<String>);
     let archival_upgrades = use_signal(Vec::<ArchivalUpgradeJob>::new);
     let library_import_event =
@@ -295,6 +296,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         inspector_guard_loading,
         guard_preview_req_id,
         transfer_gen,
+        radio_req_gen,
         search_query_override,
         archival_upgrades,
         library_import_event,

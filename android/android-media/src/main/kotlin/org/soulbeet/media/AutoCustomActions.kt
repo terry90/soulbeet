@@ -56,12 +56,23 @@ object AutoCustomActions {
     const val ACTION_SET_ENDLESS_FEEL: String = "org.soulbeet.media.action.SET_ENDLESS_FEEL"
     const val ACTION_REFRESH_ENDLESS: String = "org.soulbeet.media.action.REFRESH_ENDLESS"
     const val ACTION_PROMOTE_ENDLESS_ITEM: String = "org.soulbeet.media.action.PROMOTE_ENDLESS_ITEM"
+    const val ACTION_MOVE_QUEUE_ITEM: String = "org.soulbeet.media.action.MOVE_QUEUE_ITEM"
+    const val ACTION_ENQUEUE_NEXT: String = "org.soulbeet.media.action.ENQUEUE_NEXT"
+    const val ACTION_ENQUEUE_LAST: String = "org.soulbeet.media.action.ENQUEUE_LAST"
+    const val ACTION_REPLACE_UPCOMING: String = "org.soulbeet.media.action.REPLACE_UPCOMING"
+    const val ACTION_PREPARE_PINNED_SHUFFLE: String = "org.soulbeet.media.action.PREPARE_PINNED_SHUFFLE"
 
     const val EXTRA_IS_ENDLESS: String = AutoBrowseTree.EXTRA_IS_ENDLESS
     const val EXTRA_REASON_LABEL: String = AutoBrowseTree.EXTRA_REASON_LABEL
     const val EXTRA_ENABLED: String = "org.soulbeet.extra.ENABLED"
     const val EXTRA_FEEL: String = "org.soulbeet.extra.FEEL"
     const val EXTRA_INDEX: String = "org.soulbeet.extra.INDEX"
+    const val EXTRA_FROM_INDEX: String = "org.soulbeet.extra.FROM_INDEX"
+    const val EXTRA_TO_INDEX: String = "org.soulbeet.extra.TO_INDEX"
+    const val EXTRA_MEDIA_ITEMS: String = "org.soulbeet.extra.MEDIA_ITEMS"
+    const val EXTRA_START_INDEX: String = "org.soulbeet.extra.START_INDEX"
+    const val EXTRA_EXPECTED_COUNT: String = "org.soulbeet.extra.EXPECTED_COUNT"
+    const val EXTRA_ERROR_MESSAGE: String = "org.soulbeet.extra.ERROR_MESSAGE"
 
     val COMMAND_KEEP_DISCOVERY: SessionCommand = SessionCommand(ACTION_KEEP_DISCOVERY, Bundle.EMPTY)
     val COMMAND_DROP_DISCOVERY: SessionCommand = SessionCommand(ACTION_DROP_DISCOVERY, Bundle.EMPTY)
@@ -72,6 +83,11 @@ object AutoCustomActions {
     val COMMAND_SET_ENDLESS_FEEL: SessionCommand = SessionCommand(ACTION_SET_ENDLESS_FEEL, Bundle.EMPTY)
     val COMMAND_REFRESH_ENDLESS: SessionCommand = SessionCommand(ACTION_REFRESH_ENDLESS, Bundle.EMPTY)
     val COMMAND_PROMOTE_ENDLESS_ITEM: SessionCommand = SessionCommand(ACTION_PROMOTE_ENDLESS_ITEM, Bundle.EMPTY)
+    val COMMAND_MOVE_QUEUE_ITEM: SessionCommand = SessionCommand(ACTION_MOVE_QUEUE_ITEM, Bundle.EMPTY)
+    val COMMAND_ENQUEUE_NEXT: SessionCommand = SessionCommand(ACTION_ENQUEUE_NEXT, Bundle.EMPTY)
+    val COMMAND_ENQUEUE_LAST: SessionCommand = SessionCommand(ACTION_ENQUEUE_LAST, Bundle.EMPTY)
+    val COMMAND_REPLACE_UPCOMING: SessionCommand = SessionCommand(ACTION_REPLACE_UPCOMING, Bundle.EMPTY)
+    val COMMAND_PREPARE_PINNED_SHUFFLE: SessionCommand = SessionCommand(ACTION_PREPARE_PINNED_SHUFFLE, Bundle.EMPTY)
 
     val ALL_SESSION_COMMANDS: List<SessionCommand> = listOf(
         COMMAND_KEEP_DISCOVERY,
@@ -83,6 +99,11 @@ object AutoCustomActions {
         COMMAND_SET_ENDLESS_FEEL,
         COMMAND_REFRESH_ENDLESS,
         COMMAND_PROMOTE_ENDLESS_ITEM,
+        COMMAND_MOVE_QUEUE_ITEM,
+        COMMAND_ENQUEUE_NEXT,
+        COMMAND_ENQUEUE_LAST,
+        COMMAND_REPLACE_UPCOMING,
+        COMMAND_PREPARE_PINNED_SHUFFLE,
     )
 
     /**
@@ -185,7 +206,7 @@ object AutoCustomActions {
         private val onRefreshCustomLayout: (List<CommandButton>) -> Unit,
         private val onSkipToNext: () -> Boolean,
         private val onRemoveTrackFromQueue: ((String) -> Boolean)? = null,
-        private val onStartTrackRadio: suspend (String) -> Unit = {},
+        private val onStartTrackRadio: suspend (String) -> Boolean = { true },
         private val onMutationEnqueued: () -> Unit = {},
     ) {
         suspend fun handle(action: String): SessionResult {
@@ -306,8 +327,15 @@ object AutoCustomActions {
                 }
 
                 ACTION_START_RADIO -> {
-                    onStartTrackRadio(current.trackId)
-                    SessionResult(SessionResult.RESULT_SUCCESS)
+                    val started = onStartTrackRadio(current.trackId)
+                    if (started) {
+                        SessionResult(SessionResult.RESULT_SUCCESS)
+                    } else {
+                        val extras = Bundle().apply {
+                            putString(EXTRA_ERROR_MESSAGE, "No similar tracks found for Track Radio")
+                        }
+                        SessionResult(SessionError.ERROR_BAD_VALUE, extras)
+                    }
                 }
 
                 else -> SessionResult(SessionError.ERROR_NOT_SUPPORTED)

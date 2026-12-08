@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -19,6 +20,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
@@ -63,6 +65,7 @@ import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 /**
  * Hydrated queue resolution result produced for Media3 `onSetMediaItems` / voice playback.
@@ -72,6 +75,57 @@ internal data class HydratedQueueResult(
     val startIndex: Int,
     val startPositionMs: Long,
 )
+
+internal data class PendingPinnedShuffle(
+    val generation: Long,
+    val startIndex: Int,
+    val expectedItemCount: Int,
+)
+
+internal enum class PendingPinnedShuffleDecision {
+    NONE,
+    CLEAR_STALE,
+    DEFER,
+    APPLY,
+}
+
+internal fun evaluatePendingPinnedShuffle(
+    pending: PendingPinnedShuffle?,
+    currentGeneration: Long,
+    timelineChangeReason: Int,
+    currentMediaItemCount: Int,
+): PendingPinnedShuffleDecision {
+    if (pending == null) return PendingPinnedShuffleDecision.NONE
+    if (pending.generation != currentGeneration) return PendingPinnedShuffleDecision.CLEAR_STALE
+    return if (
+        timelineChangeReason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED &&
+        currentMediaItemCount == pending.expectedItemCount &&
+        currentMediaItemCount > 0
+    ) {
+        PendingPinnedShuffleDecision.APPLY
+    } else {
+        PendingPinnedShuffleDecision.DEFER
+    }
+}
+
+@OptIn(UnstableApi::class)
+internal fun deduplicateUpcomingItems(
+    newItems: List<MediaItem>,
+    activeTrackId: String?,
+): List<MediaItem> {
+    if (newItems.isEmpty()) return emptyList()
+    val excluded = activeTrackId?.takeIf { it.isNotBlank() }
+    val seen = HashSet<String>(newItems.size)
+    return buildList(newItems.size) {
+        for (item in newItems) {
+            val id = AutoBrowseTree.resolveTrackId(item)
+            if (id.isNotBlank()) {
+                if (id == excluded || !seen.add(id)) continue
+            }
+            add(item)
+        }
+    }
+}
 
 /**
  * Thread-safe bounded LRU cache for Android Auto `onSearch` -> `onGetSearchResult` queries,
@@ -1024,6 +1078,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private val recentSkippedIds: ArrayDeque<String> = ArrayDeque()
     private val sessionHistoryIds: LinkedHashSet<String> = LinkedHashSet()
     private val queueGeneration = AtomicLong(0L)
+    private val radioRequestGeneration = AtomicLong(0L)
     private var endlessJob: Job? = null
     private var endlessEnabled: Boolean = true
     private var endlessFeel: FfiEndlessFeel = FfiEndlessFeel.BALANCED
@@ -1033,6 +1088,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var endlessSettingsLoaded: Boolean = false
     private var pendingAutoResumeOnEndlessAppend: Boolean = false
     private var isMutatingEndlessTail: Boolean = false
+    private var isApplyingCustomShuffleOrder: Boolean = false
+    private var lastShuffleOrder: IntArray? = null
+    private var pendingPinnedShuffleStart: PendingPinnedShuffle? = null
     private var consecutiveEndlessFailures: Int = 0
     private var lastEndlessFailureMs: Long = 0L
     private var lastActiveTrackId: String? = null
@@ -1385,12 +1443,18 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
             serviceScope.future(Dispatchers.IO) {
-                queueGeneration.incrementAndGet()
-                withContext(Dispatchers.Main.immediate) {
+                var preparedPin: PendingPinnedShuffle? = null
+                val gen = withContext(Dispatchers.Main.immediate) {
+                    preparedPin = pendingPinnedShuffleStart?.takeIf { it.generation == queueGeneration.get() }
+                    val nextGen = queueGeneration.incrementAndGet()
+                    radioRequestGeneration.incrementAndGet()
                     cancelEndlessJob()
                     pendingAutoResumeOnEndlessAppend = false
                     consecutiveEndlessFailures = 0
                     lastEndlessFailureMs = 0L
+                    lastShuffleOrder = null
+                    pendingPinnedShuffleStart = null
+                    nextGen
                 }
                 val core = awaitCore()
                     ?: return@future MediaSession.MediaItemsWithStartPosition(
@@ -1405,6 +1469,21 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     startPositionMs = startPositionMs,
                     artAuthority = artAuthority,
                 )
+                withContext(Dispatchers.Main.immediate) {
+                    val wantPinnedShuffle = player?.shuffleModeEnabled == true || preparedPin != null
+                    if (wantPinnedShuffle && resolved.items.isNotEmpty() && queueGeneration.get() == gen) {
+                        val pinStart = preparedPin
+                            ?.takeIf { it.expectedItemCount == resolved.items.size }
+                            ?.startIndex
+                            ?.coerceIn(0, resolved.items.lastIndex)
+                            ?: resolved.startIndex.coerceIn(0, resolved.items.lastIndex)
+                        pendingPinnedShuffleStart = PendingPinnedShuffle(
+                            generation = gen,
+                            startIndex = pinStart,
+                            expectedItemCount = resolved.items.size,
+                        )
+                    }
+                }
                 MediaSession.MediaItemsWithStartPosition(
                     resolved.items,
                     resolved.startIndex,
@@ -1477,6 +1556,13 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> = serviceScope.future(Dispatchers.Main.immediate) {
             val action = customCommand.customAction
+            if (action == AutoCustomActions.ACTION_PREPARE_PINNED_SHUFFLE) {
+                return@future handlePreparePinnedShuffle(args, customCommand.customExtras)
+            }
+            if (isQueueCustomAction(action)) {
+                val core = withContext(Dispatchers.IO) { awaitCore() }
+                return@future handleQueueCustomCommand(action, args, customCommand.customExtras, core)
+            }
             if (isEndlessCustomAction(action)) {
                 val core = withContext(Dispatchers.IO) { awaitCore() }
                 return@future handleEndlessCustomCommand(action, args, customCommand.customExtras, core)
@@ -1563,11 +1649,42 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             val currentPlayer = player ?: return
+            val pendingPin = pendingPinnedShuffleStart
+            when (
+                evaluatePendingPinnedShuffle(
+                    pending = pendingPin,
+                    currentGeneration = queueGeneration.get(),
+                    timelineChangeReason = reason,
+                    currentMediaItemCount = currentPlayer.mediaItemCount,
+                )
+            ) {
+                PendingPinnedShuffleDecision.CLEAR_STALE -> {
+                    pendingPinnedShuffleStart = null
+                }
+                PendingPinnedShuffleDecision.APPLY -> {
+                    pendingPinnedShuffleStart = null
+                    if (pendingPin != null && currentPlayer.shuffleModeEnabled && !isApplyingCustomShuffleOrder) {
+                        val pinnedIdx = pendingPin.startIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
+                        val endlessIndices = collectEndlessRawIndices(currentPlayer)
+                        val order = ShuffleOrderHelper.buildFreshShuffleOrder(
+                            count = currentPlayer.mediaItemCount,
+                            currentIndex = pinnedIdx,
+                            endlessIndices = endlessIndices,
+                        )
+                        applyCustomShuffleOrder(currentPlayer, order)
+                    }
+                }
+                PendingPinnedShuffleDecision.NONE,
+                PendingPinnedShuffleDecision.DEFER,
+                -> Unit
+            }
             syncRepositoryQueueFromPlayer(currentPlayer)
             if (currentPlayer.mediaItemCount == 0) {
                 queueGeneration.incrementAndGet()
                 cancelEndlessJob()
                 pendingAutoResumeOnEndlessAppend = false
+                lastShuffleOrder = null
+                pendingPinnedShuffleStart = null
                 lastActiveTrackId = null
                 lastActiveTrackDurationMs = 0L
                 lastActivePositionMs = 0L
@@ -1578,7 +1695,23 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             val currentPlayer = player ?: return
+            if (!shuffleModeEnabled) {
+                pendingPinnedShuffleStart = null
+            }
+            val hasActivePendingPin = pendingPinnedShuffleStart?.generation == queueGeneration.get()
+            if (shuffleModeEnabled && !isApplyingCustomShuffleOrder && !hasActivePendingPin && currentPlayer.mediaItemCount > 0) {
+                val curIdx = currentPlayer.currentMediaItemIndex.coerceIn(0, currentPlayer.mediaItemCount - 1)
+                val endlessIndices = collectEndlessRawIndices(currentPlayer)
+                val order = ShuffleOrderHelper.buildFreshShuffleOrder(
+                    count = currentPlayer.mediaItemCount,
+                    currentIndex = curIdx,
+                    endlessIndices = endlessIndices,
+                    previousOrder = lastShuffleOrder,
+                )
+                applyCustomShuffleOrder(currentPlayer, order)
+            }
             updateReplayGainTarget(currentPlayer)
+            syncRepositoryQueueFromPlayer(currentPlayer)
             maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
         }
 
@@ -1724,6 +1857,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
 
         val queueIds = extractQueueTrackIds(currentPlayer)
         val queueMetas = extractQueueTrackMetas(currentPlayer)
+        val activeShuffleOrder = if (currentPlayer.shuffleModeEnabled) {
+            ShuffleOrderHelper.extractShuffleOrder(currentPlayer).toList()
+        } else {
+            emptyList()
+        }
         val currentIdx = currentPlayer.currentMediaItemIndex.coerceAtLeast(0)
         val extras = mediaItem.mediaMetadata.extras
         currentTrackReplayGain = AutoBrowseTree.replayGainFromExtras(extras)
@@ -1765,6 +1903,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             isOfflineCached = extras?.getBoolean(AutoBrowseTree.EXTRA_IS_OFFLINE_CACHED, false) ?: false,
             sourceLabel = extras?.getString(AutoBrowseTree.EXTRA_SOURCE_LABEL),
             queueTrackMetas = queueMetas,
+            shuffleOrder = activeShuffleOrder,
         )
 
         maybeTriggerEndlessRefill(currentPlayer, autoResumeIfEnded = false)
@@ -1776,14 +1915,37 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val isPlaying = currentPlayer.isPlaying
         val qualityProfile = repository.playbackState.value.audioQualityProfile
 
-        // Collect cover art IDs for current + next 2 tracks for headless Android Auto art prefetch.
+        // Collect cover art IDs for current + next 2 tracks (in shuffle order when shuffled)
+        // for headless Android Auto art prefetch.
         val upcomingCoverArtIds = buildList {
-            for (idx in currentIdx..minOf(currentIdx + 2, currentPlayer.mediaItemCount - 1)) {
-                currentPlayer.getMediaItemAt(idx).mediaMetadata.extras
-                    ?.getString(AutoBrowseTree.EXTRA_COVER_ART_ID)
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { add(it) }
+            if (currentPlayer.shuffleModeEnabled && activeShuffleOrder.size == currentPlayer.mediaItemCount) {
+                val curPos = activeShuffleOrder.indexOf(currentIdx).coerceAtLeast(0)
+                for (pos in curPos..minOf(curPos + 2, activeShuffleOrder.lastIndex)) {
+                    val rawIdx = activeShuffleOrder[pos]
+                    if (rawIdx in 0 until currentPlayer.mediaItemCount) {
+                        currentPlayer.getMediaItemAt(rawIdx).mediaMetadata.extras
+                            ?.getString(AutoBrowseTree.EXTRA_COVER_ART_ID)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { add(it) }
+                    }
+                }
+            } else {
+                for (idx in currentIdx..minOf(currentIdx + 2, currentPlayer.mediaItemCount - 1)) {
+                    currentPlayer.getMediaItemAt(idx).mediaMetadata.extras
+                        ?.getString(AutoBrowseTree.EXTRA_COVER_ART_ID)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { add(it) }
+                }
             }
+        }
+        val prefetchQueueIds: List<String>
+        val prefetchCursorIdx: Int
+        if (currentPlayer.shuffleModeEnabled && activeShuffleOrder.size == queueIds.size) {
+            prefetchQueueIds = activeShuffleOrder.map { queueIds[it] }
+            prefetchCursorIdx = activeShuffleOrder.indexOf(currentIdx).coerceAtLeast(0)
+        } else {
+            prefetchQueueIds = queueIds
+            prefetchCursorIdx = currentIdx
         }
 
         trackRefreshJob = serviceScope.launch(Dispatchers.IO) {
@@ -1838,12 +2000,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (upcomingCoverArtIds.isNotEmpty()) {
                     prefetchCoverArtAsync(core, upcomingCoverArtIds)
                 }
-                if (queueIds.isNotEmpty()) {
+                if (prefetchQueueIds.isNotEmpty()) {
                     val isWifi = OfflineSyncWorker.isUnmeteredConnection(applicationContext)
                     runCatching {
                         core.prefetchQueue(
-                            queueTrackIds = queueIds,
-                            currentIndex = currentIdx.toUInt(),
+                            queueTrackIds = prefetchQueueIds,
+                            currentIndex = prefetchCursorIdx.toUInt(),
                             profile = qualityProfile,
                             isWifi = isWifi,
                         )
@@ -2007,11 +2169,363 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
+    private fun isQueueCustomAction(action: String): Boolean =
+        action == AutoCustomActions.ACTION_MOVE_QUEUE_ITEM ||
+            action == AutoCustomActions.ACTION_ENQUEUE_NEXT ||
+            action == AutoCustomActions.ACTION_ENQUEUE_LAST ||
+            action == AutoCustomActions.ACTION_REPLACE_UPCOMING
+
+    private fun handlePreparePinnedShuffle(
+        args: Bundle,
+        commandExtras: Bundle,
+    ): SessionResult {
+        val expectedCount = when {
+            args.containsKey(AutoCustomActions.EXTRA_EXPECTED_COUNT) ->
+                args.getInt(AutoCustomActions.EXTRA_EXPECTED_COUNT, 0)
+            commandExtras.containsKey(AutoCustomActions.EXTRA_EXPECTED_COUNT) ->
+                commandExtras.getInt(AutoCustomActions.EXTRA_EXPECTED_COUNT, 0)
+            else -> 0
+        }
+        if (expectedCount <= 0) {
+            return SessionResult(SessionError.ERROR_BAD_VALUE)
+        }
+        val startIndex = when {
+            args.containsKey(AutoCustomActions.EXTRA_START_INDEX) ->
+                args.getInt(AutoCustomActions.EXTRA_START_INDEX, 0)
+            commandExtras.containsKey(AutoCustomActions.EXTRA_START_INDEX) ->
+                commandExtras.getInt(AutoCustomActions.EXTRA_START_INDEX, 0)
+            else -> 0
+        }.coerceIn(0, expectedCount - 1)
+        val gen = queueGeneration.incrementAndGet()
+        lastShuffleOrder = null
+        pendingPinnedShuffleStart = PendingPinnedShuffle(
+            generation = gen,
+            startIndex = startIndex,
+            expectedItemCount = expectedCount,
+        )
+        return SessionResult(SessionResult.RESULT_SUCCESS)
+    }
+
     private fun isEndlessCustomAction(action: String): Boolean =
         action == AutoCustomActions.ACTION_SET_ENDLESS ||
             action == AutoCustomActions.ACTION_SET_ENDLESS_FEEL ||
             action == AutoCustomActions.ACTION_REFRESH_ENDLESS ||
             action == AutoCustomActions.ACTION_PROMOTE_ENDLESS_ITEM
+
+    private fun collectEndlessRawIndices(currentPlayer: ExoPlayer): Set<Int> {
+        val count = currentPlayer.mediaItemCount
+        if (count <= 0) return emptySet()
+        val result = HashSet<Int>()
+        for (i in 0 until count) {
+            if (AutoBrowseTree.isEndlessFromExtras(currentPlayer.getMediaItemAt(i).mediaMetadata.extras)) {
+                result.add(i)
+            }
+        }
+        return result
+    }
+
+    private fun applyCustomShuffleOrder(currentPlayer: ExoPlayer, order: IntArray) {
+        lastShuffleOrder = order
+        isApplyingCustomShuffleOrder = true
+        try {
+            currentPlayer.setShuffleOrder(DefaultShuffleOrder(order, Random.nextLong()))
+        } finally {
+            isApplyingCustomShuffleOrder = false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractMediaItemsFromBundle(args: Bundle, commandExtras: Bundle): List<MediaItem> {
+        val bundles: ArrayList<Bundle>? = when {
+            args.containsKey(AutoCustomActions.EXTRA_MEDIA_ITEMS) ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    args.getParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, Bundle::class.java)
+                } else {
+                    args.getParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS)
+                }
+            commandExtras.containsKey(AutoCustomActions.EXTRA_MEDIA_ITEMS) ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    commandExtras.getParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, Bundle::class.java)
+                } else {
+                    commandExtras.getParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS)
+                }
+            else -> null
+        }
+        if (bundles.isNullOrEmpty()) return emptyList()
+        return bundles.mapNotNull { bundle ->
+            runCatching { MediaItem.fromBundle(bundle) }.getOrNull()
+        }
+    }
+
+    private suspend fun resolveBundledItems(
+        items: List<MediaItem>,
+        core: CoreClient?,
+    ): List<MediaItem> {
+        if (items.isEmpty()) return emptyList()
+        if (core != null && items.any { it.localConfiguration == null }) {
+            return withContext(Dispatchers.IO) {
+                MediaLibraryResolver.hydrateMediaItems(core, items, artAuthority)
+            }
+        }
+        return items
+    }
+
+    private fun replaceUpcomingItemsOnPlayer(
+        currentPlayer: ExoPlayer,
+        newItems: List<MediaItem>,
+    ) {
+        val curIdx = currentPlayer.currentMediaItemIndex
+        val hasActiveTrack = currentPlayer.mediaItemCount > 0 && curIdx in 0 until currentPlayer.mediaItemCount
+        val activeTrackId = if (hasActiveTrack) {
+            currentPlayer.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) }
+        } else {
+            null
+        }
+        val filteredItems = deduplicateUpcomingItems(newItems, activeTrackId)
+        if (filteredItems.isEmpty()) return
+
+        if (!hasActiveTrack) {
+            currentPlayer.setMediaItems(filteredItems, 0, 0L)
+            if (currentPlayer.shuffleModeEnabled) {
+                applyCustomShuffleOrder(currentPlayer, IntArray(filteredItems.size) { it })
+            }
+            currentPlayer.prepare()
+            currentPlayer.play()
+            return
+        }
+
+        if (!currentPlayer.shuffleModeEnabled) {
+            val nextStart = curIdx + 1
+            if (nextStart < currentPlayer.mediaItemCount) {
+                currentPlayer.removeMediaItems(nextStart, currentPlayer.mediaItemCount)
+            }
+            currentPlayer.addMediaItems(nextStart, filteredItems)
+            return
+        }
+
+        val oldOrder = ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
+        val upcomingDesc = ShuffleOrderHelper.collectUpcomingIndicesDescending(oldOrder, curIdx)
+        for (idx in upcomingDesc) {
+            if (idx in 0 until currentPlayer.mediaItemCount) {
+                currentPlayer.removeMediaItem(idx)
+            }
+        }
+        val insertStart = currentPlayer.mediaItemCount
+        currentPlayer.addMediaItems(filteredItems)
+        val newOrder = ShuffleOrderHelper.replaceUpcomingInShuffleOrder(
+            oldOrder = oldOrder,
+            currentRawIndex = curIdx,
+            newItemsRawStart = insertStart,
+            newItemsCount = filteredItems.size,
+        )
+        applyCustomShuffleOrder(currentPlayer, newOrder)
+    }
+
+    private suspend fun handleQueueCustomCommand(
+        action: String,
+        args: Bundle,
+        commandExtras: Bundle,
+        core: CoreClient?,
+    ): SessionResult {
+        val currentPlayer = player ?: return SessionResult(SessionError.ERROR_INVALID_STATE)
+        return when (action) {
+            AutoCustomActions.ACTION_MOVE_QUEUE_ITEM -> {
+                val fromIndex = when {
+                    args.containsKey(AutoCustomActions.EXTRA_FROM_INDEX) ->
+                        args.getInt(AutoCustomActions.EXTRA_FROM_INDEX, -1)
+                    commandExtras.containsKey(AutoCustomActions.EXTRA_FROM_INDEX) ->
+                        commandExtras.getInt(AutoCustomActions.EXTRA_FROM_INDEX, -1)
+                    else -> -1
+                }
+                val toIndex = when {
+                    args.containsKey(AutoCustomActions.EXTRA_TO_INDEX) ->
+                        args.getInt(AutoCustomActions.EXTRA_TO_INDEX, -1)
+                    commandExtras.containsKey(AutoCustomActions.EXTRA_TO_INDEX) ->
+                        commandExtras.getInt(AutoCustomActions.EXTRA_TO_INDEX, -1)
+                    else -> -1
+                }
+                val count = currentPlayer.mediaItemCount
+                if (fromIndex !in 0 until count || toIndex !in 0 until count) {
+                    return SessionResult(SessionError.ERROR_BAD_VALUE)
+                }
+                if (fromIndex == toIndex) {
+                    return SessionResult(SessionResult.RESULT_SUCCESS)
+                }
+
+                isMutatingEndlessTail = true
+                try {
+                    if (!currentPlayer.shuffleModeEnabled) {
+                        val curIdx = currentPlayer.currentMediaItemIndex
+                        val movingIsEndless = AutoBrowseTree.isEndlessFromExtras(
+                            currentPlayer.getMediaItemAt(fromIndex).mediaMetadata.extras,
+                        )
+                        val targetIsEndless = AutoBrowseTree.isEndlessFromExtras(
+                            currentPlayer.getMediaItemAt(toIndex).mediaMetadata.extras,
+                        )
+                        val shouldPromote = movingIsEndless && (toIndex <= curIdx || !targetIsEndless)
+                        currentPlayer.moveMediaItem(fromIndex, toIndex)
+                        if (shouldPromote && toIndex in 0 until currentPlayer.mediaItemCount) {
+                            val promoted = AutoBrowseTree.withEndlessFlag(
+                                currentPlayer.getMediaItemAt(toIndex),
+                                isEndless = false,
+                                reasonLabel = null,
+                            )
+                            currentPlayer.replaceMediaItem(toIndex, promoted)
+                        }
+                    } else {
+                        val oldOrder = ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
+                        if (fromIndex !in oldOrder.indices || toIndex !in oldOrder.indices) {
+                            return SessionResult(SessionError.ERROR_BAD_VALUE)
+                        }
+                        val movingRaw = oldOrder[fromIndex]
+                        val targetRaw = oldOrder[toIndex]
+                        val curShufflePos = oldOrder.indexOf(currentPlayer.currentMediaItemIndex)
+                        val movingIsEndless = AutoBrowseTree.isEndlessFromExtras(
+                            currentPlayer.getMediaItemAt(movingRaw).mediaMetadata.extras,
+                        )
+                        val targetIsEndless = AutoBrowseTree.isEndlessFromExtras(
+                            currentPlayer.getMediaItemAt(targetRaw).mediaMetadata.extras,
+                        )
+                        val shouldPromote = movingIsEndless && (toIndex <= curShufflePos || !targetIsEndless)
+                        if (shouldPromote) {
+                            val promoted = AutoBrowseTree.withEndlessFlag(
+                                currentPlayer.getMediaItemAt(movingRaw),
+                                isEndless = false,
+                                reasonLabel = null,
+                            )
+                            currentPlayer.replaceMediaItem(movingRaw, promoted)
+                        }
+                        val newOrder = ShuffleOrderHelper.moveInShuffleOrder(oldOrder, fromIndex, toIndex)
+                        applyCustomShuffleOrder(currentPlayer, newOrder)
+                    }
+                    syncRepositoryQueueFromPlayer(currentPlayer)
+                } finally {
+                    isMutatingEndlessTail = false
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_ENQUEUE_NEXT -> {
+                val items = resolveBundledItems(extractMediaItemsFromBundle(args, commandExtras), core)
+                if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
+                isMutatingEndlessTail = true
+                try {
+                    if (currentPlayer.mediaItemCount == 0) {
+                        currentPlayer.setMediaItems(items, 0, 0L)
+                        if (currentPlayer.shuffleModeEnabled) {
+                            val order = ShuffleOrderHelper.buildFreshShuffleOrder(
+                                count = items.size,
+                                currentIndex = 0,
+                                endlessIndices = collectEndlessRawIndices(currentPlayer),
+                            )
+                            applyCustomShuffleOrder(currentPlayer, order)
+                        }
+                        currentPlayer.prepare()
+                    } else {
+                        val curIdx = currentPlayer.currentMediaItemIndex
+                        val insertAt = (curIdx + 1).coerceIn(0, currentPlayer.mediaItemCount)
+                        val oldOrder = if (currentPlayer.shuffleModeEnabled) {
+                            ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
+                        } else {
+                            null
+                        }
+                        currentPlayer.addMediaItems(insertAt, items)
+                        if (oldOrder != null && currentPlayer.shuffleModeEnabled) {
+                            val newOrder = ShuffleOrderHelper.insertAfterCurrent(
+                                oldOrder = oldOrder,
+                                insertRawIndex = insertAt,
+                                insertCount = items.size,
+                                currentRawIndex = curIdx,
+                            )
+                            applyCustomShuffleOrder(currentPlayer, newOrder)
+                        }
+                    }
+                    syncRepositoryQueueFromPlayer(currentPlayer)
+                } finally {
+                    isMutatingEndlessTail = false
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_ENQUEUE_LAST -> {
+                val items = resolveBundledItems(extractMediaItemsFromBundle(args, commandExtras), core)
+                if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
+                isMutatingEndlessTail = true
+                try {
+                    if (currentPlayer.mediaItemCount == 0) {
+                        currentPlayer.setMediaItems(items, 0, 0L)
+                        if (currentPlayer.shuffleModeEnabled) {
+                            val order = ShuffleOrderHelper.buildFreshShuffleOrder(
+                                count = items.size,
+                                currentIndex = 0,
+                                endlessIndices = collectEndlessRawIndices(currentPlayer),
+                            )
+                            applyCustomShuffleOrder(currentPlayer, order)
+                        }
+                        currentPlayer.prepare()
+                    } else {
+                        val curIdx = currentPlayer.currentMediaItemIndex
+                        val countBefore = currentPlayer.mediaItemCount
+                        val searchStart = if (curIdx in 0 until countBefore) curIdx + 1 else 0
+                        val firstLinearEndless = (searchStart until countBefore).firstOrNull { idx ->
+                            AutoBrowseTree.isEndlessFromExtras(
+                                currentPlayer.getMediaItemAt(idx).mediaMetadata.extras,
+                            )
+                        }
+                        val insertAt = firstLinearEndless ?: countBefore
+                        val oldOrder = if (currentPlayer.shuffleModeEnabled) {
+                            ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
+                        } else {
+                            null
+                        }
+                        currentPlayer.addMediaItems(insertAt, items)
+                        if (oldOrder != null && currentPlayer.shuffleModeEnabled) {
+                            val newOrder = ShuffleOrderHelper.insertBeforeEndless(
+                                oldOrder = oldOrder,
+                                insertRawIndex = insertAt,
+                                insertCount = items.size,
+                                currentRawIndex = curIdx,
+                                isEndlessAtNewRaw = { rawIdx ->
+                                    rawIdx in 0 until currentPlayer.mediaItemCount &&
+                                        AutoBrowseTree.isEndlessFromExtras(
+                                            currentPlayer.getMediaItemAt(rawIdx).mediaMetadata.extras,
+                                        )
+                                },
+                            )
+                            applyCustomShuffleOrder(currentPlayer, newOrder)
+                        }
+                    }
+                    syncRepositoryQueueFromPlayer(currentPlayer)
+                } finally {
+                    isMutatingEndlessTail = false
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            AutoCustomActions.ACTION_REPLACE_UPCOMING -> {
+                val items = resolveBundledItems(extractMediaItemsFromBundle(args, commandExtras), core)
+                if (items.isEmpty()) return SessionResult(SessionError.ERROR_BAD_VALUE)
+                queueGeneration.incrementAndGet()
+                cancelEndlessJob()
+                pendingAutoResumeOnEndlessAppend = false
+                consecutiveEndlessFailures = 0
+                lastEndlessFailureMs = 0L
+                currentTrackIsAlbumContext = false
+                updateReplayGainTarget(currentPlayer)
+
+                isMutatingEndlessTail = true
+                try {
+                    replaceUpcomingItemsOnPlayer(currentPlayer, items)
+                    syncRepositoryQueueFromPlayer(currentPlayer)
+                } finally {
+                    isMutatingEndlessTail = false
+                }
+                SessionResult(SessionResult.RESULT_SUCCESS)
+            }
+
+            else -> SessionResult(SessionError.ERROR_NOT_SUPPORTED)
+        }
+    }
 
     private suspend fun loadEndlessSettingsFromCore(core: CoreClient) {
         val settings = withContext(Dispatchers.IO) {
@@ -2182,7 +2696,23 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     val promoted = AutoBrowseTree.withEndlessFlag(existing, isEndless = false, reasonLabel = null)
                     currentPlayer.replaceMediaItem(index, promoted)
                     val curIdx = currentPlayer.currentMediaItemIndex
-                    if (curIdx in 0 until currentPlayer.mediaItemCount && index > curIdx) {
+                    if (currentPlayer.shuffleModeEnabled) {
+                        val oldOrder = ShuffleOrderHelper.extractShuffleOrder(currentPlayer)
+                        val newOrder = ShuffleOrderHelper.promoteEndlessInShuffleOrder(
+                            oldOrder = oldOrder,
+                            rawIndex = index,
+                            currentRawIndex = curIdx,
+                            isEndlessAtRaw = { rawIdx ->
+                                rawIdx in 0 until currentPlayer.mediaItemCount &&
+                                    AutoBrowseTree.isEndlessFromExtras(
+                                        currentPlayer.getMediaItemAt(rawIdx).mediaMetadata.extras,
+                                    )
+                            },
+                        )
+                        if (!newOrder.contentEquals(oldOrder)) {
+                            applyCustomShuffleOrder(currentPlayer, newOrder)
+                        }
+                    } else if (curIdx in 0 until currentPlayer.mediaItemCount && index > curIdx) {
                         val firstEndlessBefore = ((curIdx + 1) until index).firstOrNull { i ->
                             AutoBrowseTree.isEndlessFromExtras(currentPlayer.getMediaItemAt(i).mediaMetadata.extras)
                         }
@@ -2306,9 +2836,22 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 val insertStartIndex = playerNow.mediaItemCount
                 val wasEnded = playerNow.playbackState == Player.STATE_ENDED
                 val shouldResume = (autoResumeIfEnded || pendingAutoResumeOnEndlessAppend) && wasEnded
+                val oldShuffleOrder = if (playerNow.shuffleModeEnabled) {
+                    ShuffleOrderHelper.extractShuffleOrder(playerNow)
+                } else {
+                    null
+                }
                 isMutatingEndlessTail = true
                 try {
                     playerNow.addMediaItems(newItems)
+                    if (oldShuffleOrder != null && playerNow.shuffleModeEnabled) {
+                        val newOrder = ShuffleOrderHelper.appendAtTail(
+                            oldOrder = oldShuffleOrder,
+                            insertRawIndex = insertStartIndex,
+                            insertCount = newItems.size,
+                        )
+                        applyCustomShuffleOrder(playerNow, newOrder)
+                    }
                     syncRepositoryQueueFromPlayer(playerNow)
                 } finally {
                     isMutatingEndlessTail = false
@@ -2358,8 +2901,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
     }
 
-    private suspend fun startArtistRadioForTrack(core: CoreClient, seedTrackId: String) {
-        val radioItems = withContext(Dispatchers.IO) {
+    private suspend fun startArtistRadioForTrack(core: CoreClient, seedTrackId: String): Boolean {
+        val myGen = radioRequestGeneration.incrementAndGet()
+        val (seedMediaItem, radioItems) = withContext(Dispatchers.IO) {
             val seedTrack = runCatching { core.getTrack(seedTrackId) }.getOrNull()
             val seedArtist = seedTrack?.artistName?.takeIf { it.isNotBlank() }
                 ?: repository.playbackState.value.artist.takeIf { it.isNotBlank() }
@@ -2376,42 +2920,81 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
             }.getOrDefault(emptyList())
                 .filterNot { it.songId == seedTrackId }
 
-            if (radioTracks.isEmpty()) return@withContext emptyList()
-            mapEndlessTracksToMediaItems(
+            if (radioTracks.isEmpty()) return@withContext null to emptyList<MediaItem>()
+
+            val seedItem = seedTrack?.let { track ->
+                val isCached = runCatching {
+                    core.listOfflineTracks().any { it.trackId == track.id }
+                }.getOrDefault(false)
+                AutoBrowseTree.mapTrack(
+                    track = track,
+                    artAuthority = artAuthority,
+                    isOfflineCached = isCached,
+                    mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
+                    sourceLabel = radioLabel,
+                    isArtCached = AutoBrowseTree.isArtLocallyCached(core, track.coverArtId),
+                    isAlbumContext = false,
+                )
+            }
+            val mappedRadio = mapEndlessTracksToMediaItems(
                 core = core,
                 tracks = radioTracks,
                 isEndless = false,
                 sourceLabelOverride = radioLabel,
             )
+            seedItem to mappedRadio
         }
-        if (radioItems.isEmpty()) return
+        if (radioItems.isEmpty() || radioRequestGeneration.get() != myGen) return false
 
-        withContext(Dispatchers.Main.immediate) {
-            val currentPlayer = player ?: return@withContext
+        return withContext(Dispatchers.Main.immediate) {
+            if (radioRequestGeneration.get() != myGen) return@withContext false
+            val currentPlayer = player ?: return@withContext false
+            val hasItems = currentPlayer.mediaItemCount > 0
+            val curIdx = currentPlayer.currentMediaItemIndex
+            val activeTrackId = currentPlayer.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) }
+            if (hasItems && activeTrackId != seedTrackId) {
+                return@withContext false
+            }
+            if (hasItems && curIdx !in 0 until currentPlayer.mediaItemCount) {
+                return@withContext false
+            }
+
             queueGeneration.incrementAndGet()
             cancelEndlessJob()
             pendingAutoResumeOnEndlessAppend = false
             consecutiveEndlessFailures = 0
             lastEndlessFailureMs = 0L
+            currentTrackIsAlbumContext = false
+            updateReplayGainTarget(currentPlayer)
 
             isMutatingEndlessTail = true
             try {
-                val curIdx = currentPlayer.currentMediaItemIndex
-                if (currentPlayer.mediaItemCount == 0 || curIdx !in 0 until currentPlayer.mediaItemCount) {
-                    currentPlayer.setMediaItems(radioItems, 0, 0L)
+                if (hasItems) {
+                    val wasEnded = currentPlayer.playbackState == Player.STATE_ENDED
+                    replaceUpcomingItemsOnPlayer(currentPlayer, radioItems)
+                    if (wasEnded && currentPlayer.hasNextMediaItem()) {
+                        currentPlayer.seekToNextMediaItem()
+                        currentPlayer.prepare()
+                        currentPlayer.play()
+                    }
+                } else {
+                    val fullQueue = if (seedMediaItem != null) {
+                        listOf(seedMediaItem) + radioItems
+                    } else {
+                        radioItems
+                    }
+                    currentPlayer.setMediaItems(fullQueue, 0, 0L)
+                    if (currentPlayer.shuffleModeEnabled) {
+                        applyCustomShuffleOrder(currentPlayer, IntArray(fullQueue.size) { it })
+                    }
                     currentPlayer.prepare()
                     currentPlayer.play()
-                } else {
-                    val nextStart = curIdx + 1
-                    if (nextStart < currentPlayer.mediaItemCount) {
-                        currentPlayer.removeMediaItems(nextStart, currentPlayer.mediaItemCount)
-                    }
-                    currentPlayer.addMediaItems(nextStart, radioItems)
                 }
                 syncRepositoryQueueFromPlayer(currentPlayer)
             } finally {
                 isMutatingEndlessTail = false
             }
+            true
         }
     }
 
@@ -2534,7 +3117,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val queueMetas = extractQueueTrackMetas(currentPlayer)
         val queueIds = queueMetas.map { it.trackId }
         val currentIdx = currentPlayer.currentMediaItemIndex.coerceAtLeast(0)
-        repository.updateQueue(queueIds, currentIdx, queueMetas)
+        val shuffleOrder = if (currentPlayer.shuffleModeEnabled) {
+            ShuffleOrderHelper.extractShuffleOrder(currentPlayer).toList()
+        } else {
+            emptyList()
+        }
+        repository.updateQueue(queueIds, currentIdx, queueMetas, shuffleOrder)
     }
 
     companion object {

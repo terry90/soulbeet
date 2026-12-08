@@ -1324,45 +1324,62 @@ private fun UpNextQueueSheet(
             val isRemote = state.isRemoteControlling
             val controlledDevice = state.controlledDevice
             val entries = state.effectiveQueueEntries
-            val activeIndex = state.effectivePlayback.currentIndex
+            val activeDisplayIndex = state.effectiveActiveDisplayIndex
+            val isShuffled = state.effectiveShuffleEnabled && entries.isNotEmpty()
+            val shuffleSuffix = if (isShuffled) " · SHUFFLED" else ""
             val isQueueLoading = !isRemote && state.isLoadingQueue && entries.isEmpty()
             val endlessEnabled = state.effectiveEndlessEnabled
             val endlessFeel = state.playback.endlessFeel
             val endlessLoading = !isRemote && state.playback.endlessLoading
             val repeatMode = state.effectiveRepeatMode
-            val manualEntries = remember(entries, activeIndex, isRemote) {
+            val manualEntries = remember(entries, activeDisplayIndex, isRemote) {
                 if (isRemote) {
                     entries
                 } else {
-                    entries.filter { it.index <= activeIndex || !it.isEndless }
+                    entries.filter { it.displayIndex <= activeDisplayIndex || !it.isEndless }
                 }
             }
-            val endlessEntries = remember(entries, activeIndex, isRemote) {
+            val endlessEntries = remember(entries, activeDisplayIndex, isRemote) {
                 if (isRemote) {
                     emptyList()
                 } else {
-                    entries.filter { it.index > activeIndex && it.isEndless }
+                    entries.filter { it.displayIndex > activeDisplayIndex && it.isEndless }
                 }
             }
-            val lastManualUpcomingIdx = remember(manualEntries, entries) {
-                manualEntries.lastOrNull()?.index ?: entries.lastIndex
+            val lastManualDisplayIndex = remember(manualEntries, entries) {
+                manualEntries.lastOrNull()?.displayIndex ?: entries.lastIndex
             }
+            val listState = rememberLazyListState(
+                initialFirstVisibleItemIndex = activeDisplayIndex.coerceAtLeast(0),
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Up Next", style = type.titleMd, color = colors.textPrimary)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "Up Next",
+                        style = type.titleMd,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                         text = when {
                             isQueueLoading -> "LOADING QUEUE..."
-                            controlledDevice != null -> "${controlledDevice.name.uppercase()} · ${entries.size} TRACKS"
-                            else -> "${entries.size} TRACKS"
+                            controlledDevice != null ->
+                                "${controlledDevice.name.uppercase()} · ${entries.size} TRACKS$shuffleSuffix"
+                            else -> "${entries.size} TRACKS$shuffleSuffix"
                         },
                         style = type.monoXs,
-                        color = if (controlledDevice != null) colors.leafText else colors.textMuted,
+                        color = if (controlledDevice != null || isShuffled) colors.leafText else colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (!isRemote && entries.isNotEmpty()) {
@@ -1413,6 +1430,7 @@ private fun UpNextQueueSheet(
 
                 else -> {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
@@ -1424,8 +1442,19 @@ private fun UpNextQueueSheet(
                             key = { entry -> "q_${entry.index}_${entry.track.id}" },
                         ) { entry ->
                             val idx = entry.index
+                            val displayIdx = entry.displayIndex
                             val track = entry.track
-                            val isPlaying = idx == activeIndex
+                            val isPlaying = displayIdx == activeDisplayIndex
+                            val canMoveUp = if (displayIdx > activeDisplayIndex) {
+                                displayIdx > activeDisplayIndex + 1
+                            } else {
+                                displayIdx > 0
+                            }
+                            val canMoveDown = if (displayIdx < activeDisplayIndex) {
+                                displayIdx < activeDisplayIndex - 1
+                            } else {
+                                displayIdx < lastManualDisplayIndex
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1433,15 +1462,15 @@ private fun UpNextQueueSheet(
                                     .clip(SoulbeetShapes.sm)
                                     .background(if (isPlaying) colors.surfaceLow else Color.Transparent)
                                     .clickable { onPlayIndex(idx) }
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    .padding(horizontal = 4.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 TrackArtwork(
                                     coverArtId = track.coverArtId,
                                     artAuthority = artAuthority,
                                     fallbackTitle = track.title,
-                                    size = 42.dp,
+                                    size = 38.dp,
                                     shape = SoulbeetShapes.xs,
                                 )
                                 Column(
@@ -1465,26 +1494,25 @@ private fun UpNextQueueSheet(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    if (!isRemote) {
+                                    if (!isRemote && !isPlaying) {
                                         IconButton(
-                                            onClick = { onMoveItem(idx, idx - 1) },
-                                            enabled = idx > 0,
-                                            modifier = Modifier.size(36.dp),
+                                            onClick = { onMoveItem(displayIdx, displayIdx - 1) },
+                                            enabled = canMoveUp,
+                                            modifier = Modifier.size(40.dp),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.KeyboardArrowUp,
                                                 contentDescription = "Move up in queue",
-                                                tint = if (idx > 0) colors.textSecondary else colors.textDisabled,
+                                                tint = if (canMoveUp) colors.textSecondary else colors.textDisabled,
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        val canMoveDown = idx < lastManualUpcomingIdx
+                                        Spacer(modifier = Modifier.width(2.dp))
                                         IconButton(
-                                            onClick = { onMoveItem(idx, idx + 1) },
+                                            onClick = { onMoveItem(displayIdx, displayIdx + 1) },
                                             enabled = canMoveDown,
-                                            modifier = Modifier.size(36.dp),
+                                            modifier = Modifier.size(40.dp),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.KeyboardArrowDown,
@@ -1493,10 +1521,11 @@ private fun UpNextQueueSheet(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
+                                        Spacer(modifier = Modifier.width(6.dp))
                                     }
                                     IconButton(
                                         onClick = { onRemoveIndex(idx) },
-                                        modifier = Modifier.size(36.dp),
+                                        modifier = Modifier.size(40.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Close,
@@ -1745,15 +1774,15 @@ private fun EndlessQueueTrackRow(
             .heightIn(min = 60.dp)
             .clip(SoulbeetShapes.sm)
             .clickable(onClick = onPlay)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TrackArtwork(
             coverArtId = track.coverArtId,
             artAuthority = artAuthority,
             fallbackTitle = track.title,
-            size = 42.dp,
+            size = 38.dp,
             shape = SoulbeetShapes.xs,
         )
         Column(
@@ -1832,9 +1861,8 @@ private fun EndlessQueueTrackRow(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Spacer(modifier = Modifier.width(2.dp))
             IconButton(
                 onClick = onPromote,
                 modifier = Modifier.size(40.dp),

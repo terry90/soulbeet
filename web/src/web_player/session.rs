@@ -283,6 +283,8 @@ pub struct PersistedWebSession {
     pub was_playing: bool,
     #[serde(default)]
     pub saved_at_ms: i64,
+    #[serde(default)]
+    pub shuffle_order: Vec<usize>,
 }
 
 /// Returns `true` only when `session.user_id` is non-empty and matches `current_user_id`.
@@ -361,6 +363,7 @@ pub fn build_persisted_web_session(
         position_secs: sanitize_position(position_secs, duration_secs),
         was_playing,
         saved_at_ms: now_ms,
+        shuffle_order: state.shuffle_order_snapshot(),
     })
 }
 
@@ -408,7 +411,8 @@ pub fn hydrate_initial_player_state(
         PlaybackStatus::Paused
     };
 
-    state.hydrate_restored_session(tracks, idx, initial_status);
+    let saved_shuffle = (!sess.shuffle_order.is_empty()).then_some(sess.shuffle_order.as_slice());
+    state.hydrate_restored_session_with_shuffle_order(tracks, idx, initial_status, saved_shuffle);
 
     let pending_restore = has_playable_id.then_some(PendingRestore {
         track_id: current.id,

@@ -870,6 +870,59 @@ pub(super) fn dispatch_remote_player_command(
                 }
             }
         }
+        PlayerCommand::SelectQueueIndex(idx) => {
+            let queue_len = player_state.peek().queue.len();
+            if idx < queue_len {
+                let remote_index = {
+                    let devices = studio.connect_devices.peek();
+                    let snap = devices
+                        .iter()
+                        .find(|d| d.device_id == target_id)
+                        .and_then(|d| d.snapshot.as_ref());
+                    resolve_remote_queue_index(snap, win_offset, idx)
+                };
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id,
+                    command: ConnectCommand::JumpToQueueIndex {
+                        index: remote_index,
+                    },
+                });
+            }
+        }
+        PlayerCommand::PlayQueueShuffled { tracks } => {
+            let (song_ids, _) = collect_playable_song_ids(&tracks, 0);
+            if !song_ids.is_empty() {
+                let start_index = (now_epoch_ms().unsigned_abs() as usize) % song_ids.len();
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id.clone(),
+                    command: ConnectCommand::SetShuffle { enabled: true },
+                });
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id,
+                    command: ConnectCommand::LoadQueue {
+                        song_ids,
+                        start_index,
+                        start_position_ms: 0,
+                        autoplay: true,
+                    },
+                });
+                studio.show_toast(format!("Shuffling on {target_name}"));
+            }
+        }
+        PlayerCommand::ReplaceUpcoming { tracks } => {
+            let song_ids: Vec<String> = tracks
+                .into_iter()
+                .map(|t| t.id)
+                .filter(|id| !id.trim().is_empty())
+                .collect();
+            if !song_ids.is_empty() {
+                studio.send_connect(ConnectClientMessage::SendCommand {
+                    target_device_id: target_id,
+                    command: ConnectCommand::ReplaceUpcoming { song_ids },
+                });
+                studio.show_toast(format!("Radio queued on {target_name}"));
+            }
+        }
         PlayerCommand::SetOfflineOnly(enabled) => {
             player_state.write().offline_only = enabled;
         }
@@ -2136,10 +2189,10 @@ fn apply_remote_connect_command(
             }
         }
         ConnectCommand::JumpToQueueIndex { index } => {
-            let queue = player.queue();
-            if !queue.is_empty() {
-                let clamped = index.min(queue.len() - 1);
-                player.play_queue(queue, clamped);
+            let queue_len = player.queue_len();
+            if queue_len > 0 {
+                let clamped = index.min(queue_len - 1);
+                player.select_queue_index(clamped);
             }
         }
         ConnectCommand::RemoveFromQueue { index } => {
@@ -2149,6 +2202,39 @@ fn apply_remote_connect_command(
         }
         ConnectCommand::SetEndless { enabled } => {
             player.set_endless(enabled);
+        }
+        ConnectCommand::ReplaceUpcoming { song_ids } => {
+            if song_ids.is_empty() {
+                return;
+            }
+            let cache = build_connect_metadata_cache(&studio, player, &[]);
+            let all_cached = song_ids.iter().all(|id| cache.contains_key(id));
+            if all_cached {
+                let tracks: Vec<PlayerTrack> = song_ids
+                    .iter()
+                    .filter_map(|sid| cache.get(sid).cloned())
+                    .collect();
+                if !tracks.is_empty() {
+                    player.replace_upcoming(tracks);
+                }
+            } else {
+                let nav = studio.navidrome_info();
+                let my_gen = studio.transfer_gen.peek().wrapping_add(1);
+                studio.transfer_gen.set(my_gen);
+                let controlled_id = *controlled_device_id;
+                spawn(async move {
+                    let (tracks, _) =
+                        resolve_song_ids_with_cache(studio, nav, song_ids, cache, 0, None).await;
+                    if tracks.is_empty()
+                        || *studio.transfer_gen.peek() != my_gen
+                        || controlled_id.peek().is_some()
+                        || player.state_signal().peek().remote_device_id.is_some()
+                    {
+                        return;
+                    }
+                    player.replace_upcoming(tracks);
+                });
+            }
         }
         ConnectCommand::EnqueueNext { song_ids } => {
             if song_ids.is_empty() {
@@ -2356,10 +2442,7 @@ fn apply_remote_connect_command(
                                             requested_index,
                                             &current_track,
                                         );
-                                    state.queue = reconciled_queue;
-                                    state.queue_index = Some(resolved_idx);
-                                    state.source_mix_slug = None;
-                                    state.source_playlist_id = None;
+                                    state.reconcile_queue_in_place(reconciled_queue, resolved_idx);
                                 }
                             }
                         }

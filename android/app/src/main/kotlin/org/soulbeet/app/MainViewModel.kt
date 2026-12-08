@@ -416,6 +416,7 @@ internal fun resolveActivePlayingPlaylistId(
 data class QueueTrack(
     val index: Int,
     val track: FfiTrack,
+    val displayIndex: Int = index,
     val isEndless: Boolean = false,
     val reasonLabel: String? = null,
 )
@@ -630,20 +631,53 @@ data class AppUiState(
         get() = if (isRemoteControlling) remoteDiscoveryInfo else currentDiscoveryInfo
     val effectiveQueueTracks: List<FfiTrack>
         get() = if (isRemoteControlling) remoteQueueTracks else queueTracks
+    val effectiveActiveDisplayIndex: Int
+        get() {
+            if (!isRemoteControlling &&
+                effectiveShuffleEnabled &&
+                playback.shuffleOrder.size == effectiveQueueTracks.size &&
+                playback.shuffleOrder.isNotEmpty()
+            ) {
+                val pos = playback.shuffleOrder.indexOf(playback.currentIndex)
+                if (pos >= 0) return pos
+            }
+            return effectivePlayback.currentIndex
+        }
     val effectiveQueueEntries: List<QueueTrack>
         get() {
             val tracks = effectiveQueueTracks
             if (isRemoteControlling) {
                 return tracks.mapIndexed { idx, track ->
-                    QueueTrack(index = idx, track = track, isEndless = false, reasonLabel = null)
+                    QueueTrack(
+                        index = idx,
+                        track = track,
+                        displayIndex = idx,
+                        isEndless = false,
+                        reasonLabel = null,
+                    )
                 }
             }
             val metas = playback.queueTrackMetas
+            val order = playback.shuffleOrder
+            if (effectiveShuffleEnabled && order.size == tracks.size && order.isNotEmpty()) {
+                return order.mapIndexedNotNull { pos, rawIdx ->
+                    val track = tracks.getOrNull(rawIdx) ?: return@mapIndexedNotNull null
+                    val meta = metas.getOrNull(rawIdx)?.takeIf { it.trackId == track.id }
+                    QueueTrack(
+                        index = rawIdx,
+                        track = track,
+                        displayIndex = pos,
+                        isEndless = meta?.isEndless ?: false,
+                        reasonLabel = meta?.reasonLabel,
+                    )
+                }
+            }
             return tracks.mapIndexed { idx, track ->
                 val meta = metas.getOrNull(idx)?.takeIf { it.trackId == track.id }
                 QueueTrack(
                     index = idx,
                     track = track,
+                    displayIndex = idx,
                     isEndless = meta?.isEndless ?: false,
                     reasonLabel = meta?.reasonLabel,
                 )
@@ -2502,12 +2536,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startIndex: Int = 0,
         sourceLabel: String? = null,
         origin: PlaybackOrigin = PlaybackOrigin.NonMix,
+        shuffle: Boolean? = null,
         isAlbumContext: Boolean = false,
     ) {
         if (tracks.isEmpty()) return
-        if (sendRemoteLoadQueue(
+        if (_uiState.value.isRemoteControlling && sendRemoteLoadQueue(
                 songIds = tracks.map { it.id },
                 startIndex = startIndex.coerceIn(0, tracks.lastIndex),
+                shuffle = shuffle,
             )
         ) {
             return
@@ -2523,10 +2559,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val targetTrack = tracks.getOrNull(startIndex)
-        val adjustedStart = if (targetTrack != null) {
-            playable.indexOfFirst { it.id == targetTrack.id }.coerceAtLeast(0)
+        val matchedIndex = if (targetTrack != null) {
+            playable.indexOfFirst { it.id == targetTrack.id }
         } else {
-            0
+            -1
+        }
+        val adjustedStart = when {
+            matchedIndex >= 0 -> matchedIndex
+            shuffle == true -> playable.indices.random()
+            else -> 0
         }
         val normalizedOrigin = when (origin) {
             is PlaybackOrigin.Mix -> origin.copy(
@@ -2550,6 +2591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             startIndex = adjustedStart,
             offlineIds = offlineIds,
             sourceLabel = sourceLabel,
+            shuffle = shuffle,
             isAlbumContext = isAlbumContext,
         )
     }
@@ -2910,14 +2952,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showNotice("Switch to this phone to start Track Radio")
             return
         }
-        recordPlaybackDispatch(
-            origin = PlaybackOrigin.NonMix,
-            commitImmediately = true,
-        )
+        showNotice("Starting track radio...")
         viewModelScope.launch {
-            mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_START_RADIO)
+            val started = mediaBridge.sendCustomActionAndAwait(AutoCustomActions.ACTION_START_RADIO)
+            if (started) {
+                recordPlaybackDispatch(
+                    origin = PlaybackOrigin.NonMix,
+                    commitImmediately = true,
+                )
+            } else {
+                showNotice("No similar tracks found for Track Radio")
+            }
         }
-        showNotice("Starting track radio…")
     }
 
     /**
@@ -2982,13 +3028,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         playQueue(
-            tracks = tracks.shuffled(),
-            startIndex = 0,
+            tracks = tracks,
+            startIndex = tracks.indices.random(),
             sourceLabel = mix.title,
             origin = PlaybackOrigin.Mix(
                 slug = mix.slug,
                 playlistId = mix.navidromePlaylistId,
             ),
+            shuffle = true,
         )
     }
 
@@ -4935,7 +4982,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             state.libraryTracks.isNotEmpty()
         ) {
             libraryTracksActionJob?.cancel()
-            playQueue(state.libraryTracks.shuffled(), startIndex = 0, sourceLabel = "Tracks (Shuffled)")
+            playQueue(
+                tracks = state.libraryTracks,
+                startIndex = state.libraryTracks.indices.random(),
+                sourceLabel = "Tracks",
+                shuffle = true,
+            )
             return
         }
         libraryTracksActionJob?.cancel()
@@ -4946,7 +4998,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .getOrDefault(state.libraryTracks)
             }
             if (tracks.isNotEmpty()) {
-                playQueue(tracks.shuffled(), startIndex = 0, sourceLabel = "Tracks (Shuffled)")
+                playQueue(
+                    tracks = tracks,
+                    startIndex = tracks.indices.random(),
+                    sourceLabel = "Tracks",
+                    shuffle = true,
+                )
             }
         }
     }
@@ -5978,21 +6035,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         songIds: List<String>,
         startIndex: Int,
         targetOverride: String? = null,
+        shuffle: Boolean? = null,
     ): Boolean {
         if (songIds.isEmpty()) return false
         val targetId = targetOverride ?: _controlledDeviceId.value ?: return false
         if (targetOverride == null && !_uiState.value.isRemoteControlling) return false
         val safeIdx = startIndex.coerceIn(0, songIds.lastIndex)
-        return sendRemoteCommand(
-            command = FfiConnectCommand.LoadQueue(
-                songIds = songIds,
-                startIndex = safeIdx.toUInt(),
-                startPositionMs = 0uL,
-                autoplay = true,
-            ),
-            successNotice = "Playing on {device}",
-            targetOverride = targetId,
+        val deviceName = _uiState.value.connectState?.devices
+            ?.firstOrNull { it.deviceId == targetId }?.name ?: "remote device"
+        val loadCommand = FfiConnectCommand.LoadQueue(
+            songIds = songIds,
+            startIndex = safeIdx.toUInt(),
+            startPositionMs = 0uL,
+            autoplay = true,
         )
+        viewModelScope.launch(Dispatchers.IO) {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            if (shuffle != null) {
+                runCatching { core.connectSendCommand(targetId, FfiConnectCommand.SetShuffle(shuffle)) }
+            }
+            runCatching { core.connectSendCommand(targetId, loadCommand) }
+                .onSuccess {
+                    withContext(Dispatchers.Main) {
+                        showNotice("Playing on $deviceName")
+                    }
+                }
+                .onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        showNotice(err.localizedMessage ?: "Remote command failed", isError = true)
+                    }
+                }
+        }
+        return true
     }
 
     internal fun onConnectStateUpdated(state: FfiConnectState?) {

@@ -1054,6 +1054,8 @@ pub(super) fn dispatch_local_player_command(
     let mut duration_secs = playback.duration_secs;
     let mut seek_revision = playback.seek_revision;
     let mut resume_on_endless_append = playback.resume_on_endless_append;
+    let mut endless_cooldown = playback.endless_cooldown;
+    let mut endless_empty_key = playback.endless_empty_key;
     #[cfg(feature = "web")]
     let bootstrap = studio.bootstrap;
     let mut transfer_gen = studio.transfer_gen;
@@ -1065,7 +1067,10 @@ pub(super) fn dispatch_local_player_command(
         | PlayerCommand::EnqueueLast(t) => {
             studio.normalize_pending_discovery_track(t);
         }
-        PlayerCommand::PlayQueue { tracks, .. } | PlayerCommand::LoadQueue { tracks, .. } => {
+        PlayerCommand::PlayQueue { tracks, .. }
+        | PlayerCommand::LoadQueue { tracks, .. }
+        | PlayerCommand::PlayQueueShuffled { tracks }
+        | PlayerCommand::ReplaceUpcoming { tracks } => {
             for t in tracks.iter_mut() {
                 studio.normalize_pending_discovery_track(t);
             }
@@ -1125,9 +1130,22 @@ pub(super) fn dispatch_local_player_command(
                 }
             }
         }
+        PlayerCommand::ReplaceUpcoming { .. } => {
+            if resume_on_endless_append.peek().is_some() {
+                resume_on_endless_append.set(None);
+            }
+            if endless_empty_key.peek().is_some() {
+                endless_empty_key.set(None);
+            }
+            if endless_cooldown.peek().is_some() {
+                endless_cooldown.set(None);
+            }
+        }
         PlayerCommand::PlayTrack(_)
         | PlayerCommand::PlayQueue { .. }
         | PlayerCommand::LoadQueue { .. }
+        | PlayerCommand::SelectQueueIndex(_)
+        | PlayerCommand::PlayQueueShuffled { .. }
         | PlayerCommand::TogglePlayPause
         | PlayerCommand::Previous
         | PlayerCommand::ClearQueue
@@ -1156,6 +1174,9 @@ pub(super) fn dispatch_local_player_command(
         PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayQueue { .. }
             | PlayerCommand::LoadQueue { .. }
+            | PlayerCommand::SelectQueueIndex(_)
+            | PlayerCommand::PlayQueueShuffled { .. }
+            | PlayerCommand::ReplaceUpcoming { .. }
             | PlayerCommand::ClearQueue
             | PlayerCommand::RemoveFromQueue(_)
             | PlayerCommand::MoveQueueItem { .. }
@@ -1185,18 +1206,21 @@ pub(super) fn dispatch_local_player_command(
                 if !id.is_empty() && prev_track_id.as_deref() == Some(id.as_str())
         );
         let track_changed = next_track_id != prev_track_id
-            || next_state.queue_index != prev_queue_index
             || active_slot_removed
             || matches!(
                 cmd,
                 PlayerCommand::PlayTrack(_)
                     | PlayerCommand::PlayQueue { .. }
                     | PlayerCommand::LoadQueue { .. }
+                    | PlayerCommand::PlayQueueShuffled { .. }
             )
-            || (matches!(
+            || ((matches!(
+                &cmd,
+                PlayerCommand::SelectQueueIndex(idx) if *idx < next_state.queue.len()
+            ) || matches!(
                 cmd,
                 PlayerCommand::TrackEnded | PlayerCommand::Next | PlayerCommand::Previous
-            ) && next_state.status == PlaybackStatus::Loading);
+            )) && next_state.status == PlaybackStatus::Loading);
         let nav_snap = bootstrap.peek().as_ref().and_then(|b| b.navidrome.clone());
 
         // Persist user preferences immediately when changed.
@@ -1205,6 +1229,7 @@ pub(super) fn dispatch_local_player_command(
             PlayerCommand::SetVolume(_)
                 | PlayerCommand::ToggleMute
                 | PlayerCommand::ToggleShuffle
+                | PlayerCommand::PlayQueueShuffled { .. }
                 | PlayerCommand::CycleRepeat
                 | PlayerCommand::SetReplayGainMode(_)
                 | PlayerCommand::SetReplayGainPreampDb(_)
@@ -1253,6 +1278,8 @@ pub(super) fn dispatch_local_player_command(
             PlayerCommand::PlayTrack(_)
                 | PlayerCommand::PlayQueue { .. }
                 | PlayerCommand::LoadQueue { .. }
+                | PlayerCommand::SelectQueueIndex(_)
+                | PlayerCommand::PlayQueueShuffled { .. }
                 | PlayerCommand::TogglePlayPause
                 | PlayerCommand::Next
                 | PlayerCommand::TrackEnded
@@ -1311,6 +1338,18 @@ pub(super) fn dispatch_local_player_command(
             }
             PlayerCommand::ClearQueue => {
                 clear_web_audio(engine);
+            }
+            PlayerCommand::ReplaceUpcoming { .. } => {
+                let has_loaded = engine.loaded_track_id.borrow().is_some();
+                apply_web_gain(engine, &next_state, has_loaded);
+                sync_engine_up_next(engine, &next_state, nav_snap.as_ref(), &studio);
+                sync_engine_media_session(
+                    engine,
+                    &next_state,
+                    nav_snap.as_ref(),
+                    false,
+                    false,
+                );
             }
             PlayerCommand::MoveQueueItem { .. }
             | PlayerCommand::SetEndless(_)
@@ -1498,7 +1537,11 @@ pub(super) fn dispatch_local_player_command(
             PlayerCommand::PlayTrack(_)
                 | PlayerCommand::PlayQueue { .. }
                 | PlayerCommand::LoadQueue { .. }
+                | PlayerCommand::SelectQueueIndex(_)
+                | PlayerCommand::PlayQueueShuffled { .. }
+                | PlayerCommand::ReplaceUpcoming { .. }
                 | PlayerCommand::TogglePlayPause
+                | PlayerCommand::ToggleShuffle
                 | PlayerCommand::Next
                 | PlayerCommand::TrackEnded
                 | PlayerCommand::Previous

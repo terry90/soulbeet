@@ -393,11 +393,11 @@ fn DesktopShell() -> Element {
                         studio.open_album_by_name(album);
                     })),
                     on_save_queue_as_playlist: Some(EventHandler::new(move |_| {
-                        let ids: Vec<String> = player
-                            .snapshot()
-                            .queue
+                        let st = player.snapshot();
+                        let ids: Vec<String> = st
+                            .effective_queue_indices()
                             .into_iter()
-                            .map(|t| t.id)
+                            .filter_map(|i| st.queue.get(i).map(|t| t.id.clone()))
                             .filter(|id| !id.trim().is_empty())
                             .collect();
                         if ids.is_empty() {
