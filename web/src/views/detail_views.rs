@@ -1692,6 +1692,8 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                                     duration_secs: t.duration,
                                                                     starred: t.starred,
                                                                     rating: t.rating.unwrap_or(0).min(5),
+                                                                    suffix: t.suffix,
+                                                                    content_type: t.content_type,
                                                                     reason_label,
                                                                     replay_gain: t.replay_gain,
                                                                     origin: shared::endless::QueueItemOrigin::Manual,

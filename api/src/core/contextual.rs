@@ -58,6 +58,27 @@ struct CachedLibrarySnapshot {
 static LIBRARY_SNAPSHOT_CACHE: LazyLock<Mutex<HashMap<(String, String), CachedLibrarySnapshot>>> =
     LazyLock::new(Default::default);
 
+fn normalize_suffix(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn normalize_content_type(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn suffix_from_path(path: &str) -> Option<String> {
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| ext.to_ascii_lowercase())
+}
+
 fn native_song_to_subsonic(browse: NativeBrowseSong) -> SubsonicSong {
     let song = browse.song;
     let genre = (!browse.genre.trim().is_empty()).then_some(browse.genre);
@@ -92,7 +113,8 @@ fn native_song_to_subsonic(browse: NativeBrowseSong) -> SubsonicSong {
                 .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
         }),
         music_brainz_id: song.mbz_recording_id,
-        suffix: (!song.suffix.is_empty()).then_some(song.suffix),
+        suffix: normalize_suffix(Some(song.suffix.as_str())),
+        content_type: None,
         bit_rate: (song.bit_rate > 0).then_some(song.bit_rate),
         size: (song.size > 0).then_some(song.size),
         year: (song.year > 0).then_some(song.year),
@@ -1813,6 +1835,11 @@ fn build_contextual_mix_tracks(
                     })
                 }),
                 culture_bucket: bucket,
+                suffix: normalize_suffix(nav_song.and_then(|s| s.suffix.as_deref()))
+                    .or_else(|| suffix_from_path(&dt.path)),
+                content_type: normalize_content_type(
+                    nav_song.and_then(|s| s.content_type.as_deref()),
+                ),
             });
         }
 
@@ -1891,6 +1918,9 @@ fn build_contextual_mix_tracks(
                             matched_genre: Some(matched_tag),
                         }),
                         culture_bucket: Some(CultureBucket::OwnedLibrary),
+                        suffix: normalize_suffix(song.suffix.as_deref())
+                            .or_else(|| song.path.as_deref().and_then(suffix_from_path)),
+                        content_type: normalize_content_type(song.content_type.as_deref()),
                     });
                 }
             }
@@ -2003,6 +2033,9 @@ fn build_contextual_mix_tracks(
                             matched_genre,
                         }),
                         culture_bucket: None,
+                        suffix: normalize_suffix(song.suffix.as_deref())
+                            .or_else(|| song.path.as_deref().and_then(suffix_from_path)),
+                        content_type: normalize_content_type(song.content_type.as_deref()),
                     });
                 }
             }
@@ -2068,6 +2101,11 @@ fn build_contextual_mix_tracks(
                     })
                 }),
                 culture_bucket: bucket,
+                suffix: normalize_suffix(nav_song.and_then(|s| s.suffix.as_deref()))
+                    .or_else(|| suffix_from_path(&dt.path)),
+                content_type: normalize_content_type(
+                    nav_song.and_then(|s| s.content_type.as_deref()),
+                ),
             });
         }
     }
@@ -2319,6 +2357,11 @@ fn build_rolling_mix_tracks(
             starred: nav_song.is_some_and(|s| s.starred.is_some()),
             reason: dt.reason.as_deref().cloned(),
             culture_bucket: bucket,
+            suffix: normalize_suffix(nav_song.and_then(|s| s.suffix.as_deref()))
+                .or_else(|| suffix_from_path(&dt.path)),
+            content_type: normalize_content_type(
+                nav_song.and_then(|s| s.content_type.as_deref()),
+            ),
         });
     }
     tracks
@@ -4718,6 +4761,7 @@ mod tests {
                 starred: None,
                 music_brainz_id: None,
                 suffix: None,
+                content_type: None,
                 bit_rate: None,
                 size: None,
                 year: None,
@@ -4741,6 +4785,7 @@ mod tests {
                 starred: None,
                 music_brainz_id: None,
                 suffix: None,
+                content_type: None,
                 bit_rate: None,
                 size: None,
                 year: None,
@@ -4764,6 +4809,7 @@ mod tests {
                 starred: None,
                 music_brainz_id: None,
                 suffix: None,
+                content_type: None,
                 bit_rate: None,
                 size: None,
                 year: None,
@@ -4893,6 +4939,7 @@ mod tests {
             starred: None,
             music_brainz_id: None,
             suffix: None,
+            content_type: None,
             bit_rate: None,
             size: None,
             year: None,
@@ -6029,6 +6076,7 @@ mod tests {
                 starred: None,
                 music_brainz_id: None,
                 suffix: None,
+                content_type: None,
                 bit_rate: None,
                 size: None,
                 year: Some(2020),
@@ -6709,6 +6757,7 @@ mod tests {
                 starred: None,
                 music_brainz_id: None,
                 suffix: Some("flac".into()),
+                content_type: None,
                 bit_rate: None,
                 size: None,
                 year: Some(2001),
@@ -6732,6 +6781,7 @@ mod tests {
                 starred: None,
                 music_brainz_id: None,
                 suffix: Some("flac".into()),
+                content_type: None,
                 bit_rate: None,
                 size: None,
                 year: Some(2025),

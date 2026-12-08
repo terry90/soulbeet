@@ -2484,6 +2484,8 @@ async fn connect_ws_sends_query_params_decodes_binary_frames_prunes_snapshots_an
         queue_tracks: Vec::new(),
         queue_tracks_offset: 0,
         endless: false,
+        suffix: None,
+        content_type: None,
     };
 
     // Populate snapshot for android-1 via UpdateState -> PlaybackUpdated
@@ -8008,6 +8010,8 @@ async fn offline_one_star_rating_excludes_track_from_online_endless_next_and_sta
                                 reason_label: "Similar vibe".into(),
                                 replay_gain: None,
                                 score: 0.99,
+                                suffix: None,
+                                content_type: None,
                             },
                             EndlessTrack {
                                 song_id: "s-good".into(),
@@ -8023,6 +8027,8 @@ async fn offline_one_star_rating_excludes_track_from_online_endless_next_and_sta
                                 reason_label: "Similar vibe".into(),
                                 replay_gain: None,
                                 score: 0.90,
+                                suffix: None,
+                                content_type: None,
                             },
                         ],
                         feel: EndlessFeel::Balanced,
@@ -8053,6 +8059,8 @@ async fn offline_one_star_rating_excludes_track_from_online_endless_next_and_sta
                             reason: CandidateReason::InternationalContextual {
                                 mix_slug: "radio".into(),
                             },
+                            suffix: None,
+                            content_type: None,
                         },
                         SeedRadioTrack {
                             song_id: "s-good".into(),
@@ -8069,6 +8077,8 @@ async fn offline_one_star_rating_excludes_track_from_online_endless_next_and_sta
                             reason: CandidateReason::InternationalContextual {
                                 mix_slug: "radio".into(),
                             },
+                            suffix: None,
+                            content_type: None,
                         },
                     ],
                     prefetch_candidates: vec![],

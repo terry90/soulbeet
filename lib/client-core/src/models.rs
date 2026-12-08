@@ -728,6 +728,10 @@ pub struct ConnectQueueItemDto {
     pub cover_art_id: Option<String>,
     #[serde(default)]
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -782,6 +786,10 @@ pub struct PlaybackSnapshotDto {
     pub queue_tracks_offset: usize,
     #[serde(default)]
     pub endless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 impl PlaybackSnapshotDto {
@@ -1020,9 +1028,13 @@ mod tests {
                 album: "Album".into(),
                 cover_art_id: Some("cov-1".into()),
                 duration_ms: 200_000,
+                suffix: Some("flac".into()),
+                content_type: Some("audio/flac".into()),
             }],
             queue_tracks_offset: 100,
             endless: true,
+            suffix: Some("flac".into()),
+            content_type: Some("audio/flac".into()),
         };
         assert_eq!(dto_snap.true_queue_index(), 100);
         assert_eq!(dto_snap.active_queue_track_row(), Some(0));

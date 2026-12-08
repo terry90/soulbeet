@@ -817,6 +817,8 @@ mod tests {
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
             endless: false,
+            suffix: None,
+            content_type: None,
         }
     }
 

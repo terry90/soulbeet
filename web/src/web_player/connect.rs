@@ -178,6 +178,8 @@ pub fn build_connect_queue_window_with_offset(
             album: t.album.clone().unwrap_or_default(),
             cover_art_id: t.cover_art_id.clone(),
             duration_ms: t.duration_secs.map(|s| u64::from(s) * 1000).unwrap_or(0),
+            suffix: t.suffix.clone(),
+            content_type: t.content_type.clone(),
         })
         .collect();
     (items, start)
@@ -208,6 +210,8 @@ pub fn connect_queue_item_to_player_track(
             .or_else(|| (!item.song_id.is_empty()).then(|| item.song_id.clone())),
         duration_secs: (item.duration_ms > 0).then_some((item.duration_ms / 1000) as u32),
         is_discovery: is_pending_discovery,
+        suffix: item.suffix.clone(),
+        content_type: item.content_type.clone(),
         ..Default::default()
     }
 }
@@ -421,6 +425,12 @@ pub fn build_mirrored_player_state(
         if snap.duration_ms > 0 {
             cur.duration_secs = Some((snap.duration_ms / 1000) as u32);
         }
+        if cur.suffix.is_none() {
+            cur.suffix = snap.suffix.clone();
+        }
+        if cur.content_type.is_none() {
+            cur.content_type = snap.content_type.clone();
+        }
         queue[local_idx] = cur.clone();
         Some(cur)
     } else if let Some(sid) = active_song_id {
@@ -451,6 +461,8 @@ pub fn build_mirrored_player_state(
                 .or_else(|| Some(sid.to_string())),
             duration_secs: (snap.duration_ms > 0).then_some((snap.duration_ms / 1000) as u32),
             is_discovery: snap.is_pending_discovery,
+            suffix: snap.suffix.clone(),
+            content_type: snap.content_type.clone(),
             ..Default::default()
         };
         queue.push(pt.clone());
@@ -548,6 +560,11 @@ pub fn build_connect_snapshot_from_parts(
         queue_tracks,
         queue_tracks_offset,
         endless: s.endless,
+        suffix: s.current_track.as_ref().and_then(|t| t.suffix.clone()),
+        content_type: s
+            .current_track
+            .as_ref()
+            .and_then(|t| t.content_type.clone()),
     }
 }
 
@@ -1920,6 +1937,8 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.queue_tracks == y.queue_tracks
                 && x.queue_tracks_offset == y.queue_tracks_offset
                 && x.endless == y.endless
+                && x.suffix == y.suffix
+                && x.content_type == y.content_type
         }
         _ => false,
     }
@@ -2033,9 +2052,26 @@ pub(super) fn resolve_hydrated_queue_index(
     Some(relative_idx.min(tracks.len() - 1))
 }
 
+#[cfg(any(feature = "web", test))]
+fn preserve_hydrated_track_fields(target: &mut PlayerTrack, live_active: &PlayerTrack) {
+    if target.replay_gain.is_none() {
+        target.replay_gain = live_active.replay_gain;
+    }
+    if target.suffix.is_none() {
+        target.suffix = live_active.suffix.clone();
+    }
+    if target.content_type.is_none() {
+        target.content_type = live_active.content_type.clone();
+    }
+    if target.codec_badge.is_none() {
+        target.codec_badge = live_active.codec_badge.clone();
+    }
+}
+
 /// Reconciles a background-hydrated `TransferPlayback` queue with the currently active track so
 /// `queue[queue_index].id == active_track.id` is always preserved even when earlier tracks fail
-/// to hydrate or the active track was absent from the sender's `queue_song_ids`.
+/// to hydrate or the active track was absent from the sender's `queue_song_ids`, while retaining
+/// any already-hydrated live fields (`replay_gain`, `suffix`, `content_type`, `codec_badge`).
 #[cfg(any(feature = "web", test))]
 pub(super) fn reconcile_transfer_hydrated_queue(
     mut tracks: Vec<PlayerTrack>,
@@ -2044,13 +2080,15 @@ pub(super) fn reconcile_transfer_hydrated_queue(
     active_track: &PlayerTrack,
 ) -> (Vec<PlayerTrack>, usize) {
     let relative_idx = requested_index.saturating_sub(window_start);
-    if tracks
-        .get(relative_idx)
-        .is_some_and(|t| t.id == active_track.id)
+    if let Some(target) = tracks
+        .get_mut(relative_idx)
+        .filter(|t| t.id == active_track.id)
     {
+        preserve_hydrated_track_fields(target, active_track);
         return (tracks, relative_idx);
     }
     if let Some(pos) = tracks.iter().position(|t| t.id == active_track.id) {
+        preserve_hydrated_track_fields(&mut tracks[pos], active_track);
         return (tracks, pos);
     }
     let insert_idx = relative_idx.min(tracks.len());
@@ -2388,9 +2426,17 @@ fn apply_remote_connect_command(
                         cover_art_id: snapshot.cover_art_id.clone().or_else(|| Some(song_id.clone())),
                         duration_secs: Some((snapshot.duration_ms / 1000) as u32),
                         is_discovery: snapshot.is_pending_discovery,
+                        suffix: snapshot.suffix.clone(),
+                        content_type: snapshot.content_type.clone(),
                         ..Default::default()
                     }
                 });
+                if pt.suffix.is_none() {
+                    pt.suffix = snapshot.suffix.clone();
+                }
+                if pt.content_type.is_none() {
+                    pt.content_type = snapshot.content_type.clone();
+                }
                 studio.normalize_pending_discovery_track(&mut pt);
                 studio.apply_curation_overrides(&mut pt);
                 cache.insert(song_id.clone(), pt.clone());
