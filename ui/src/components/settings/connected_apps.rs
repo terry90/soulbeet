@@ -191,9 +191,10 @@ fn AppList(
                 }
             }
         } else {
-            for app in apps {
-                SettingRow { key: "{app.grant_id}", stack: true,
-                    div { class: "flex justify-between items-start flex-wrap gap-3",
+            ul { class: "divide-y divide-beet-border-subtle",
+                for app in apps {
+                    li { key: "{app.grant_id}", class: "px-5 py-4 flex flex-col gap-3",
+                        div { class: "flex justify-between items-start flex-wrap gap-3",
                         div { class: "min-w-0 flex-1 space-y-1",
                             div { class: "flex flex-wrap items-center gap-2",
                                 span { class: "text-[14px] font-semibold text-beet-text-primary font-display", "{app.app_host}" }
@@ -280,6 +281,7 @@ fn AppList(
                                         "Admin library access (all users' folders)"
                                     }
                                 }
+                            }
                             }
                         }
                     }

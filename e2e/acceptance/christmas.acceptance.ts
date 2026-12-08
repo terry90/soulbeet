@@ -580,7 +580,7 @@ test('the Christmas playlist is filled through every injected failure by followi
       await loginViaUi(adminPage, { username: 'admin', password: mcpAdminPassword });
       await openSettings(adminPage);
       await adminPage.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
-      const aliceApp = adminPage.getByRole('region', { name: 'Connected Apps (MCP)' }).locator('div').filter({ hasText: `(${alice.username})` }).first();
+      const aliceApp = adminPage.getByRole('region', { name: 'Connected Apps (MCP)' }).locator('li').filter({ hasText: `(${alice.username})` });
       await expect(aliceApp).toContainText('127.0.0.1');
       await expect(aliceApp.getByRole('button', { name: 'Disconnect' })).toBeVisible();
       await expect(
