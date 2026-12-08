@@ -1,0 +1,853 @@
+//! Typed Rust/WASM bridge to the plain-JS Media Engine (`web/assets/audio_engine.js`).
+//!
+//! Pure DTOs, artwork URL resolution, next-track pre-resolution, and MediaSession action
+//! helpers compile under both `web` and `test` so native `cargo test` validates the full
+//! contract without requiring a browser runtime.
+
+use serde::{Deserialize, Serialize};
+use shared::client::NavidromeSessionInfo;
+use shared::replaygain::compute_replay_gain_linear;
+use ui::{
+    subsonic_cover_art_url, subsonic_stream_url, web_cover_art_url, PlaybackStatus, PlayerState,
+    PlayerTrack, RepeatMode,
+};
+
+const ARTWORK_SIZES: [u32; 4] = [96, 192, 256, 512];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeArtworkEntry {
+    pub src: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeMediaActions {
+    pub play: bool,
+    pub pause: bool,
+    pub previoustrack: bool,
+    pub nexttrack: bool,
+    pub seekto: bool,
+    pub stop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeNextTrackSpec {
+    pub track_id: String,
+    pub url: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork: Vec<BridgeArtworkEntry>,
+    pub duration: f64,
+    pub is_discovery: bool,
+    pub rg_linear: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeLoadTrackSpec {
+    pub track_id: String,
+    pub url: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork: Vec<BridgeArtworkEntry>,
+    pub duration: f64,
+    pub autoplay: bool,
+    pub defer_autoplay_until_metadata: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seek_secs: Option<f64>,
+    pub is_discovery: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub rg_linear: f32,
+    pub replay_gain_active: bool,
+    pub allow_gain_graph: bool,
+    pub repeat_one: bool,
+    pub remote_controlled: bool,
+    pub next_track: Option<BridgeNextTrackSpec>,
+    pub media_actions: BridgeMediaActions,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeGainSpec {
+    pub volume: f32,
+    pub muted: bool,
+    pub rg_linear: f32,
+    pub replay_gain_active: bool,
+    pub allow_gain_graph: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeMediaTrackMeta {
+    pub track_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub artwork: Vec<BridgeArtworkEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeMediaSessionSyncSpec {
+    pub remote_controlled: bool,
+    pub track: Option<BridgeMediaTrackMeta>,
+    pub actions: BridgeMediaActions,
+    pub force_position: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeEngineSnapshot {
+    #[serde(default)]
+    pub gen: u64,
+    #[serde(default)]
+    pub track_id: Option<String>,
+    #[serde(default)]
+    pub next_track_id: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub ended: bool,
+    #[serde(default, rename = "loop")]
+    pub loop_enabled: bool,
+    #[serde(default)]
+    pub ready_state: u16,
+    #[serde(default)]
+    pub current_time: f64,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub is_ios: bool,
+    #[serde(default)]
+    pub gain_stage: String,
+    #[serde(default)]
+    pub scrobble_accum_secs: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AudioEngineEvent {
+    #[serde(rename_all = "camelCase")]
+    Timeupdate {
+        gen: u64,
+        track_id: String,
+        current_time: f64,
+        duration: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Loadedmetadata {
+        gen: u64,
+        track_id: String,
+        duration: f64,
+        applied_seek: Option<f64>,
+        should_auto_resume: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Playing {
+        gen: u64,
+        track_id: String,
+        current_time: f64,
+        duration: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Buffering { gen: u64, track_id: String },
+    #[serde(rename_all = "camelCase")]
+    Pause {
+        gen: u64,
+        track_id: String,
+        current_time: f64,
+        duration: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Ended { gen: u64, track_id: String },
+    #[serde(rename_all = "camelCase")]
+    TrackAdvanced {
+        gen: u64,
+        from_track_id: String,
+        to_track_id: String,
+        duration: f64,
+        trigger: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    TrackRepeated { gen: u64, track_id: String },
+    #[serde(rename_all = "camelCase")]
+    Error {
+        gen: u64,
+        track_id: String,
+        code: u16,
+    },
+    #[serde(rename_all = "camelCase")]
+    PlayRejected {
+        gen: u64,
+        track_id: String,
+        not_allowed: bool,
+        name: String,
+        message: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ScrobbleNowPlaying { track_id: String },
+    #[serde(rename_all = "camelCase")]
+    ScrobbleSubmit { track_id: String },
+    #[serde(rename_all = "camelCase")]
+    MediaAction {
+        action: String,
+        seek_time: Option<f64>,
+    },
+    #[serde(rename_all = "camelCase")]
+    VisibilitySync {
+        gen: u64,
+        track_id: String,
+        paused: bool,
+        ended: bool,
+        ready_state: u16,
+        current_time: f64,
+        duration: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    PageHide {
+        gen: u64,
+        track_id: String,
+        current_time: f64,
+        duration: f64,
+    },
+}
+
+pub fn resolve_absolute_url(raw: &str, origin: Option<&str>) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("https://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("blob:")
+    {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.starts_with('/') && !trimmed.starts_with("//") {
+        if let Some(orig) = origin.map(str::trim).filter(|o| !o.is_empty()) {
+            return Some(format!("{}{trimmed}", orig.trim_end_matches('/')));
+        }
+        return Some(trimmed.to_string());
+    }
+    None
+}
+
+fn has_subsonic_query_auth(nav: &NavidromeSessionInfo) -> bool {
+    !nav.subsonic_token.trim().is_empty() && !nav.subsonic_salt.trim().is_empty()
+}
+
+fn extract_cover_art_id(track: &PlayerTrack) -> Option<String> {
+    if let Some(cid) = track
+        .cover_art_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(cid.to_string());
+    }
+    let raw = track.cover_art_url.as_deref()?.trim();
+    let rest = raw.strip_prefix("/api/cover-art/")?;
+    let base = rest.split('?').next().unwrap_or("").trim();
+    if base.is_empty() {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+/// Builds MediaSession artwork URLs. When Subsonic `u/t/s` credentials are available,
+/// prefers `getCoverArt.view` URLs so iOS Lock Screen artwork fetches succeed even when
+/// iOS isolates `HttpOnly` session cookies from background media artwork fetchers.
+pub fn build_bridge_artwork_entries(
+    track: &PlayerTrack,
+    nav: Option<&NavidromeSessionInfo>,
+    origin: Option<&str>,
+) -> Vec<BridgeArtworkEntry> {
+    if let Some(cid) = extract_cover_art_id(track) {
+        if let Some(info) = nav.filter(|n| has_subsonic_query_auth(n)) {
+            return ARTWORK_SIZES
+                .into_iter()
+                .filter_map(|size| {
+                    let path = subsonic_cover_art_url(info, &cid, size);
+                    let src = resolve_absolute_url(&path, origin)?;
+                    Some(BridgeArtworkEntry {
+                        src,
+                        sizes: Some(format!("{size}x{size}")),
+                    })
+                })
+                .collect();
+        }
+        return ARTWORK_SIZES
+            .into_iter()
+            .filter_map(|size| {
+                let path = web_cover_art_url(&cid, size);
+                let src = resolve_absolute_url(&path, origin)?;
+                Some(BridgeArtworkEntry {
+                    src,
+                    sizes: Some(format!("{size}x{size}")),
+                })
+            })
+            .collect();
+    }
+
+    let Some(raw_url) = track
+        .cover_art_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Vec::new();
+    };
+    resolve_absolute_url(raw_url, origin)
+        .map(|src| vec![BridgeArtworkEntry { src, sizes: None }])
+        .unwrap_or_default()
+}
+
+pub fn build_media_track_meta(
+    track: &PlayerTrack,
+    nav: Option<&NavidromeSessionInfo>,
+    origin: Option<&str>,
+) -> BridgeMediaTrackMeta {
+    BridgeMediaTrackMeta {
+        track_id: track.id.clone(),
+        title: track.title.trim().to_string(),
+        artist: track.artist.trim().to_string(),
+        album: track
+            .album
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string(),
+        artwork: build_bridge_artwork_entries(track, nav, origin),
+    }
+}
+
+/// Returns `true` when the engine should loop the active track in place without
+/// re-opening the HTTP stream (`RepeatMode::One` or a single-track `RepeatMode::All` queue).
+pub fn should_repeat_one(state: &PlayerState) -> bool {
+    state.current_track.is_some()
+        && (state.repeat == RepeatMode::One
+            || (state.repeat == RepeatMode::All && state.queue.len() == 1))
+}
+
+pub fn compute_track_rg_linear(track: &PlayerTrack, state: &PlayerState) -> f32 {
+    compute_replay_gain_linear(
+        track.replay_gain.as_ref(),
+        state.replay_gain_mode,
+        state.replay_gain_preamp_db,
+        state.is_album_context(),
+        true,
+    )
+}
+
+/// Builds the pre-resolved next-track spec for `audio_engine.js` so track transitions
+/// execute synchronously in JS without waiting on WASM, Dioxus renders, or network RPCs.
+pub fn build_next_track_spec<F>(
+    state: &PlayerState,
+    nav: Option<&NavidromeSessionInfo>,
+    origin: Option<&str>,
+    is_pending_discovery: F,
+) -> Option<BridgeNextTrackSpec>
+where
+    F: Fn(&str) -> bool,
+{
+    if state.remote_device_id.is_some() || should_repeat_one(state) {
+        return None;
+    }
+    let info = nav?;
+    let next = state.peek_next_track()?;
+    if next.id.trim().is_empty() {
+        return None;
+    }
+    if state.offline_only && !next.is_offline_cached {
+        return None;
+    }
+    let url = subsonic_stream_url(info, &next.id);
+    Some(BridgeNextTrackSpec {
+        track_id: next.id.clone(),
+        url,
+        title: next.title.trim().to_string(),
+        artist: next.artist.trim().to_string(),
+        album: next
+            .album
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string(),
+        artwork: build_bridge_artwork_entries(next, Some(info), origin),
+        duration: next.duration_secs.map(f64::from).unwrap_or(0.0),
+        is_discovery: next.is_discovery || is_pending_discovery(&next.id),
+        rg_linear: compute_track_rg_linear(next, state),
+    })
+}
+
+pub fn build_media_actions(state: &PlayerState, remote_controlled: bool) -> BridgeMediaActions {
+    if remote_controlled || state.current_track.is_none() {
+        return BridgeMediaActions::default();
+    }
+    let timeline_active = !matches!(state.status, PlaybackStatus::Idle | PlaybackStatus::Error(_));
+    let has_next = state.has_next_track()
+        || (state.endless && state.repeat == RepeatMode::Off && !state.offline_only);
+    BridgeMediaActions {
+        play: true,
+        pause: timeline_active,
+        previoustrack: !state.queue.is_empty(),
+        nexttrack: has_next,
+        seekto: timeline_active,
+        stop: timeline_active,
+    }
+}
+
+pub fn media_error_message(code: u16) -> String {
+    match code {
+        2 => "Network error while streaming track".to_string(),
+        3 => "Audio decoding error".to_string(),
+        4 => "Unsupported audio source or unreachable Navidrome".to_string(),
+        _ => "Playback error".to_string(),
+    }
+}
+
+#[cfg(feature = "web")]
+pub struct JsAudioBridge {
+    engine: js_sys::Object,
+    _on_event: wasm_bindgen::closure::Closure<dyn FnMut(String)>,
+    origin: Option<String>,
+}
+
+#[cfg(feature = "web")]
+impl JsAudioBridge {
+    pub fn create<F>(mut on_event: F) -> Option<Self>
+    where
+        F: FnMut(AudioEngineEvent) + 'static,
+    {
+        use wasm_bindgen::closure::Closure;
+        use wasm_bindgen::{JsCast, JsValue};
+
+        let window = web_sys::window()?;
+        let origin = window
+            .location()
+            .origin()
+            .ok()
+            .filter(|o| !o.trim().is_empty() && o != "null");
+
+        let namespace_key = JsValue::from_str("__soulbeetAudio");
+        let ns = js_sys::Reflect::get(&window, &namespace_key)
+            .ok()?
+            .dyn_into::<js_sys::Object>()
+            .ok()?;
+        let create_fn = js_sys::Reflect::get(&ns, &JsValue::from_str("create"))
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+
+        let cb = Closure::<dyn FnMut(String)>::new(move |raw_json: String| {
+            match serde_json::from_str::<AudioEngineEvent>(&raw_json) {
+                Ok(ev) => on_event(ev),
+                Err(err) => {
+                    dioxus::logger::tracing::warn!(
+                        "Failed to deserialize audio_engine.js event ({err}): {raw_json}"
+                    );
+                }
+            }
+        });
+
+        let engine_val = create_fn
+            .call1(&ns, cb.as_ref().unchecked_ref())
+            .ok()?;
+        let engine = engine_val.dyn_into::<js_sys::Object>().ok()?;
+
+        Some(Self {
+            engine,
+            _on_event: cb,
+            origin,
+        })
+    }
+
+    pub fn origin(&self) -> Option<&str> {
+        self.origin.as_deref()
+    }
+
+    fn call_method_json<T: Serialize>(&self, method: &str, payload: &T) -> Option<wasm_bindgen::JsValue> {
+        use wasm_bindgen::{JsCast, JsValue};
+        let json = serde_json::to_string(payload).ok()?;
+        let js_arg = js_sys::JSON::parse(&json).ok()?;
+        let func = js_sys::Reflect::get(&self.engine, &JsValue::from_str(method))
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        func.call1(&self.engine, &js_arg).ok()
+    }
+
+    fn call_method_no_args(&self, method: &str) -> Option<wasm_bindgen::JsValue> {
+        use wasm_bindgen::{JsCast, JsValue};
+        let func = js_sys::Reflect::get(&self.engine, &JsValue::from_str(method))
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        func.call0(&self.engine).ok()
+    }
+
+    fn call_method_one_arg(
+        &self,
+        method: &str,
+        arg: &wasm_bindgen::JsValue,
+    ) -> Option<wasm_bindgen::JsValue> {
+        use wasm_bindgen::{JsCast, JsValue};
+        let func = js_sys::Reflect::get(&self.engine, &JsValue::from_str(method))
+            .ok()?
+            .dyn_into::<js_sys::Function>()
+            .ok()?;
+        func.call1(&self.engine, arg).ok()
+    }
+
+    pub fn load_track(&self, spec: &BridgeLoadTrackSpec) -> u64 {
+        self.call_method_json("loadTrack", spec)
+            .and_then(|v| v.as_f64())
+            .map(|n| n.max(0.0) as u64)
+            .unwrap_or(0)
+    }
+
+    pub fn set_next_track(&self, spec: Option<&BridgeNextTrackSpec>) {
+        match spec {
+            Some(next) => {
+                let _ = self.call_method_json("setNextTrack", next);
+            }
+            None => {
+                let _ = self.call_method_one_arg("setNextTrack", &wasm_bindgen::JsValue::NULL);
+            }
+        }
+    }
+
+    pub fn set_repeat_one(&self, enabled: bool) {
+        let _ = self.call_method_one_arg(
+            "setRepeatOne",
+            &wasm_bindgen::JsValue::from_bool(enabled),
+        );
+    }
+
+    pub fn set_gain(&self, spec: &BridgeGainSpec) {
+        let _ = self.call_method_json("setGain", spec);
+    }
+
+    pub fn sync_media_session(&self, spec: &BridgeMediaSessionSyncSpec) {
+        let _ = self.call_method_json("syncMediaSession", spec);
+    }
+
+    pub fn play(&self, allow_gain_graph: bool) -> u64 {
+        self.call_method_one_arg(
+            "play",
+            &wasm_bindgen::JsValue::from_bool(allow_gain_graph),
+        )
+        .and_then(|v| v.as_f64())
+        .map(|n| n.max(0.0) as u64)
+        .unwrap_or(0)
+    }
+
+    pub fn pause(&self) {
+        let _ = self.call_method_no_args("pause");
+    }
+
+    pub fn seek(&self, secs: f64) {
+        let _ = self.call_method_one_arg("seek", &wasm_bindgen::JsValue::from_f64(secs));
+    }
+
+    pub fn clear(&self) -> u64 {
+        self.call_method_no_args("clear")
+            .and_then(|v| v.as_f64())
+            .map(|n| n.max(0.0) as u64)
+            .unwrap_or(0)
+    }
+
+    pub fn set_discovery(&self, track_id: &str, is_discovery: bool) {
+        use wasm_bindgen::{JsCast, JsValue};
+        let Ok(func_val) = js_sys::Reflect::get(&self.engine, &JsValue::from_str("setDiscovery"))
+        else {
+            return;
+        };
+        if let Ok(func) = func_val.dyn_into::<js_sys::Function>() {
+            let _ = func.call2(
+                &self.engine,
+                &JsValue::from_str(track_id),
+                &JsValue::from_bool(is_discovery),
+            );
+        }
+    }
+
+    pub fn mark_discovery(&self, track_id: &str) {
+        self.set_discovery(track_id, true);
+    }
+
+    pub fn snapshot(&self) -> BridgeEngineSnapshot {
+        self.call_method_no_args("getSnapshot")
+            .and_then(|val| js_sys::JSON::stringify(&val).ok())
+            .and_then(|s| s.as_string())
+            .and_then(|json| serde_json::from_str::<BridgeEngineSnapshot>(&json).ok())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(feature = "web")]
+impl Drop for JsAudioBridge {
+    fn drop(&mut self) {
+        let _ = self.call_method_no_args("destroy");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_track(id: &str, title: &str) -> PlayerTrack {
+        PlayerTrack {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration_secs: Some(200),
+            cover_art_id: Some(format!("cov-{id}")),
+            cover_art_url: Some(format!("/api/cover-art/cov-{id}?size=300")),
+            ..Default::default()
+        }
+    }
+
+    fn sample_nav(with_subsonic_auth: bool) -> NavidromeSessionInfo {
+        NavidromeSessionInfo {
+            base_url: "/api/navidrome-proxy".to_string(),
+            username: "alice".to_string(),
+            subsonic_token: if with_subsonic_auth {
+                "tok123".to_string()
+            } else {
+                String::new()
+            },
+            subsonic_salt: if with_subsonic_auth {
+                "salt456".to_string()
+            } else {
+                String::new()
+            },
+            api_version: "1.16.1".to_string(),
+            client_name: "Soulbeet".to_string(),
+            server_version: None,
+        }
+    }
+
+    #[test]
+    fn artwork_entries_prefer_subsonic_query_auth_when_available() {
+        let track = sample_track("s1", "Song 1");
+        let nav = sample_nav(true);
+        let entries = build_bridge_artwork_entries(&track, Some(&nav), Some("https://music.test"));
+        assert_eq!(entries.len(), 4);
+        assert!(entries[0]
+            .src
+            .starts_with("https://music.test/api/navidrome-proxy/rest/getCoverArt.view?id=cov-s1&size=96&"));
+        assert!(entries[0].src.contains("t=tok123"));
+        assert!(entries[0].src.contains("s=salt456"));
+        assert_eq!(entries[3].sizes.as_deref(), Some("512x512"));
+    }
+
+    #[test]
+    fn artwork_entries_fallback_to_cover_art_proxy_without_subsonic_auth() {
+        let track = sample_track("s1", "Song 1");
+        let nav = sample_nav(false);
+        let entries = build_bridge_artwork_entries(&track, Some(&nav), Some("https://music.test"));
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].src, "https://music.test/api/cover-art/cov-s1?size=96");
+    }
+
+    #[test]
+    fn build_next_track_spec_respects_repeat_and_offline_guard() {
+        let nav = sample_nav(true);
+        let mut state = PlayerState::default();
+        let t1 = sample_track("s1", "One");
+        let t2 = sample_track("s2", "Two");
+        state.queue = vec![t1.clone(), t2.clone()];
+        state.queue_index = Some(0);
+        state.current_track = Some(t1);
+
+        let next = build_next_track_spec(&state, Some(&nav), Some("https://music.test"), |_| false)
+            .expect("should resolve next track");
+        assert_eq!(next.track_id, "s2");
+        assert!(next.url.contains("/rest/stream.view?id=s2&"));
+
+        // RepeatMode::One loops current track in place; next_track must be None.
+        state.repeat = RepeatMode::One;
+        assert!(should_repeat_one(&state));
+        assert!(build_next_track_spec(&state, Some(&nav), None, |_| false).is_none());
+
+        // Offline-only blocks uncached next track.
+        state.repeat = RepeatMode::Off;
+        state.offline_only = true;
+        assert!(build_next_track_spec(&state, Some(&nav), None, |_| false).is_none());
+    }
+
+    #[test]
+    fn build_next_track_spec_wraps_on_repeat_all_and_loops_single_track() {
+        let nav = sample_nav(true);
+        let mut state = PlayerState::default();
+        let t1 = sample_track("s1", "One");
+        let t2 = sample_track("s2", "Two");
+        state.queue = vec![t1.clone(), t2.clone()];
+        state.queue_index = Some(1);
+        state.current_track = Some(t2);
+        state.repeat = RepeatMode::All;
+
+        let next = build_next_track_spec(&state, Some(&nav), None, |_| false)
+            .expect("repeat all should wrap to index 0");
+        assert_eq!(next.track_id, "s1");
+
+        // Single-track RepeatMode::All uses repeat_one in-place loop.
+        state.queue = vec![t1.clone()];
+        state.queue_index = Some(0);
+        state.current_track = Some(t1);
+        assert!(should_repeat_one(&state));
+        assert!(build_next_track_spec(&state, Some(&nav), None, |_| false).is_none());
+    }
+
+    #[test]
+    fn media_actions_keep_next_enabled_when_endless_is_on() {
+        let mut state = PlayerState::default();
+        let t1 = sample_track("s1", "Only");
+        state.queue = vec![t1.clone()];
+        state.queue_index = Some(0);
+        state.current_track = Some(t1);
+        state.status = PlaybackStatus::Playing;
+        state.endless = false;
+
+        let actions_off = build_media_actions(&state, false);
+        assert!(!actions_off.nexttrack);
+
+        state.endless = true;
+        let actions_on = build_media_actions(&state, false);
+        assert!(actions_on.nexttrack);
+
+        // RepeatMode::One disables Endless refill, so single-track queue disables nexttrack.
+        state.repeat = RepeatMode::One;
+        let actions_repeat_one = build_media_actions(&state, false);
+        assert!(!actions_repeat_one.nexttrack);
+    }
+
+    #[test]
+    fn audio_engine_events_deserialize_from_js_json() {
+        let adv: AudioEngineEvent = serde_json::from_str(
+            r#"{"type":"trackAdvanced","gen":4,"fromTrackId":"a","toTrackId":"b","duration":185.5,"trigger":"ios_preempt"}"#,
+        )
+        .expect("trackAdvanced");
+        assert_eq!(
+            adv,
+            AudioEngineEvent::TrackAdvanced {
+                gen: 4,
+                from_track_id: "a".to_string(),
+                to_track_id: "b".to_string(),
+                duration: 185.5,
+                trigger: "ios_preempt".to_string(),
+            }
+        );
+
+        let scrob: AudioEngineEvent =
+            serde_json::from_str(r#"{"type":"scrobbleSubmit","trackId":"s42"}"#)
+                .expect("scrobbleSubmit");
+        assert_eq!(
+            scrob,
+            AudioEngineEvent::ScrobbleSubmit {
+                track_id: "s42".to_string()
+            }
+        );
+
+        let vis: AudioEngineEvent = serde_json::from_str(
+            r#"{"type":"visibilitySync","gen":2,"trackId":"s1","paused":false,"ended":false,"readyState":4,"currentTime":45.2,"duration":210.0}"#,
+        )
+        .expect("visibilitySync");
+        assert!(matches!(
+            vis,
+            AudioEngineEvent::VisibilitySync {
+                paused: false,
+                ready_state: 4,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn bridge_command_dtos_serialize_camel_case_wire_contract() {
+        let track = sample_track("s1", "  Song 1  ");
+        let nav = sample_nav(true);
+        let meta = build_media_track_meta(&track, Some(&nav), Some("https://music.test"));
+        assert_eq!(meta.title, "Song 1");
+        assert_eq!(meta.artwork.len(), 4);
+
+        let load = BridgeLoadTrackSpec {
+            track_id: meta.track_id.clone(),
+            url: "/api/navidrome-proxy/rest/stream.view?id=s1".to_string(),
+            title: meta.title.clone(),
+            artist: meta.artist.clone(),
+            album: meta.album.clone(),
+            artwork: meta.artwork.clone(),
+            duration: 200.0,
+            autoplay: true,
+            defer_autoplay_until_metadata: false,
+            seek_secs: Some(12.5),
+            is_discovery: false,
+            volume: 0.8,
+            muted: false,
+            rg_linear: 0.9,
+            replay_gain_active: true,
+            allow_gain_graph: true,
+            repeat_one: false,
+            remote_controlled: false,
+            next_track: None,
+            media_actions: BridgeMediaActions::default(),
+        };
+        let load_json = serde_json::to_value(&load).unwrap();
+        assert_eq!(load_json["trackId"], "s1");
+        assert_eq!(load_json["deferAutoplayUntilMetadata"], false);
+        assert_eq!(load_json["replayGainActive"], true);
+        assert_eq!(load_json["repeatOne"], false);
+
+        let gain = BridgeGainSpec {
+            volume: 0.5,
+            muted: false,
+            rg_linear: 1.2,
+            replay_gain_active: true,
+            allow_gain_graph: true,
+        };
+        let gain_json = serde_json::to_value(&gain).unwrap();
+        assert_eq!(gain_json["rgLinear"], serde_json::json!(1.2f32));
+        assert_eq!(gain_json["allowGainGraph"], true);
+
+        let sync = BridgeMediaSessionSyncSpec {
+            remote_controlled: false,
+            track: Some(meta),
+            actions: BridgeMediaActions {
+                play: true,
+                pause: true,
+                previoustrack: true,
+                nexttrack: true,
+                seekto: true,
+                stop: true,
+            },
+            force_position: true,
+        };
+        let sync_json = serde_json::to_value(&sync).unwrap();
+        assert_eq!(sync_json["forcePosition"], true);
+        assert_eq!(sync_json["track"]["trackId"], "s1");
+
+        let snap: BridgeEngineSnapshot = serde_json::from_str(
+            r#"{"gen":3,"trackId":"s1","nextTrackId":"s2","paused":false,"ended":false,"loop":true,"readyState":4,"currentTime":42.5,"duration":200.0,"isIos":true,"gainStage":"uninit","scrobbleAccumSecs":40.0}"#,
+        )
+        .unwrap();
+        assert_eq!(snap.gen, 3);
+        assert!(snap.loop_enabled);
+        assert!(snap.is_ios);
+        assert_eq!(snap.next_track_id.as_deref(), Some("s2"));
+
+        assert!(media_error_message(2).contains("Network"));
+        assert!(media_error_message(3).contains("decoding"));
+        assert!(media_error_message(4).contains("Unsupported"));
+        assert_eq!(media_error_message(99), "Playback error");
+    }
+}

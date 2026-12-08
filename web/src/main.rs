@@ -13,12 +13,12 @@ use views::{
     SsoLinkResultPage, StudioShell,
 };
 
+#[cfg(any(feature = "web", test))]
+mod audio_bridge;
 mod auth;
 #[cfg(feature = "server")]
 mod compression;
 mod fonts;
-#[cfg(any(feature = "web", test))]
-mod media_session;
 mod navidrome_web;
 mod shortcuts;
 mod views;
@@ -72,6 +72,80 @@ const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/tailwind.css");
 const MIX_SLEEVE_ANIM_JS: Asset = asset!("/assets/mix_sleeve_animations.js");
 const OLED_PREPAINT_SCRIPT: &str = "try { if (localStorage.getItem('soulbeet_oled_mode') === 'true') document.documentElement.setAttribute('data-oled', 'true'); } catch (_) {}";
+
+#[cfg(feature = "server")]
+fn pwa_assets_router() -> axum::Router {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+    use axum::routing::get;
+
+    const MANIFEST_JSON: &[u8] = include_bytes!("../assets/manifest.webmanifest");
+    const AUDIO_ENGINE_JS: &[u8] = include_bytes!("../assets/audio_engine.js");
+    const APPLE_TOUCH_ICON_PNG: &[u8] = include_bytes!("../assets/apple-touch-icon.png");
+    const ICON_192_PNG: &[u8] = include_bytes!("../assets/icon-192.png");
+    const ICON_512_PNG: &[u8] = include_bytes!("../assets/icon-512.png");
+
+    axum::Router::new()
+        .route(
+            "/audio_engine.js",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                        (CACHE_CONTROL, "public, max-age=3600"),
+                    ],
+                    AUDIO_ENGINE_JS,
+                )
+            }),
+        )
+        .route(
+            "/manifest.webmanifest",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+                        (CACHE_CONTROL, "public, max-age=3600"),
+                    ],
+                    MANIFEST_JSON,
+                )
+            }),
+        )
+        .route(
+            "/apple-touch-icon.png",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "image/png"),
+                        (CACHE_CONTROL, "public, max-age=86400"),
+                    ],
+                    APPLE_TOUCH_ICON_PNG,
+                )
+            }),
+        )
+        .route(
+            "/icon-192.png",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "image/png"),
+                        (CACHE_CONTROL, "public, max-age=86400"),
+                    ],
+                    ICON_192_PNG,
+                )
+            }),
+        )
+        .route(
+            "/icon-512.png",
+            get(|| async {
+                (
+                    [
+                        (CONTENT_TYPE, "image/png"),
+                        (CACHE_CONTROL, "public, max-age=86400"),
+                    ],
+                    ICON_512_PNG,
+                )
+            }),
+        )
+}
 
 #[cfg(feature = "server")]
 fn server_bind_addr() -> std::net::SocketAddr {
@@ -216,6 +290,7 @@ fn main() {
                     ))
                     .merge(api::oidc::router())
                     .merge(api::healthz::router())
+                    .merge(pwa_assets_router())
                     .merge(api::cover_art::router())
                     .merge(api::navidrome_proxy::router())
                     .layer(axum::middleware::map_response(security_headers))
@@ -706,5 +781,75 @@ mod tests {
             preserved.headers()[CONTENT_SECURITY_POLICY],
             "default-src 'none'; sandbox"
         );
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn pwa_assets_router_serves_manifest_and_png_icons() {
+        use axum::body::to_bytes;
+        use axum::http::{header::CONTENT_TYPE, Request, StatusCode};
+        use tower::ServiceExt;
+
+        let app = pwa_assets_router();
+
+        let manifest_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/manifest.webmanifest")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(manifest_resp.status(), StatusCode::OK);
+        assert!(manifest_resp.headers()[CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("application/manifest+json"));
+        let manifest_bytes = to_bytes(manifest_resp.into_body(), 64 * 1024).await.unwrap();
+        let manifest_json: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest_json["display"], "standalone");
+        assert_eq!(manifest_json["icons"].as_array().unwrap().len(), 2);
+
+        let engine_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/audio_engine.js")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(engine_resp.status(), StatusCode::OK);
+        assert!(engine_resp.headers()[CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .contains("application/javascript"));
+        let engine_bytes = to_bytes(engine_resp.into_body(), 256 * 1024).await.unwrap();
+        assert!(std::str::from_utf8(&engine_bytes)
+            .unwrap()
+            .contains("__soulbeetAudio"));
+
+        for icon_path in ["/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(icon_path)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "icon {icon_path} must return 200");
+            assert_eq!(resp.headers()[CONTENT_TYPE], "image/png");
+            let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "icon {icon_path} must be a valid PNG"
+            );
+        }
     }
 }
