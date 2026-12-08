@@ -716,7 +716,11 @@ fn FolderSettingsForm(
                                                                         discovery_profiles: Some(new_profiles),
                                                                         ..Default::default()
                                                                     };
-                                                                    discovery_saver.save(Ok(change), show_profiles)
+                                                                    discovery_saver.save_with_callback(
+                                                                        Ok(change),
+                                                                        show_profiles,
+                                                                        on_discovery_settings_changed,
+                                                                    )
                                                                 },
                                                                 "{label}"
                                                             }
@@ -743,9 +747,13 @@ fn FolderSettingsForm(
                                                                             discovery_playlist_name: Some(names.to_string()),
                                                                             ..Default::default()
                                                                         };
-                                                                        discovery_saver.save(Ok(change), move |s: &UserSettings| {
-                                                                            show_profile(&s.discovery_playlist_name, value, field, name_text)
-                                                                        })
+                                                                        discovery_saver.save_with_callback(
+                                                                            Ok(change),
+                                                                            move |s: &UserSettings| {
+                                                                                show_profile(&s.discovery_playlist_name, value, field, name_text)
+                                                                            },
+                                                                            on_discovery_settings_changed,
+                                                                        )
                                                                     }
                                                                 },
                                                                 placeholder: value,

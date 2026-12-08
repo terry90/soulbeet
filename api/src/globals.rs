@@ -736,7 +736,7 @@ async fn run_automation() {
             }
         };
 
-        match (folder, expirable_by_user.get(&user.id)) {
+        match (&folder, expirable_by_user.get(&user.id)) {
             (None, _) => {}
             (Some(_), None) => info!(
                 "Automation: the rating sync of user {} failed, so no track expires",
@@ -746,7 +746,7 @@ async fn run_automation() {
                 let expired = crate::core::discovery::expire_in(
                     &crate::db::DB,
                     &crate::import_queue::IMPORT_QUEUE,
-                    &folder,
+                    folder,
                     &lifetime_map,
                     now,
                     expirable,
@@ -766,19 +766,130 @@ async fn run_automation() {
             }
         }
 
+        let Some(ref folder) = folder else {
+            continue;
+        };
+
+        // Check cheaply whether any enabled rolling profile or active seasonal pack needs tracks
+        // before claiming DISCOVERY_PROGRESS so idle cycles stay silent.
+        let selected_profiles = crate::core::discovery::parse_profiles(&settings.discovery_profiles);
+        let track_counts = settings.parse_track_counts();
+        let mut initial_profiles = Vec::with_capacity(selected_profiles.len());
+        let mut needs_rolling = false;
+        for profile in &selected_profiles {
+            let profile_name = profile.name();
+            let target = track_counts.get(profile_name).copied().unwrap_or(10) as usize;
+            let existing =
+                crate::models::discovery_playlist::DiscoveryTrackRow::get_pending_by_folder_and_profile_in(
+                    &crate::db::DB,
+                    &folder.id,
+                    profile_name,
+                )
+                .await
+                .map(|v| v.len())
+                .unwrap_or(0);
+            let phase = if target.saturating_sub(existing) == 0 {
+                shared::navidrome::ProfilePhase::Skipped
+            } else {
+                needs_rolling = true;
+                shared::navidrome::ProfilePhase::Waiting
+            };
+            initial_profiles.push(shared::navidrome::ProfileProgress {
+                profile: profile_name.to_string(),
+                phase,
+                current: 0,
+                total: 0,
+            });
+        }
+
+        let mut needs_seasonal = false;
+        if !needs_rolling && settings.discovery_seasonal_enabled {
+            if let Ok((_, active_seasonal)) =
+                crate::core::contextual::list_calendar_active_seasonal_defs_in(
+                    &crate::db::DB,
+                    user_id,
+                    now,
+                )
+                .await
+            {
+                for (def, _) in &active_seasonal {
+                    let count =
+                        crate::models::discovery_playlist::DiscoveryTrackRow::get_pending_by_folder_and_pack_in(
+                            &crate::db::DB,
+                            &folder.id,
+                            &def.slug,
+                        )
+                        .await
+                        .map(|v| v.len())
+                        .unwrap_or(0);
+                    if seasonal_pack_needs_fill(count, def.target_tracks) {
+                        needs_seasonal = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !needs_rolling && !needs_seasonal {
+            continue;
+        }
+
+        let progress = shared::navidrome::DiscoveryProgress {
+            status: shared::navidrome::GenerationStatus::Running,
+            profiles: initial_profiles,
+            started_at: Some(chrono::Utc::now().to_rfc3339()),
+            ..Default::default()
+        };
+        let claimed = {
+            let mut map = DISCOVERY_PROGRESS.write().await;
+            crate::core::discovery::claim_run(&mut map, user_id, progress.clone()).is_ok()
+        };
+        if !claimed {
+            info!(
+                "Automation: discovery already running for {}, skipping refill",
+                user.username
+            );
+            continue;
+        }
+        let u = UserId::new(user_id);
+        crate::events::broadcast_discovery_progress(&u, progress);
+        crate::events::notify_user(
+            &u,
+            &[
+                shared::events::StateDomain::Discovery,
+                shared::events::StateDomain::Mixes,
+            ],
+            None,
+            None,
+        );
+
         // Refill any gaps (generate_discovery_playlist_internal accounts for existing tracks)
-        match crate::server_fns::discovery::generate_discovery_playlist_internal(user_id).await {
-            Ok(result) if result.total_imported > 0 => {
+        let outcome = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            crate::server_fns::discovery::generate_discovery_playlist_internal(user_id),
+        ))
+        .await;
+        match &outcome {
+            Ok(Ok(result)) if result.total_imported > 0 => {
                 info!(
                     "Automation: refilled {} tracks for user {}",
                     result.total_imported, user.username
                 );
             }
-            Ok(_) => {}
-            Err(e) => info!(
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => info!(
                 "Automation: refill failed for {}: {}",
                 user.username, e.message
             ),
+            Err(_) => warn!(
+                "Automation: discovery refill panicked for user {}",
+                user.username
+            ),
+        }
+        let (finalized, queued) =
+            crate::server_fns::discovery::finalize_progress_and_drain(user_id, outcome).await;
+        crate::server_fns::discovery::broadcast_finalized_progress(user_id, finalized);
+        if !queued.is_empty() {
+            crate::server_fns::discovery::start_targeted_rolling_generation(user_id, queued).await;
         }
     }
 }

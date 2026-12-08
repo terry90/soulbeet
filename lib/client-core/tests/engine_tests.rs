@@ -8159,3 +8159,672 @@ async fn offline_one_star_rating_excludes_track_from_online_endless_next_and_sta
 
     server.abort();
 }
+
+#[tokio::test]
+async fn pending_discovery_sync_keeps_seasonal_flags_but_excludes_seasonal_from_triage_and_auto() {
+    use client_core::auto_browse::AUTO_FOR_YOU_TRIAGE;
+    use client_core::db::is_song_pending_discovery;
+
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let pending_hits = Arc::new(AtomicUsize::new(0));
+    let triage_hits = Arc::new(AtomicUsize::new(0));
+
+    let base_for_boot = base_holder.clone();
+    let pending_hits_h = pending_hits.clone();
+    let triage_hits_h = triage_hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(move || {
+                let base_for_boot = base_for_boot.clone();
+                async move {
+                    let base_url = base_for_boot.lock().await.clone();
+                    Json(json!({
+                        "user_id": "u1",
+                        "username": "alice",
+                        "is_admin": false,
+                        "navidrome": {
+                            "base_url": base_url,
+                            "username": "alice",
+                            "subsonic_salt": "salt",
+                            "subsonic_token": "token",
+                            "api_version": "1.16.1",
+                            "client_name": "Soulbeet"
+                        },
+                        "promote_threshold": 3,
+                        "auto_delete_enabled": true,
+                        "discovery_enabled": true
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/pending",
+            get(move || {
+                let pending_hits_h = pending_hits_h.clone();
+                async move {
+                    pending_hits_h.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([
+                        {
+                            "id": "dt-rolling",
+                            "song_id": "s-rolling",
+                            "artist": "Rolling Artist",
+                            "title": "Rolling Track",
+                            "album": "Discovery Album",
+                            "path": "Discovery/Balanced/Rolling.flac",
+                            "folder_id": "f1",
+                            "profile": "Balanced",
+                            "rating": null,
+                            "status": "Pending",
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "exclude_from_core_taste": false,
+                            "pack_slug": null
+                        },
+                        {
+                            "id": "dt-seasonal",
+                            "song_id": "s-seasonal",
+                            "artist": "Winter Artist",
+                            "title": "Winter Song",
+                            "album": "Holiday Album",
+                            "path": "Discovery/Seasonal/winter_holiday/Winter.flac",
+                            "folder_id": "f1",
+                            "profile": "Seasonal:winter_holiday",
+                            "rating": null,
+                            "status": "Pending",
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "exclude_from_core_taste": true,
+                            "pack_slug": "winter_holiday"
+                        },
+                        {
+                            "id": "dt-seasonal-profile-only",
+                            "song_id": "s-seasonal-2",
+                            "artist": "Summer Artist",
+                            "title": "Summer Song",
+                            "album": "Summer Album",
+                            "path": "Discovery/Seasonal/summer_vibes/Summer.flac",
+                            "folder_id": "f1",
+                            "profile": "Seasonal:summer_vibes",
+                            "rating": null,
+                            "status": "Pending",
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "exclude_from_core_taste": true,
+                            "pack_slug": null
+                        }
+                    ]))
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/triage",
+            get(move || {
+                let triage_hits_h = triage_hits_h.clone();
+                async move {
+                    triage_hits_h.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([]))
+                }
+            }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "R",
+                                "artist": [{ "id": "ar1", "name": "Rolling Artist", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![json!({
+                        "id": "al1",
+                        "name": "Mixed Discovery",
+                        "artist": "Rolling Artist",
+                        "artistId": "ar1",
+                        "songCount": 3,
+                        "duration": 600,
+                        "created": "2026-12-01T00:00:00Z"
+                    })]
+                } else {
+                    vec![]
+                };
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": albums }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "album": {
+                            "id": "al1",
+                            "name": "Mixed Discovery",
+                            "artist": "Rolling Artist",
+                            "artistId": "ar1",
+                            "songCount": 3,
+                            "duration": 600,
+                            "created": "2026-12-01T00:00:00Z",
+                            "song": [
+                                { "id": "s-rolling", "title": "Rolling Track", "artist": "Rolling Artist", "artistId": "ar1", "album": "Mixed Discovery", "albumId": "al1", "duration": 200, "path": "Rolling Artist/Mixed Discovery/Rolling.flac" },
+                                { "id": "s-seasonal", "title": "Winter Song", "artist": "Winter Artist", "artistId": "ar2", "album": "Mixed Discovery", "albumId": "al1", "duration": 200, "path": "Winter Artist/Mixed Discovery/Winter.flac" },
+                                { "id": "s-seasonal-2", "title": "Summer Song", "artist": "Summer Artist", "artistId": "ar3", "album": "Mixed Discovery", "albumId": "al1", "duration": 200, "path": "Summer Artist/Mixed Discovery/Summer.flac" }
+                            ]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": {} }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *base_holder.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    assert_eq!(pending_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(triage_hits.load(Ordering::SeqCst), 0);
+
+    // All 3 discovery tracks (rolling + seasonal) are mirrored in discovery_tracks.
+    let all_pending = core.list_discovery_triage(true).await.unwrap();
+    assert_eq!(all_pending.len(), 3);
+    let rolling_dt = all_pending.iter().find(|d| d.id == "dt-rolling").unwrap();
+    let seasonal_dt = all_pending.iter().find(|d| d.id == "dt-seasonal").unwrap();
+    let seasonal_prof_dt = all_pending
+        .iter()
+        .find(|d| d.id == "dt-seasonal-profile-only")
+        .unwrap();
+    assert!(!rolling_dt.is_seasonal());
+    assert!(seasonal_dt.is_seasonal());
+    assert!(seasonal_prof_dt.is_seasonal());
+
+    // Hydration and scrobble-suppression discovery lookup include BOTH rolling and seasonal tracks.
+    assert!(core.get_track("s-rolling").await.unwrap().unwrap().is_discovery);
+    assert!(core.get_track("s-seasonal").await.unwrap().unwrap().is_discovery);
+    assert!(core.get_track("s-seasonal-2").await.unwrap().unwrap().is_discovery);
+    assert!(is_song_pending_discovery(core.pool(), "s-rolling").await.unwrap());
+    assert!(is_song_pending_discovery(core.pool(), "s-seasonal").await.unwrap());
+
+    // Pending triage count and triage-queue listing exclude seasonal tracks.
+    let stats = core.library_stats().await.unwrap();
+    assert_eq!(stats.pending_discovery_count, 1);
+
+    let triage_only = core.list_triage_queue_only(true).await.unwrap();
+    assert_eq!(triage_only.len(), 1);
+    assert_eq!(triage_only[0].id, "dt-rolling");
+
+    // Android Auto For You triage tile counts ONLY rolling pending picks and lists ONLY rolling tracks.
+    let for_you = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
+    let triage_node = for_you
+        .iter()
+        .find(|n| n.id == AUTO_FOR_YOU_TRIAGE)
+        .expect("for_you:triage node should appear for rolling pending track");
+    assert_eq!(triage_node.subtitle.as_deref(), Some("1 pending picks"));
+    assert!(!triage_node.is_offline_ready);
+
+    let auto_triage_tracks = core.auto_children(AUTO_FOR_YOU_TRIAGE).await.unwrap();
+    let auto_ids: Vec<&str> = auto_triage_tracks.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(auto_ids, vec!["track:s-rolling"]);
+
+    // Offline check: caching only a seasonal track must NOT mark triage offline-ready or show it offline.
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO offline_downloads (track_id, local_path, format, size_bytes, pinned, downloaded_at, last_accessed_at) \
+         VALUES ('s-seasonal', '/tmp/s-seasonal.opus', 'opus', 1024, 1, ?, ?)",
+    )
+    .bind(now)
+    .bind(now)
+    .execute(core.pool())
+    .await
+    .unwrap();
+
+    let for_you_after_seasonal_cache = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
+    let triage_node_after = for_you_after_seasonal_cache
+        .iter()
+        .find(|n| n.id == AUTO_FOR_YOU_TRIAGE)
+        .unwrap();
+    assert!(!triage_node_after.is_offline_ready);
+
+    let for_you_offline = core
+        .auto_children_with_offline(AUTO_TAB_FOR_YOU, true)
+        .await
+        .unwrap();
+    assert!(for_you_offline.iter().all(|n| n.id != AUTO_FOR_YOU_TRIAGE));
+    assert!(core
+        .auto_children_with_offline(AUTO_FOR_YOU_TRIAGE, true)
+        .await
+        .unwrap()
+        .is_empty());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn seasonal_only_pending_hides_triage_count_and_auto_triage_node() {
+    use client_core::auto_browse::AUTO_FOR_YOU_TRIAGE;
+
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let base_for_boot = base_holder.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(move || {
+                let base_for_boot = base_for_boot.clone();
+                async move {
+                    let base_url = base_for_boot.lock().await.clone();
+                    Json(json!({
+                        "user_id": "u1",
+                        "username": "alice",
+                        "is_admin": false,
+                        "navidrome": {
+                            "base_url": base_url,
+                            "username": "alice",
+                            "subsonic_salt": "salt",
+                            "subsonic_token": "token",
+                            "api_version": "1.16.1",
+                            "client_name": "Soulbeet"
+                        },
+                        "promote_threshold": 3,
+                        "auto_delete_enabled": true,
+                        "discovery_enabled": true
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/pending",
+            get(|| async {
+                Json(json!([
+                    {
+                        "id": "dt-winter-1",
+                        "song_id": "s-winter-1",
+                        "artist": "Winter Artist",
+                        "title": "Snowfall",
+                        "album": "Winter Mix",
+                        "path": "Discovery/Seasonal/winter_holiday/Snowfall.flac",
+                        "folder_id": "f1",
+                        "profile": "Seasonal:winter_holiday",
+                        "rating": null,
+                        "status": "Pending",
+                        "created_at": "2026-12-01T00:00:00Z",
+                        "exclude_from_core_taste": true,
+                        "pack_slug": "winter_holiday"
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": {
+                            "index": [{
+                                "name": "W",
+                                "artist": [{ "id": "ar1", "name": "Winter Artist", "albumCount": 1 }]
+                            }]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                let albums = if offset == 0 {
+                    vec![json!({
+                        "id": "al1",
+                        "name": "Winter Mix",
+                        "artist": "Winter Artist",
+                        "artistId": "ar1",
+                        "songCount": 1,
+                        "duration": 200,
+                        "created": "2026-12-01T00:00:00Z"
+                    })]
+                } else {
+                    vec![]
+                };
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": albums }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbum",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "album": {
+                            "id": "al1",
+                            "name": "Winter Mix",
+                            "artist": "Winter Artist",
+                            "artistId": "ar1",
+                            "songCount": 1,
+                            "duration": 200,
+                            "created": "2026-12-01T00:00:00Z",
+                            "song": [
+                                { "id": "s-winter-1", "title": "Snowfall", "artist": "Winter Artist", "artistId": "ar1", "album": "Winter Mix", "albumId": "al1", "duration": 200, "path": "Winter Artist/Winter Mix/Snowfall.flac" }
+                            ]
+                        }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": {} }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *base_holder.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    // Seasonal track is still flagged as discovery, while triage count & Auto triage node stay hidden.
+    assert!(core.get_track("s-winter-1").await.unwrap().unwrap().is_discovery);
+    assert_eq!(core.list_discovery_triage(true).await.unwrap().len(), 1);
+    assert_eq!(core.library_stats().await.unwrap().pending_discovery_count, 0);
+    assert!(core.list_triage_queue_only(true).await.unwrap().is_empty());
+
+    let for_you = core.auto_children(AUTO_TAB_FOR_YOU).await.unwrap();
+    assert!(
+        for_you.iter().all(|n| n.id != AUTO_FOR_YOU_TRIAGE),
+        "for_you:triage must be omitted when only seasonal discovery tracks are pending"
+    );
+    assert!(core.auto_children(AUTO_FOR_YOU_TRIAGE).await.unwrap().is_empty());
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn discovery_sync_falls_back_from_pending_404_to_triage_and_fetches_contextual_mixes() {
+    use shared::navidrome::ProfilePhase;
+    use shared::recommendation::{ContextualMixKind, ContextualMixSummary, MixPreparationState};
+
+    let base_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let triage_hits = Arc::new(AtomicUsize::new(0));
+    let base_for_boot = base_holder.clone();
+    let triage_hits_h = triage_hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(move || {
+                let base_for_boot = base_for_boot.clone();
+                async move {
+                    let base_url = base_for_boot.lock().await.clone();
+                    Json(json!({
+                        "user_id": "u1",
+                        "username": "alice",
+                        "is_admin": false,
+                        "navidrome": {
+                            "base_url": base_url,
+                            "username": "alice",
+                            "subsonic_salt": "salt",
+                            "subsonic_token": "token",
+                            "api_version": "1.16.1",
+                            "client_name": "Soulbeet"
+                        },
+                        "promote_threshold": 3,
+                        "auto_delete_enabled": true,
+                        "discovery_enabled": true
+                    }))
+                }
+            }),
+        )
+        // Deliberately omit `/api/discovery/pending` so it returns 404 and triggers fallback.
+        .route(
+            "/api/discovery/triage",
+            get(move || {
+                let triage_hits_h = triage_hits_h.clone();
+                async move {
+                    triage_hits_h.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([
+                        {
+                            "id": "dt-legacy-1",
+                            "song_id": "s-legacy-1",
+                            "artist": "Legacy Artist",
+                            "title": "Legacy Pick",
+                            "album": "Legacy Album",
+                            "path": "Discovery/Balanced/Legacy.flac",
+                            "folder_id": "f1",
+                            "profile": "Balanced",
+                            "rating": null,
+                            "status": "Pending",
+                            "created_at": "2026-12-01T00:00:00Z",
+                            "exclude_from_core_taste": false
+                        }
+                    ]))
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/contextual-mixes",
+            get(|| async {
+                Json(vec![ContextualMixSummary {
+                    slug: "weekly_radar".to_string(),
+                    kind: ContextualMixKind::Rolling,
+                    i18n_key: "mix.rolling.weekly_radar".to_string(),
+                    custom_name: None,
+                    custom_description: None,
+                    built_in: true,
+                    country_code: None,
+                    local_pct: None,
+                    owned_pct: 20,
+                    offline_priority: true,
+                    exclude_from_core_taste: false,
+                    steering: None,
+                    active_from: None,
+                    active_until: None,
+                    expires_at: None,
+                    navidrome_playlist_id: None,
+                    weather_badge: None,
+                    track_count: 3,
+                    target_tracks: 15,
+                    valid_until_unix_ms: None,
+                    preparation_state: Some(MixPreparationState::Preparing),
+                    preparation_phase: Some(ProfilePhase::Downloading),
+                    preparation_current: Some(3),
+                    preparation_total: Some(15),
+                }])
+            }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": { "index": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "playlists": { "playlist": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "starred2": {} }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "genres": { "genre": [] } }
+                }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": { "status": "ok", "version": "1.16.1", "searchResult3": {} }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *base_holder.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    assert_eq!(triage_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(core.library_stats().await.unwrap().pending_discovery_count, 1);
+    let rows = core.list_triage_queue_only(true).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "dt-legacy-1");
+
+    // Rust-only fetch_contextual_mixes returns live preparing mix status.
+    let mixes = core.fetch_contextual_mixes().await.unwrap();
+    assert_eq!(mixes.len(), 1);
+    assert_eq!(mixes[0].slug, "weekly_radar");
+    assert!(mixes[0].is_preparing());
+    assert_eq!(
+        mixes[0].preparation_status_label().as_deref(),
+        Some("Downloading 3/15")
+    );
+
+    // Offline mode refuses fetch_contextual_mixes.
+    core.set_offline_only(true);
+    let offline_err = core.fetch_contextual_mixes().await.unwrap_err();
+    assert!(matches!(offline_err, CoreError::Offline(_)));
+
+    server.abort();
+}

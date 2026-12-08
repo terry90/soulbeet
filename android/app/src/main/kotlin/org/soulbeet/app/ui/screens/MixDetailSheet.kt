@@ -6,6 +6,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.MixDetailUi
 import org.soulbeet.app.UiNotice
+import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
@@ -61,6 +66,8 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.OfflineDownloadActionButton
 import org.soulbeet.app.ui.components.PlaylistArtwork
+import org.soulbeet.app.ui.components.PreparingPulseDot
+import org.soulbeet.app.ui.components.PreparingStatusChip
 import org.soulbeet.app.ui.components.SheetNoticeBanner
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.formatMixSleeveMeta
@@ -74,7 +81,7 @@ import org.soulbeet.core.FfiTrack
  * Full Mix Detail bottom sheet showing sleeve header, Play, Shuffle, Pin Offline,
  * optional seasonal Culture Steering pills, and full playable tracklist.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MixDetailSheet(
     detail: MixDetailUi,
@@ -95,7 +102,10 @@ internal fun MixDetailSheet(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val mix = detail.mix
+    val mix = remember(detail.mix, state.contextualMixes) {
+        state.contextualMixes.firstOrNull { it.slug == detail.mix.slug } ?: detail.mix
+    }
+    val hasTracks = detail.tracks.isNotEmpty()
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
     val tag = remember(mix.slug, mix.kind, mix.offlinePriority) { formatMixSleeveTag(mix) }
     val metaLine = remember(mix) { formatMixSleeveMeta(mix, compact = false) }
@@ -163,14 +173,16 @@ internal fun MixDetailSheet(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Surface(
                                 color = spec.pillBackground,
                                 shape = SoulbeetShapes.full,
                                 border = BorderStroke(1.dp, spec.borderColor),
+                                modifier = Modifier.align(Alignment.CenterVertically),
                             ) {
                                 Text(
                                     text = tag,
@@ -181,13 +193,30 @@ internal fun MixDetailSheet(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
-                            Text(
-                                text = metaLine,
-                                style = type.monoXs,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (mix.isPreparing) {
+                                PreparingStatusChip(
+                                    label = if (mix.trackCount > 0) {
+                                        mix.compactPreparationPillLabel() ?: "Preparing"
+                                    } else {
+                                        mix.preparationStatusLabel() ?: "Preparing"
+                                    },
+                                    isActive = mix.isActivelyPreparing,
+                                    isQueued = mix.isQueued,
+                                    compact = true,
+                                    containerColor = Color(0xCC1E0A33),
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            }
+                            if (!mix.isPreparing || mix.trackCount > 0) {
+                                Text(
+                                    text = metaLine,
+                                    style = type.monoXs,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            }
                         }
                         Text(
                             text = mix.title,
@@ -219,9 +248,12 @@ internal fun MixDetailSheet(
             ) {
                 Button(
                     onClick = onPlayAll,
+                    enabled = hasTracks,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.leafSolid,
                         contentColor = colors.leafInk,
+                        disabledContainerColor = colors.surfaceHigh,
+                        disabledContentColor = colors.textDisabled,
                     ),
                     shape = SoulbeetShapes.full,
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -234,24 +266,34 @@ internal fun MixDetailSheet(
 
                 OutlinedButton(
                     onClick = onShuffle,
+                    enabled = hasTracks,
                     shape = SoulbeetShapes.full,
-                    border = BorderStroke(1.dp, colors.borderDefault),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasTracks) colors.borderDefault else colors.borderSubtle,
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = colors.textPrimary,
+                        disabledContentColor = colors.textDisabled,
+                    ),
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
+                    val shuffleTint = if (hasTracks) colors.textPrimary else colors.textDisabled
                     Icon(
                         imageVector = Icons.Filled.Shuffle,
                         contentDescription = null,
-                        tint = colors.textPrimary,
+                        tint = shuffleTint,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Shuffle", style = type.bodySm, color = colors.textPrimary, maxLines = 1, softWrap = false)
+                    Text("Shuffle", style = type.bodySm, color = shuffleTint, maxLines = 1, softWrap = false)
                 }
 
                 OfflineDownloadActionButton(
                     isPinned = isPinned,
                     downloadProgress = downloadProgress,
                     onClick = { onTogglePin(pinTarget, mix.title) },
+                    enabled = hasTracks || isPinned || downloadProgress != null,
                     downloadedLabel = "Downloaded",
                     idleLabel = "Download",
                 )
@@ -343,6 +385,10 @@ internal fun MixDetailSheet(
                     }
                 }
 
+                detail.tracks.isEmpty() && mix.isPreparing -> {
+                    MixPreparingStatusCard(mix = mix)
+                }
+
                 detail.tracks.isEmpty() -> {
                     Text(
                         text = "No playable tracks in this mix yet.",
@@ -388,6 +434,114 @@ internal fun MixDetailSheet(
                 notice = notice,
                 onDismiss = onDismissNotice,
                 modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MixPreparingStatusCard(
+    mix: ContextualMixUi,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSoulbeetColors.current
+    val type = LocalSoulbeetTypography.current
+    val isActive = mix.isActivelyPreparing
+    val isQueued = mix.isQueued
+    val cur = mix.preparationCurrent
+    val tot = mix.preparationTotal
+    val hasDeterminate = isActive && cur != null && tot != null && tot > 0
+    val titleLabel = when {
+        isActive -> mix.compactPreparationPillLabel() ?: "Preparing mix"
+        isQueued -> "Queued to prepare"
+        else -> "Awaiting first fill"
+    }
+    val helperText = when {
+        isActive -> "Tracks will appear automatically once imported."
+        isQueued -> "Waiting for the current discovery run to finish."
+        else -> "Tracks will be fetched on the next Discovery refresh."
+    }
+    val dotColor = if (isActive || isQueued) colors.accentText else colors.textMuted
+    val cardBorderColor = if (isActive || isQueued) {
+        colors.accentText.copy(alpha = 0.35f)
+    } else {
+        colors.borderDefault
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = colors.surface,
+        shape = SoulbeetShapes.md,
+        border = BorderStroke(1.dp, cardBorderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PreparingPulseDot(
+                    color = dotColor,
+                    size = 8.dp,
+                    animate = isActive,
+                )
+                Text(
+                    text = titleLabel,
+                    style = type.body,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasDeterminate) {
+                    Text(
+                        text = "$cur/$tot",
+                        style = type.monoXs,
+                        color = colors.accentText,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                } else if (isActive) {
+                    CircularProgressIndicator(
+                        color = colors.accentText,
+                        trackColor = colors.surfaceHighest,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            if (hasDeterminate) {
+                val fraction = (cur!!.toFloat() / tot!!.toFloat()).coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(SoulbeetShapes.full),
+                    color = colors.accentText,
+                    trackColor = colors.surfaceHighest,
+                )
+            } else if (isActive) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(SoulbeetShapes.full),
+                    color = colors.accentText,
+                    trackColor = colors.surfaceHighest,
+                )
+            }
+
+            Text(
+                text = helperText,
+                style = type.bodySm,
+                color = colors.textSecondary,
             )
         }
     }

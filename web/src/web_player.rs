@@ -29,6 +29,8 @@ use shared::download::{
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
+#[cfg(feature = "web")]
+use shared::navidrome::{GenerationStatus, ProfilePhase};
 use shared::recommendation::{
     ContextualMixSummary, ContextualMixTrack, CultureSteering, SeedRadioRequest,
     SteerSeasonalPackRequest, UserCultureProfile,
@@ -1673,8 +1675,10 @@ impl WebStudioContext {
         dl_count + self.acquire_needs_attention_count()
     }
 
-    /// Pending discovery tracks excluding any items optimistically hidden in the 5s Undo queue
-    /// or optimistically kept while awaiting server confirmation.
+    /// Pending rolling discovery tracks for core Triage surfaces, excluding seasonal pack tracks
+    /// (which are managed via their seasonal playlist and calendar auto-expiry) as well as any
+    /// items optimistically hidden in the 5s Undo queue or optimistically kept while awaiting
+    /// server confirmation.
     pub fn visible_triage_tracks(&self) -> Vec<DiscoveryTrack> {
         let pending = self.pending_drops.read();
         let kept = self.optimistic_kept.read();
@@ -1682,7 +1686,8 @@ impl WebStudioContext {
             .read()
             .iter()
             .filter(|t| {
-                !pending.is_hidden(&t.id)
+                !t.is_seasonal()
+                    && !pending.is_hidden(&t.id)
                     && !kept.contains(&t.id)
                     && t.song_id
                         .as_deref()
@@ -6502,7 +6507,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
             let mut studio_triage = studio;
             let auth_triage = auth;
             spawn(async move {
-                if let Ok(triage) = auth_triage.call(api::list_triage_queue()).await {
+                if let Ok(triage) = auth_triage.call(api::list_pending_discovery_tracks()).await {
                     if *boot_gen.peek() == my_boot_gen {
                         studio_triage.triage_tracks.set(triage);
                     }
@@ -7010,7 +7015,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
                         let next_rev = s.discovery_rev.peek().wrapping_add(1);
                         s.discovery_rev.set(next_rev);
                         let (triage_res, upgrades_res) = futures::future::join(
-                            auth.call(api::list_triage_queue()),
+                            auth.call(api::list_pending_discovery_tracks()),
                             auth.call(api::list_archival_upgrades()),
                         )
                         .await;
@@ -7220,9 +7225,33 @@ pub fn WebStudioProvider(children: Element) -> Element {
                     }
                     DownloadEvent::DiscoveryProgress(progress) => {
                         let mut s = studio;
-                        let next = Some(*progress);
-                        if *s.discovery_progress.peek() != next {
+                        let prev = s.discovery_progress.peek().clone();
+                        let next_progress = *progress;
+                        let profile_became_done = next_progress.profiles.iter().any(|pp| {
+                            pp.phase == ProfilePhase::Done
+                                && prev.as_ref().is_none_or(|old| {
+                                    !old.profiles.iter().any(|op| {
+                                        op.profile.eq_ignore_ascii_case(&pp.profile)
+                                            && op.phase == ProfilePhase::Done
+                                    })
+                                })
+                        });
+                        let became_terminal = next_progress.is_terminal()
+                            && prev.as_ref().is_none_or(|old| !old.is_terminal());
+                        let became_complete = next_progress.status == GenerationStatus::Complete
+                            && prev
+                                .as_ref()
+                                .is_none_or(|old| old.status != GenerationStatus::Complete);
+                        let next = Some(next_progress);
+                        if prev != next {
                             s.discovery_progress.set(next);
+                        }
+                        if profile_became_done || became_terminal {
+                            s.refresh_contextual_mixes();
+                            s.refresh_playlists();
+                        }
+                        if became_complete {
+                            schedule_domain_refresh(StateDomain::Discovery);
                         }
                     }
                 }

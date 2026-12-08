@@ -188,6 +188,14 @@ pub fn SettingsPage() -> Element {
                             on_discovery_settings_changed: move |_| {
                                 studio.refresh_playlists();
                                 studio.refresh_contextual_mixes();
+                                let mut s = studio;
+                                spawn(async move {
+                                    if let Ok(progress) = auth.call(api::get_discovery_progress()).await {
+                                        if *s.discovery_progress.peek() != progress {
+                                            s.discovery_progress.set(progress);
+                                        }
+                                    }
+                                });
                             },
                         }
                         DeletionChecksPanel {}

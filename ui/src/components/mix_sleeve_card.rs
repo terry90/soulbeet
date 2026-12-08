@@ -8,9 +8,125 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::prelude::*;
-use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
+use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
+use shared::recommendation::{ContextualMixKind, ContextualMixSummary, MixPreparationState};
 
 use crate::{format_mix_subtitle, format_mix_title};
+
+fn matches_progress_profile(mix: &ContextualMixSummary, profile: &str) -> bool {
+    let p = profile.trim();
+    if p.is_empty() {
+        return false;
+    }
+    match mix.kind {
+        ContextualMixKind::Rolling => {
+            mix.slug.eq_ignore_ascii_case(p)
+                || normalize_mix_slug(&mix.slug) == normalize_mix_slug(p)
+        }
+        ContextualMixKind::Seasonal => {
+            let title_label = format!("Seasonal: {}", format_mix_title(mix));
+            let canonical_label = format!(
+                "Seasonal: {}",
+                shared::recommendation::canonical_mix_title(
+                    &mix.slug,
+                    Some(&mix.i18n_key),
+                    mix.custom_name.as_deref(),
+                )
+            );
+            p.eq_ignore_ascii_case(&title_label)
+                || p.eq_ignore_ascii_case(&canonical_label)
+                || mix.slug.eq_ignore_ascii_case(p)
+                || p.strip_prefix("Seasonal:")
+                    .or_else(|| p.strip_prefix("seasonal:"))
+                    .map(str::trim)
+                    .is_some_and(|rest| {
+                        rest.eq_ignore_ascii_case(&mix.slug)
+                            || normalize_mix_slug(rest) == normalize_mix_slug(&mix.slug)
+                    })
+        }
+        ContextualMixKind::Moment => false,
+    }
+}
+
+/// Overlays live `DiscoveryProgress` onto a single `ContextualMixSummary` so Rolling and Seasonal
+/// mixes show live preparation state without waiting for a fresh HTTP fetch.
+pub fn overlay_single_mix_preparation(
+    mix: &ContextualMixSummary,
+    progress: Option<&DiscoveryProgress>,
+) -> ContextualMixSummary {
+    let mut out = mix.clone();
+    let Some(progress) = progress else {
+        return out;
+    };
+
+    let clear_or_keep_pending = |m: &mut ContextualMixSummary| {
+        if m.track_count == 0 && m.kind == ContextualMixKind::Rolling {
+            m.preparation_state = Some(MixPreparationState::Pending);
+            m.preparation_phase = None;
+            m.preparation_current = None;
+            m.preparation_total = None;
+        } else {
+            m.preparation_state = None;
+            m.preparation_phase = None;
+            m.preparation_current = None;
+            m.preparation_total = None;
+        }
+    };
+
+    if progress.status == GenerationStatus::Running {
+        if let Some(pp) = progress
+            .profiles
+            .iter()
+            .find(|pp| matches_progress_profile(&out, &pp.profile))
+        {
+            if pp.phase == ProfilePhase::Waiting {
+                out.preparation_state = Some(MixPreparationState::Pending);
+                out.preparation_phase = Some(ProfilePhase::Waiting);
+                out.preparation_current = None;
+                out.preparation_total = None;
+            } else if pp.phase.is_active() {
+                out.preparation_state = Some(MixPreparationState::Preparing);
+                out.preparation_phase = Some(pp.phase);
+                out.preparation_current = Some(pp.current);
+                out.preparation_total = Some(pp.total);
+            } else {
+                clear_or_keep_pending(&mut out);
+            }
+        }
+    } else if progress.is_terminal() {
+        clear_or_keep_pending(&mut out);
+    }
+
+    out
+}
+
+/// Overlays live `DiscoveryProgress` onto a slice of `ContextualMixSummary` items.
+pub fn overlay_mix_preparation(
+    mixes: &[ContextualMixSummary],
+    progress: Option<&DiscoveryProgress>,
+) -> Vec<ContextualMixSummary> {
+    mixes
+        .iter()
+        .map(|mix| overlay_single_mix_preparation(mix, progress))
+        .collect()
+}
+
+/// Formats a compact status badge label for narrow sidebars (e.g. `"3/15"`, `"Queued"`,
+/// `"Pending"`, `"Filling"`).
+pub fn sidebar_preparation_label(mix: &ContextualMixSummary) -> Option<String> {
+    let state = mix.preparation_state?;
+    match mix.preparation_phase {
+        Some(ProfilePhase::Waiting) => Some("Queued".to_string()),
+        Some(phase) if phase.is_active() => match (mix.preparation_current, mix.preparation_total) {
+            (Some(cur), Some(tot)) if tot > 0 => Some(format!("{cur}/{tot}")),
+            _ => Some("Filling".to_string()),
+        },
+        _ => match state {
+            MixPreparationState::Pending => Some("Pending".to_string()),
+            MixPreparationState::Preparing => Some("Preparing".to_string()),
+        },
+    }
+}
 
 static NEXT_SVG_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -2600,22 +2716,72 @@ pub fn MixSleeveCard(
     };
     let art_prefix = format!("{base_prefix}-{instance_id}-{}", mix.slug);
     let slug_for_open = mix.slug.clone();
-    let card_aria_label = if on_open.is_some() {
-        format!("Open {title}")
-    } else {
-        format!("Play {title}")
-    };
     let active_ring = if is_active {
         " ring-1 ring-white/30"
     } else {
         ""
+    };
+    let is_preparing = mix.is_preparing();
+    let is_active_prep = mix.is_actively_preparing();
+    let is_queued = mix.is_queued();
+    let prep_status = mix.preparation_status_label();
+    let compact_prep_status = mix.compact_preparation_pill_label();
+    let card_aria_label = if is_preparing && mix.track_count == 0 {
+        let status = prep_status.as_deref().unwrap_or("Preparing");
+        if on_open.is_some() {
+            format!("Open {title}, {status}")
+        } else {
+            format!("{title}, {status}")
+        }
+    } else if on_open.is_some() {
+        format!("Open {title}")
+    } else {
+        format!("Play {title}")
+    };
+    let (prep_pill_cls, prep_dot_cls, prep_line_cls) = if is_active_prep {
+        (
+            "border-beet-accent/40 text-beet-text-primary",
+            "bg-beet-accent animate-pulse motion-reduce:animate-none",
+            "text-beet-accent-text",
+        )
+    } else if is_queued {
+        (
+            "border-beet-accent/30 text-beet-text-primary",
+            "bg-beet-accent",
+            "text-beet-accent-text",
+        )
+    } else {
+        (
+            "border-beet-border-default text-beet-text-secondary",
+            "bg-beet-text-tertiary",
+            "text-beet-text-secondary",
+        )
+    };
+    let zero_track_prep_line = if is_preparing && mix.track_count == 0 {
+        if is_active_prep {
+            match (mix.preparation_current, mix.preparation_total) {
+                (Some(cur), Some(tot)) if tot > 0 => Some(format!("{cur}/{tot} READY")),
+                _ if mix.target_tracks > 0 => Some(format!("Preparing · 0/{}", mix.target_tracks)),
+                _ => Some("Preparing".to_string()),
+            }
+        } else if is_queued {
+            if mix.target_tracks > 0 {
+                Some(format!("Queued · 0/{}", mix.target_tracks))
+            } else {
+                Some("Queued".to_string())
+            }
+        } else {
+            Some("Awaiting fill".to_string())
+        }
+    } else {
+        None
     };
 
     if layout == MixSleeveLayout::Square {
         return rsx! {
             article {
                 "data-mix-sleeve-host": "true",
-                class: "group relative w-full h-[164px] sm:h-[176px] rounded-[14px] border text-left flex flex-col justify-end transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.985]{active_ring}",
+                class: "group relative w-full h-[164px] sm:h-[176px] rounded-[14px] border text-left flex flex-col justify-between transition-[transform,filter,border-color] duration-200 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.985]{active_ring}",
                 style: "background:{theme.background};border-color:{theme.border};",
 
                 // Clipped background artwork & scrim layer so the card button's focus ring is never clipped
@@ -2642,15 +2808,30 @@ pub fn MixSleeveCard(
                     },
                 }
 
-                // Minimal unified title + Commit Mono track count
-                div { class: "relative z-10 pointer-events-none px-3.5 pb-3.5 pt-5 min-w-0",
+                if let Some(status_label) = compact_prep_status.as_deref() {
+                    div { class: "relative z-10 pointer-events-none px-3 pt-3 flex items-center min-w-0",
+                        span { class: "inline-flex items-center gap-1.5 max-w-full px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm border {prep_pill_cls} tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.04em]",
+                            span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                            span { class: "truncate", "{status_label}" }
+                        }
+                    }
+                }
+
+                // Minimal unified title + Commit Mono track count (or live preparing readout)
+                div { class: "mt-auto relative z-10 pointer-events-none px-3.5 pb-3.5 pt-3 min-w-0",
                     h3 { class: "text-[15px] font-bold tracking-[-0.02em] leading-tight text-beet-text-primary truncate",
                         "{title}"
                     }
-                    p {
-                        class: "mt-1 tabular-nums-mono text-[11px] tracking-[0.04em] truncate",
-                        style: "color:rgba(216,194,245,0.72);",
-                        "{mix.track_count} {track_word}"
+                    if let Some(prep_line) = zero_track_prep_line.as_deref() {
+                        p { class: "mt-1 tabular-nums-mono text-[11px] font-medium tracking-[0.04em] {prep_line_cls} truncate",
+                            "{prep_line}"
+                        }
+                    } else {
+                        p {
+                            class: "mt-1 tabular-nums-mono text-[11px] tracking-[0.04em] truncate",
+                            style: "color:rgba(216,194,245,0.72);",
+                            "{mix.track_count} {track_word}"
+                        }
                     }
                 }
             }
@@ -2688,12 +2869,18 @@ pub fn MixSleeveCard(
             }
 
             // Original balanced typography & Commit Mono telemetry
-            div { class: "relative z-10 pointer-events-none flex flex-col justify-between h-full w-full",
-                div { class: "flex items-center gap-2 min-w-0",
+            div { class: "relative z-10 pointer-events-none flex flex-col justify-between h-full w-full min-w-0",
+                div { class: "flex items-center gap-1.5 min-w-0 max-w-full flex-wrap",
                     span {
-                        class: "min-w-0 truncate tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] px-2.5 py-[3px] rounded-full inline-flex items-center border",
+                        class: "min-w-0 max-w-full tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em] px-2.5 py-[3px] rounded-full inline-flex items-center border",
                         style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
-                        "{tag}"
+                        span { class: "truncate", "{tag}" }
+                    }
+                    if let Some(status_label) = prep_status.as_deref() {
+                        span { class: "inline-flex items-center gap-1.5 min-w-0 max-w-full px-2 py-[3px] rounded-full bg-black/55 backdrop-blur-sm border {prep_pill_cls} tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.06em]",
+                            span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                            span { class: "truncate", "{status_label}" }
+                        }
                     }
                 }
 
@@ -2708,12 +2895,18 @@ pub fn MixSleeveCard(
                     }
                 }
 
-                div {
-                    class: "mt-3.5 flex flex-wrap items-center gap-1.5 tabular-nums-mono text-[11px] tracking-[0.04em]",
-                    style: "color:rgba(216,194,245,0.68);",
-                    span { class: "whitespace-nowrap", "{mix.track_count} {track_word}" }
-                    if show_owned_pct && mix.owned_pct > 0 {
-                        span { class: "whitespace-nowrap", "· {mix.owned_pct}% LIBRARY" }
+                if let Some(prep_line) = zero_track_prep_line.as_deref() {
+                    div { class: "mt-3.5 flex flex-wrap items-center gap-1.5 tabular-nums-mono text-[11px] font-medium tracking-[0.04em] {prep_line_cls}",
+                        span { class: "truncate", "{prep_line}" }
+                    }
+                } else {
+                    div {
+                        class: "mt-3.5 flex flex-wrap items-center gap-1.5 tabular-nums-mono text-[11px] tracking-[0.04em]",
+                        style: "color:rgba(216,194,245,0.68);",
+                        span { class: "whitespace-nowrap", "{mix.track_count} {track_word}" }
+                        if show_owned_pct && mix.owned_pct > 0 {
+                            span { class: "whitespace-nowrap", "· {mix.owned_pct}% LIBRARY" }
+                        }
                     }
                 }
             }
@@ -2872,6 +3065,10 @@ mod tests {
             track_count: 25,
             target_tracks: 25,
             valid_until_unix_ms: None,
+            preparation_state: None,
+            preparation_phase: None,
+            preparation_current: None,
+            preparation_total: None,
         }
     }
 
@@ -3474,5 +3671,183 @@ mod tests {
                 "expected redesigned static SVG fragment `{expected_fragment}` for `{slug}`: {html}"
             );
         }
+    }
+
+    #[test]
+    fn overlay_mix_preparation_maps_active_waiting_and_terminal_states() {
+        use shared::navidrome::ProfileProgress;
+
+        let mut balanced = make_summary("balanced", ContextualMixKind::Rolling, false);
+        balanced.track_count = 0;
+        let mut conservative = make_summary("conservative", ContextualMixKind::Rolling, false);
+        conservative.track_count = 10;
+        let mut winter = make_summary("winter_holiday", ContextualMixKind::Seasonal, false);
+        winter.track_count = 0;
+
+        let running = DiscoveryProgress {
+            status: GenerationStatus::Running,
+            profiles: vec![
+                ProfileProgress {
+                    profile: "Balanced".into(),
+                    phase: ProfilePhase::Downloading,
+                    current: 4,
+                    total: 15,
+                },
+                ProfileProgress {
+                    profile: "Conservative".into(),
+                    phase: ProfilePhase::Waiting,
+                    current: 0,
+                    total: 0,
+                },
+                ProfileProgress {
+                    profile: "Seasonal: Christmas Mix".into(),
+                    phase: ProfilePhase::SearchingSoulseek,
+                    current: 0,
+                    total: 0,
+                },
+            ],
+            started_at: None,
+            completed_at: None,
+            result: None,
+            failure: None,
+        };
+
+        let overlaid = overlay_mix_preparation(&[balanced.clone(), conservative.clone(), winter.clone()], Some(&running));
+        assert_eq!(overlaid[0].preparation_state, Some(MixPreparationState::Preparing));
+        assert_eq!(overlaid[0].preparation_phase, Some(ProfilePhase::Downloading));
+        assert_eq!(overlaid[0].preparation_current, Some(4));
+        assert_eq!(overlaid[0].preparation_total, Some(15));
+        assert_eq!(sidebar_preparation_label(&overlaid[0]).as_deref(), Some("4/15"));
+
+        assert_eq!(overlaid[1].preparation_state, Some(MixPreparationState::Pending));
+        assert_eq!(overlaid[1].preparation_phase, Some(ProfilePhase::Waiting));
+        assert_eq!(sidebar_preparation_label(&overlaid[1]).as_deref(), Some("Queued"));
+
+        assert_eq!(overlaid[2].preparation_state, Some(MixPreparationState::Preparing));
+        assert_eq!(overlaid[2].preparation_phase, Some(ProfilePhase::SearchingSoulseek));
+        assert_eq!(sidebar_preparation_label(&overlaid[2]).as_deref(), Some("Filling"));
+
+        let complete = DiscoveryProgress {
+            status: GenerationStatus::Complete,
+            profiles: vec![],
+            started_at: None,
+            completed_at: None,
+            result: None,
+            failure: None,
+        };
+        let done = overlay_mix_preparation(&overlaid, Some(&complete));
+        assert_eq!(done[0].preparation_state, Some(MixPreparationState::Pending));
+        assert_eq!(done[0].preparation_phase, None);
+        assert_eq!(sidebar_preparation_label(&done[0]).as_deref(), Some("Pending"));
+        assert_eq!(done[1].preparation_state, None);
+        assert_eq!(done[2].preparation_state, None);
+    }
+
+    #[test]
+    fn preparing_sleeve_cards_render_three_state_grammar_and_compact_square_pill() {
+        let mut sq_active = make_summary("adventurous", ContextualMixKind::Rolling, false);
+        sq_active.track_count = 0;
+        sq_active.target_tracks = 15;
+        sq_active.preparation_state = Some(MixPreparationState::Preparing);
+        sq_active.preparation_phase = Some(ProfilePhase::Downloading);
+        sq_active.preparation_current = Some(3);
+        sq_active.preparation_total = Some(15);
+
+        let mut wide_queued = make_summary("winter_holiday", ContextualMixKind::Seasonal, false);
+        wide_queued.track_count = 0;
+        wide_queued.target_tracks = 20;
+        wide_queued.preparation_state = Some(MixPreparationState::Pending);
+        wide_queued.preparation_phase = Some(ProfilePhase::Waiting);
+
+        let mut sq_pending = make_summary("conservative", ContextualMixKind::Rolling, false);
+        sq_pending.track_count = 0;
+        sq_pending.target_tracks = 15;
+        sq_pending.preparation_state = Some(MixPreparationState::Pending);
+        sq_pending.preparation_phase = None;
+
+        // 1. Active Square card: compact phase-only pill + live progress on bottom + pulsing dot
+        let mut dom_active = VirtualDom::new_with_props(
+            |sq: ContextualMixSummary| {
+                rsx! {
+                    MixSleeveCard {
+                        mix: sq,
+                        layout: MixSleeveLayout::Square,
+                        on_play: |_| {},
+                    }
+                }
+            },
+            sq_active,
+        );
+        dom_active.rebuild_in_place();
+        let html_active = dioxus_ssr::render(&dom_active);
+        assert!(html_active.contains(">Downloading<"), "{html_active}");
+        assert!(!html_active.contains(">Downloading 3/15<"), "{html_active}");
+        assert!(html_active.contains("3/15 READY"), "{html_active}");
+        assert!(html_active.contains("animate-pulse"), "{html_active}");
+        assert!(html_active.contains("tabular-nums-mono"), "{html_active}");
+        assert!(
+            html_active.contains("aria-label=\"Deep Cuts, Downloading 3/15\""),
+            "{html_active}"
+        );
+        assert!(!html_active.contains("0 TRACKS"), "{html_active}");
+
+        // 2. Queued Wide card: NO animate-pulse, calm accent border, tag wrapped in truncate span
+        let mut dom_queued = VirtualDom::new_with_props(
+            |wide: ContextualMixSummary| {
+                rsx! {
+                    MixSleeveCard {
+                        mix: wide,
+                        layout: MixSleeveLayout::Wide,
+                        on_play: |_| {},
+                        on_open: |_| {},
+                    }
+                }
+            },
+            wide_queued,
+        );
+        dom_queued.rebuild_in_place();
+        let html_queued = dioxus_ssr::render(&dom_queued);
+        assert!(html_queued.contains(">Queued<"), "{html_queued}");
+        assert!(html_queued.contains("Queued · 0/20"), "{html_queued}");
+        assert!(html_queued.contains("border-beet-accent/30"), "{html_queued}");
+        assert!(
+            !html_queued.contains("animate-pulse"),
+            "Queued card must not pulse: {html_queued}"
+        );
+        assert!(
+            html_queued.contains("aria-label=\"Open Christmas Mix, Queued\""),
+            "{html_queued}"
+        );
+        assert!(
+            html_queued.contains("<span class=\"truncate\">SEASONAL</span>"),
+            "{html_queued}"
+        );
+
+        // 3. Idle Pending Square card: neutral muted dot & border, NO animate-pulse, "Awaiting fill"
+        let mut dom_pending = VirtualDom::new_with_props(
+            |sq: ContextualMixSummary| {
+                rsx! {
+                    MixSleeveCard {
+                        mix: sq,
+                        layout: MixSleeveLayout::Square,
+                        on_play: |_| {},
+                    }
+                }
+            },
+            sq_pending,
+        );
+        dom_pending.rebuild_in_place();
+        let html_pending = dioxus_ssr::render(&dom_pending);
+        assert!(html_pending.contains(">Pending<"), "{html_pending}");
+        assert!(html_pending.contains("Awaiting fill"), "{html_pending}");
+        assert!(html_pending.contains("bg-beet-text-tertiary"), "{html_pending}");
+        assert!(
+            html_pending.contains("border-beet-border-default"),
+            "{html_pending}"
+        );
+        assert!(
+            !html_pending.contains("animate-pulse"),
+            "Idle pending card must not pulse: {html_pending}"
+        );
     }
 }

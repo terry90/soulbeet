@@ -6,6 +6,7 @@
     --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
     --font-mono: "Commit Mono", ui-monospace, monospace;
     --color-blue-500: oklch(62.3% 0.214 259.815);
+    --color-black: #000;
     --color-white: #fff;
     --spacing: 0.25rem;
     --container-xs: 20rem;
@@ -720,6 +721,9 @@
   .h-\[5px\] {
     height: 5px;
   }
+  .h-\[14px\] {
+    height: 14px;
+  }
   .h-\[18px\] {
     height: 18px;
   }
@@ -984,6 +988,9 @@
   .w-\[3px\] {
     width: 3px;
   }
+  .w-\[14px\] {
+    width: 14px;
+  }
   .w-\[20px\] {
     width: 20px;
   }
@@ -1056,8 +1063,8 @@
   .max-w-\[65\%\] {
     max-width: 65%;
   }
-  .max-w-\[74\%\] {
-    max-width: 74%;
+  .max-w-\[88\%\] {
+    max-width: 88%;
   }
   .max-w-\[92vw\] {
     max-width: 92vw;
@@ -1430,6 +1437,9 @@
   }
   .gap-y-1 {
     row-gap: var(--spacing);
+  }
+  .gap-y-1\.5 {
+    row-gap: calc(var(--spacing) * 1.5);
   }
   .gap-y-2 {
     row-gap: calc(var(--spacing) * 2);
@@ -1890,6 +1900,9 @@
       background-color: color-mix(in oklab, var(--color-beet-accent-surface) 60%, transparent);
     }
   }
+  .bg-beet-accent-text {
+    background-color: var(--color-beet-accent-text);
+  }
   .bg-beet-border-strong {
     background-color: var(--color-beet-border-strong);
   }
@@ -2160,6 +2173,12 @@
       background-color: color-mix(in oklab, var(--color-beet-text-tertiary) 60%, transparent);
     }
   }
+  .bg-black\/55 {
+    background-color: color-mix(in srgb, #000 55%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-black) 55%, transparent);
+    }
+  }
   .bg-transparent {
     background-color: transparent;
   }
@@ -2334,9 +2353,6 @@
   }
   .pt-4 {
     padding-top: calc(var(--spacing) * 4);
-  }
-  .pt-5 {
-    padding-top: calc(var(--spacing) * 5);
   }
   .pt-6 {
     padding-top: calc(var(--spacing) * 6);
@@ -2940,6 +2956,11 @@
   .filter {
     filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
   }
+  .backdrop-blur-sm {
+    --tw-backdrop-blur: blur(var(--blur-sm));
+    -webkit-backdrop-filter: var(--tw-backdrop-blur, ) var(--tw-backdrop-brightness, ) var(--tw-backdrop-contrast, ) var(--tw-backdrop-grayscale, ) var(--tw-backdrop-hue-rotate, ) var(--tw-backdrop-invert, ) var(--tw-backdrop-opacity, ) var(--tw-backdrop-saturate, ) var(--tw-backdrop-sepia, );
+    backdrop-filter: var(--tw-backdrop-blur, ) var(--tw-backdrop-brightness, ) var(--tw-backdrop-contrast, ) var(--tw-backdrop-grayscale, ) var(--tw-backdrop-hue-rotate, ) var(--tw-backdrop-invert, ) var(--tw-backdrop-opacity, ) var(--tw-backdrop-saturate, ) var(--tw-backdrop-sepia, );
+  }
   .backdrop-blur-xs {
     --tw-backdrop-blur: blur(var(--blur-xs));
     -webkit-backdrop-filter: var(--tw-backdrop-blur, ) var(--tw-backdrop-brightness, ) var(--tw-backdrop-contrast, ) var(--tw-backdrop-grayscale, ) var(--tw-backdrop-hue-rotate, ) var(--tw-backdrop-invert, ) var(--tw-backdrop-opacity, ) var(--tw-backdrop-saturate, ) var(--tw-backdrop-sepia, );
@@ -2957,6 +2978,11 @@
   }
   .transition-\[background-color\] {
     transition-property: background-color;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
+  .transition-\[border-color\,opacity\] {
+    transition-property: border-color,opacity;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
@@ -2982,6 +3008,11 @@
   }
   .transition-\[color\,background-color\,filter\] {
     transition-property: color,background-color,filter;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
+  .transition-\[color\,background-color\,opacity\] {
+    transition-property: color,background-color,opacity;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
@@ -3358,6 +3389,14 @@
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:border-beet-accent\/40:hover {
         border-color: color-mix(in oklab, var(--color-beet-accent) 40%, transparent);
+      }
+    }
+    .hover\:border-beet-accent\/45:hover {
+      border-color: color-mix(in srgb, #ff00ff 45%, transparent);
+    }
+    @supports (color: color-mix(in lab, red, red)) {
+      .hover\:border-beet-accent\/45:hover {
+        border-color: color-mix(in oklab, var(--color-beet-accent) 45%, transparent);
       }
     }
     .hover\:border-beet-accent\/50:hover {

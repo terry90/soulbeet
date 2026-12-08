@@ -37,10 +37,13 @@ use shared::client::{
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayInitialStatus, AcquireAndPlayRequest,
     AcquireAndPlayResponse, AcquireAndPlayStage, CurationPatch, ImportChoice, MatchChoices,
+    StateDomain,
 };
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessTrack, QueueItemOrigin};
 use shared::navidrome::{DiscoveryProgress, GenerationStatus, ProfilePhase};
-use shared::recommendation::{ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest};
+use shared::recommendation::{
+    ContextualMixKind, ContextualMixSummary, CultureSteering, SteerSeasonalPackRequest,
+};
 use tokio::sync::{broadcast, mpsc, watch};
 use ui::{
     classify_guard_mode, classify_local_playlist_category, discovery_days_remaining,
@@ -1253,12 +1256,14 @@ pub async fn load_home_snapshot(core: &SoulbeetCore, offline_only: bool) -> Home
         .fetch_one(core.pool())
         .await
         .unwrap_or(0);
-    let pending_discovery_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending'",
-    )
-    .fetch_one(core.pool())
-    .await
-    .unwrap_or(0);
+    let pending_discovery_sql = format!(
+        "SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending' AND {}",
+        client_core::db::NON_SEASONAL_DISCOVERY_SQL
+    );
+    let pending_discovery_count: i64 = sqlx::query_scalar(&pending_discovery_sql)
+        .fetch_one(core.pool())
+        .await
+        .unwrap_or(0);
 
     HomeSnapshot {
         recent_albums,
@@ -1281,12 +1286,14 @@ pub async fn load_pending_discovery_tracks(
     offline_only: bool,
 ) -> Vec<PlayerTrack> {
     let cached_ids = load_cached_track_ids(core).await;
-    let rows = sqlx::query_as::<_, LocalDiscoveryTrack>(
-        "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' ORDER BY updated_at DESC LIMIT 100",
-    )
-    .fetch_all(core.pool())
-    .await
-    .unwrap_or_default();
+    let triage_sql = format!(
+        "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' AND {} ORDER BY updated_at DESC LIMIT 100",
+        client_core::db::NON_SEASONAL_DISCOVERY_SQL
+    );
+    let rows = sqlx::query_as::<_, LocalDiscoveryTrack>(&triage_sql)
+        .fetch_all(core.pool())
+        .await
+        .unwrap_or_default();
 
     let song_ids: Vec<String> = rows.iter().filter_map(|r| r.song_id.clone()).collect();
     let local_tracks: HashMap<String, LocalTrack> =
@@ -2152,6 +2159,8 @@ pub struct DesktopStudio {
     pub sync_status: Signal<SyncUiStatus>,
     pub cache_stats: Signal<Option<CacheStats>>,
     pub playlists: Signal<Vec<DesktopPlaylist>>,
+    pub contextual_mixes: Signal<Vec<ContextualMixSummary>>,
+    pub discovery_progress: Signal<Option<DiscoveryProgress>>,
     pub pending_drops: Signal<PendingDropQueue>,
     pub in_flight_triage: Signal<HashSet<String>>,
     pub optimistic_kept: Signal<HashSet<String>>,
@@ -2449,6 +2458,13 @@ impl DesktopStudio {
     }
 
     pub fn open_playlist_detail(&mut self, playlist_id: String) {
+        if playlist_id.starts_with("mix:") {
+            self.selected_playlist_id.set(None);
+            self.selected_album_id.set(None);
+            self.selected_artist_id.set(None);
+            self.active_section.set(StudioNavSection::Discover);
+            return;
+        }
         self.selected_album_id.set(None);
         self.selected_artist_id.set(None);
         self.selected_playlist_id.set(Some(playlist_id));
@@ -2706,8 +2722,37 @@ impl DesktopStudio {
             .unwrap_or(4)
     }
 
+    pub fn overlaid_contextual_mixes(&self) -> Vec<ContextualMixSummary> {
+        let raw = self.contextual_mixes.read();
+        let progress = self.discovery_progress.read();
+        ui::overlay_mix_preparation(&raw, progress.as_ref())
+    }
+
+    pub fn spawn_refresh_contextual_mixes(&self) {
+        let Some(core) = self.core.peek().clone() else {
+            return;
+        };
+        if core.is_offline_only() {
+            return;
+        }
+        let mut studio = *self;
+        spawn(async move {
+            if let Ok(mixes) = core.fetch_contextual_mixes().await {
+                if !shared::recommendation::same_display_mixes(
+                    &studio.contextual_mixes.peek(),
+                    &mixes,
+                ) {
+                    studio.contextual_mixes.set(mixes);
+                }
+            }
+        });
+    }
+
     pub fn sidebar_playlists(&self) -> Vec<SidebarPlaylistItem> {
-        self.playlists
+        let overlaid = self.overlaid_contextual_mixes();
+        let mut matched_mix_slugs = HashSet::<String>::new();
+        let mut items: Vec<SidebarPlaylistItem> = self
+            .playlists
             .read()
             .iter()
             .filter_map(|p| {
@@ -2717,8 +2762,21 @@ impl DesktopStudio {
                     p.playlist.comment.as_deref(),
                     p.playlist.is_smart,
                 );
-                if category == ui::PlaylistCategory::Seasonal && song_count == 0 {
+                let matched_mix = overlaid.iter().find(|m| {
+                    m.navidrome_playlist_id.as_deref() == Some(p.playlist.id.as_str())
+                        || p.playlist
+                            .slug
+                            .as_deref()
+                            .is_some_and(|s| s.eq_ignore_ascii_case(&m.slug))
+                });
+                let is_preparing = matched_mix.is_some_and(|m| m.is_preparing());
+                let is_actively_preparing = matched_mix.is_some_and(|m| m.is_actively_preparing());
+                let is_queued = matched_mix.is_some_and(|m| m.is_queued());
+                if category == ui::PlaylistCategory::Seasonal && song_count == 0 && !is_preparing {
                     return None;
+                }
+                if let Some(m) = matched_mix {
+                    matched_mix_slugs.insert(m.slug.clone());
                 }
                 Some(SidebarPlaylistItem {
                     id: p.playlist.id.clone(),
@@ -2727,9 +2785,38 @@ impl DesktopStudio {
                     is_smart: p.playlist.is_smart,
                     is_offline_pinned: p.is_pinned,
                     category,
+                    is_preparing,
+                    is_actively_preparing,
+                    is_queued,
+                    preparing_label: matched_mix.and_then(ui::sidebar_preparation_label),
                 })
             })
-            .collect()
+            .collect();
+
+        for mix in &overlaid {
+            if !mix.is_preparing() || matched_mix_slugs.contains(&mix.slug) {
+                continue;
+            }
+            let category = match mix.kind {
+                ContextualMixKind::Seasonal => ui::PlaylistCategory::Seasonal,
+                ContextualMixKind::Rolling => ui::PlaylistCategory::Discovery,
+                ContextualMixKind::Moment => ui::PlaylistCategory::MomentMix,
+            };
+            items.push(SidebarPlaylistItem {
+                id: format!("mix:{}", mix.slug),
+                name: ui::format_mix_title(mix),
+                song_count: mix.track_count,
+                is_smart: true,
+                is_offline_pinned: false,
+                category,
+                is_preparing: true,
+                is_actively_preparing: mix.is_actively_preparing(),
+                is_queued: mix.is_queued(),
+                preparing_label: ui::sidebar_preparation_label(mix),
+            });
+        }
+
+        items
     }
 
     pub fn toggle_drawer(&mut self, tab: DrawerTab) {
@@ -4561,6 +4648,15 @@ impl DesktopStudio {
                                     );
                                 }
                                 applied_revisions.set(domain, rev);
+                                if matches!(
+                                    domain,
+                                    StateDomain::Mixes
+                                        | StateDomain::Discovery
+                                        | StateDomain::Settings
+                                        | StateDomain::Playlists
+                                ) {
+                                    studio.spawn_refresh_contextual_mixes();
+                                }
                                 trigger_silent_domain_sync(
                                     &domain_sync_gen,
                                     &core,
@@ -4570,10 +4666,29 @@ impl DesktopStudio {
                                 );
                             }
                             Ok(TransferEvent::DiscoveryProgress(progress)) => {
-                                let (label, pct) = desktop_discovery_progress_summary(&progress);
-                                let running = progress.status == GenerationStatus::Running;
+                                let prev = studio.discovery_progress.peek().clone();
+                                let next_progress = *progress;
+                                let profile_became_done =
+                                    next_progress.profiles.iter().any(|pp| {
+                                        pp.phase == ProfilePhase::Done
+                                            && prev.as_ref().is_none_or(|old| {
+                                                !old.profiles.iter().any(|op| {
+                                                    op.profile.eq_ignore_ascii_case(&pp.profile)
+                                                        && op.phase == ProfilePhase::Done
+                                                })
+                                            })
+                                    });
+                                let became_terminal = next_progress.is_terminal()
+                                    && prev.as_ref().is_none_or(|old| !old.is_terminal());
+                                let (label, pct) =
+                                    desktop_discovery_progress_summary(&next_progress);
+                                let running = next_progress.status == GenerationStatus::Running;
                                 let next_label = running.then_some(label);
                                 let next_pct = running.then_some(pct);
+                                let next_opt = Some(next_progress);
+                                if prev != next_opt {
+                                    studio.discovery_progress.set(next_opt);
+                                }
                                 if *studio.discovery_generating.peek() != running {
                                     studio.discovery_generating.set(running);
                                 }
@@ -4582,6 +4697,16 @@ impl DesktopStudio {
                                 }
                                 if *studio.discovery_progress_pct.peek() != next_pct {
                                     studio.discovery_progress_pct.set(next_pct);
+                                }
+                                if profile_became_done || became_terminal {
+                                    studio.spawn_refresh_contextual_mixes();
+                                    trigger_silent_domain_sync(
+                                        &domain_sync_gen,
+                                        &core,
+                                        &gen_arc,
+                                        my_gen,
+                                        studio,
+                                    );
                                 }
                             }
                             Ok(TransferEvent::Snapshot(_)) | Ok(TransferEvent::AutoDownload(_)) => {}
@@ -5864,6 +5989,10 @@ impl DesktopStudio {
                 match fetch_discovery_progress(&client, &base, auth.as_ref()).await {
                     Ok(Some(progress)) => {
                         consecutive_errors = 0;
+                        let next_opt = Some(progress.clone());
+                        if *studio.discovery_progress.peek() != next_opt {
+                            studio.discovery_progress.set(next_opt);
+                        }
                         match progress.status {
                             GenerationStatus::Running => {
                                 consecutive_idle = 0;
@@ -5889,6 +6018,7 @@ impl DesktopStudio {
                                     studio.status_toast.set(Some(format!(
                                         "Discovery refreshed: {total_new} new {noun}. Syncing library..."
                                     )));
+                                    studio.spawn_refresh_contextual_mixes();
                                     studio.sync_now(false);
                                     return;
                                 }
@@ -6018,6 +6148,7 @@ impl DesktopStudio {
                         st.last_error = None;
                     }
                     studio.refresh_cache_and_playlists().await;
+                    studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
                     studio.status_toast.set(Some(format!(
                         "Synced {} tracks, {} albums, {} playlists",
@@ -6078,6 +6209,7 @@ impl DesktopStudio {
                         }
                     }
                     studio.refresh_cache_and_playlists().await;
+                    studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
                 }
                 Err(err) => {
@@ -6099,6 +6231,7 @@ impl DesktopStudio {
                         "Unpinned \"{label}\" ({evicted} cached files freed)"
                     )));
                     studio.refresh_cache_and_playlists().await;
+                    studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
                 }
                 Err(err) => {
@@ -6705,6 +6838,7 @@ impl DesktopStudio {
                         }
                     }
                     studio.refresh_cache_and_playlists().await;
+                    studio.spawn_refresh_contextual_mixes();
                     studio.bump_library();
 
                     // Restore persisted playback session AND preload paused into libmpv at exact position
@@ -6806,9 +6940,11 @@ impl DesktopStudio {
         self.transfers_snapshot.set(TransferSnapshot::default());
         self.discovery_poll_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.discovery_generating.set(false);
+        self.discovery_progress.set(None);
         self.discovery_progress_label.set(None);
         self.discovery_progress_pct.set(None);
         self.discovery_refresh_error.set(None);
+        self.contextual_mixes.set(Vec::new());
 
         self.connect_gen.peek().fetch_add(1, Ordering::SeqCst);
         self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
@@ -8361,6 +8497,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let sync_status = use_signal(SyncUiStatus::default);
     let cache_stats = use_signal(|| None::<CacheStats>);
     let playlists = use_signal(Vec::<DesktopPlaylist>::new);
+    let contextual_mixes = use_signal(Vec::<ContextualMixSummary>::new);
+    let discovery_progress = use_signal(|| None::<DiscoveryProgress>);
     let pending_drops = use_signal(PendingDropQueue::new);
     let in_flight_triage = use_signal(HashSet::<String>::new);
     let optimistic_kept = use_signal(HashSet::<String>::new);
@@ -8496,6 +8634,8 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         sync_status,
         cache_stats,
         playlists,
+        contextual_mixes,
+        discovery_progress,
         pending_drops,
         in_flight_triage,
         optimistic_kept,
@@ -10207,5 +10347,49 @@ mod tests {
         let core_on = build_connect_snapshot_from_state(&st, 0.0, 0.0, 1_700_000_000_000);
         assert!(core_on.endless);
         assert!(core_snapshot_to_shared(&core_on).endless);
+    }
+
+    #[tokio::test]
+    async fn desktop_triage_excludes_seasonals_while_pending_map_retains_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = ClientConfig {
+            db_path: tmp.path().join("desktop-triage-test.db"),
+            cache_dir: tmp.path().join("cache"),
+            cover_art_dir: tmp.path().join("cover-art"),
+            soulbeet_base_url: None,
+            soulbeet_auth: None,
+            navidrome: None,
+            device_id: "test-dev".into(),
+            device_name: "Test".into(),
+            platform: CoreDevicePlatform::Desktop,
+            offline_only: true,
+            cache_policy: CachePolicy::default(),
+        };
+        let core = SoulbeetCore::init(cfg).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO discovery_tracks \
+                (id, song_id, artist, title, album, profile_slug, mix_slug, status, exclude_from_core_taste, updated_at) \
+             VALUES \
+                ('dt-roll', 'song-roll', 'Rolling Artist', 'Rolling Track', 'LP', 'Balanced', NULL, 'Pending', 0, 100), \
+                ('dt-seas-slug', 'song-seas-slug', 'Winter Artist', 'Snow Track', 'Holiday', 'Balanced', 'winter_holiday', 'Pending', 1, 200), \
+                ('dt-seas-prof', 'song-seas-prof', 'Autumn Artist', 'Leaf Track', 'Fall', 'Seasonal:Autumn', NULL, 'Pending', 1, 300)",
+        )
+        .execute(core.pool())
+        .await
+        .unwrap();
+
+        let pending_map = load_pending_discovery_map(&core).await;
+        assert_eq!(pending_map.len(), 3, "pending map must keep seasonal rows for is_discovery and scrobble suppression");
+        assert!(pending_map.contains_key("song-roll"));
+        assert!(pending_map.contains_key("song-seas-slug"));
+        assert!(pending_map.contains_key("song-seas-prof"));
+
+        let snap = load_home_snapshot(&core, false).await;
+        assert_eq!(snap.pending_discovery_count, 1, "home triage count must exclude seasonal rows");
+
+        let triage_tracks = load_pending_discovery_tracks(&core, false).await;
+        assert_eq!(triage_tracks.len(), 1, "discover triage queue must exclude seasonal rows");
+        assert_eq!(triage_tracks[0].id, "song-roll");
     }
 }

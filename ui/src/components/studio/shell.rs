@@ -149,6 +149,10 @@ pub struct SidebarPlaylistItem {
     pub is_smart: bool,
     pub is_offline_pinned: bool,
     pub category: PlaylistCategory,
+    pub is_preparing: bool,
+    pub is_actively_preparing: bool,
+    pub is_queued: bool,
+    pub preparing_label: Option<String>,
 }
 
 /// 240px desktop left navigation rail (`surface.sunken` `#0B0312`).
@@ -180,18 +184,24 @@ pub fn StudioSidebar(
         StudioNavSection::Settings,
     ];
 
-    let pinned_seasonal = pinned_seasonal.filter(|s| s.track_count > 0);
+    let pinned_seasonal = pinned_seasonal.filter(|s| s.track_count > 0 || s.is_preparing());
     let has_pinned_seasonal = pinned_seasonal.is_some();
     let pinned_seasonal_playlist_id = pinned_seasonal
         .as_ref()
         .and_then(|s| s.navidrome_playlist_id.as_deref());
+    let pinned_seasonal_synth_id = pinned_seasonal
+        .as_ref()
+        .map(|s| format!("mix:{}", s.slug));
 
     let mut mix_playlists: Vec<&SidebarPlaylistItem> = playlists
         .iter()
         .filter(|pl| {
             pl.category.is_soulbeet_mix()
-                && !(pl.category == PlaylistCategory::Seasonal && pl.song_count == 0)
+                && !(pl.category == PlaylistCategory::Seasonal
+                    && pl.song_count == 0
+                    && !pl.is_preparing)
                 && pinned_seasonal_playlist_id != Some(pl.id.as_str())
+                && pinned_seasonal_synth_id.as_deref() != Some(pl.id.as_str())
         })
         .collect();
     mix_playlists.sort_by_key(|pl| pl.category.sort_rank());
@@ -339,6 +349,24 @@ pub fn StudioSidebar(
                         {
                             let slug = seasonal.slug.clone();
                             let title = format_mix_title(&seasonal);
+                            let seasonal_preparing = seasonal.is_preparing();
+                            let seasonal_active = seasonal.is_actively_preparing();
+                            let seasonal_queued = seasonal.is_queued();
+                            let seasonal_prep_label = seasonal
+                                .preparation_status_label()
+                                .unwrap_or_else(|| "Preparing".to_string());
+                            let seasonal_dot_cls = if seasonal_active {
+                                "bg-beet-accent animate-pulse motion-reduce:animate-none"
+                            } else if seasonal_queued {
+                                "bg-beet-accent"
+                            } else {
+                                "bg-beet-text-tertiary"
+                            };
+                            let seasonal_label_cls = if seasonal_active || seasonal_queued {
+                                "text-beet-accent-text"
+                            } else {
+                                "text-beet-text-secondary"
+                            };
                             rsx! {
                                 div { class: "space-y-1.5",
                                     p { class: "px-2 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider text-beet-text-tertiary",
@@ -354,12 +382,25 @@ pub fn StudioSidebar(
                                                 on_navigate.call(StudioNavSection::Discover);
                                             }
                                         },
-                                        div { class: "flex items-center gap-1.5 text-beet-accent-text",
-                                            IconSparkles { size: 13 }
+                                        div { class: "flex items-center gap-1.5 min-w-0 text-beet-accent-text",
+                                            IconSparkles { size: 13, class: "shrink-0".to_string() }
                                             span { class: "text-[13px] font-semibold truncate", "{title}" }
                                         }
-                                        p { class: "tabular-nums-mono text-[10px] text-beet-text-secondary",
-                                            "{seasonal.track_count} TRACKS · SEASONAL PACK"
+                                        if seasonal_preparing {
+                                            div { class: "flex items-center gap-1.5 min-w-0",
+                                                span { class: "w-1.5 h-1.5 rounded-full {seasonal_dot_cls} shrink-0" }
+                                                span { class: "tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {seasonal_label_cls} truncate",
+                                                    if seasonal.track_count == 0 {
+                                                        "{seasonal_prep_label}"
+                                                    } else {
+                                                        "{seasonal.track_count} TRACKS · {seasonal_prep_label}"
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            p { class: "tabular-nums-mono text-[10px] text-beet-text-secondary truncate",
+                                                "{seasonal.track_count} TRACKS · SEASONAL PACK"
+                                            }
                                         }
                                     }
                                 }
@@ -377,11 +418,32 @@ pub fn StudioSidebar(
                                 {
                                     let pid = pl.id.clone();
                                     let category = pl.category;
+                                    let row_opacity = if pl.is_preparing {
+                                        "opacity-75 hover:opacity-100"
+                                    } else {
+                                        ""
+                                    };
+                                    let prep_badge = pl
+                                        .preparing_label
+                                        .as_deref()
+                                        .unwrap_or("Preparing");
+                                    let prep_dot_cls = if pl.is_actively_preparing {
+                                        "bg-beet-accent animate-pulse motion-reduce:animate-none"
+                                    } else if pl.is_queued {
+                                        "bg-beet-accent"
+                                    } else {
+                                        "bg-beet-text-tertiary"
+                                    };
+                                    let prep_badge_cls = if pl.is_actively_preparing || pl.is_queued {
+                                        "text-beet-accent-text"
+                                    } else {
+                                        "text-beet-text-secondary"
+                                    };
                                     rsx! {
                                         button {
                                             key: "mix-{pl.id}",
                                             r#type: "button",
-                                            class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-colors cursor-pointer",
+                                            class: "w-full px-2 py-1.5 rounded-[8px] flex items-center justify-between gap-2 text-left text-[13px] text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-low transition-[color,background-color,opacity] cursor-pointer {row_opacity}",
                                             onclick: move |_| {
                                                 if let Some(cb) = &on_select_playlist {
                                                     cb.call(pid.clone());
@@ -390,28 +452,40 @@ pub fn StudioSidebar(
                                                 }
                                             },
                                             span { class: "flex items-center gap-2 min-w-0",
-                                                match category {
-                                                    PlaylistCategory::Seasonal => rsx! {
-                                                        IconSparkles { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
-                                                    },
-                                                    PlaylistCategory::Discovery => rsx! {
-                                                        IconCompass { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
-                                                    },
-                                                    PlaylistCategory::MomentMix => rsx! {
-                                                        IconRadio { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
-                                                    },
-                                                    _ => rsx! {
-                                                        IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
-                                                    },
+                                                if pl.is_preparing {
+                                                    span { class: "w-[14px] h-[14px] inline-flex items-center justify-center shrink-0",
+                                                        span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls}" }
+                                                    }
+                                                } else {
+                                                    match category {
+                                                        PlaylistCategory::Seasonal => rsx! {
+                                                            IconSparkles { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
+                                                        },
+                                                        PlaylistCategory::Discovery => rsx! {
+                                                            IconCompass { size: 14, class: "text-beet-accent-text shrink-0".to_string() }
+                                                        },
+                                                        PlaylistCategory::MomentMix => rsx! {
+                                                            IconRadio { size: 14, class: "text-beet-leaf-text shrink-0".to_string() }
+                                                        },
+                                                        _ => rsx! {
+                                                            IconListMusic { size: 14, class: "text-beet-text-tertiary shrink-0".to_string() }
+                                                        },
+                                                    }
                                                 }
-                                                span { class: "truncate", "{pl.name}" }
+                                                span { class: "min-w-0 truncate", "{pl.name}" }
                                             }
                                             span { class: "flex items-center gap-1.5 shrink-0",
                                                 if pl.is_offline_pinned {
                                                     span { class: "w-1.5 h-1.5 rounded-full bg-beet-leaf-glow", title: "Pinned offline" }
                                                 }
-                                                span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                                    "{pl.song_count}"
+                                                if pl.is_preparing {
+                                                    span { class: "shrink-0 tabular-nums-mono text-[10px] font-semibold uppercase tracking-wider {prep_badge_cls}",
+                                                        "{prep_badge}"
+                                                    }
+                                                } else {
+                                                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                        "{pl.song_count}"
+                                                    }
                                                 }
                                             }
                                         }
@@ -789,6 +863,10 @@ mod tests {
             track_count: 10,
             target_tracks: 10,
             valid_until_unix_ms: None,
+            preparation_state: None,
+            preparation_phase: None,
+            preparation_current: None,
+            preparation_total: None,
         }
     }
 
@@ -847,6 +925,10 @@ mod tests {
                             is_smart: true,
                             is_offline_pinned: false,
                             category: PlaylistCategory::Discovery,
+                            is_preparing: false,
+                            is_actively_preparing: false,
+                            is_queued: false,
+                            preparing_label: None,
                         },
                         SidebarPlaylistItem {
                             id: "u1".into(),
@@ -855,6 +937,10 @@ mod tests {
                             is_smart: false,
                             is_offline_pinned: false,
                             category: PlaylistCategory::User,
+                            is_preparing: false,
+                            is_actively_preparing: false,
+                            is_queued: false,
+                            preparing_label: None,
                         },
                         SidebarPlaylistItem {
                             id: "s1".into(),
@@ -863,6 +949,10 @@ mod tests {
                             is_smart: true,
                             is_offline_pinned: false,
                             category: PlaylistCategory::Smart,
+                            is_preparing: false,
+                            is_actively_preparing: false,
+                            is_queued: false,
+                            preparing_label: None,
                         },
                     ],
                     on_logout: |_| {},
@@ -894,6 +984,10 @@ mod tests {
                         is_smart: true,
                         is_offline_pinned: false,
                         category: PlaylistCategory::Seasonal,
+                        is_preparing: false,
+                        is_actively_preparing: false,
+                        is_queued: false,
+                        preparing_label: None,
                     }],
                     on_logout: |_| {},
                 }
@@ -983,6 +1077,10 @@ mod tests {
                         is_smart: false,
                         is_offline_pinned: false,
                         category: PlaylistCategory::User,
+                        is_preparing: false,
+                        is_actively_preparing: false,
+                        is_queued: false,
+                        preparing_label: None,
                     }],
                     on_logout: |_| {},
                 }
@@ -996,5 +1094,107 @@ mod tests {
         assert!(!html.contains("Connect Navidrome to browse playlists."), "{html}");
         assert!(!html.contains("No personal playlists yet."), "{html}");
         assert!(!html.contains("Morning Energy"), "{html}");
+    }
+
+    #[test]
+    fn sidebar_renders_preparing_mixes_and_pinned_seasonal_without_zero_tracks() {
+        use shared::navidrome::ProfilePhase;
+        use shared::recommendation::MixPreparationState;
+
+        let mut seasonal = sample_mix("pl-winter", ContextualMixKind::Seasonal);
+        seasonal.slug = "winter_holiday".into();
+        seasonal.i18n_key = "mix.seasonal.winter_holiday".into();
+        seasonal.track_count = 0;
+        seasonal.preparation_state = Some(MixPreparationState::Preparing);
+        seasonal.preparation_phase = Some(ProfilePhase::SearchingSoulseek);
+
+        let mut dom = VirtualDom::new_with_props(
+            |seasonal: ContextualMixSummary| {
+                rsx! {
+                    StudioSidebar {
+                        active: StudioNavSection::Home,
+                        on_navigate: |_| {},
+                        offline_only: false,
+                        on_toggle_offline: |_| {},
+                        pinned_seasonal: Some(seasonal),
+                        playlists: vec![
+                            SidebarPlaylistItem {
+                                id: "mix:adventurous".into(),
+                                name: "Deep Cuts".into(),
+                                song_count: 0,
+                                is_smart: true,
+                                is_offline_pinned: false,
+                                category: PlaylistCategory::Discovery,
+                                is_preparing: true,
+                                is_actively_preparing: true,
+                                is_queued: false,
+                                preparing_label: Some("3/15".into()),
+                            },
+                            SidebarPlaylistItem {
+                                id: "mix:conservative".into(),
+                                name: "Comfort Zone".into(),
+                                song_count: 0,
+                                is_smart: true,
+                                is_offline_pinned: false,
+                                category: PlaylistCategory::Discovery,
+                                is_preparing: true,
+                                is_actively_preparing: false,
+                                is_queued: false,
+                                preparing_label: Some("Pending".into()),
+                            },
+                        ],
+                        on_logout: |_| {},
+                    }
+                }
+            },
+            seasonal,
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Christmas Mix"), "{html}");
+        assert!(html.contains("Searching"), "{html}");
+        assert!(html.contains("Deep Cuts"), "{html}");
+        assert!(html.contains("3/15"), "{html}");
+        assert!(html.contains("Comfort Zone"), "{html}");
+        assert!(html.contains("Pending"), "{html}");
+        assert!(html.contains("w-[14px] h-[14px]"), "{html}");
+        assert!(html.contains("bg-beet-text-tertiary"), "{html}");
+        assert!(html.contains("opacity-75"), "{html}");
+        assert!(!html.contains("0 TRACKS"), "{html}");
+    }
+
+    #[test]
+    fn sidebar_pinned_seasonal_preserves_preparing_indicator_when_topping_up() {
+        use shared::navidrome::ProfilePhase;
+        use shared::recommendation::MixPreparationState;
+
+        let mut seasonal = sample_mix("pl-winter", ContextualMixKind::Seasonal);
+        seasonal.slug = "winter_holiday".into();
+        seasonal.i18n_key = "mix.seasonal.winter_holiday".into();
+        seasonal.track_count = 12;
+        seasonal.preparation_state = Some(MixPreparationState::Preparing);
+        seasonal.preparation_phase = Some(ProfilePhase::Downloading);
+        seasonal.preparation_current = Some(2);
+        seasonal.preparation_total = Some(5);
+
+        let mut dom = VirtualDom::new_with_props(
+            |seasonal: ContextualMixSummary| {
+                rsx! {
+                    StudioSidebar {
+                        active: StudioNavSection::Home,
+                        on_navigate: |_| {},
+                        offline_only: false,
+                        on_toggle_offline: |_| {},
+                        pinned_seasonal: Some(seasonal),
+                        on_logout: |_| {},
+                    }
+                }
+            },
+            seasonal,
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("12 TRACKS · Downloading 2/5"), "{html}");
+        assert!(html.contains("animate-pulse"), "{html}");
     }
 }

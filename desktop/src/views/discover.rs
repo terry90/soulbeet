@@ -4,11 +4,11 @@
 
 use client_core::models::PinTarget;
 use dioxus::prelude::*;
-use shared::recommendation::{CultureSteering, UserCultureProfile};
+use shared::recommendation::{ContextualMixKind, CultureSteering, UserCultureProfile};
 use ui::{
-    normalize_mix_slug, use_player, IconListMusic, IconLoader, IconPlay, IconRefreshCw,
-    IconSettings, IconSparkles, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow,
-    TrackRowState,
+    format_mix_subtitle, format_mix_title, format_mix_window_badge, normalize_mix_slug, use_player,
+    IconListMusic, IconLoader, IconPlay, IconRefreshCw, IconSettings, IconSparkles, MixSleeveCard,
+    MixSleeveLayout, SeasonalHeroCard, StudioNavSection, TasteDnaBar, TrackRow, TrackRowState,
 };
 
 use crate::desktop_state::{
@@ -64,10 +64,46 @@ pub fn DiscoverView() -> Element {
     drop(drops_queue);
 
     let playlists = studio.playlists.read().clone();
+    let overlaid_mixes = studio.overlaid_contextual_mixes();
     let seasonal_pl = playlists
         .iter()
         .find(|p| p.playlist.kind == "seasonal" && p.playlist.song_count > 0)
         .cloned();
+    let preparing_seasonal_mix = if seasonal_pl.is_none() {
+        overlaid_mixes
+            .iter()
+            .find(|m| m.kind == ContextualMixKind::Seasonal && m.is_preparing())
+            .cloned()
+    } else {
+        None
+    };
+    let hero_seasonal_slug = seasonal_pl
+        .as_ref()
+        .and_then(|p| p.playlist.slug.as_deref())
+        .or_else(|| preparing_seasonal_mix.as_ref().map(|m| m.slug.as_str()))
+        .map(normalize_mix_slug);
+    let hero_seasonal_pl_id = seasonal_pl.as_ref().map(|p| p.playlist.id.as_str());
+    let preparing_mixes: Vec<_> = overlaid_mixes
+        .iter()
+        .filter(|m| {
+            if !m.is_preparing() {
+                return false;
+            }
+            if hero_seasonal_pl_id.is_some()
+                && m.navidrome_playlist_id.as_deref() == hero_seasonal_pl_id
+            {
+                return false;
+            }
+            if hero_seasonal_slug
+                .as_deref()
+                .is_some_and(|hs| hs == normalize_mix_slug(&m.slug))
+            {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect();
     let weekly_radar_pl = playlists
         .iter()
         .find(|p| p.playlist.kind == "discovery" && p.playlist.song_count > 0)
@@ -232,6 +268,15 @@ pub fn DiscoverView() -> Element {
                             .active_mix_slug()
                             .as_deref()
                             .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&slug_art));
+                    let matched_seasonal = overlaid_mixes.iter().find(|m| {
+                        m.navidrome_playlist_id.as_deref() == Some(seasonal.playlist.id.as_str())
+                            || m.slug.eq_ignore_ascii_case(&slug_art)
+                    });
+                    let seasonal_prep_label =
+                        matched_seasonal.and_then(|m| m.preparation_status_label());
+                    let seasonal_prep_active =
+                        matched_seasonal.is_some_and(|m| m.is_actively_preparing());
+                    let seasonal_prep_queued = matched_seasonal.is_some_and(|m| m.is_queued());
                     rsx! {
                         div { class: "space-y-2",
                             SeasonalHeroCard {
@@ -246,6 +291,9 @@ pub fn DiscoverView() -> Element {
                                 is_pinned_offline: is_pinned,
                                 exclude_from_core_taste: true,
                                 is_active: hero_is_active,
+                                preparing_label: seasonal_prep_label,
+                                preparing_active: seasonal_prep_active,
+                                preparing_queued: seasonal_prep_queued,
                                 on_play: move |_| {
                                     let pid = pl_id.clone();
                                     let label = title_play.clone();
@@ -291,6 +339,39 @@ pub fn DiscoverView() -> Element {
                                     span { "Inspect Mix Tracklist" }
                                 }
                             }
+                        }
+                    }
+                }
+            } else if let Some(prep_pack) = preparing_seasonal_mix {
+                {
+                    let prep_ratio = prep_pack
+                        .local_pct
+                        .map(|p| f32::from(p) / 100.0)
+                        .unwrap_or(effective_ratio);
+                    let prep_country = prep_pack
+                        .country_code
+                        .clone()
+                        .unwrap_or_else(|| local_code.clone());
+                    let slug_steer = prep_pack.slug.clone();
+                    rsx! {
+                        SeasonalHeroCard {
+                            title: format_mix_title(&prep_pack),
+                            subtitle: format_mix_subtitle(&prep_pack),
+                            window_badge: format_mix_window_badge(&prep_pack),
+                            mix_slug: Some(prep_pack.slug.clone()),
+                            track_count: prep_pack.track_count,
+                            local_ratio: prep_ratio,
+                            local_label: prep_country,
+                            steering: prep_pack.steering.unwrap_or(steering()),
+                            exclude_from_core_taste: prep_pack.exclude_from_core_taste,
+                            preparing_label: prep_pack.preparation_status_label(),
+                            preparing_active: prep_pack.is_actively_preparing(),
+                            preparing_queued: prep_pack.is_queued(),
+                            on_play: move |_| {},
+                            on_steer: move |next| {
+                                steering.set(next);
+                                studio.steer_seasonal_pack(slug_steer.clone(), next);
+                            },
                         }
                     }
                 }
@@ -368,6 +449,76 @@ pub fn DiscoverView() -> Element {
                                         onclick: move |_| studio.open_playlist_detail(pid.clone()),
                                         IconListMusic { size: 13 }
                                         span { "Inspect Mix Tracklist" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live per-playlist Preparing Mixes strip (visible while enabled mixes are queued/filling)
+            if !preparing_mixes.is_empty() {
+                {
+                    let any_active_prep = preparing_mixes.iter().any(|m| m.is_actively_preparing());
+                    let any_queued = preparing_mixes.iter().any(|m| m.is_queued());
+                    let strip_dot_cls = if any_active_prep {
+                        "bg-beet-accent animate-pulse motion-reduce:animate-none"
+                    } else if any_queued {
+                        "bg-beet-accent"
+                    } else {
+                        "bg-beet-text-tertiary"
+                    };
+                    let strip_count_suffix = if any_active_prep {
+                        "IN PROGRESS"
+                    } else if any_queued {
+                        "QUEUED"
+                    } else {
+                        "PENDING"
+                    };
+                    rsx! {
+                        section { class: "space-y-3",
+                            div { class: "flex flex-wrap items-baseline justify-between gap-2",
+                                div { class: "flex items-center gap-2",
+                                    span { class: "w-2 h-2 rounded-full {strip_dot_cls} shrink-0" }
+                                    h3 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                        "Preparing Mixes"
+                                    }
+                                }
+                                span { class: "tabular-nums-mono text-[11px] uppercase tracking-[0.06em] text-beet-text-tertiary",
+                                    "{preparing_mixes.len()} {strip_count_suffix}"
+                                }
+                            }
+                            div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3",
+                                for (idx, mix) in preparing_mixes.iter().enumerate() {
+                                    {
+                                        let mix_title = format_mix_title(mix);
+                                        let matched_pl_id = mix
+                                            .navidrome_playlist_id
+                                            .as_deref()
+                                            .and_then(|pid| {
+                                                playlists
+                                                    .iter()
+                                                    .find(|p| p.playlist.id == pid)
+                                                    .map(|p| p.playlist.id.clone())
+                                            });
+                                        rsx! {
+                                            MixSleeveCard {
+                                                key: "desk-prep-{idx}-{mix.slug}",
+                                                mix: mix.clone(),
+                                                layout: MixSleeveLayout::Square,
+                                                id_prefix: format!("desk-prep-{idx}"),
+                                                on_play: move |_| {
+                                                    if let Some(ref pid) = matched_pl_id {
+                                                        studio.open_playlist_detail(pid.clone());
+                                                    } else {
+                                                        studio.show_notice(format!(
+                                                            "Still preparing \"{mix_title}\". Tracks will sync automatically when ready."
+                                                        ));
+                                                    }
+                                                },
+                                            }
+                                        }
                                     }
                                 }
                             }

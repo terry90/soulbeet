@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -797,7 +799,21 @@ fun MixSleeveCard(
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
     val tag = remember(mix.slug, mix.kind, mix.offlinePriority) { formatMixSleeveTag(mix) }
-    val metaLine = remember(mix.kind, mix.countryCode, mix.localPct, mix.trackCount, mix.ownedPct, layout) {
+    val preparingLabel = remember(
+        mix.preparationState,
+        mix.preparationPhase,
+        mix.preparationCurrent,
+        mix.preparationTotal,
+    ) {
+        mix.preparationStatusLabel()
+    }
+    val compactPillLabel = remember(mix.preparationState, mix.preparationPhase) {
+        mix.compactPreparationPillLabel()
+    }
+    val isActivelyPreparing = mix.isActivelyPreparing
+    val isQueued = mix.isQueued
+    val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
+    val metaLine = remember(mix, layout) {
         formatMixSleeveMeta(mix, compact = layout == MixSleeveLayout.SQUARE)
     }
     val scrimBrush = remember(layout) {
@@ -846,7 +862,12 @@ fun MixSleeveCard(
             .then(sizeModifier)
             .clearAndSetSemantics {
                 role = Role.Button
-                contentDescription = "${mix.title}, $tag, ${mix.subtitle}, ${mix.trackCount} $trackWord. Open mix details."
+                val statusPart = if (preparingLabel != null) {
+                    "$preparingLabel, "
+                } else {
+                    ""
+                }
+                contentDescription = "${mix.title}, $tag, $statusPart${mix.subtitle}, ${mix.trackCount} $trackWord. Open mix details."
             },
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -881,26 +902,83 @@ fun MixSleeveCard(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                MixSleeveTagPill(
-                                    text = tag,
-                                    background = spec.pillBackground,
-                                    foreground = spec.pillForeground,
-                                    border = spec.borderColor,
-                                )
-                            }
-                            Surface(
-                                onClick = onPlayClick,
-                                shape = CircleShape,
-                                color = colors.leafSolid,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play ${mix.title}",
-                                        tint = colors.leafInk,
-                                        modifier = Modifier.size(20.dp),
+                                if (compactPillLabel != null) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        MixSleeveTagPill(
+                                            text = tag,
+                                            background = spec.pillBackground,
+                                            foreground = spec.pillForeground,
+                                            border = spec.borderColor,
+                                        )
+                                        PreparingStatusChip(
+                                            label = compactPillLabel,
+                                            isActive = isActivelyPreparing,
+                                            isQueued = isQueued,
+                                            compact = true,
+                                            containerColor = Color(0xCC1E0A33),
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                    }
+                                } else {
+                                    MixSleeveTagPill(
+                                        text = tag,
+                                        background = spec.pillBackground,
+                                        foreground = spec.pillForeground,
+                                        border = spec.borderColor,
                                     )
+                                }
+                            }
+                            if (isPreparingEmpty) {
+                                Surface(
+                                    onClick = onOpenDetail,
+                                    shape = CircleShape,
+                                    color = Color(0xCC1E0A33),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActivelyPreparing || isQueued) {
+                                            colors.accentText.copy(alpha = 0.5f)
+                                        } else {
+                                            colors.borderDefault
+                                        },
+                                    ),
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isActivelyPreparing) {
+                                            CircularProgressIndicator(
+                                                color = colors.accentText,
+                                                trackColor = colors.surfaceHighest,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = compactPillLabel ?: "Pending",
+                                                tint = if (isQueued) colors.accentText else colors.textMuted,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    onClick = onPlayClick,
+                                    shape = CircleShape,
+                                    color = colors.leafSolid,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = "Play ${mix.title}",
+                                            tint = colors.leafInk,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -952,26 +1030,71 @@ fun MixSleeveCard(
                                 modifier = Modifier.weight(1f),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                MixSleeveTagPill(
-                                    text = tag,
-                                    background = spec.pillBackground,
-                                    foreground = spec.pillForeground,
-                                    border = spec.borderColor,
-                                )
-                            }
-                            Surface(
-                                onClick = onPlayClick,
-                                shape = CircleShape,
-                                color = colors.leafSolid,
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = "Play ${mix.title}",
-                                        tint = colors.leafInk,
-                                        modifier = Modifier.size(18.dp),
+                                if (compactPillLabel != null) {
+                                    PreparingStatusChip(
+                                        label = compactPillLabel,
+                                        isActive = isActivelyPreparing,
+                                        isQueued = isQueued,
+                                        compact = true,
+                                        containerColor = Color(0xCC1E0A33),
                                     )
+                                } else {
+                                    MixSleeveTagPill(
+                                        text = tag,
+                                        background = spec.pillBackground,
+                                        foreground = spec.pillForeground,
+                                        border = spec.borderColor,
+                                    )
+                                }
+                            }
+                            if (isPreparingEmpty) {
+                                Surface(
+                                    onClick = onOpenDetail,
+                                    shape = CircleShape,
+                                    color = Color(0xCC1E0A33),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isActivelyPreparing || isQueued) {
+                                            colors.accentText.copy(alpha = 0.5f)
+                                        } else {
+                                            colors.borderDefault
+                                        },
+                                    ),
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isActivelyPreparing) {
+                                            CircularProgressIndicator(
+                                                color = colors.accentText,
+                                                trackColor = colors.surfaceHighest,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = compactPillLabel ?: "Pending",
+                                                tint = if (isQueued) colors.accentText else colors.textMuted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    onClick = onPlayClick,
+                                    shape = CircleShape,
+                                    color = colors.leafSolid,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = "Play ${mix.title}",
+                                            tint = colors.leafInk,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1049,6 +1172,19 @@ private fun MixSleeveTagPill(
 }
 
 internal fun formatMixSleeveMeta(mix: ContextualMixUi, compact: Boolean): String {
+    if (mix.trackCount == 0 && mix.isPreparing) {
+        val cur = mix.preparationCurrent
+        val tot = mix.preparationTotal
+        return when {
+            mix.isActivelyPreparing && cur != null && tot != null && tot > 0 ->
+                "Preparing · $cur/$tot"
+            mix.isQueued ->
+                if (mix.targetTracks > 0) "Queued · 0/${mix.targetTracks}" else "Queued"
+            mix.isActivelyPreparing ->
+                if (mix.targetTracks > 0) "Preparing · 0/${mix.targetTracks}" else "Preparing"
+            else -> "Awaiting fill"
+        }
+    }
     val trackWord = if (mix.trackCount == 1) "TRACK" else "TRACKS"
     val tracks = "${mix.trackCount} $trackWord"
     if (compact) return tracks

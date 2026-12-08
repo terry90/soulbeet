@@ -124,6 +124,22 @@ pub struct DiscoveryTrack {
     pub pack_slug: Option<String>,
 }
 
+impl DiscoveryTrack {
+    /// Returns true when this discovery track belongs to a seasonal pack rather than a
+    /// rolling discovery profile. Seasonal tracks are managed via their seasonal playlist
+    /// and calendar auto-expiry rather than the core Discovery Triage queue.
+    pub fn is_seasonal(&self) -> bool {
+        self.pack_slug
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self
+                .profile
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("seasonal:")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum DiscoveryStatus {
     Pending,
@@ -250,7 +266,7 @@ pub enum GenerationStatus {
     Error,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub enum ProfilePhase {
     #[default]
     Waiting,
@@ -261,6 +277,25 @@ pub enum ProfilePhase {
     Importing,
     Done,
     Skipped,
+}
+
+impl ProfilePhase {
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::Done | Self::Skipped)
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            ProfilePhase::Waiting => "Queued",
+            ProfilePhase::PullingCandidates => "Scanning",
+            ProfilePhase::GeneratingRecommendations => "Curating",
+            ProfilePhase::SearchingSoulseek => "Searching",
+            ProfilePhase::Downloading => "Downloading",
+            ProfilePhase::Importing => "Importing",
+            ProfilePhase::Done => "Ready",
+            ProfilePhase::Skipped => "Ready",
+        }
+    }
 }
 
 impl std::fmt::Display for ProfilePhase {

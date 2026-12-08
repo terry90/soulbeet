@@ -253,27 +253,78 @@ fn StudioShellContent() -> Element {
     let extra_needs_attention = studio.acquire_needs_attention_count();
     let acquiring_in_flight = studio.has_active_acquisitions();
 
-    let pinned_seasonal = studio
-        .contextual_mixes
-        .read()
+    let overlaid_mixes = {
+        let raw_mixes = studio.contextual_mixes.read();
+        let progress = studio.discovery_progress.read();
+        ui::overlay_mix_preparation(&raw_mixes, progress.as_ref())
+    };
+    let pinned_seasonal = overlaid_mixes
         .iter()
-        .find(|m| m.kind == ContextualMixKind::Seasonal && m.track_count > 0)
+        .find(|m| m.kind == ContextualMixKind::Seasonal && (m.track_count > 0 || m.is_preparing()))
         .cloned();
+    let pinned_seasonal_slug = pinned_seasonal.as_ref().map(|m| m.slug.as_str());
 
-    let sidebar_playlists: Vec<SidebarPlaylistItem> = studio
+    let mut matched_mix_slugs = std::collections::HashSet::<String>::new();
+    let mut sidebar_playlists: Vec<SidebarPlaylistItem> = studio
         .playlists
         .read()
         .iter()
-        .filter(|p| !(p.category == ui::PlaylistCategory::Seasonal && p.song_count == 0))
-        .map(|p| SidebarPlaylistItem {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            song_count: p.song_count,
-            is_smart: p.is_smart,
-            is_offline_pinned: false,
-            category: p.category,
+        .filter_map(|p| {
+            let matched_mix = overlaid_mixes
+                .iter()
+                .find(|m| m.navidrome_playlist_id.as_deref() == Some(p.id.as_str()));
+            let is_preparing = matched_mix.is_some_and(|m| m.is_preparing());
+            let is_actively_preparing = matched_mix.is_some_and(|m| m.is_actively_preparing());
+            let is_queued = matched_mix.is_some_and(|m| m.is_queued());
+            if p.category == ui::PlaylistCategory::Seasonal && p.song_count == 0 && !is_preparing {
+                return None;
+            }
+            if let Some(m) = matched_mix {
+                matched_mix_slugs.insert(m.slug.clone());
+            }
+            Some(SidebarPlaylistItem {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                song_count: p.song_count,
+                is_smart: p.is_smart,
+                is_offline_pinned: false,
+                category: p.category,
+                is_preparing,
+                is_actively_preparing,
+                is_queued,
+                preparing_label: matched_mix.and_then(ui::sidebar_preparation_label),
+            })
         })
         .collect();
+
+    for mix in &overlaid_mixes {
+        if !mix.is_preparing() {
+            continue;
+        }
+        if pinned_seasonal_slug == Some(mix.slug.as_str()) {
+            continue;
+        }
+        if matched_mix_slugs.contains(&mix.slug) {
+            continue;
+        }
+        let category = match mix.kind {
+            ContextualMixKind::Seasonal => ui::PlaylistCategory::Seasonal,
+            ContextualMixKind::Rolling => ui::PlaylistCategory::Discovery,
+            ContextualMixKind::Moment => ui::PlaylistCategory::MomentMix,
+        };
+        sidebar_playlists.push(SidebarPlaylistItem {
+            id: format!("mix:{}", mix.slug),
+            name: ui::format_mix_title(mix),
+            song_count: mix.track_count,
+            is_smart: true,
+            is_offline_pinned: false,
+            category,
+            is_preparing: true,
+            is_actively_preparing: mix.is_actively_preparing(),
+            is_queued: mix.is_queued(),
+            preparing_label: ui::sidebar_preparation_label(mix),
+        });
+    }
 
     let culture_badge = {
         let prof = studio.culture_profile.read();
@@ -323,6 +374,12 @@ fn StudioShellContent() -> Element {
                     playlists: sidebar_playlists,
                     playlists_loading: !(studio.browse_loaded)() || !(studio.mixes_loaded)(),
                     on_select_playlist: move |pid: String| {
+                        if let Some(slug) = pid.strip_prefix("mix:") {
+                            nav.push(Route::MixDetailPage {
+                                slug: slug.to_string(),
+                            });
+                            return;
+                        }
                         let matching_mix_slug = studio
                             .contextual_mixes
                             .peek()

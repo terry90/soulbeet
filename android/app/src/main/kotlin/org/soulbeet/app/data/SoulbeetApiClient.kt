@@ -68,7 +68,58 @@ data class ContextualMixUi(
     val trackCount: Int,
     val targetTracks: Int,
     val validUntilUnixMs: Long? = null,
+    val preparationState: String? = null,
+    val preparationPhase: String? = null,
+    val preparationCurrent: Int? = null,
+    val preparationTotal: Int? = null,
 ) {
+    val isPreparing: Boolean
+        get() = preparationState != null
+
+    val isActivelyPreparing: Boolean
+        get() = preparationState.equals("preparing", ignoreCase = true) &&
+            !preparationPhase.equals("Waiting", ignoreCase = true) &&
+            !preparationPhase.equals("Done", ignoreCase = true) &&
+            !preparationPhase.equals("Skipped", ignoreCase = true)
+
+    val isQueued: Boolean
+        get() = isPreparing && preparationPhase.equals("Waiting", ignoreCase = true)
+
+    fun compactPreparationPillLabel(): String? {
+        val state = preparationState ?: return null
+        return when (preparationPhase) {
+            "Waiting" -> "Queued"
+            "PullingCandidates" -> "Scanning"
+            "GeneratingRecommendations" -> "Curating"
+            "SearchingSoulseek" -> "Searching"
+            "Downloading" -> "Downloading"
+            "Importing" -> "Importing"
+            else -> if (state.equals("preparing", ignoreCase = true)) "Preparing" else "Pending"
+        }
+    }
+
+    fun preparationStatusLabel(): String? {
+        val baseLabel = compactPreparationPillLabel() ?: return null
+        val cur = preparationCurrent
+        val tot = preparationTotal
+        return if (isActivelyPreparing && cur != null && tot != null && tot > 0) {
+            "$baseLabel $cur/$tot"
+        } else {
+            baseLabel
+        }
+    }
+
+    fun compactPreparationLabel(): String? {
+        if (preparationState == null) return null
+        val cur = preparationCurrent
+        val tot = preparationTotal
+        return if (isActivelyPreparing && cur != null && tot != null && tot > 0) {
+            "$cur/$tot"
+        } else {
+            preparationStatusLabel()
+        }
+    }
+
     fun sameDisplayContent(other: ContextualMixUi): Boolean =
         slug == other.slug &&
             kind == other.kind &&
@@ -86,8 +137,26 @@ data class ContextualMixUi(
             expiresAt == other.expiresAt &&
             navidromePlaylistId == other.navidromePlaylistId &&
             trackCount == other.trackCount &&
-            targetTracks == other.targetTracks
+            targetTracks == other.targetTracks &&
+            preparationState == other.preparationState &&
+            preparationPhase == other.preparationPhase &&
+            preparationCurrent == other.preparationCurrent &&
+            preparationTotal == other.preparationTotal
 }
+
+data class ProfileProgressUi(
+    val profile: String,
+    val phase: String,
+    val current: Int,
+    val total: Int,
+)
+
+data class DiscoveryProgressUi(
+    val status: String,
+    val profiles: List<ProfileProgressUi>,
+    val startedAt: String? = null,
+    val completedAt: String? = null,
+)
 
 internal fun sameDisplayMixes(a: List<ContextualMixUi>, b: List<ContextualMixUi>): Boolean =
     a.size == b.size && a.indices.all { i -> a[i].sameDisplayContent(b[i]) }
@@ -744,6 +813,58 @@ class SoulbeetApiClient(
         }
     }
 
+    suspend fun fetchDiscoveryProgress(config: PersistedAppConfig): Result<DiscoveryProgressUi> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val base = normalizeBaseUrl(config.serverUrl)
+                val request = Request.Builder()
+                    .url("$base/api/discovery/progress")
+                    .get()
+                    .applyAuth(config)
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IOException(extractErrorMessage(raw) ?: "Discovery progress HTTP ${response.code}")
+                    }
+                    parseDiscoveryProgress(raw)
+                }
+            }
+        }
+
+    internal fun parseDiscoveryProgress(raw: String): DiscoveryProgressUi {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "null") {
+            return DiscoveryProgressUi(status = "Idle", profiles = emptyList())
+        }
+        val obj = JSONObject(trimmed)
+        val status = obj.optNonNullString("status") ?: "Idle"
+        val startedAt = obj.optNonNullString("started_at")
+        val completedAt = obj.optNonNullString("completed_at")
+        val profilesArr = obj.optJSONArray("profiles") ?: JSONArray()
+        val profiles = buildList {
+            for (i in 0 until profilesArr.length()) {
+                val p = profilesArr.optJSONObject(i) ?: continue
+                val profile = p.optNonNullString("profile") ?: continue
+                add(
+                    ProfileProgressUi(
+                        profile = profile,
+                        phase = p.optNonNullString("phase") ?: "Waiting",
+                        current = p.optInt("current", 0).coerceAtLeast(0),
+                        total = p.optInt("total", 0).coerceAtLeast(0),
+                    ),
+                )
+            }
+        }
+        return DiscoveryProgressUi(
+            status = status,
+            profiles = profiles,
+            startedAt = startedAt,
+            completedAt = completedAt,
+        )
+    }
+
     suspend fun fetchCultureProfile(config: PersistedAppConfig): Result<UserCultureProfileUi> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -993,6 +1114,18 @@ class SoulbeetApiClient(
             targetTracks = obj.optInt("target_tracks", 25),
             validUntilUnixMs = if (obj.has("valid_until_unix_ms") && !obj.isNull("valid_until_unix_ms")) {
                 obj.optLong("valid_until_unix_ms")
+            } else {
+                null
+            },
+            preparationState = obj.optNonNullString("preparation_state"),
+            preparationPhase = obj.optNonNullString("preparation_phase"),
+            preparationCurrent = if (obj.has("preparation_current") && !obj.isNull("preparation_current")) {
+                obj.optInt("preparation_current")
+            } else {
+                null
+            },
+            preparationTotal = if (obj.has("preparation_total") && !obj.isNull("preparation_total")) {
+                obj.optInt("preparation_total")
             } else {
                 null
             },

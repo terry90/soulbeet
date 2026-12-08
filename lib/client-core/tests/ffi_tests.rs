@@ -166,7 +166,7 @@ async fn seed_sample_library(handle: &SoulbeetCoreHandle) {
             album: Some("Random Access Memories".into()),
             folder_path: Some("Discovery/Balanced/Instant Crush.flac".into()),
             profile_slug: Some("balanced".into()),
-            mix_slug: Some("weekly-radar".into()),
+            mix_slug: None,
             status: "pending".into(),
             created_at: Some("2026-01-01T00:00:00Z".into()),
             expires_at: None,

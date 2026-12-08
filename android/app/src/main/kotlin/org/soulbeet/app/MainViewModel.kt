@@ -44,6 +44,7 @@ import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.DiscoveryCacheStore
+import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.PendingDropAction
 import org.soulbeet.app.data.PendingDropMode
@@ -663,19 +664,50 @@ data class AppUiState(
     val pendingDiscoveryCount: Int get() = triageDeck.size
     val seasonalHeroMix: ContextualMixUi?
         get() = contextualMixes.firstOrNull { it.kind == "seasonal" && it.trackCount > 0 }
-            ?: contextualMixes.firstOrNull { !(it.kind == "seasonal" && it.trackCount == 0) }
+            ?: contextualMixes.firstOrNull { it.kind == "seasonal" && it.isPreparing }
+            ?: contextualMixes.firstOrNull { !(it.kind == "seasonal" && it.trackCount == 0 && !it.isPreparing) }
     val rollingAndMomentMixes: List<ContextualMixUi>
         get() {
             val heroSlug = seasonalHeroMix?.slug?.takeIf(String::isNotBlank)?.let(::normalizeMixSlug)
             return contextualMixes.filterNot {
                 (heroSlug != null && normalizeMixSlug(it.slug) == heroSlug) ||
-                    (it.kind == "seasonal" && it.trackCount == 0)
+                    (it.kind == "seasonal" && it.trackCount == 0 && !it.isPreparing)
             }
         }
     val userPlaylists: List<FfiPlaylist>
         get() = playlists.filter { it.kind == "user" }
     val editableUserPlaylists: List<FfiPlaylist>
         get() = playlists.filter { isOwnedStaticUserPlaylist(it, config.username) }
+    fun preparingMixForPlaylist(playlist: FfiPlaylist): ContextualMixUi? {
+        val plId = playlist.id.takeIf(String::isNotBlank)
+        val plSlug = playlist.slug?.takeIf(String::isNotBlank)?.let(::normalizeMixSlug)
+        return contextualMixes.firstOrNull { mix ->
+            if (!mix.isPreparing) return@firstOrNull false
+            val mixPlId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
+            (plId != null && mixPlId != null && mixPlId == plId) ||
+                (plSlug != null && isActiveMixSlug(plSlug, mix.slug)) ||
+                mix.title.equals(playlist.name, ignoreCase = true)
+        }
+    }
+    val discoveryAndMixPlaylists: List<FfiPlaylist>
+        get() = playlists.filter { pl ->
+            pl.kind != "user" &&
+                !(pl.kind == "seasonal" && pl.songCount == 0L && preparingMixForPlaylist(pl) == null)
+        }
+    val preparingMixesForPlaylistList: List<ContextualMixUi>
+        get() {
+            val existingMixPlaylists = discoveryAndMixPlaylists
+            return contextualMixes.filter { mix ->
+                if (!mix.isPreparing) return@filter false
+                val mixPlId = mix.navidromePlaylistId?.takeIf(String::isNotBlank)
+                val alreadyRepresented = existingMixPlaylists.any { pl ->
+                    (mixPlId != null && pl.id == mixPlId) ||
+                        (pl.slug?.takeIf(String::isNotBlank)?.let { isActiveMixSlug(it, mix.slug) } == true) ||
+                        pl.name.equals(mix.title, ignoreCase = true)
+                }
+                !alreadyRepresented
+            }
+        }
     val soulbeetMixPlaylists: List<FfiPlaylist>
         get() {
             val contextualPlaylistIds = contextualMixes
@@ -683,7 +715,7 @@ data class AppUiState(
                 .toSet()
             return playlists.filter { pl ->
                 pl.kind in SOULBEET_MIX_KINDS &&
-                    !(pl.kind == "seasonal" && pl.songCount == 0L) &&
+                    !(pl.kind == "seasonal" && pl.songCount == 0L && preparingMixForPlaylist(pl) == null) &&
                     pl.id !in contextualPlaylistIds
             }
         }
@@ -796,6 +828,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var mixesBoundaryTimerJob: Job? = null
     private var coreDomainSyncJob: Job? = null
     private var mixesDomainSyncJob: Job? = null
+    private var discoveryProgressPollJob: Job? = null
+    private var lastHandledTerminalProgressKey: String? = null
     private var mixesBoundaryRetryAttempt: Int = 0
     private var lastServerEpoch: String? = null
     private var appliedRevisions: FfiDomainRevisions? = null
@@ -1081,8 +1115,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     null
                 }
-                val cachedMixes = cachedDiscovery?.mixes?.filterNot {
-                    it.kind == "seasonal" && it.trackCount == 0
+                val cachedMixes = cachedDiscovery?.mixes?.let { mixes ->
+                    sanitizeCachedMixesForBoot(mixes, offlineOnly = snapshotCfg.offlineOnly)
                 }
                 if (cachedDiscovery != null) {
                     mixesValidUntilUnixMs = cachedDiscovery.validUntilUnixMs
@@ -1160,6 +1194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         // Flush any in-flight 5-second Undo drop on application scope using identical PendingDropMode logic.
+        stopDiscoveryProgressPolling()
         shareController.cancelAll()
         pinOperationJobs.values.forEach { it.cancel() }
         pinOperationJobs.clear()
@@ -1273,6 +1308,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Verified! Persist session + Navidrome credentials only now.
             val resolvedUser = bootstrap.username.ifBlank { username }
             sessionGen.incrementAndGet()
+            stopDiscoveryProgressPolling()
+            lastHandledTerminalProgressKey = null
             _uiState.update { it.copy(isCompletingInitialSync = true) }
             var sessionSaved = false
             try {
@@ -1394,6 +1431,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coreDomainSyncJob = null
             mixesDomainSyncJob?.cancel()
             mixesDomainSyncJob = null
+            stopDiscoveryProgressPolling()
+            lastHandledTerminalProgressKey = null
             mixesBoundaryRetryAttempt = 0
             lastServerEpoch = null
             appliedRevisions = null
@@ -1569,6 +1608,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coreDomainSyncJob = null
             mixesDomainSyncJob?.cancel()
             mixesDomainSyncJob = null
+            stopDiscoveryProgressPolling()
             mixesBoundaryRetryAttempt = 0
             contextualMixesGen.incrementAndGet()
             cultureProfileGen.incrementAndGet()
@@ -1586,8 +1626,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             shareController.onEnterOfflineMode()
         }
         _uiState.update { state ->
+            val nextMixes = if (next) {
+                sanitizeCachedMixesForBoot(state.contextualMixes, offlineOnly = true)
+            } else {
+                state.contextualMixes
+            }
             state.copy(
                 config = state.config.copy(offlineOnly = next),
+                contextualMixes = nextMixes,
+                selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                 hasLoadedDiscoveryMeta = if (next) true else state.hasLoadedDiscoveryMeta,
                 hasLoadedCultureProfile = if (next) true else state.hasLoadedCultureProfile,
                 steeringInFlight = if (next) false else state.steeringInFlight,
@@ -3016,6 +3063,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return Result.success(localTracks)
         }
+        if (mix.isPreparing && mix.trackCount == 0) {
+            return Result.success(emptyList())
+        }
         return Result.failure(IllegalStateException("Connect online or pin ${mix.title} to inspect tracks"))
     }
 
@@ -3974,9 +4024,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             applied = true
                             val nextMixes = state.contextualMixes
                                 .map { if (it.slug == updated.slug) updated else it }
-                                .filterNot { it.kind == "seasonal" && it.trackCount == 0 }
+                                .filterNot { it.kind == "seasonal" && it.trackCount == 0 && !it.isPreparing }
                             persistedMixes = nextMixes
-                            val isEmptySeasonal = updated.kind == "seasonal" && updated.trackCount == 0
+                            val isEmptySeasonal = updated.kind == "seasonal" && updated.trackCount == 0 && !updated.isPreparing
                             val nextDetail = state.selectedMixDetail?.let { detail ->
                                 if (detail.mix.slug == updated.slug) {
                                     if (isEmptySeasonal) {
@@ -4008,6 +4058,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (shouldReloadDetail && sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
                             openMixDetail(updated)
                         }
+                        syncDiscoveryProgressPolling()
                         if (sessionGen.get() == mySessionGen && _uiState.value.config.isConfigured) {
                             showNotice("Steered mix to ${steering.shortLabel}")
                         }
@@ -6476,7 +6527,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cacheStats = runCatching { core.cacheStats() }.getOrNull()
             val outboxSummary = runCatching { core.outboxSummary() }.getOrNull()
 
-            val triageSongIds = discovery.mapNotNull { it.songId }
+            val triageSongIds = discovery
+                .filterNot { it.isSeasonalDiscoveryTrack() }
+                .mapNotNull { it.songId }
             val triageTrackMap = if (triageSongIds.isNotEmpty()) {
                 runCatching { core.getTracksByIds(triageSongIds) }
                     .getOrDefault(emptyList())
@@ -6484,25 +6537,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 emptyMap()
             }
-            val deck = discovery
-                .filterNot { d ->
-                    (d.id.isNotBlank() && hidden.contains(d.id)) ||
-                        (!d.songId.isNullOrBlank() && hidden.contains(d.songId))
-                }
-                .map { d ->
-                    val tr = d.songId?.let { triageTrackMap[it] }?.let { local ->
-                        if (!local.isDiscovery && d.status.equals("pending", ignoreCase = true)) {
-                            local.copy(isDiscovery = true)
-                        } else {
-                            local
-                        }
-                    }
-                    TriageCardItem(
-                        discovery = d,
-                        track = tr,
-                        isOfflineCached = d.songId?.let { offlineIds.contains(it) } ?: false,
-                    )
-                }
+            val deck = buildDiscoveryTriageDeck(
+                discovery = discovery,
+                hidden = hidden,
+                triageTrackMap = triageTrackMap,
+                offlineIds = offlineIds,
+            )
 
             val userPlaylists = playlists.filter { it.kind == "user" }
             val quickItems = buildList {
@@ -6671,10 +6711,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (!cfg.isConfigured) {
             lastDiscoveryConfigKey = null
+            stopDiscoveryProgressPolling()
             return
         }
         if (cfg.offlineOnly) {
             lastDiscoveryConfigKey = null
+            stopDiscoveryProgressPolling()
             _uiState.update {
                 it.copy(
                     hasLoadedDiscoveryMeta = true,
@@ -6744,7 +6786,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!mixesStillValid && !profileStillValid) return@launch
 
             val filteredMixes = if (mixesStillValid) {
-                mixesResult.getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 }
+                mixesResult.getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 && !it.isPreparing }
             } else {
                 null
             }
@@ -6770,7 +6812,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 scheduleMixesBoundaryTimer(validUntilMs = mixesValidUntilUnixMs, overrideDelayMs = retryMs)
             }
 
+            var mixDetailToReload: ContextualMixUi? = null
             _uiState.update { state ->
+                mixDetailToReload = null
                 if (sessionGen.get() != mySessionGen || !state.config.isConfigured) {
                     return@update state
                 }
@@ -6782,6 +6826,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     state.contextualMixes
                 }
+                val openDetail = state.selectedMixDetail
+                if (applyMixes && filteredMixes != null && openDetail != null && !openDetail.isLoading) {
+                    val updatedOpenMix = nextMixes.firstOrNull { it.slug == openDetail.mix.slug }
+                    if (updatedOpenMix != null && openDetail.tracks.isEmpty() && updatedOpenMix.trackCount > 0) {
+                        mixDetailToReload = updatedOpenMix
+                    }
+                }
                 val nextProfile = if (applyProfile && fetchedProfile != null && state.cultureProfile != fetchedProfile) {
                     fetchedProfile
                 } else {
@@ -6789,10 +6840,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 state.copy(
                     contextualMixes = nextMixes,
+                    selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                     hasLoadedDiscoveryMeta = if (applyMixes) true else state.hasLoadedDiscoveryMeta,
                     cultureProfile = nextProfile,
                     hasLoadedCultureProfile = if (applyProfile) true else state.hasLoadedCultureProfile,
                 )
+            }
+            mixDetailToReload?.let { openMixDetail(it) }
+            if (mixesStillValid && filteredMixes != null) {
+                syncDiscoveryProgressPolling()
             }
 
             if (filteredMixes != null || fetchedProfile != null) {
@@ -6858,7 +6914,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         localWeekday = freshWeekday,
                         lat = freshCoords.first,
                         lon = freshCoords.second,
-                    ).getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 }
+                    ).getOrNull()?.filterNot { it.kind == "seasonal" && it.trackCount == 0 && !it.isPreparing }
                         ?: return@launch
 
                     if (contextualMixesGen.get() != mixesGen ||
@@ -6887,9 +6943,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         state.copy(
                             contextualMixes = nextMixes,
+                            selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                             hasLoadedDiscoveryMeta = true,
                         )
                     }
+                    syncDiscoveryProgressPolling()
                     withContext(Dispatchers.IO) {
                         if (contextualMixesGen.get() == mixesGen &&
                             sessionGen.get() == mySessionGen &&
@@ -7075,6 +7133,125 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun stopDiscoveryProgressPolling() {
+        discoveryProgressPollJob?.cancel()
+        discoveryProgressPollJob = null
+    }
+
+    private fun syncDiscoveryProgressPolling() {
+        val snapshot = _uiState.value
+        val cfg = snapshot.config
+        if (!cfg.isConfigured || cfg.offlineOnly || snapshot.contextualMixes.none { it.isPreparing }) {
+            stopDiscoveryProgressPolling()
+            return
+        }
+        if (discoveryProgressPollJob?.isActive == true) return
+        val mySessionGen = sessionGen.get()
+        discoveryProgressPollJob = viewModelScope.launch {
+            var wasRunning = false
+            var idleOnlyPolls = 0
+            var consecutiveErrors = 0
+            try {
+                while (isActive) {
+                    delay(DISCOVERY_PROGRESS_POLL_INTERVAL_MS)
+                    if (sessionGen.get() != mySessionGen) break
+                    val currentState = _uiState.value
+                    val latestCfg = currentState.config
+                    if (!latestCfg.isConfigured || latestCfg.offlineOnly) break
+                    val currentMixes = currentState.contextualMixes
+                    if (currentMixes.none { it.isPreparing }) break
+
+                    val progress = apiClient.fetchDiscoveryProgress(latestCfg).getOrNull()
+                    if (progress == null) {
+                        consecutiveErrors += 1
+                        if (consecutiveErrors >= MAX_DISCOVERY_PROGRESS_POLL_ERRORS) {
+                            break
+                        }
+                        continue
+                    }
+                    consecutiveErrors = 0
+                    if (sessionGen.get() != mySessionGen) break
+
+                    val isRunning = progress.status.equals("Running", ignoreCase = true)
+                    val isTerminal = progress.status.equals("Complete", ignoreCase = true) ||
+                        progress.status.equals("Error", ignoreCase = true)
+                    val terminalKey = if (isTerminal) {
+                        "${progress.status}:${progress.startedAt.orEmpty()}:${progress.completedAt.orEmpty()}"
+                    } else {
+                        null
+                    }
+                    val isUnhandledTerminal = isTerminal && terminalKey != lastHandledTerminalProgressKey
+
+                    val prevPreparingSlugs = currentMixes
+                        .filter { it.isPreparing }
+                        .mapTo(HashSet()) { it.slug }
+                    val overlaid = overlayDiscoveryProgress(currentMixes, progress)
+                    val nextPreparingSlugs = overlaid
+                        .filter { it.isPreparing }
+                        .mapTo(HashSet()) { it.slug }
+                    val anyFinished = prevPreparingSlugs.any { it !in nextPreparingSlugs }
+
+                    if (!sameDisplayMixes(currentMixes, overlaid)) {
+                        _uiState.update { state ->
+                            if (sessionGen.get() != mySessionGen || !state.config.isConfigured) {
+                                return@update state
+                            }
+                            val latestOverlaid = overlayDiscoveryProgress(state.contextualMixes, progress)
+                            val nextDetail = syncSelectedMixDetail(state.selectedMixDetail, latestOverlaid)
+                            if (sameDisplayMixes(state.contextualMixes, latestOverlaid) &&
+                                nextDetail === state.selectedMixDetail
+                            ) {
+                                state
+                            } else {
+                                state.copy(
+                                    contextualMixes = latestOverlaid,
+                                    selectedMixDetail = nextDetail,
+                                )
+                            }
+                        }
+                    }
+
+                    val hadActiveRunMix = currentMixes.any {
+                        it.preparationState.equals("preparing", ignoreCase = true) ||
+                            it.preparationPhase.equals("Waiting", ignoreCase = true)
+                    }
+
+                    if (isRunning) {
+                        wasRunning = true
+                        idleOnlyPolls = 0
+                        lastHandledTerminalProgressKey = null
+                    }
+
+                    if (anyFinished || (wasRunning && !isRunning) || (!isRunning && hadActiveRunMix) || isUnhandledTerminal) {
+                        wasRunning = false
+                        if (terminalKey != null) {
+                            lastHandledTerminalProgressKey = terminalKey
+                        }
+                        scheduleMixesDomainRefresh(alsoSyncCore = true)
+                        if (isTerminal || !isRunning || nextPreparingSlugs.isEmpty()) {
+                            break
+                        }
+                    } else if (isTerminal) {
+                        // Already-handled terminal snapshot during server TTL: treat like Idle
+                        // and exit cleanly without re-triggering a refresh storm.
+                        break
+                    } else if (!isRunning) {
+                        idleOnlyPolls += 1
+                        if (idleOnlyPolls >= 2) {
+                            // Only idle-pending mixes remain and no server generation is running;
+                            // wait for a WebSocket mixes/discovery domain change to resume polling.
+                            break
+                        }
+                    }
+                }
+            } finally {
+                if (discoveryProgressPollJob === coroutineContext[Job]) {
+                    discoveryProgressPollJob = null
+                }
+            }
+        }
+    }
+
     companion object {
         private const val IMMEDIATE_PIN_DOWNLOAD_CAP = 25
         private const val INFO_NOTICE_DURATION_MS = 3_000L
@@ -7083,6 +7260,156 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val LOCAL_SEARCH_DEBOUNCE_MS = 60L
         private const val REMOTE_SEARCH_DEBOUNCE_MS = 250L
         private const val COARSE_LOCATION_DELTA_THRESHOLD = 0.05
+        private const val DISCOVERY_PROGRESS_POLL_INTERVAL_MS = 4_000L
+        private const val MAX_DISCOVERY_PROGRESS_POLL_ERRORS = 3
+    }
+}
+
+internal fun FfiDiscoveryTrack.isSeasonalDiscoveryTrack(): Boolean {
+    return !mixSlug.isNullOrBlank() ||
+        profileSlug?.startsWith("Seasonal:", ignoreCase = true) == true
+}
+
+internal fun buildDiscoveryTriageDeck(
+    discovery: List<FfiDiscoveryTrack>,
+    hidden: Set<String>,
+    triageTrackMap: Map<String, FfiTrack>,
+    offlineIds: Set<String>,
+): List<TriageCardItem> {
+    return discovery
+        .filterNot { d ->
+            d.isSeasonalDiscoveryTrack() ||
+                (d.id.isNotBlank() && hidden.contains(d.id)) ||
+                (!d.songId.isNullOrBlank() && hidden.contains(d.songId))
+        }
+        .map { d ->
+            val tr = d.songId?.let { triageTrackMap[it] }?.let { local ->
+                if (!local.isDiscovery && d.status.equals("pending", ignoreCase = true)) {
+                    local.copy(isDiscovery = true)
+                } else {
+                    local
+                }
+            }
+            TriageCardItem(
+                discovery = d,
+                track = tr,
+                isOfflineCached = d.songId?.let { offlineIds.contains(it) } ?: false,
+            )
+        }
+}
+
+internal fun syncSelectedMixDetail(
+    detail: MixDetailUi?,
+    mixes: List<ContextualMixUi>,
+): MixDetailUi? {
+    val current = detail ?: return null
+    val live = mixes.firstOrNull { it.slug == current.mix.slug } ?: return current
+    return if (!current.mix.sameDisplayContent(live)) {
+        current.copy(mix = live)
+    } else {
+        current
+    }
+}
+
+internal fun sanitizeCachedMixesForBoot(
+    mixes: List<ContextualMixUi>,
+    offlineOnly: Boolean,
+): List<ContextualMixUi> = mixes.map { mix ->
+    if (offlineOnly) {
+        mix.copy(
+            preparationState = null,
+            preparationPhase = null,
+            preparationCurrent = null,
+            preparationTotal = null,
+        )
+    } else {
+        val downgradedState = when {
+            mix.preparationState == null -> null
+            mix.trackCount == 0 && mix.kind.equals("rolling", ignoreCase = true) -> "pending"
+            else -> null
+        }
+        mix.copy(
+            preparationState = downgradedState,
+            preparationPhase = null,
+            preparationCurrent = null,
+            preparationTotal = null,
+        )
+    }
+}.filterNot {
+    it.kind == "seasonal" && it.trackCount == 0 && !it.isPreparing
+}
+
+internal fun overlayDiscoveryProgress(
+    mixes: List<ContextualMixUi>,
+    progress: DiscoveryProgressUi?,
+): List<ContextualMixUi> {
+    if (mixes.isEmpty() || progress == null) return mixes
+    val isTerminal = progress.status.equals("Complete", ignoreCase = true) ||
+        progress.status.equals("Error", ignoreCase = true)
+    if (isTerminal) {
+        return mixes.map { mix ->
+            if (mix.trackCount == 0 && mix.kind.equals("rolling", ignoreCase = true)) {
+                mix.copy(
+                    preparationState = "pending",
+                    preparationPhase = null,
+                    preparationCurrent = null,
+                    preparationTotal = null,
+                )
+            } else {
+                mix.copy(
+                    preparationState = null,
+                    preparationPhase = null,
+                    preparationCurrent = null,
+                    preparationTotal = null,
+                )
+            }
+        }
+    }
+    if (!progress.status.equals("Running", ignoreCase = true)) return mixes
+    return mixes.map { mix ->
+        val matched = progress.profiles.firstOrNull { p ->
+            matchesMixProgress(mix, p.profile)
+        } ?: return@map mix
+
+        val phase = matched.phase
+        when {
+            phase.equals("Done", ignoreCase = true) || phase.equals("Skipped", ignoreCase = true) -> {
+                mix.copy(
+                    preparationState = null,
+                    preparationPhase = null,
+                    preparationCurrent = null,
+                    preparationTotal = null,
+                )
+            }
+            phase.equals("Waiting", ignoreCase = true) -> {
+                mix.copy(
+                    preparationState = "pending",
+                    preparationPhase = "Waiting",
+                    preparationCurrent = null,
+                    preparationTotal = null,
+                )
+            }
+            else -> {
+                mix.copy(
+                    preparationState = "preparing",
+                    preparationPhase = phase,
+                    preparationCurrent = matched.current,
+                    preparationTotal = matched.total,
+                )
+            }
+        }
+    }
+}
+
+private fun matchesMixProgress(mix: ContextualMixUi, profileName: String): Boolean {
+    val trimmed = profileName.trim()
+    if (trimmed.isEmpty()) return false
+    return when (mix.kind.lowercase(java.util.Locale.ROOT)) {
+        "rolling" -> mix.slug.equals(trimmed, ignoreCase = true)
+        "seasonal" -> trimmed.equals("Seasonal: ${mix.title}", ignoreCase = true) ||
+            trimmed.equals("Seasonal:${mix.slug}", ignoreCase = true) ||
+            trimmed.equals("Seasonal: ${mix.slug}", ignoreCase = true)
+        else -> false
     }
 }
 

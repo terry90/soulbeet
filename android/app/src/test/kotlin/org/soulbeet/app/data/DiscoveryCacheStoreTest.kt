@@ -364,5 +364,110 @@ class DiscoveryCacheStoreTest {
         assertNull(legacyLoaded.localHour)
         assertNull(legacyLoaded.localWeekday)
         assertNull(legacyLoaded.dateKey)
+        assertNull(legacyLoaded.mixes?.single()?.preparationState)
+        assertNull(legacyLoaded.mixes?.single()?.preparationPhase)
+        assertNull(legacyLoaded.mixes?.single()?.preparationCurrent)
+        assertNull(legacyLoaded.mixes?.single()?.preparationTotal)
+    }
+
+    @Test
+    fun stripsEphemeralPreparationFieldsOnSaveAndLoad() {
+        val (store, file) = newStore()
+        val preparingEmptyRolling = sampleMixes()[2].copy(
+            trackCount = 0,
+            preparationState = "preparing",
+            preparationPhase = "Downloading",
+            preparationCurrent = 6,
+            preparationTotal = 15,
+        )
+        val preparingPopulatedRolling = sampleMixes()[2].copy(
+            slug = "adventurous",
+            trackCount = 12,
+            preparationState = "preparing",
+            preparationPhase = "Importing",
+            preparationCurrent = 12,
+            preparationTotal = 15,
+        )
+        val preparingEmptySeasonal = sampleMixes()[0].copy(
+            trackCount = 0,
+            preparationState = "preparing",
+            preparationPhase = "SearchingSoulseek",
+            preparationCurrent = 3,
+            preparationTotal = 20,
+        )
+
+        store.saveMixes(
+            "https://music.local",
+            "alice",
+            listOf(preparingEmptyRolling, preparingPopulatedRolling, preparingEmptySeasonal),
+        )
+
+        val loaded = store.load("https://music.local", "alice").mixes
+        assertNotNull(loaded)
+        assertEquals(3, loaded!!.size)
+
+        // 0-track rolling mix downgrades to idle "pending" with no ephemeral phase/counters.
+        assertEquals("pending", loaded[0].preparationState)
+        assertNull(loaded[0].preparationPhase)
+        assertNull(loaded[0].preparationCurrent)
+        assertNull(loaded[0].preparationTotal)
+
+        // Populated rolling mix and non-rolling seasonal mix strip all preparation fields.
+        assertNull(loaded[1].preparationState)
+        assertNull(loaded[1].preparationPhase)
+        assertNull(loaded[1].preparationCurrent)
+        assertNull(loaded[1].preparationTotal)
+
+        assertNull(loaded[2].preparationState)
+        assertNull(loaded[2].preparationPhase)
+        assertNull(loaded[2].preparationCurrent)
+        assertNull(loaded[2].preparationTotal)
+
+        // Legacy cache JSON containing ephemeral fields is sanitized on load too.
+        file.writeText(
+            """
+            {
+              "version": 1,
+              "server_url": "https://music.local",
+              "username": "alice",
+              "mixes": [
+                {
+                  "slug": "balanced",
+                  "kind": "rolling",
+                  "title": "Fresh Picks",
+                  "track_count": 0,
+                  "target_tracks": 15,
+                  "preparation_state": "preparing",
+                  "preparation_phase": "Downloading",
+                  "preparation_current": 6,
+                  "preparation_total": 15
+                },
+                {
+                  "slug": "winter_holiday",
+                  "kind": "seasonal",
+                  "title": "Christmas Mix",
+                  "track_count": 0,
+                  "target_tracks": 20,
+                  "preparation_state": "preparing",
+                  "preparation_phase": "SearchingSoulseek",
+                  "preparation_current": 2,
+                  "preparation_total": 20
+                }
+              ],
+              "culture_profile": null
+            }
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+        val sanitizedLegacy = store.load("https://music.local", "alice").mixes!!
+        assertEquals("pending", sanitizedLegacy[0].preparationState)
+        assertNull(sanitizedLegacy[0].preparationPhase)
+        assertNull(sanitizedLegacy[0].preparationCurrent)
+        assertNull(sanitizedLegacy[0].preparationTotal)
+
+        assertNull(sanitizedLegacy[1].preparationState)
+        assertNull(sanitizedLegacy[1].preparationPhase)
+        assertNull(sanitizedLegacy[1].preparationCurrent)
+        assertNull(sanitizedLegacy[1].preparationTotal)
     }
 }

@@ -15,6 +15,14 @@ use crate::models::{
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+/// SQL predicate matching non-seasonal `discovery_tracks` rows (unaliased table).
+pub const NON_SEASONAL_DISCOVERY_SQL: &str =
+    "(COALESCE(TRIM(mix_slug), '') = '' AND LOWER(COALESCE(profile_slug, '')) NOT LIKE 'seasonal:%')";
+
+/// SQL predicate matching non-seasonal `discovery_tracks` rows aliased as `dt`.
+pub const NON_SEASONAL_DISCOVERY_DT_SQL: &str =
+    "(COALESCE(TRIM(dt.mix_slug), '') = '' AND LOWER(COALESCE(dt.profile_slug, '')) NOT LIKE 'seasonal:%')";
+
 /// Opens (and migrates) the local client SQLite database in WAL mode.
 pub async fn open_pool(db_path: &Path) -> CoreResult<SqlitePool> {
     let is_memory = db_path == Path::new(":memory:");
@@ -1447,6 +1455,27 @@ pub async fn list_discovery_triage(
     Ok(rows)
 }
 
+/// Lists `discovery_tracks` belonging to the core Discovery Triage queue (excluding seasonal
+/// pack tracks, which are managed via their seasonal playlist and calendar auto-expiry).
+pub async fn list_triage_queue_only(
+    pool: &SqlitePool,
+    pending_only: bool,
+) -> CoreResult<Vec<LocalDiscoveryTrack>> {
+    let sql = if pending_only {
+        format!(
+            "SELECT * FROM discovery_tracks WHERE LOWER(status) = 'pending' AND {NON_SEASONAL_DISCOVERY_SQL} ORDER BY updated_at DESC"
+        )
+    } else {
+        format!(
+            "SELECT * FROM discovery_tracks WHERE {NON_SEASONAL_DISCOVERY_SQL} ORDER BY updated_at DESC"
+        )
+    };
+    let rows = sqlx::query_as::<_, LocalDiscoveryTrack>(&sql)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows)
+}
+
 pub async fn library_stats(pool: &SqlitePool) -> CoreResult<LibraryStats> {
     let artist_count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM artists")
         .fetch_one(pool)
@@ -1462,10 +1491,12 @@ pub async fn library_stats(pool: &SqlitePool) -> CoreResult<LibraryStats> {
     let playlist_count: i64 = sqlx::query_scalar("SELECT COUNT(1) FROM playlists")
         .fetch_one(pool)
         .await?;
-    let pending_discovery_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending'")
-            .fetch_one(pool)
-            .await?;
+    let pending_discovery_sql = format!(
+        "SELECT COUNT(1) FROM discovery_tracks WHERE LOWER(status) = 'pending' AND {NON_SEASONAL_DISCOVERY_SQL}"
+    );
+    let pending_discovery_count: i64 = sqlx::query_scalar(&pending_discovery_sql)
+        .fetch_one(pool)
+        .await?;
 
     Ok(LibraryStats {
         artist_count: artist_count.max(0) as u64,

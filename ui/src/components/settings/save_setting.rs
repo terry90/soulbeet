@@ -38,8 +38,19 @@ impl SettingSaver {
         change: Result<UpdateUserSettings, String>,
         show: impl FnOnce(&UserSettings),
     ) {
+        self.save_with_callback(change, show, None).await;
+    }
+
+    /// Like [`Self::save`], but invokes `on_saved` ONLY when `api::update_user_settings` succeeds
+    /// (never after a refusal/error reload).
+    pub(super) async fn save_with_callback(
+        self,
+        change: Result<UpdateUserSettings, String>,
+        show: impl FnOnce(&UserSettings),
+        on_saved: Option<EventHandler<()>>,
+    ) {
         let auth = self.auth;
-        save_setting_with_feedback(
+        let ok = save_setting_with_feedback(
             self.stored,
             self.error,
             self.saved,
@@ -58,7 +69,12 @@ impl SettingSaver {
             },
             show,
         )
-        .await
+        .await;
+        if ok {
+            if let Some(cb) = on_saved {
+                cb.call(());
+            }
+        }
     }
 }
 
@@ -79,11 +95,12 @@ pub(super) async fn save_setting<S, L>(
     S: Future<Output = Result<UserSettings, ServerFnError>>,
     L: Future<Output = Result<UserSettings, ServerFnError>>,
 {
-    save_setting_with_feedback(stored, error, None, change, save, load, show).await
+    let _ = save_setting_with_feedback(stored, error, None, change, save, load, show).await;
 }
 
 /// Same as [`save_setting`], optionally updating `saved_notice` with `"Saved"` on success and
-/// clearing it synchronously before saving and on failure.
+/// clearing it synchronously before saving and on failure. Returns `true` only when `save`
+/// succeeded, so post-save callbacks never fire after a refusal or reload.
 pub(super) async fn save_setting_with_feedback<S, L>(
     mut stored: Resource<Result<UserSettings, ServerFnError>>,
     mut error: Signal<String>,
@@ -92,7 +109,8 @@ pub(super) async fn save_setting_with_feedback<S, L>(
     save: impl FnOnce(UpdateUserSettings) -> S,
     load: impl FnOnce() -> L,
     show: impl FnOnce(&UserSettings),
-) where
+) -> bool
+where
     S: Future<Output = Result<UserSettings, ServerFnError>>,
     L: Future<Output = Result<UserSettings, ServerFnError>>,
 {
@@ -110,6 +128,7 @@ pub(super) async fn save_setting_with_feedback<S, L>(
                 notice.set("Saved".to_string());
             }
             show(&settings);
+            true
         }
         Err(why) => {
             if let Some(ref mut notice) = saved_notice {
@@ -120,6 +139,7 @@ pub(super) async fn save_setting_with_feedback<S, L>(
                 Ok(settings) => show(&settings),
                 Err(e) => stored.set(Some(Err(e))),
             }
+            false
         }
     }
 }
@@ -300,6 +320,7 @@ mod tests {
                 let error = use_signal(|| "an old error".to_string());
                 let saved = use_signal(|| "old saved".to_string());
                 let mut shown = use_signal(String::new);
+                let mut notified = use_signal(|| false);
                 use_effect(move || {
                     if let Some(Ok(s)) = &*stored.read() {
                         shown.set(s.discovery_promote_threshold.to_string());
@@ -314,33 +335,40 @@ mod tests {
                                     ..Default::default()
                                 }
                             });
-                            save_setting_with_feedback(
-                                stored,
-                                error,
-                                Some(saved),
-                                change,
-                                move |update| async move {
-                                    match server {
-                                        Server::Saves => Ok(settings(
-                                            update.discovery_promote_threshold.unwrap_or_default(),
-                                        )),
-                                        Server::Refuses | Server::RefusesAndCannotLoad => {
-                                            Err(ServerFnError::ServerError {
-                                                message: "Folder not found".into(),
-                                                code: api::REFUSAL_CODE,
-                                                details: None,
-                                            })
+                            async move {
+                                let ok = save_setting_with_feedback(
+                                    stored,
+                                    error,
+                                    Some(saved),
+                                    change,
+                                    move |update| async move {
+                                        match server {
+                                            Server::Saves => Ok(settings(
+                                                update.discovery_promote_threshold.unwrap_or_default(),
+                                            )),
+                                            Server::Refuses | Server::RefusesAndCannotLoad => {
+                                                Err(ServerFnError::ServerError {
+                                                    message: "Folder not found".into(),
+                                                    code: api::REFUSAL_CODE,
+                                                    details: None,
+                                                })
+                                            }
                                         }
-                                    }
-                                },
-                                move || async move { Ok(settings(4)) },
-                                move |s| shown.set(s.discovery_promote_threshold.to_string()),
-                            )
+                                    },
+                                    move || async move { Ok(settings(4)) },
+                                    move |s| shown.set(s.discovery_promote_threshold.to_string()),
+                                )
+                                .await;
+                                if ok {
+                                    notified.set(true);
+                                }
+                            }
                         },
                     }
                     p { "shown={shown}" }
                     p { "error={error}" }
                     p { "saved={saved}" }
+                    p { "notified={notified}" }
                 }
             },
             (typed, server),
@@ -354,11 +382,13 @@ mod tests {
         let ok_html = ok_field.html();
         assert!(ok_html.contains("saved=Saved"), "{ok_html}");
         assert!(ok_html.contains("error=</p>"), "{ok_html}");
+        assert!(ok_html.contains("notified=true"), "{ok_html}");
 
         let mut refused_field = threshold_field_with_feedback("5", Server::Refuses);
         refused_field.click();
         let refused_html = refused_field.html();
         assert!(refused_html.contains("saved=</p>"), "{refused_html}");
+        assert!(refused_html.contains("notified=false"), "{refused_html}");
         assert!(
             refused_html.contains("error=Folder not found"),
             "{refused_html}"

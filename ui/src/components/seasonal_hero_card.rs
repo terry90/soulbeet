@@ -55,6 +55,9 @@ pub fn SeasonalHeroCard(
     #[props(default = true)] exclude_from_core_taste: bool,
     #[props(default)] is_active: bool,
     #[props(default = true)] enable_hover: bool,
+    #[props(default)] preparing_label: Option<String>,
+    #[props(default)] preparing_active: bool,
+    #[props(default)] preparing_queued: bool,
     on_play: EventHandler<()>,
     #[props(default)] on_open: Option<EventHandler<()>>,
     #[props(default)] on_pin_offline: Option<EventHandler<()>>,
@@ -102,10 +105,33 @@ pub fn SeasonalHeroCard(
     ];
     let has_detail_route = on_open.is_some();
     let show_inline_controls = !has_detail_route;
-    let card_aria_label = if let Some(ref win) = clean_window {
-        format!("Open {title}, {win}, {track_count} {track_word}")
+
+    let clean_preparing = preparing_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let play_disabled = track_count == 0;
+    let card_aria_label = match (clean_window.as_deref(), clean_preparing.as_deref()) {
+        (Some(win), Some(prep)) if track_count == 0 => format!("Open {title}, {win}, {prep}"),
+        (None, Some(prep)) if track_count == 0 => format!("Open {title}, {prep}"),
+        (Some(win), Some(prep)) => format!("Open {title}, {win}, {track_count} {track_word}, {prep}"),
+        (None, Some(prep)) => format!("Open {title}, {track_count} {track_word}, {prep}"),
+        (Some(win), None) => format!("Open {title}, {win}, {track_count} {track_word}"),
+        (None, None) => format!("Open {title}, {track_count} {track_word}"),
+    };
+    let (prep_pill_cls, prep_dot_cls) = if preparing_active {
+        (
+            "border-beet-accent/40 text-beet-text-primary",
+            "bg-beet-accent animate-pulse motion-reduce:animate-none",
+        )
+    } else if preparing_queued {
+        ("border-beet-accent/30 text-beet-text-primary", "bg-beet-accent")
     } else {
-        format!("Open {title}, {track_count} {track_word}")
+        (
+            "border-beet-border-default text-beet-text-secondary",
+            "bg-beet-text-tertiary",
+        )
     };
 
     let active_ring = if is_active {
@@ -180,7 +206,7 @@ pub fn SeasonalHeroCard(
                 }
 
                 // Balanced DESIGN.md typography & spacing: Space Grotesk display + Commit Mono metadata
-                div { class: "relative z-10 pointer-events-none p-5 sm:p-6 flex flex-col justify-between gap-4 max-w-[74%] sm:max-w-lg",
+                div { class: "relative z-10 pointer-events-none p-5 sm:p-6 flex flex-col justify-between gap-4 max-w-[88%] sm:max-w-lg",
                     div { class: "space-y-1.5",
                         h2 { class: "text-[24px] sm:text-[30px] font-bold leading-[1.12] tracking-[-0.025em] text-beet-text-primary",
                             "{title}"
@@ -189,12 +215,22 @@ pub fn SeasonalHeroCard(
                             "{subtitle}"
                         }
                     }
-                    div { class: "flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em]",
+                    div { class: "flex flex-wrap items-center gap-x-2 gap-y-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em]",
+                        if let Some(ref prep) = clean_preparing {
+                            span { class: "inline-flex items-center gap-1.5 max-w-full px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm border {prep_pill_cls} text-[10px] tracking-[0.06em]",
+                                span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                                span { class: "truncate", "{prep}" }
+                            }
+                        }
                         if let Some(ref win) = clean_window {
                             span { class: "text-beet-accent-text", "{win}" }
-                            span { class: "text-beet-text-disabled", "·" }
+                            if track_count > 0 || clean_preparing.is_none() {
+                                span { class: "text-beet-text-disabled", "·" }
+                            }
                         }
-                        span { class: "text-beet-text-tertiary", "{track_count} {track_word}" }
+                        if track_count > 0 || clean_preparing.is_none() {
+                            span { class: "text-beet-text-tertiary", "{track_count} {track_word}" }
+                        }
                     }
                 }
             }
@@ -263,14 +299,22 @@ pub fn SeasonalHeroCard(
                     p { class: "text-[13px] sm:text-[14px] text-beet-text-secondary leading-[1.45]",
                         "{subtitle}"
                     }
-                    div { class: "pt-1 flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em]",
+                    div { class: "pt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em]",
+                        if let Some(ref prep) = clean_preparing {
+                            span { class: "inline-flex items-center gap-1.5 max-w-full px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm border {prep_pill_cls} text-[10px] tracking-[0.06em]",
+                                span { class: "w-1.5 h-1.5 rounded-full {prep_dot_cls} shrink-0" }
+                                span { class: "truncate", "{prep}" }
+                            }
+                        }
                         if let Some(ref win) = clean_window {
                             span { class: "text-beet-accent-text", "{win}" }
                             span { class: "text-beet-text-disabled", "·" }
                         }
                         span { class: "text-beet-text-secondary", "{split_label}" }
-                        span { class: "text-beet-text-disabled", "·" }
-                        span { class: "text-beet-text-tertiary", "{track_count} {track_word}" }
+                        if track_count > 0 || clean_preparing.is_none() {
+                            span { class: "text-beet-text-disabled", "·" }
+                            span { class: "text-beet-text-tertiary", "{track_count} {track_word}" }
+                        }
                     }
                 }
 
@@ -279,8 +323,13 @@ pub fn SeasonalHeroCard(
                         div { class: "flex flex-wrap items-center gap-2",
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.98] transition-[filter,transform] duration-150 cursor-pointer",
-                                onclick: move |_| on_play.call(()),
+                                disabled: play_disabled,
+                                class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter,transform] duration-150 cursor-pointer",
+                                onclick: move |_| {
+                                    if !play_disabled {
+                                        on_play.call(());
+                                    }
+                                },
                                 IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
                                 span { "Play Mix" }
                             }
@@ -436,5 +485,84 @@ mod tests {
         assert!(html.contains("id=\"ms-hero-"), "{html}");
         assert!(html.contains("-winter-holiday-wh-rg\""), "{html}");
         assert!(html.contains("linear-gradient(135deg, #2c1220"), "{html}");
+    }
+
+    #[test]
+    fn preparing_seasonal_hero_respects_three_state_grammar_and_disables_play_when_empty() {
+        // Active preparing pulses
+        let mut dom_active = VirtualDom::new(|| {
+            rsx! {
+                SeasonalHeroCard {
+                    title: "Christmas Mix".to_string(),
+                    subtitle: "Festive mix".to_string(),
+                    window_badge: Some("NOV 19 - DEC 24".to_string()),
+                    mix_slug: Some("winter_holiday".to_string()),
+                    track_count: 0,
+                    local_ratio: 0.45,
+                    local_label: "FR".to_string(),
+                    preparing_label: Some("Downloading 2/15".to_string()),
+                    preparing_active: true,
+                    on_play: |_| {},
+                }
+            }
+        });
+        dom_active.rebuild_in_place();
+        let html_active = dioxus_ssr::render(&dom_active);
+        assert!(html_active.contains("Downloading 2/15"), "{html_active}");
+        assert!(html_active.contains("animate-pulse"), "{html_active}");
+        assert!(html_active.contains("disabled"), "{html_active}");
+        assert!(!html_active.contains("0 TRACKS"), "{html_active}");
+
+        // Queued hero does NOT pulse and includes status in aria-label when detail route is set
+        let mut dom_queued = VirtualDom::new(|| {
+            rsx! {
+                SeasonalHeroCard {
+                    title: "Christmas Mix".to_string(),
+                    subtitle: "Festive mix".to_string(),
+                    window_badge: Some("NOV 19 - DEC 24".to_string()),
+                    mix_slug: Some("winter_holiday".to_string()),
+                    track_count: 0,
+                    local_ratio: 0.45,
+                    local_label: "FR".to_string(),
+                    preparing_label: Some("Queued".to_string()),
+                    preparing_queued: true,
+                    on_play: |_| {},
+                    on_open: |_| {},
+                }
+            }
+        });
+        dom_queued.rebuild_in_place();
+        let html_queued = dioxus_ssr::render(&dom_queued);
+        assert!(html_queued.contains("Queued"), "{html_queued}");
+        assert!(!html_queued.contains("animate-pulse"), "{html_queued}");
+        assert!(html_queued.contains("border-beet-accent/30"), "{html_queued}");
+        assert!(html_queued.contains("max-w-[88%]"), "{html_queued}");
+        assert!(
+            html_queued.contains("aria-label=\"Open Christmas Mix, NOV 19 - DEC 24, Queued\""),
+            "{html_queued}"
+        );
+
+        // Idle pending hero uses neutral border & dot and never pulses
+        let mut dom_pending = VirtualDom::new(|| {
+            rsx! {
+                SeasonalHeroCard {
+                    title: "Christmas Mix".to_string(),
+                    subtitle: "Festive mix".to_string(),
+                    mix_slug: Some("winter_holiday".to_string()),
+                    track_count: 0,
+                    local_ratio: 0.45,
+                    local_label: "FR".to_string(),
+                    preparing_label: Some("Pending".to_string()),
+                    on_play: |_| {},
+                }
+            }
+        });
+        dom_pending.rebuild_in_place();
+        let html_pending = dioxus_ssr::render(&dom_pending);
+        assert!(html_pending.contains("Pending"), "{html_pending}");
+        assert!(!html_pending.contains("animate-pulse"), "{html_pending}");
+        assert!(html_pending.contains("bg-beet-text-tertiary"), "{html_pending}");
+        assert!(html_pending.contains("border-beet-border-default"), "{html_pending}");
+        assert!(html_pending.contains("disabled"), "{html_pending}");
     }
 }
