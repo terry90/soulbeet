@@ -1559,6 +1559,9 @@ pub enum FfiConnectCommand {
     SetEndless {
         enabled: bool,
     },
+    ReplaceUpcoming {
+        song_ids: Vec<String>,
+    },
 }
 
 impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
@@ -1605,6 +1608,7 @@ impl TryFrom<FfiConnectCommand> for ConnectCommandDto {
                 index: index as usize,
             }),
             FfiConnectCommand::SetEndless { enabled } => Ok(Self::SetEndless { enabled }),
+            FfiConnectCommand::ReplaceUpcoming { song_ids } => Ok(Self::ReplaceUpcoming { song_ids }),
         }
     }
 }
@@ -1649,6 +1653,7 @@ impl From<ConnectCommandDto> for FfiConnectCommand {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
             },
             ConnectCommandDto::SetEndless { enabled } => Self::SetEndless { enabled },
+            ConnectCommandDto::ReplaceUpcoming { song_ids } => Self::ReplaceUpcoming { song_ids },
         }
     }
 }

@@ -432,10 +432,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                         class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_shuffle.is_empty() {
-                                                if !player.snapshot().shuffle {
-                                                    player.toggle_shuffle();
-                                                }
-                                                player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                player.play_queue_shuffled(tracks_for_shuffle.clone());
                                                 player.set_playback_source(
                                                     src_slug_shuffle.clone(),
                                                     Some(src_pid_shuffle.clone()),
@@ -1050,10 +1047,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                         class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                         onclick: move |_| {
                                             if !tracks_for_shuffle.is_empty() {
-                                                if !player.snapshot().shuffle {
-                                                    player.toggle_shuffle();
-                                                }
-                                                player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                player.play_queue_shuffled(tracks_for_shuffle.clone());
                                                 player.set_album_source(Some(alb_id_shuffle.clone()));
                                             }
                                         },
@@ -1710,8 +1704,43 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                         if queue.is_empty() {
                                                             studio.show_toast(format!("No tracks matched {artist_name} radio."));
                                                         } else {
-                                                            player.play_queue(queue, 0);
-                                                            studio.show_toast(format!("Playing {artist_name} radio"));
+                                                            let current_track = player
+                                                                .state_signal()
+                                                                .peek()
+                                                                .current_track
+                                                                .clone();
+                                                            let matches_current = current_track.as_ref().is_some_and(|ct| {
+                                                                let cur = ct.id.trim();
+                                                                !cur.is_empty()
+                                                                    && (ct.artist.trim().eq_ignore_ascii_case(artist_name.trim())
+                                                                        || queue.iter().any(|t| t.id.trim() == cur))
+                                                            });
+                                                            if matches_current {
+                                                                let cur = current_track
+                                                                    .as_ref()
+                                                                    .map(|t| t.id.trim())
+                                                                    .unwrap_or_default();
+                                                                let upcoming: Vec<PlayerTrack> = queue
+                                                                    .into_iter()
+                                                                    .filter(|t| t.id.trim() != cur)
+                                                                    .collect();
+                                                                if upcoming.is_empty() {
+                                                                    studio.show_toast("No additional tracks found for radio");
+                                                                } else {
+                                                                    let count = upcoming.len();
+                                                                    player.replace_upcoming(upcoming);
+                                                                    if player.remote_device_id().is_none() {
+                                                                        studio.show_toast(format!(
+                                                                            "{artist_name} radio queued ({count} tracks)"
+                                                                        ));
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                player.play_queue(queue, 0);
+                                                                if player.remote_device_id().is_none() {
+                                                                    studio.show_toast(format!("Playing {artist_name} radio"));
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     Err(err) => {

@@ -82,6 +82,25 @@ pub struct PlayerTrack {
     pub origin: QueueItemOrigin,
 }
 
+/// A single queue item paired with both its 0-based visual playback position (`display_index`)
+/// and its underlying 0-based linear queue slot (`queue_index`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueDisplayEntry {
+    pub display_index: usize,
+    pub queue_index: usize,
+    pub track: PlayerTrack,
+}
+
+/// Queue partitioned into visual sections in effective playback order (linear or shuffled).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct QueueDisplaySections {
+    pub earlier: Vec<QueueDisplayEntry>,
+    pub now_playing: Option<QueueDisplayEntry>,
+    pub up_next: Vec<QueueDisplayEntry>,
+    pub endless: Vec<QueueDisplayEntry>,
+    pub upcoming_start_display_index: usize,
+}
+
 /// Platform-agnostic playback commands dispatched from shared UI components
 /// and fulfilled by either HTML5 Audio (`web`) or `libmpv` + `client-core` (`desktop`).
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +116,17 @@ pub enum PlayerCommand {
         tracks: Vec<PlayerTrack>,
         start_index: usize,
         autoplay: bool,
+    },
+    /// Jumps directly to an existing linear queue slot without reshuffling or clearing
+    /// the originating playback source.
+    SelectQueueIndex(usize),
+    /// Starts a queue in original linear order with shuffle enabled and a random starting track.
+    PlayQueueShuffled {
+        tracks: Vec<PlayerTrack>,
+    },
+    /// Replaces all upcoming tracks after the currently active track without interrupting playback.
+    ReplaceUpcoming {
+        tracks: Vec<PlayerTrack>,
     },
     TogglePlayPause,
     /// Explicit user skip to the next track (advances even under `RepeatMode::One`).
@@ -177,10 +207,15 @@ pub struct PlayerState {
     pub source_playlist_id: Option<String>,
     /// Album ID that originated the current queue, if any.
     pub source_album_id: Option<String>,
-    /// Deterministic shuffled index order (`0..queue.len()`) when `shuffle` is enabled.
+    /// Shuffled index order (`0..queue.len()`) when `shuffle` is enabled.
     shuffle_order: Vec<usize>,
     /// Current cursor inside `shuffle_order`.
     shuffle_cursor: Option<usize>,
+    /// Monotonic counter mixed into shuffle entropy so toggling Shuffle OFF then ON
+    /// generates a fresh permutation.
+    shuffle_nonce: u64,
+    /// Most recent shuffle order (retained across Shuffle OFF -> ON) to avoid identical re-shuffles.
+    last_shuffle_order: Vec<usize>,
 }
 
 impl Default for PlayerState {
@@ -214,6 +249,8 @@ impl Default for PlayerState {
             source_album_id: None,
             shuffle_order: Vec::new(),
             shuffle_cursor: None,
+            shuffle_nonce: 0,
+            last_shuffle_order: Vec::new(),
         }
     }
 }
@@ -241,13 +278,83 @@ impl PlayerState {
         }
     }
 
+    /// Returns `true` when local playback has a valid active shuffle permutation.
+    pub fn is_shuffle_order_active(&self) -> bool {
+        self.shuffle
+            && self.remote_device_id.is_none()
+            && self.shuffle_order.len() == self.queue.len()
+            && !self.shuffle_order.is_empty()
+    }
+
+    /// Returns queue indices in effective playback order (`shuffle_order` when shuffle is active,
+    /// otherwise linear `0..queue.len()`).
+    pub fn effective_queue_indices(&self) -> Vec<usize> {
+        if self.is_shuffle_order_active() {
+            self.shuffle_order.clone()
+        } else {
+            (0..self.queue.len()).collect()
+        }
+    }
+
+    /// Returns the 0-based playback cursor in effective display order (`shuffle_cursor` when
+    /// shuffle is active, otherwise `queue_index`).
+    pub fn effective_cursor(&self) -> Option<usize> {
+        if self.is_shuffle_order_active() {
+            self.shuffle_cursor
+        } else {
+            self.queue_index
+        }
+    }
+
+    /// Partitions the queue in effective playback order into `Earlier`, `Now Playing`,
+    /// `Up Next` (manual), and `Endless` sections.
+    pub fn display_sections(&self) -> QueueDisplaySections {
+        let cursor = self.effective_cursor();
+        let upcoming_start_display_index = cursor.map_or(0, |c| c + 1);
+        let mut sections = QueueDisplaySections {
+            upcoming_start_display_index,
+            ..Default::default()
+        };
+        for (display_index, queue_index) in self.effective_queue_indices().into_iter().enumerate() {
+            let Some(track) = self.queue.get(queue_index).cloned() else {
+                continue;
+            };
+            let entry = QueueDisplayEntry {
+                display_index,
+                queue_index,
+                track,
+            };
+            match cursor {
+                Some(c) if display_index < c => sections.earlier.push(entry),
+                Some(c) if display_index == c => sections.now_playing = Some(entry),
+                _ => {
+                    if entry.track.origin == QueueItemOrigin::Endless {
+                        sections.endless.push(entry);
+                    } else {
+                        sections.up_next.push(entry);
+                    }
+                }
+            }
+        }
+        sections
+    }
+
+    /// Returns a snapshot of `shuffle_order` when shuffle order is active, otherwise empty.
+    pub fn shuffle_order_snapshot(&self) -> Vec<usize> {
+        if self.is_shuffle_order_active() {
+            self.shuffle_order.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Returns the queue index that [`PlayerCommand::Next`] (or track completion when not in
     /// [`RepeatMode::One`]) will advance to, respecting shuffle order and [`RepeatMode::All`].
     pub fn peek_next_queue_index(&self) -> Option<usize> {
         if self.queue.is_empty() {
             return None;
         }
-        if self.shuffle && !self.shuffle_order.is_empty() {
+        if self.is_shuffle_order_active() {
             match self.shuffle_cursor {
                 Some(cur) if cur + 1 < self.shuffle_order.len() => {
                     self.shuffle_order.get(cur + 1).copied()
@@ -279,7 +386,7 @@ impl PlayerState {
         if self.queue.is_empty() {
             return false;
         }
-        if self.shuffle && !self.shuffle_order.is_empty() {
+        if self.is_shuffle_order_active() {
             match self.shuffle_cursor {
                 Some(cur) if cur + 1 < self.shuffle_order.len() => true,
                 None => true,
@@ -300,7 +407,7 @@ impl PlayerState {
         if self.queue.is_empty() {
             return 0;
         }
-        if self.shuffle && !self.shuffle_order.is_empty() {
+        if self.is_shuffle_order_active() {
             match self.shuffle_cursor {
                 Some(cur) => self.shuffle_order.len().saturating_sub(cur + 1),
                 None => self.shuffle_order.len(),
@@ -339,7 +446,7 @@ impl PlayerState {
         if self.queue.is_empty() {
             return;
         }
-        let had_shuffle_order = self.shuffle && !self.shuffle_order.is_empty();
+        let had_shuffle_order = self.is_shuffle_order_active();
         let mut to_remove: Vec<usize> = if had_shuffle_order {
             let start_pos = self.shuffle_cursor.map_or(0, |c| c + 1);
             self.shuffle_order
@@ -395,6 +502,7 @@ impl PlayerState {
             self.shuffle_cursor = self
                 .queue_index
                 .and_then(|q| self.shuffle_order.iter().position(|&i| i == q));
+            self.last_shuffle_order = self.shuffle_order.clone();
         }
     }
 
@@ -485,13 +593,44 @@ impl PlayerState {
                 .zip(tracks.iter())
                 .all(|(a, b)| a.id == b.id)
     }
+    /// Replaces the queue and active index in place (e.g. when hydrating a Connect
+    /// transfer window) without interrupting playback status, rebuilding `shuffle_order`
+    /// when shuffle is active so `shuffle_order.len()` stays in sync with `queue.len()`.
+    pub fn reconcile_queue_in_place(&mut self, queue: Vec<PlayerTrack>, active_idx: usize) {
+        if queue.is_empty() {
+            self.queue.clear();
+            self.queue_index = None;
+            self.current_track = None;
+        } else {
+            let idx = active_idx.min(queue.len() - 1);
+            self.current_track = Some(queue[idx].clone());
+            self.queue = queue;
+            self.queue_index = Some(idx);
+        }
+        self.source_mix_slug = None;
+        self.source_playlist_id = None;
+        self.sync_shuffle_order();
+    }
+
     /// Hydrates a restored playback session (e.g. from browser `sessionStorage` on reload),
-    /// rebuilding the deterministic shuffle order when `self.shuffle` is enabled.
+    /// rebuilding the shuffle order when `self.shuffle` is enabled.
     pub fn hydrate_restored_session(
         &mut self,
         queue: Vec<PlayerTrack>,
         queue_index: usize,
         status: PlaybackStatus,
+    ) {
+        self.hydrate_restored_session_with_shuffle_order(queue, queue_index, status, None);
+    }
+
+    /// Hydrates a restored playback session and validates/restores a persisted `shuffle_order`
+    /// permutation when `self.shuffle` is enabled, falling back to `sync_shuffle_order()`.
+    pub fn hydrate_restored_session_with_shuffle_order(
+        &mut self,
+        queue: Vec<PlayerTrack>,
+        queue_index: usize,
+        status: PlaybackStatus,
+        saved_shuffle_order: Option<&[usize]>,
     ) {
         if queue.is_empty() {
             self.queue.clear();
@@ -501,6 +640,7 @@ impl PlayerState {
             self.autoplay_blocked = false;
             self.clear_playback_source();
             self.shuffle_order.clear();
+            self.last_shuffle_order.clear();
             self.shuffle_cursor = None;
             return;
         }
@@ -511,7 +651,36 @@ impl PlayerState {
         self.status = status;
         self.autoplay_blocked = false;
         self.clear_playback_source();
+
+        if self.shuffle {
+            if let Some(order) = saved_shuffle_order.filter(|o| {
+                Self::is_valid_shuffle_permutation(o, self.queue.len(), idx)
+            }) {
+                self.shuffle_order = order.to_vec();
+                self.last_shuffle_order = self.shuffle_order.clone();
+                self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == idx);
+                return;
+            }
+        }
         self.sync_shuffle_order();
+    }
+
+    fn is_valid_shuffle_permutation(order: &[usize], len: usize, active_idx: usize) -> bool {
+        if order.len() != len || len == 0 || active_idx >= len {
+            return false;
+        }
+        let mut seen = vec![false; len];
+        let mut contains_active = false;
+        for &slot in order {
+            if slot >= len || seen[slot] {
+                return false;
+            }
+            seen[slot] = true;
+            if slot == active_idx {
+                contains_active = true;
+            }
+        }
+        contains_active
     }
     /// Applies deterministic queue, transport, and preference transitions locally.
     /// Concrete backends (`web` HTML5 `<audio>`, `desktop` `libmpv`) can call this alongside
@@ -590,6 +759,136 @@ impl PlayerState {
                 self.record_session_id(&tracks[idx].id);
                 self.select_queue_index(idx, next_status, position_secs, duration_secs);
                 self.sync_shuffle_order();
+            }
+            PlayerCommand::SelectQueueIndex(idx) => {
+                self.autoplay_blocked = false;
+                if *idx >= self.queue.len() {
+                    return;
+                }
+                self.select_queue_index(
+                    *idx,
+                    PlaybackStatus::Loading,
+                    position_secs,
+                    duration_secs,
+                );
+                if let Some(cur_id) = self.current_track.as_ref().map(|t| t.id.clone()) {
+                    self.record_session_id(&cur_id);
+                }
+                if self.is_shuffle_order_active() {
+                    self.shuffle_cursor = self.shuffle_order.iter().position(|&i| i == *idx);
+                }
+            }
+            PlayerCommand::PlayQueueShuffled { tracks } => {
+                self.autoplay_blocked = false;
+                if tracks.is_empty() {
+                    self.clear_playback(position_secs, duration_secs);
+                    return;
+                }
+                self.bump_queue_generation();
+                self.endless_loading = false;
+                if !self.queue_ids_match(tracks) {
+                    self.clear_playback_source();
+                }
+                self.queue = tracks.clone();
+                for t in tracks {
+                    self.record_session_id(&t.id);
+                }
+                let eligible: Vec<usize> = self
+                    .queue
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| (t.origin != QueueItemOrigin::Endless).then_some(i))
+                    .collect();
+                let pick_seed = splitmix64(
+                    shuffle_entropy_u64()
+                        ^ self.shuffle_nonce.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        ^ (self.queue.len() as u64),
+                );
+                let start_idx = if !eligible.is_empty() {
+                    eligible[(pick_seed as usize) % eligible.len()]
+                } else {
+                    (pick_seed as usize) % self.queue.len()
+                };
+                let start_id = self.queue[start_idx].id.clone();
+                self.record_session_id(&start_id);
+                self.shuffle = true;
+                self.select_queue_index(
+                    start_idx,
+                    PlaybackStatus::Loading,
+                    position_secs,
+                    duration_secs,
+                );
+                self.sync_shuffle_order();
+            }
+            PlayerCommand::ReplaceUpcoming { tracks } => {
+                let Some(cur_idx) = self.queue_index.filter(|&i| i < self.queue.len()) else {
+                    return;
+                };
+                let cur_id = self
+                    .current_track
+                    .as_ref()
+                    .map(|t| t.id.trim().to_string())
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        let qid = self.queue[cur_idx].id.trim();
+                        (!qid.is_empty()).then(|| qid.to_string())
+                    });
+
+                let mut seen_ids = std::collections::HashSet::new();
+                if let Some(ref cid) = cur_id {
+                    seen_ids.insert(cid.clone());
+                }
+                let mut upcoming_radio: Vec<PlayerTrack> = Vec::with_capacity(tracks.len());
+                for t in tracks {
+                    let trimmed = t.id.trim();
+                    if !trimmed.is_empty() && !seen_ids.insert(trimmed.to_string()) {
+                        continue;
+                    }
+                    let mut item = t.clone();
+                    item.origin = QueueItemOrigin::Manual;
+                    upcoming_radio.push(item);
+                }
+
+                if self.is_shuffle_order_active() {
+                    let cur_pos = self
+                        .shuffle_cursor
+                        .filter(|&p| p < self.shuffle_order.len())
+                        .or_else(|| self.shuffle_order.iter().position(|&i| i == cur_idx))
+                        .unwrap_or(0);
+                    let mut rebuilt: Vec<PlayerTrack> =
+                        Vec::with_capacity(cur_pos + 1 + upcoming_radio.len());
+                    for &q_idx in &self.shuffle_order[..=cur_pos] {
+                        if let Some(t) = self.queue.get(q_idx) {
+                            rebuilt.push(t.clone());
+                        }
+                    }
+                    let new_cur = rebuilt.len().saturating_sub(1);
+                    for t in &upcoming_radio {
+                        self.record_session_id(&t.id);
+                    }
+                    rebuilt.extend(upcoming_radio);
+                    self.queue = rebuilt;
+                    self.queue_index = Some(new_cur);
+                    self.shuffle_order = (0..self.queue.len()).collect();
+                    self.last_shuffle_order = self.shuffle_order.clone();
+                    self.shuffle_cursor = Some(new_cur);
+                } else {
+                    self.queue.truncate(cur_idx + 1);
+                    for t in &upcoming_radio {
+                        self.record_session_id(&t.id);
+                    }
+                    self.queue.extend(upcoming_radio);
+                    self.queue_index = Some(cur_idx);
+                    if self.shuffle {
+                        self.shuffle_order = (0..self.queue.len()).collect();
+                        self.last_shuffle_order = self.shuffle_order.clone();
+                        self.shuffle_cursor = Some(cur_idx);
+                    }
+                }
+
+                self.clear_playback_source();
+                self.bump_queue_generation();
+                self.endless_loading = false;
             }
             PlayerCommand::TogglePlayPause => {
                 self.autoplay_blocked = false;
@@ -670,7 +969,7 @@ impl PlayerState {
                     *position_secs = 0.0;
                     return;
                 }
-                if self.shuffle && !self.shuffle_order.is_empty() {
+                if self.is_shuffle_order_active() {
                     let cur_pos = self.shuffle_cursor.unwrap_or(0);
                     if cur_pos > 0 {
                         let next_pos = cur_pos - 1;
@@ -751,24 +1050,44 @@ impl PlayerState {
                 if self.queue.is_empty() {
                     self.source_album_id = None;
                     self.queue.push(track.clone());
+                    self.record_session_id(&track.id);
                     let keep_status = self.status.clone();
                     self.select_queue_index(0, keep_status, position_secs, duration_secs);
+                    self.sync_shuffle_order();
                 } else if self.current_track.is_none() {
                     self.clear_album_source_if_mismatched(track);
                     self.queue.insert(0, track.clone());
+                    self.record_session_id(&track.id);
                     let keep_status = self.status.clone();
                     self.select_queue_index(0, keep_status, position_secs, duration_secs);
+                    self.sync_shuffle_order();
                 } else {
+                    let was_shuffle_active = self.is_shuffle_order_active();
                     self.clear_album_source_if_mismatched(track);
                     let insert_at = self
                         .queue_index
                         .map_or(0, |idx| (idx + 1).min(self.queue.len()));
                     self.queue.insert(insert_at, track.clone());
+                    self.record_session_id(&track.id);
+                    if was_shuffle_active {
+                        for entry in &mut self.shuffle_order {
+                            if *entry >= insert_at {
+                                *entry += 1;
+                            }
+                        }
+                        let insert_pos = self
+                            .shuffle_cursor
+                            .map_or(0, |c| (c + 1).min(self.shuffle_order.len()));
+                        self.shuffle_order.insert(insert_pos, insert_at);
+                        self.last_shuffle_order = self.shuffle_order.clone();
+                    } else if self.shuffle {
+                        self.sync_shuffle_order();
+                    }
                 }
-                self.sync_shuffle_order();
             }
             PlayerCommand::EnqueueLast(track) => {
                 let was_empty = self.queue.is_empty();
+                let was_shuffle_active = self.is_shuffle_order_active();
                 if was_empty {
                     self.source_album_id = None;
                 } else {
@@ -794,8 +1113,34 @@ impl PlayerState {
                     let idx = if was_empty { 0 } else { insert_pos };
                     let keep_status = self.status.clone();
                     self.select_queue_index(idx, keep_status, position_secs, duration_secs);
+                    self.sync_shuffle_order();
+                } else if was_shuffle_active {
+                    for entry in &mut self.shuffle_order {
+                        if *entry >= insert_pos {
+                            *entry += 1;
+                        }
+                    }
+                    let shuffle_insert_pos = if track.origin == QueueItemOrigin::Endless {
+                        self.shuffle_order.len()
+                    } else {
+                        let upcoming_start = self.shuffle_cursor.map_or(0, |c| c + 1);
+                        self.shuffle_order
+                            .iter()
+                            .enumerate()
+                            .skip(upcoming_start)
+                            .find_map(|(pos, &q_idx)| {
+                                self.queue
+                                    .get(q_idx)
+                                    .is_some_and(|t| t.origin == QueueItemOrigin::Endless)
+                                    .then_some(pos)
+                            })
+                            .unwrap_or(self.shuffle_order.len())
+                    };
+                    self.shuffle_order.insert(shuffle_insert_pos, insert_pos);
+                    self.last_shuffle_order = self.shuffle_order.clone();
+                } else if self.shuffle {
+                    self.sync_shuffle_order();
                 }
-                self.sync_shuffle_order();
             }
             PlayerCommand::RemoveFromQueue(idx) => {
                 self.remove_queue_index(*idx, position_secs, duration_secs);
@@ -886,10 +1231,16 @@ impl PlayerState {
                     self.queue.push(item);
                 }
                 if self.shuffle {
-                    if self.shuffle_order.is_empty() {
+                    if self.shuffle_order.is_empty() || self.shuffle_order.len() != start_len {
                         self.sync_shuffle_order();
                     } else {
                         self.shuffle_order.extend(start_len..self.queue.len());
+                        if self.shuffle_cursor.is_none() {
+                            self.shuffle_cursor = self
+                                .queue_index
+                                .and_then(|q| self.shuffle_order.iter().position(|&i| i == q));
+                        }
+                        self.last_shuffle_order = self.shuffle_order.clone();
                     }
                 }
             }
@@ -899,7 +1250,34 @@ impl PlayerState {
                 self.strip_unplayed_endless_after_current();
             }
             PlayerCommand::PromoteToManual(idx) => {
-                if let Some(track) = self.queue.get_mut(*idx) {
+                if self.is_shuffle_order_active() {
+                    if let Some(track) = self.queue.get_mut(*idx) {
+                        track.origin = QueueItemOrigin::Manual;
+                        if self.queue_index == Some(*idx) {
+                            if let Some(ref mut cur) = self.current_track {
+                                cur.origin = QueueItemOrigin::Manual;
+                            }
+                        } else if let Some(from_pos) =
+                            self.shuffle_order.iter().position(|&i| i == *idx)
+                        {
+                            let upcoming_start = self.shuffle_cursor.map_or(0, |c| c + 1);
+                            if from_pos >= upcoming_start {
+                                if let Some(first_endless_pos) = self.shuffle_order
+                                    [upcoming_start..from_pos]
+                                    .iter()
+                                    .position(|&q_idx| {
+                                        self.queue
+                                            .get(q_idx)
+                                            .is_some_and(|t| t.origin == QueueItemOrigin::Endless)
+                                    })
+                                    .map(|offset| upcoming_start + offset)
+                                {
+                                    self.move_queue_item(from_pos, first_endless_pos);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(track) = self.queue.get_mut(*idx) {
                     track.origin = QueueItemOrigin::Manual;
                     if self.queue_index == Some(*idx) {
                         if let Some(ref mut cur) = self.current_track {
@@ -946,11 +1324,59 @@ impl PlayerState {
         true
     }
 
-    /// Moves a queued track from `from` to `to` while preserving `queue_index` and
-    /// `shuffle_order` invariants cleanly. Moving an `Endless` track upward so that it lands
-    /// before any `Manual` upcoming track (or into/before the `Up Next` boundary) promotes it
-    /// to `QueueItemOrigin::Manual`.
+    /// Moves a queued track from `from` to `to` in display coordinates (`0..len`) while preserving
+    /// `queue_index` and `shuffle_order` invariants cleanly. Under active shuffle, this reorders
+    /// `shuffle_order` directly without mutating the underlying linear `queue`. Moving an `Endless`
+    /// track upward so that it lands before any `Manual` upcoming track (or into/before the
+    /// `Up Next` boundary) promotes it to `QueueItemOrigin::Manual`.
     pub fn move_queue_item(&mut self, from: usize, to: usize) {
+        if self.is_shuffle_order_active() {
+            let len = self.shuffle_order.len();
+            if from >= len || to >= len || from == to {
+                return;
+            }
+            let moved_q_idx = self.shuffle_order.remove(from);
+            let moved_was_endless = self
+                .queue
+                .get(moved_q_idx)
+                .is_some_and(|t| t.origin == QueueItemOrigin::Endless);
+            self.shuffle_order.insert(to, moved_q_idx);
+
+            if let Some(cur) = self.shuffle_cursor {
+                self.shuffle_cursor = Some(if cur == from {
+                    to
+                } else if from < cur && cur <= to {
+                    cur - 1
+                } else if to <= cur && cur < from {
+                    cur + 1
+                } else {
+                    cur
+                });
+            }
+
+            if moved_was_endless && to < from {
+                let upcoming_start = self.shuffle_cursor.map_or(0, |c| c + 1);
+                let landed_before_manual = self.shuffle_order.iter().skip(to + 1).any(|&q_idx| {
+                    self.queue
+                        .get(q_idx)
+                        .is_some_and(|t| t.origin == QueueItemOrigin::Manual)
+                });
+                if landed_before_manual || to < upcoming_start {
+                    if let Some(track) = self.queue.get_mut(moved_q_idx) {
+                        track.origin = QueueItemOrigin::Manual;
+                    }
+                    if self.queue_index == Some(moved_q_idx) {
+                        if let Some(ref mut cur) = self.current_track {
+                            cur.origin = QueueItemOrigin::Manual;
+                        }
+                    }
+                }
+            }
+
+            self.last_shuffle_order = self.shuffle_order.clone();
+            return;
+        }
+
         if from >= self.queue.len() || to >= self.queue.len() || from == to {
             return;
         }
@@ -987,20 +1413,7 @@ impl PlayerState {
             }
         }
 
-        if self.shuffle && !self.shuffle_order.is_empty() {
-            for entry in &mut self.shuffle_order {
-                if *entry == from {
-                    *entry = to;
-                } else if from < *entry && *entry <= to {
-                    *entry -= 1;
-                } else if to <= *entry && *entry < from {
-                    *entry += 1;
-                }
-            }
-            self.shuffle_cursor = self
-                .queue_index
-                .and_then(|q| self.shuffle_order.iter().position(|&i| i == q));
-        } else {
+        if self.shuffle {
             self.sync_shuffle_order();
         }
     }
@@ -1008,6 +1421,7 @@ impl PlayerState {
     /// Re-inserts a track into the queue at `index` (clamped to `0..=queue.len()`),
     /// shifting `queue_index` and `shuffle_order` accordingly without interrupting playback.
     pub fn insert_track_at(&mut self, index: usize, track: PlayerTrack) {
+        let was_shuffle_active = self.is_shuffle_order_active();
         let clamped = index.min(self.queue.len());
         self.queue.insert(clamped, track);
         if let Some(cur) = self.queue_index {
@@ -1015,7 +1429,20 @@ impl PlayerState {
                 self.queue_index = Some(cur + 1);
             }
         }
-        self.sync_shuffle_order();
+        if was_shuffle_active {
+            for entry in &mut self.shuffle_order {
+                if *entry >= clamped {
+                    *entry += 1;
+                }
+            }
+            let insert_pos = self
+                .shuffle_cursor
+                .map_or(0, |c| (c + 1).min(self.shuffle_order.len()));
+            self.shuffle_order.insert(insert_pos, clamped);
+            self.last_shuffle_order = self.shuffle_order.clone();
+        } else {
+            self.sync_shuffle_order();
+        }
     }
 
     /// Removes every non-current occurrence of `track_id` from the queue without
@@ -1062,7 +1489,7 @@ impl PlayerState {
         if idx >= self.queue.len() {
             return;
         }
-        let had_shuffle_order = self.shuffle && !self.shuffle_order.is_empty();
+        let had_shuffle_order = self.is_shuffle_order_active();
         let shuffle_next_after_removal = if had_shuffle_order && self.queue_index == Some(idx) {
             let cur_pos = self.shuffle_cursor.unwrap_or(0);
             let orig_target = if cur_pos + 1 < self.shuffle_order.len() {
@@ -1139,6 +1566,7 @@ impl PlayerState {
             self.shuffle_cursor = self
                 .queue_index
                 .and_then(|q| self.shuffle_order.iter().position(|&i| i == q));
+            self.last_shuffle_order = self.shuffle_order.clone();
         } else {
             self.sync_shuffle_order();
         }
@@ -1158,7 +1586,7 @@ impl PlayerState {
             self.status = PlaybackStatus::Loading;
             return;
         }
-        if self.shuffle && !self.shuffle_order.is_empty() {
+        if self.is_shuffle_order_active() {
             match self.shuffle_cursor {
                 Some(cur) if cur + 1 < self.shuffle_order.len() => {
                     let next_pos = cur + 1;
@@ -1221,39 +1649,84 @@ impl PlayerState {
     }
 
     fn sync_shuffle_order(&mut self) {
-        if !self.shuffle || self.queue.is_empty() {
+        if self.queue.is_empty() {
             self.shuffle_order.clear();
+            self.last_shuffle_order.clear();
+            self.shuffle_cursor = None;
+            return;
+        }
+        if !self.shuffle {
+            if !self.shuffle_order.is_empty() {
+                self.last_shuffle_order = std::mem::take(&mut self.shuffle_order);
+            }
             self.shuffle_cursor = None;
             return;
         }
         let len = self.queue.len();
+        let previous_order = if !self.shuffle_order.is_empty() {
+            self.shuffle_order.clone()
+        } else {
+            self.last_shuffle_order.clone()
+        };
         let current = self.queue_index.filter(|&i| i < len);
-        let mut indices: Vec<usize> = (0..len).filter(|&i| Some(i) != current).collect();
+        let mut manual_others: Vec<usize> = Vec::with_capacity(len);
+        let mut endless_others: Vec<usize> = Vec::new();
+        for i in 0..len {
+            if Some(i) == current {
+                continue;
+            }
+            if self.queue[i].origin == QueueItemOrigin::Endless {
+                endless_others.push(i);
+            } else {
+                manual_others.push(i);
+            }
+        }
 
-        // Deterministic Fisher-Yates shuffle seeded from queue length & track IDs.
-        let mut seed = (len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA076_1D64_78BD_642F;
+        self.shuffle_nonce = self.shuffle_nonce.wrapping_add(1);
+        let mut seed = (len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ self.shuffle_nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9)
+            ^ shuffle_entropy_u64()
+            ^ 0xA076_1D64_78BD_642F;
         for track in &self.queue {
             for b in track.id.bytes().chain(track.title.bytes()) {
                 seed = seed.wrapping_mul(0x517C_C1B7_2722_0A95) ^ u64::from(b);
             }
         }
-        let mut i = indices.len();
-        while i > 1 {
-            i -= 1;
-            seed = splitmix64(seed);
-            let j = (seed as usize) % (i + 1);
-            indices.swap(i, j);
+
+        let fisher_yates = |slice: &mut [usize], rng: &mut u64| {
+            let mut i = slice.len();
+            while i > 1 {
+                i -= 1;
+                *rng = splitmix64(*rng);
+                let j = (*rng as usize) % (i + 1);
+                slice.swap(i, j);
+            }
+        };
+        let build_order = |cur: Option<usize>, manual: &[usize], endless: &[usize]| -> Vec<usize> {
+            let mut out = Vec::with_capacity(len);
+            if let Some(c) = cur {
+                out.push(c);
+            }
+            out.extend_from_slice(manual);
+            out.extend_from_slice(endless);
+            out
+        };
+
+        fisher_yates(&mut manual_others, &mut seed);
+        let mut candidate = build_order(current, &manual_others, &endless_others);
+        if manual_others.len() >= 2 && candidate == previous_order {
+            seed = splitmix64(seed ^ 0x94D0_49BB_1331_11EB);
+            fisher_yates(&mut manual_others, &mut seed);
+            candidate = build_order(current, &manual_others, &endless_others);
+            if candidate == previous_order {
+                manual_others.swap(0, 1);
+                candidate = build_order(current, &manual_others, &endless_others);
+            }
         }
 
-        self.shuffle_order.clear();
-        if let Some(cur) = current {
-            self.shuffle_order.push(cur);
-            self.shuffle_order.extend(indices);
-            self.shuffle_cursor = Some(0);
-        } else {
-            self.shuffle_order = indices;
-            self.shuffle_cursor = None;
-        }
+        self.shuffle_order = candidate;
+        self.last_shuffle_order = self.shuffle_order.clone();
+        self.shuffle_cursor = current.map(|_| 0);
     }
 
     fn select_queue_index(
@@ -1280,6 +1753,7 @@ impl PlayerState {
         self.queue_index = None;
         self.current_track = None;
         self.shuffle_order.clear();
+        self.last_shuffle_order.clear();
         self.shuffle_cursor = None;
         self.autoplay_blocked = false;
         self.clear_playback_source();
@@ -1404,6 +1878,30 @@ fn splitmix64(mut x: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+fn shuffle_entropy_u64() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        #[wasm_bindgen::prelude::wasm_bindgen]
+        extern "C" {
+            #[wasm_bindgen(js_namespace = Math)]
+            fn random() -> f64;
+            #[wasm_bindgen(js_namespace = Date)]
+            fn now() -> f64;
+        }
+        let r = (random() * (u64::MAX as f64)) as u64;
+        let t = now().to_bits();
+        splitmix64(r ^ t.rotate_left(17))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let nanos = chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .map(|n| n as u64)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as u64);
+        splitmix64(nanos)
+    }
 }
 
 /// Shared Dioxus context exposing reactive playback state, isolated high-frequency clock
@@ -1642,6 +2140,21 @@ impl PlayerContext {
             start_index,
             autoplay,
         });
+    }
+
+    /// Jumps to `index` in the existing queue without reshuffling or clearing playback source.
+    pub fn select_queue_index(&self, index: usize) {
+        self.dispatch(PlayerCommand::SelectQueueIndex(index));
+    }
+
+    /// Starts `tracks` in shuffled mode while preserving the original linear collection order.
+    pub fn play_queue_shuffled(&self, tracks: Vec<PlayerTrack>) {
+        self.dispatch(PlayerCommand::PlayQueueShuffled { tracks });
+    }
+
+    /// Replaces upcoming tracks after the currently active track without restarting playback.
+    pub fn replace_upcoming(&self, tracks: Vec<PlayerTrack>) {
+        self.dispatch(PlayerCommand::ReplaceUpcoming { tracks });
     }
 
     pub fn toggle_play_pause(&self) {
@@ -3058,5 +3571,554 @@ mod tests {
         let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b"]);
         assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn display_sections_reflects_linear_shuffled_remote_and_endless_states() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("t0", 180),
+                    track("t1", 180),
+                    track("t2", 180),
+                    track("t3", 180),
+                ],
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e0", 200), track("e1", 210)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        // Linear mode
+        let lin = state.display_sections();
+        assert_eq!(lin.earlier.len(), 1);
+        assert_eq!(lin.earlier[0].display_index, 0);
+        assert_eq!(lin.earlier[0].queue_index, 0);
+        assert_eq!(lin.now_playing.as_ref().unwrap().display_index, 1);
+        assert_eq!(lin.now_playing.as_ref().unwrap().queue_index, 1);
+        assert_eq!(lin.now_playing.as_ref().unwrap().track.id, "t1");
+        assert_eq!(
+            lin.up_next.iter().map(|e| (e.display_index, e.queue_index)).collect::<Vec<_>>(),
+            vec![(2, 2), (3, 3)]
+        );
+        assert_eq!(
+            lin.endless.iter().map(|e| (e.display_index, e.queue_index)).collect::<Vec<_>>(),
+            vec![(4, 4), (5, 5)]
+        );
+        assert_eq!(lin.upcoming_start_display_index, 2);
+
+        // Shuffled mode: current is at display_index 0, manual tracks follow, Endless stays at tail
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert!(state.is_shuffle_order_active());
+        // Advance once so Earlier has 1 track
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        let shuf = state.display_sections();
+        assert_eq!(shuf.earlier.len(), 1);
+        assert_eq!(shuf.earlier[0].display_index, 0);
+        assert_eq!(shuf.earlier[0].track.id, "t1");
+        assert_eq!(shuf.now_playing.as_ref().unwrap().display_index, 1);
+        assert_eq!(shuf.now_playing.as_ref().unwrap().queue_index, state.shuffle_order[1]);
+        assert_eq!(shuf.up_next.len(), 2);
+        assert_eq!(shuf.endless.len(), 2);
+        assert_eq!(shuf.endless[0].display_index, 4);
+        assert_eq!(shuf.endless[1].display_index, 5);
+        assert_eq!(shuf.upcoming_start_display_index, 2);
+
+        // Remote mode ignores local shuffle_order and renders mirrored linear order
+        state.remote_device_id = Some("phone-1".into());
+        assert!(!state.is_shuffle_order_active());
+        assert_eq!(state.effective_queue_indices(), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(state.effective_cursor(), state.queue_index);
+    }
+
+    #[test]
+    fn enqueue_next_and_enqueue_last_under_shuffle_preserve_order_and_history() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("a", 180),
+                    track("b", 180),
+                    track("c", 180),
+                    track("d", 180),
+                ],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 190)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        // Advance once so Earlier has 1 track and cursor == 1
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        let before_ids: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(before_ids.last().map(String::as_str), Some("e1"));
+
+        // EnqueueNext inserts right after shuffle_cursor without reshuffling any other slot
+        state.apply_local_command(
+            &PlayerCommand::EnqueueNext(track("next_manual", 180)),
+            &mut pos,
+            &mut dur,
+        );
+        let after_next_ids: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(after_next_ids[0], before_ids[0]);
+        assert_eq!(after_next_ids[1], before_ids[1]);
+        assert_eq!(after_next_ids[2], "next_manual");
+        assert_eq!(&after_next_ids[3..], &before_ids[2..]);
+        assert_eq!(state.peek_next_track().map(|t| t.id.as_str()), Some("next_manual"));
+
+        // EnqueueLast inserts before Endless tail without reshuffling
+        state.apply_local_command(
+            &PlayerCommand::EnqueueLast(track("last_manual", 180)),
+            &mut pos,
+            &mut dur,
+        );
+        let after_last_ids: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(after_last_ids[after_last_ids.len() - 2], "last_manual");
+        assert_eq!(after_last_ids[after_last_ids.len() - 1], "e1");
+        assert_eq!(&after_last_ids[..5], &after_next_ids[..5]);
+    }
+
+    #[test]
+    fn move_and_promote_under_shuffle_reorder_shuffle_order_leaving_linear_queue_intact() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("a", 180),
+                    track("b", 180),
+                    track("c", 180),
+                    track("d", 180),
+                ],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 200), track("e2", 200)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+
+        let linear_before: Vec<String> = state.queue.iter().map(|t| t.id.clone()).collect();
+        let eff_before: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(eff_before[4], "e1");
+        assert_eq!(eff_before[5], "e2");
+
+        // Move display index 2 up to display index 1
+        state.apply_local_command(
+            &PlayerCommand::MoveQueueItem { from: 2, to: 1 },
+            &mut pos,
+            &mut dur,
+        );
+        let eff_after_move: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(eff_after_move[1], eff_before[2]);
+        assert_eq!(eff_after_move[2], eff_before[1]);
+        // Underlying linear queue is completely untouched
+        let linear_after: Vec<String> = state.queue.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(linear_after, linear_before);
+
+        // Move Endless track e1 (display index 4) above manual display index 3 -> promoted to Manual
+        state.apply_local_command(
+            &PlayerCommand::MoveQueueItem { from: 4, to: 3 },
+            &mut pos,
+            &mut dur,
+        );
+        let e1_q_idx = state.queue.iter().position(|t| t.id == "e1").unwrap();
+        assert_eq!(state.queue[e1_q_idx].origin, QueueItemOrigin::Manual);
+
+        // PromoteToManual on e2 moves it right before remaining Endless (or keeps at manual boundary)
+        let e2_q_idx = state.queue.iter().position(|t| t.id == "e2").unwrap();
+        state.apply_local_command(&PlayerCommand::PromoteToManual(e2_q_idx), &mut pos, &mut dur);
+        assert_eq!(state.queue[e2_q_idx].origin, QueueItemOrigin::Manual);
+
+        // Toggling shuffle OFF restores original linear order
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert!(!state.shuffle);
+        let linear_restored: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(linear_restored, linear_before);
+    }
+
+    #[test]
+    fn select_queue_index_under_shuffle_moves_cursor_without_reshuffling_or_clearing_source() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("a", 120),
+                    track("b", 150),
+                    track("c", 180),
+                    track("d", 210),
+                ],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.source_mix_slug = Some("late_night".into());
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+
+        let order_before = state.shuffle_order.clone();
+        let gen_before = state.queue_generation;
+        let target_q_idx = order_before[2];
+        pos = 55.0;
+
+        state.apply_local_command(
+            &PlayerCommand::SelectQueueIndex(target_q_idx),
+            &mut pos,
+            &mut dur,
+        );
+        assert_eq!(state.shuffle_order, order_before);
+        assert_eq!(state.shuffle_cursor, Some(2));
+        assert_eq!(state.queue_index, Some(target_q_idx));
+        assert_eq!(
+            state.current_track.as_ref().map(|t| t.id.as_str()),
+            Some(state.queue[target_q_idx].id.as_str())
+        );
+        assert_eq!(state.status, PlaybackStatus::Loading);
+        assert_eq!(pos, 0.0);
+        assert_eq!(state.source_mix_slug.as_deref(), Some("late_night"));
+        assert_eq!(state.queue_generation, gen_before);
+    }
+
+    #[test]
+    fn play_queue_shuffled_preserves_linear_order_and_reshuffle_changes_order() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        let original = vec![
+            track("t0", 180),
+            track("t1", 180),
+            track("t2", 180),
+            track("t3", 180),
+            track("t4", 180),
+        ];
+        state.apply_local_command(
+            &PlayerCommand::PlayQueueShuffled {
+                tracks: original.clone(),
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert!(state.shuffle);
+        assert!(state.is_shuffle_order_active());
+        assert_eq!(state.shuffle_cursor, Some(0));
+        assert_eq!(state.status, PlaybackStatus::Loading);
+        // Linear queue stays in original collection order
+        let linear_ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(linear_ids, vec!["t0", "t1", "t2", "t3", "t4"]);
+
+        // Append Endless and re-shuffle via OFF -> ON: must produce a different order and keep Endless at tail
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 200), track("e2", 210)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        let first_order = state.shuffle_order.clone();
+        assert_eq!(&first_order[5..], &[5, 6]);
+
+        // Toggle OFF restores linear order
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert!(!state.shuffle);
+        assert_eq!(state.effective_queue_indices(), vec![0, 1, 2, 3, 4, 5, 6]);
+
+        // Toggle ON produces a fresh non-identical order with Endless still at tail
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert!(state.shuffle);
+        assert_ne!(state.shuffle_order, first_order);
+        assert_eq!(state.shuffle_order[0], state.queue_index.unwrap());
+        assert_eq!(&state.shuffle_order[5..], &[5, 6]);
+    }
+
+    #[test]
+    fn replace_upcoming_keeps_live_track_uninterrupted_in_linear_and_shuffled_modes() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("t0", 180),
+                    track("t1", 200),
+                    track("t2", 210),
+                    track("t3", 220),
+                ],
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.status = PlaybackStatus::Playing;
+        state.source_album_id = Some("alb-1".into());
+        state.endless_loading = true;
+        pos = 64.5;
+        dur = 200.0;
+        let gen_before = state.queue_generation;
+
+        let mut e_radio = track("r1", 190);
+        e_radio.origin = QueueItemOrigin::Endless;
+        state.apply_local_command(
+            &PlayerCommand::ReplaceUpcoming {
+                tracks: vec![
+                    track("t1", 200), // duplicate of active track: must be stripped
+                    e_radio,
+                    track("r2", 185),
+                    track("r1", 190), // duplicate radio track: must be deduped
+                ],
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        // Live track and playback clock are completely untouched
+        assert_eq!(state.status, PlaybackStatus::Playing);
+        assert_eq!(pos, 64.5);
+        assert_eq!(dur, 200.0);
+        assert_eq!(state.queue_index, Some(1));
+        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("t1"));
+        assert_eq!(state.source_album_id, None);
+        assert_ne!(state.queue_generation, gen_before);
+        assert!(!state.endless_loading);
+        let ids: Vec<&str> = state.queue.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["t0", "t1", "r1", "r2"]);
+        assert_eq!(state.queue[2].origin, QueueItemOrigin::Manual);
+        assert_eq!(state.queue[3].origin, QueueItemOrigin::Manual);
+
+        // Shuffled mode: advance 2 tracks so Earlier has 2 played tracks, then ReplaceUpcoming
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![
+                    track("a", 180),
+                    track("b", 180),
+                    track("c", 180),
+                    track("d", 180),
+                    track("e", 180),
+                ],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        state.status = PlaybackStatus::Playing;
+        pos = 42.0;
+        dur = 180.0;
+        let played_history: Vec<String> = state.shuffle_order[..=2]
+            .iter()
+            .map(|&i| state.queue[i].id.clone())
+            .collect();
+        let active_id = played_history[2].clone();
+        let gen_shuf = state.queue_generation;
+
+        state.apply_local_command(
+            &PlayerCommand::ReplaceUpcoming {
+                tracks: vec![
+                    track(&active_id, 180),
+                    track("radio-1", 190),
+                    track("radio-2", 210),
+                ],
+            },
+            &mut pos,
+            &mut dur,
+        );
+
+        assert_eq!(state.status, PlaybackStatus::Playing);
+        assert_eq!(pos, 42.0);
+        assert_eq!(dur, 180.0);
+        assert_ne!(state.queue_generation, gen_shuf);
+        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some(active_id.as_str()));
+        let sections = state.display_sections();
+        assert_eq!(
+            sections.earlier.iter().map(|e| e.track.id.clone()).collect::<Vec<_>>(),
+            played_history[..2].to_vec()
+        );
+        assert_eq!(sections.now_playing.as_ref().unwrap().track.id, active_id);
+        assert_eq!(
+            sections.up_next.iter().map(|e| e.track.id.as_str()).collect::<Vec<_>>(),
+            vec!["radio-1", "radio-2"]
+        );
+        assert!(sections.endless.is_empty());
+        // No stale unplayed tracks remain even if shuffle is toggled OFF
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        let mut expected_clean = played_history;
+        expected_clean.extend(["radio-1".to_string(), "radio-2".to_string()]);
+        let after_off: Vec<String> = state.queue.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(after_off, expected_clean);
+    }
+
+    #[test]
+    fn insert_track_at_and_session_restore_preserve_shuffle_order() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("a", 100), track("b", 100), track("c", 100)],
+                start_index: 1,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        let before_ids: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+
+        // Undo re-insert at index 0 splices after shuffle_cursor without reshuffling
+        state.insert_track_at(0, track("restored", 100));
+        let after_ids: Vec<String> = state
+            .effective_queue_indices()
+            .into_iter()
+            .map(|i| state.queue[i].id.clone())
+            .collect();
+        assert_eq!(after_ids[0], before_ids[0]);
+        assert_eq!(after_ids[1], "restored");
+        assert_eq!(&after_ids[2..], &before_ids[1..]);
+
+        // Hydrating with a valid saved permutation restores it verbatim
+        let mut restored = PlayerState {
+            shuffle: true,
+            ..Default::default()
+        };
+        restored.hydrate_restored_session_with_shuffle_order(
+            vec![track("a", 100), track("b", 100), track("c", 100)],
+            1,
+            PlaybackStatus::Paused,
+            Some(&[2, 1, 0]),
+        );
+        assert_eq!(restored.shuffle_order_snapshot(), vec![2, 1, 0]);
+        assert_eq!(restored.effective_cursor(), Some(1));
+
+        // Invalid saved permutation falls back cleanly to sync_shuffle_order()
+        let mut fallback = PlayerState {
+            shuffle: true,
+            ..Default::default()
+        };
+        fallback.hydrate_restored_session_with_shuffle_order(
+            vec![track("a", 100), track("b", 100), track("c", 100)],
+            1,
+            PlaybackStatus::Paused,
+            Some(&[0, 0, 1]),
+        );
+        assert_eq!(fallback.shuffle_order_snapshot().len(), 3);
+        assert_eq!(fallback.shuffle_order_snapshot()[0], 1);
+    }
+
+    #[test]
+    fn reconcile_queue_in_place_syncs_shuffle_order_for_next_prev_and_endless() {
+        let mut state = PlayerState::default();
+        let (mut pos, mut dur) = (0.0, 0.0);
+        // Start with 1 track and shuffle ON (simulating initial single-track TransferPlayback)
+        state.apply_local_command(
+            &PlayerCommand::PlayQueue {
+                tracks: vec![track("t12", 180)],
+                start_index: 0,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        state.apply_local_command(&PlayerCommand::ToggleShuffle, &mut pos, &mut dur);
+        assert!(state.is_shuffle_order_active());
+        assert_eq!(state.shuffle_order_snapshot(), vec![0]);
+
+        // Hydrate full 50-track queue with active track at index 12
+        let hydrated: Vec<PlayerTrack> = (0..50)
+            .map(|i| track(&format!("t{i}"), 180))
+            .collect();
+        state.reconcile_queue_in_place(hydrated, 12);
+
+        assert!(state.is_shuffle_order_active());
+        assert_eq!(state.queue.len(), 50);
+        assert_eq!(state.queue_index, Some(12));
+        assert_eq!(state.current_track.as_ref().map(|t| t.id.as_str()), Some("t12"));
+        assert_eq!(state.shuffle_order_snapshot().len(), 50);
+        assert_eq!(state.shuffle_order_snapshot()[0], 12);
+        assert_eq!(state.effective_cursor(), Some(0));
+
+        // Next advances to shuffle_order[1]
+        let expected_second_idx = state.shuffle_order_snapshot()[1];
+        state.apply_local_command(&PlayerCommand::Next, &mut pos, &mut dur);
+        assert_eq!(state.queue_index, Some(expected_second_idx));
+        assert_eq!(state.effective_cursor(), Some(1));
+
+        // Previous returns to t12 at shuffle_cursor 0
+        pos = 0.0;
+        state.apply_local_command(&PlayerCommand::Previous, &mut pos, &mut dur);
+        assert_eq!(state.queue_index, Some(12));
+        assert_eq!(state.effective_cursor(), Some(0));
+
+        // AppendEndless appends cleanly in shuffle mode without desyncing shuffle_order
+        state.apply_local_command(&PlayerCommand::SetEndless(true), &mut pos, &mut dur);
+        let gen = state.queue_generation;
+        state.apply_local_command(
+            &PlayerCommand::AppendEndless {
+                tracks: vec![track("e1", 200), track("e2", 210)],
+                expected_generation: gen,
+            },
+            &mut pos,
+            &mut dur,
+        );
+        assert!(state.is_shuffle_order_active());
+        assert_eq!(state.queue.len(), 52);
+        assert_eq!(state.shuffle_order_snapshot().len(), 52);
+        assert_eq!(&state.shuffle_order_snapshot()[50..], &[50, 51]);
+        assert_eq!(state.effective_cursor(), Some(0));
     }
 }

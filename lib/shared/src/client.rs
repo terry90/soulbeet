@@ -466,6 +466,9 @@ pub enum ConnectCommand {
     SetEndless {
         enabled: bool,
     },
+    ReplaceUpcoming {
+        song_ids: Vec<String>,
+    },
 }
 
 /// Messages sent from a client device over `WS /api/ws/connect`.
@@ -646,6 +649,9 @@ mod tests {
             },
             ConnectCommand::RemoveFromQueue { index: 1 },
             ConnectCommand::SetEndless { enabled: true },
+            ConnectCommand::ReplaceUpcoming {
+                song_ids: vec!["d".into(), "e".into()],
+            },
         ];
         for cmd in cmds {
             let json = serde_json::to_string(&cmd).unwrap();

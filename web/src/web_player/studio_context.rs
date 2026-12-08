@@ -109,6 +109,7 @@ pub struct WebStudioContext {
     pub guard_preview_req_id: Signal<u64>,
     #[cfg_attr(not(feature = "web"), allow(dead_code))]
     pub transfer_gen: Signal<u64>,
+    pub radio_req_gen: Signal<u64>,
     pub search_query_override: Signal<Option<String>>,
     pub archival_upgrades: Signal<Vec<ArchivalUpgradeJob>>,
     pub library_import_event: Signal<Option<shared::library_import::LibraryImportEvent>>,
@@ -1162,6 +1163,17 @@ impl WebStudioContext {
             self.show_toast("Offline Only mode is active: Seed Radio requires a network connection.");
             return;
         }
+        let my_gen = self.radio_req_gen.peek().wrapping_add(1);
+        self.radio_req_gen.set(my_gen);
+        let seed_id_at_start = track.id.trim().to_string();
+        let seeded_from_current = !seed_id_at_start.is_empty()
+            && player
+                .state_signal()
+                .peek()
+                .current_track
+                .as_ref()
+                .map(|t| t.id.trim())
+                == Some(seed_id_at_start.as_str());
         let mut studio = *self;
         let req = SeedRadioRequest {
             seed_song_id: (!track.id.is_empty()).then(|| track.id.clone()),
@@ -1172,8 +1184,25 @@ impl WebStudioContext {
         };
         studio.show_toast(format!("Building radio from {}…", track.artist));
         spawn(async move {
-            match auth.call(api::start_seed_radio(req)).await {
+            let result = auth.call(api::start_seed_radio(req)).await;
+            if *studio.radio_req_gen.peek() != my_gen {
+                return;
+            }
+            match result {
                 Ok(res) => {
+                    let seed_id = track.id.trim();
+                    let current_id = player
+                        .state_signal()
+                        .peek()
+                        .current_track
+                        .as_ref()
+                        .map(|t| t.id.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let matches_current =
+                        !seed_id.is_empty() && current_id.as_deref() == Some(seed_id);
+                    if seeded_from_current && !matches_current {
+                        return;
+                    }
                     let nav = studio.navidrome_info();
                     let tracks: Vec<PlayerTrack> = res
                         .owned_tracks
@@ -1213,13 +1242,32 @@ impl WebStudioContext {
                         .collect();
                     if tracks.is_empty() {
                         studio.show_toast("No matching library tracks found for radio seed.");
+                    } else if matches_current {
+                        let upcoming: Vec<PlayerTrack> = tracks
+                            .into_iter()
+                            .filter(|t| t.id.trim() != seed_id)
+                            .collect();
+                        if upcoming.is_empty() {
+                            studio.show_toast("No additional tracks found for radio");
+                        } else {
+                            let count = upcoming.len();
+                            player.replace_upcoming(upcoming);
+                            if player.remote_device_id().is_none() {
+                                studio.show_toast(format!(
+                                    "Radio queued after {} ({count} tracks)",
+                                    track.title
+                                ));
+                            }
+                        }
                     } else {
                         let count = tracks.len();
                         player.play_queue(tracks, 0);
-                        studio.show_toast(format!(
-                            "Started {} radio ({count} tracks)",
-                            res.seed_label
-                        ));
+                        if player.remote_device_id().is_none() {
+                            studio.show_toast(format!(
+                                "Started {} radio ({count} tracks)",
+                                res.seed_label
+                            ));
+                        }
                     }
                 }
                 Err(e) => {

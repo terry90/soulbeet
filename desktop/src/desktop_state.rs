@@ -2208,6 +2208,7 @@ pub struct DesktopStudio {
     pub endless_empty_key: Signal<Option<(u64, String, EndlessFeel)>>,
     pub resume_on_endless_append: Signal<bool>,
     pub endless_settings_gen: Signal<Arc<AtomicU64>>,
+    pub radio_req_gen: Signal<Arc<AtomicU64>>,
     pub mini_snapshot_tx: Signal<Arc<watch::Sender<MiniPlayerSnapshot>>>,
     pub mini_action_tx: Signal<mpsc::UnboundedSender<MiniPlayerAction>>,
     pub media_controls: Signal<Arc<Mutex<MediaControlsBridge>>>,
@@ -2898,7 +2899,7 @@ impl DesktopStudio {
         playlist_id: Option<String>,
     ) {
         let offline = player.offline_only();
-        let mut filtered = filter_tracks_for_offline_play(tracks, offline);
+        let filtered = filter_tracks_for_offline_play(tracks, offline);
         if filtered.is_empty() {
             self.status_toast.set(Some(if offline {
                 format!("No tracks in \"{label}\" are cached offline: pin it first")
@@ -2907,8 +2908,7 @@ impl DesktopStudio {
             }));
             return;
         }
-        shuffle_slice_with_uuid(&mut filtered);
-        player.play_queue(filtered, 0);
+        player.play_queue_shuffled(filtered);
         player.set_playback_source(mix_slug, playlist_id);
     }
 
@@ -2943,7 +2943,8 @@ impl DesktopStudio {
             return;
         };
         let st = player.state_signal().peek().clone();
-        let Some(cur_idx) = st.queue_index else {
+        let effective_indices = st.effective_queue_indices();
+        let Some(cur_pos) = st.effective_cursor() else {
             self.send_mpv(MpvCommand::ClearPrefetch);
             return;
         };
@@ -2957,7 +2958,10 @@ impl DesktopStudio {
             None
         };
 
-        let queue_ids: Vec<String> = st.queue.iter().map(|t| t.id.clone()).collect();
+        let queue_ids: Vec<String> = effective_indices
+            .iter()
+            .filter_map(|&idx| st.queue.get(idx).map(|t| t.id.clone()))
+            .collect();
         let mpv_tx = self.mpv_cmd_tx.peek().clone();
         let offline_only = core.is_offline_only();
 
@@ -2983,7 +2987,7 @@ impl DesktopStudio {
             if !offline_only && !queue_ids.is_empty() {
                 let _ = core
                     .cache()
-                    .prefetch_queue(&queue_ids, cur_idx, &AudioQualityProfile::LosslessFlac, true)
+                    .prefetch_queue(&queue_ids, cur_pos, &AudioQualityProfile::LosslessFlac, true)
                     .await;
             }
         });
@@ -3251,6 +3255,54 @@ impl DesktopStudio {
                     self.show_notice(format!("Playing on {remote_name}"));
                 }
             }
+            PlayerCommand::SelectQueueIndex(idx) => {
+                let queue_len = player.state_signal().peek().queue.len();
+                if idx < queue_len {
+                    let remote_index = self.remote_index_for_row(&target_id, idx);
+                    self.send_remote_connect_command(
+                        target_id,
+                        ConnectCommandDto::JumpToQueueIndex {
+                            index: remote_index,
+                        },
+                    );
+                }
+            }
+            PlayerCommand::PlayQueueShuffled { tracks } => {
+                let (song_ids, _) = collect_playable_song_ids(&tracks, 0);
+                if song_ids.is_empty() {
+                    return;
+                }
+                let start_index = (uuid::Uuid::new_v4().as_u128() as usize) % song_ids.len();
+                self.send_remote_connect_command(
+                    target_id.clone(),
+                    ConnectCommandDto::SetShuffle { enabled: true },
+                );
+                self.send_remote_connect_command(
+                    target_id,
+                    ConnectCommandDto::LoadQueue {
+                        song_ids,
+                        start_index,
+                        start_position_ms: 0,
+                        autoplay: true,
+                    },
+                );
+                self.show_notice(format!("Shuffling on {remote_name}"));
+            }
+            PlayerCommand::ReplaceUpcoming { tracks } => {
+                let song_ids: Vec<String> = tracks
+                    .into_iter()
+                    .map(|t| t.id)
+                    .filter(|id| !id.trim().is_empty())
+                    .collect();
+                if song_ids.is_empty() {
+                    return;
+                }
+                self.send_remote_connect_command(
+                    target_id,
+                    ConnectCommandDto::ReplaceUpcoming { song_ids },
+                );
+                self.show_notice(format!("Radio queued on {remote_name}"));
+            }
             PlayerCommand::TogglePlayPause => {
                 let was_playing = player.state_signal().peek().status.is_playing();
                 let next_playing = !was_playing;
@@ -3505,7 +3557,9 @@ impl DesktopStudio {
         let mut publish_connect_now = true;
 
         match cmd {
-            PlayerCommand::PlayTrack(_) | PlayerCommand::PlayQueue { .. } => {
+            PlayerCommand::PlayTrack(_)
+            | PlayerCommand::PlayQueue { .. }
+            | PlayerCommand::PlayQueueShuffled { .. } => {
                 self.resume_on_endless_append.set(false);
                 self.endless_empty_key.set(None);
                 self.endless_retry_after.set(None);
@@ -3516,6 +3570,24 @@ impl DesktopStudio {
                     self.load_gen.peek().fetch_add(1, Ordering::SeqCst);
                     self.send_mpv(MpvCommand::Stop);
                 }
+            }
+            PlayerCommand::SelectQueueIndex(idx) => {
+                if idx < next_state.queue.len() {
+                    self.resume_on_endless_append.set(false);
+                    if next_state.status == PlaybackStatus::Loading {
+                        if let Some(track) = next_track {
+                            self.load_current_track_in_mpv(player, track, false, None);
+                            self.maybe_trigger_endless_refill(player);
+                        }
+                    }
+                }
+            }
+            PlayerCommand::ReplaceUpcoming { .. } => {
+                self.resume_on_endless_append.set(false);
+                self.endless_empty_key.set(None);
+                self.endless_retry_after.set(None);
+                self.schedule_gapless_prefetch(player);
+                self.maybe_trigger_endless_refill(player);
             }
             PlayerCommand::LoadQueue { autoplay, .. } => {
                 self.resume_on_endless_append.set(false);
@@ -5525,13 +5597,44 @@ impl DesktopStudio {
             self.show_notice("Cannot start radio for a track without metadata.");
             return;
         }
+        let radio_gen_arc = self.radio_req_gen.peek().clone();
+        let my_gen = radio_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+        let seed_id_at_start = seed.id.trim().to_string();
+        let seeded_from_current = !seed_id_at_start.is_empty()
+            && player
+                .state_signal()
+                .peek()
+                .current_track
+                .as_ref()
+                .map(|t| t.id.trim())
+                == Some(seed_id_at_start.as_str());
         let mut studio = *self;
         studio.show_notice(format!("Building radio from \"{}\"...", seed.title));
         spawn(async move {
-            match core.start_radio(seed_song_id, seed_artist, 20).await {
+            let result = core.start_radio(seed_song_id, seed_artist, 20).await;
+            if radio_gen_arc.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
+            match result {
                 Ok(endless_tracks) => {
                     let cached_ids = load_cached_track_ids(&core).await;
                     let disc_map = load_pending_discovery_map(&core).await;
+                    if radio_gen_arc.load(Ordering::SeqCst) != my_gen {
+                        return;
+                    }
+                    let seed_id = seed.id.trim();
+                    let current_id = player
+                        .state_signal()
+                        .peek()
+                        .current_track
+                        .as_ref()
+                        .map(|t| t.id.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    let matches_current =
+                        !seed_id.is_empty() && current_id.as_deref() == Some(seed_id);
+                    if seeded_from_current && !matches_current {
+                        return;
+                    }
                     let mut radio: Vec<PlayerTrack> = endless_tracks
                         .iter()
                         .map(|t| {
@@ -5543,27 +5646,49 @@ impl DesktopStudio {
                             )
                         })
                         .collect();
-                    if radio.is_empty() && !seed.id.trim().is_empty() {
-                        let mut fallback_seed = seed.clone();
-                        fallback_seed.origin = QueueItemOrigin::Manual;
-                        radio.push(fallback_seed);
-                    }
-                    if radio.is_empty() {
-                        studio.show_notice("No matching library tracks found for radio seed.");
+                    if matches_current {
+                        let upcoming: Vec<PlayerTrack> = radio
+                            .into_iter()
+                            .filter(|t| t.id.trim() != seed_id)
+                            .collect();
+                        if upcoming.is_empty() {
+                            studio.show_notice("No additional tracks found for radio");
+                        } else {
+                            let count = upcoming.len();
+                            studio.handle_player_command(
+                                player,
+                                PlayerCommand::ReplaceUpcoming { tracks: upcoming },
+                            );
+                            if studio.controlled_device_id.peek().is_none() {
+                                studio.show_notice(format!(
+                                    "Radio queued after \"{}\" ({count} tracks)",
+                                    seed.title
+                                ));
+                            }
+                        }
                     } else {
-                        let count = radio.len();
-                        studio.handle_player_command(
-                            player,
-                            PlayerCommand::PlayQueue {
-                                tracks: radio,
-                                start_index: 0,
-                            },
-                        );
-                        if studio.controlled_device_id.peek().is_none() {
-                            studio.show_notice(format!(
-                                "Started Track Radio from \"{}\" ({count} tracks)",
-                                seed.title
-                            ));
+                        if radio.is_empty() && !seed_id.is_empty() {
+                            let mut fallback_seed = seed.clone();
+                            fallback_seed.origin = QueueItemOrigin::Manual;
+                            radio.push(fallback_seed);
+                        }
+                        if radio.is_empty() {
+                            studio.show_notice("No matching library tracks found for radio seed.");
+                        } else {
+                            let count = radio.len();
+                            studio.handle_player_command(
+                                player,
+                                PlayerCommand::PlayQueue {
+                                    tracks: radio,
+                                    start_index: 0,
+                                },
+                            );
+                            if studio.controlled_device_id.peek().is_none() {
+                                studio.show_notice(format!(
+                                    "Started Track Radio from \"{}\" ({count} tracks)",
+                                    seed.title
+                                ));
+                            }
                         }
                     }
                 }
@@ -6881,10 +7006,11 @@ impl DesktopStudio {
                                     {
                                         let mut st = player.state_signal();
                                         let mut w = st.write();
-                                        w.queue = restored;
-                                        w.queue_index = Some(idx);
-                                        w.current_track = current.clone();
-                                        w.status = PlaybackStatus::Paused;
+                                        w.hydrate_restored_session(
+                                            restored,
+                                            idx,
+                                            PlaybackStatus::Paused,
+                                        );
                                     }
                                     player.set_progress(resume_pos, dur);
                                     if let Some(track) = current {
@@ -8157,6 +8283,31 @@ fn apply_connect_command(
                 studio.publish_connect_snapshot(player);
             });
         }
+        ConnectCommandDto::ReplaceUpcoming { song_ids } => {
+            let connect_gen_arc = studio.connect_gen.peek().clone();
+            let cmd_gen_arc = studio.connect_cmd_gen.peek().clone();
+            let my_cmd_gen = cmd_gen_arc.fetch_add(1, Ordering::SeqCst) + 1;
+            let initial_controlled = studio.controlled_device_id.peek().clone();
+            spawn(async move {
+                let tracks =
+                    hydrate_connect_tracks(&mut studio, &core, &song_ids, None, None, None).await;
+                if tracks.is_empty() {
+                    return;
+                }
+                let stale = connect_gen_arc.load(Ordering::SeqCst) != my_connect_gen
+                    || cmd_gen_arc.load(Ordering::SeqCst) != my_cmd_gen
+                    || core.is_offline_only();
+                let cur_controlled = studio.controlled_device_id.peek().clone();
+                if stale || (cur_controlled.is_some() && cur_controlled != initial_controlled) {
+                    return;
+                }
+                if cur_controlled.is_some() {
+                    studio.auto_control_dismissed_for.set(None);
+                    studio.exit_remote_control_mode(player, true);
+                }
+                studio.apply_local_player_command(player, PlayerCommand::ReplaceUpcoming { tracks });
+            });
+        }
         ConnectCommandDto::LoadQueue {
             song_ids,
             start_index,
@@ -8406,14 +8557,12 @@ fn apply_connect_command(
                     studio.publish_connect_snapshot(player);
                 }
                 ConnectCommandDto::JumpToQueueIndex { index } => {
-                    let queue = player.state_signal().peek().queue.clone();
-                    if index < queue.len() {
+                    let queue_len = player.state_signal().peek().queue.len();
+                    if queue_len > 0 {
+                        let clamped = index.min(queue_len - 1);
                         studio.apply_local_player_command(
                             player,
-                            PlayerCommand::PlayQueue {
-                                tracks: queue,
-                                start_index: index,
-                            },
+                            PlayerCommand::SelectQueueIndex(clamped),
                         );
                     }
                 }
@@ -8426,6 +8575,7 @@ fn apply_connect_command(
                 ConnectCommandDto::Pause
                 | ConnectCommandDto::EnqueueNext { .. }
                 | ConnectCommandDto::EnqueueLast { .. }
+                | ConnectCommandDto::ReplaceUpcoming { .. }
                 | ConnectCommandDto::LoadQueue { .. }
                 | ConnectCommandDto::TransferPlayback { .. } => unreachable!(),
             }
@@ -8440,22 +8590,6 @@ fn playback_source_to_mpv(source: PlaybackSource) -> MpvPlaybackSource {
             url,
             headers: Vec::new(),
         },
-    }
-}
-
-/// Fisher-Yates shuffle seeded with OS-random UUID v4 entropy (zero extra crate dependencies).
-pub fn shuffle_slice_with_uuid<T>(items: &mut [T]) {
-    let len = items.len();
-    if len <= 1 {
-        return;
-    }
-    for i in (1..len).rev() {
-        let bytes = *Uuid::new_v4().as_bytes();
-        let rand_u64 = u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]);
-        let j = (rand_u64 as usize) % (i + 1);
-        items.swap(i, j);
     }
 }
 
@@ -8548,6 +8682,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     let endless_empty_key = use_signal(|| None::<(u64, String, EndlessFeel)>);
     let resume_on_endless_append = use_signal(|| false);
     let endless_settings_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
+    let radio_req_gen = use_signal(|| Arc::new(AtomicU64::new(0)));
 
     let (mini_snap_tx_raw, _) = use_hook(|| watch::channel(MiniPlayerSnapshot::default()));
     let mini_snapshot_tx = use_signal(move || Arc::new(mini_snap_tx_raw));
@@ -8685,6 +8820,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         endless_empty_key,
         resume_on_endless_append,
         endless_settings_gen,
+        radio_req_gen,
         mini_snapshot_tx,
         mini_action_tx,
         media_controls,
@@ -9993,15 +10129,6 @@ mod tests {
     #[test]
     fn shared_http_client_builds_with_timeouts() {
         assert!(try_build_desktop_http_client().is_ok());
-    }
-
-    #[test]
-    fn shuffle_slice_preserves_all_elements() {
-        let mut items: Vec<usize> = (0..16).collect();
-        shuffle_slice_with_uuid(&mut items);
-        assert_eq!(items.len(), 16);
-        items.sort_unstable();
-        assert_eq!(items, (0..16).collect::<Vec<_>>());
     }
 
     #[test]

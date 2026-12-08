@@ -323,4 +323,40 @@ class AutoCustomActionsTest {
         assertEquals(listOf("song-disc-drop"), removedFromQueue)
         assertEquals("song-next", activeContext?.trackId)
     }
+
+    @Test
+    fun startRadioReturnsErrorWhenNoSimilarTracksFound() = runTest {
+        val core = FakeCoreClient()
+        val activeContext = TrackActionContext(
+            trackId = "song-seed",
+            isPendingDiscovery = false,
+            isStarred = false,
+        )
+
+        val emptyHandler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { activeContext },
+            onUpdateTrackContext = {},
+            onRefreshCustomLayout = {},
+            onSkipToNext = { true },
+            onStartTrackRadio = { false },
+        )
+        val emptyRes = emptyHandler.handle(AutoCustomActions.ACTION_START_RADIO)
+        assertEquals(SessionError.ERROR_BAD_VALUE, emptyRes.resultCode)
+        assertTrue(
+            emptyRes.extras.getString(AutoCustomActions.EXTRA_ERROR_MESSAGE).orEmpty().isNotBlank(),
+        )
+
+        val okHandler = AutoCustomActions.ActionHandler(
+            core = core,
+            ioDispatcher = Dispatchers.Unconfined,
+            currentTrackContextProvider = { activeContext },
+            onUpdateTrackContext = {},
+            onRefreshCustomLayout = {},
+            onSkipToNext = { true },
+            onStartTrackRadio = { true },
+        )
+        assertEquals(SessionResult.RESULT_SUCCESS, okHandler.handle(AutoCustomActions.ACTION_START_RADIO).resultCode)
+    }
 }

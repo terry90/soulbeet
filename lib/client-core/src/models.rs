@@ -879,6 +879,9 @@ pub enum ConnectCommandDto {
     SetEndless {
         enabled: bool,
     },
+    ReplaceUpcoming {
+        song_ids: Vec<String>,
+    },
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -1074,6 +1077,9 @@ mod tests {
             },
             ConnectCommandDto::RemoveFromQueue { index: 1 },
             ConnectCommandDto::SetEndless { enabled: true },
+            ConnectCommandDto::ReplaceUpcoming {
+                song_ids: vec!["c".into(), "d".into()],
+            },
         ] {
             let json = serde_json::to_string(&cmd).unwrap();
             let _: shared::client::ConnectCommand = serde_json::from_str(&json).unwrap();

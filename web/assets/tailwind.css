@@ -1120,6 +1120,9 @@
   .min-w-\[18px\] {
     min-width: 18px;
   }
+  .min-w-\[24px\] {
+    min-width: 24px;
+  }
   .min-w-\[28px\] {
     min-width: 28px;
   }
@@ -2517,6 +2520,9 @@
   .text-right {
     text-align: right;
   }
+  .align-middle {
+    vertical-align: middle;
+  }
   .align-top {
     vertical-align: top;
   }
@@ -3828,14 +3834,11 @@
     .sm\:inset-x-auto {
       inset-inline: auto;
     }
-    .sm\:top-1\/2 {
-      top: calc(1 / 2 * 100%);
+    .sm\:inset-y-0 {
+      inset-block: 0px;
     }
     .sm\:right-0 {
       right: 0px;
-    }
-    .sm\:right-2 {
-      right: calc(var(--spacing) * 2);
     }
     .sm\:right-\[calc\(1\.25rem\+env\(safe-area-inset-right\,0px\)\)\] {
       right: calc(1.25rem + env(safe-area-inset-right,0px));
@@ -3990,10 +3993,6 @@
     .sm\:flex-initial {
       flex: 0 auto;
     }
-    .sm\:-translate-y-1\/2 {
-      --tw-translate-y: calc(calc(1 / 2 * 100%) * -1);
-      translate: var(--tw-translate-x) var(--tw-translate-y);
-    }
     .sm\:grid-cols-2 {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -4039,6 +4038,10 @@
     .sm\:gap-3\.5 {
       gap: calc(var(--spacing) * 3.5);
     }
+    .sm\:rounded-r-\[8px\] {
+      border-top-right-radius: 8px;
+      border-bottom-right-radius: 8px;
+    }
     .sm\:border-l {
       border-left-style: var(--tw-border-style);
       border-left-width: 1px;
@@ -4066,6 +4069,9 @@
       --tw-gradient-from: var(--color-beet-surface-low);
       --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
     }
+    .sm\:from-75\% {
+      --tw-gradient-from-position: 75%;
+    }
     .sm\:via-beet-surface-low\/95 {
       --tw-gradient-via: color-mix(in srgb, #160a24 95%, transparent);
     }
@@ -4089,6 +4095,9 @@
     .sm\:via-beet-surface\/95 {
       --tw-gradient-via-stops: var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-via) var(--tw-gradient-via-position), var(--tw-gradient-to) var(--tw-gradient-to-position);
       --tw-gradient-stops: var(--tw-gradient-via-stops);
+    }
+    .sm\:via-85\% {
+      --tw-gradient-via-position: 85%;
     }
     .sm\:to-transparent {
       --tw-gradient-to: transparent;
@@ -4133,6 +4142,9 @@
     .sm\:pr-0 {
       padding-right: 0px;
     }
+    .sm\:pr-2 {
+      padding-right: calc(var(--spacing) * 2);
+    }
     .sm\:pr-\[calc\(1\.5rem\+env\(safe-area-inset-right\,0px\)\)\] {
       padding-right: calc(1.5rem + env(safe-area-inset-right,0px));
     }
@@ -4145,8 +4157,8 @@
     .sm\:pl-2 {
       padding-left: calc(var(--spacing) * 2);
     }
-    .sm\:pl-5 {
-      padding-left: calc(var(--spacing) * 5);
+    .sm\:pl-8 {
+      padding-left: calc(var(--spacing) * 8);
     }
     .sm\:pl-\[calc\(1\.5rem\+env\(safe-area-inset-left\,0px\)\)\] {
       padding-left: calc(1.5rem + env(safe-area-inset-left,0px));
@@ -4465,33 +4477,23 @@
     .\[\@media\(hover\:none\)\]\:hidden {
       display: none;
     }
-    .\[\@media\(hover\:none\)\]\:h-8 {
-      height: calc(var(--spacing) * 8);
-    }
     .\[\@media\(hover\:none\)\]\:h-9 {
       height: calc(var(--spacing) * 9);
-    }
-    .\[\@media\(hover\:none\)\]\:min-h-\[32px\] {
-      min-height: 32px;
     }
     .\[\@media\(hover\:none\)\]\:min-h-\[34px\] {
       min-height: 34px;
     }
-    .\[\@media\(hover\:none\)\]\:w-8 {
-      width: calc(var(--spacing) * 8);
+    .\[\@media\(hover\:none\)\]\:min-h-\[36px\] {
+      min-height: 36px;
     }
     .\[\@media\(hover\:none\)\]\:w-9 {
       width: calc(var(--spacing) * 9);
     }
-    .\[\@media\(hover\:none\)\]\:min-w-\[32px\] {
-      min-width: 32px;
-    }
     .\[\@media\(hover\:none\)\]\:min-w-\[34px\] {
       min-width: 34px;
     }
-    .\[\@media\(hover\:none\)\]\:translate-y-0 {
-      --tw-translate-y: 0px;
-      translate: var(--tw-translate-x) var(--tw-translate-y);
+    .\[\@media\(hover\:none\)\]\:min-w-\[36px\] {
+      min-width: 36px;
     }
     .\[\@media\(hover\:none\)\]\:scale-100 {
       --tw-scale-x: 100%;
@@ -4504,6 +4506,9 @@
     }
     .\[\@media\(hover\:none\)\]\:bg-none {
       background-image: none;
+    }
+    .\[\@media\(hover\:none\)\]\:pr-0 {
+      padding-right: 0px;
     }
     .\[\@media\(hover\:none\)\]\:pl-0 {
       padding-left: 0px;
@@ -4823,18 +4828,16 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
     transform: scaleY(1);
   }
 }
-.mix-sleeve-stage .mix-sleeve-svg {
-  transition: opacity 220ms ease;
-}
 .mix-sleeve-stage .mix-sleeve-canvas {
   opacity: 0;
-  transition: opacity 220ms ease;
 }
-.mix-sleeve-stage[data-animating="true"] .mix-sleeve-svg {
-  opacity: 0;
-}
-.mix-sleeve-stage[data-animating="true"] .mix-sleeve-canvas {
+.mix-sleeve-stage[data-canvas-ready="true"] .mix-sleeve-canvas {
   opacity: 1;
+}
+.mix-sleeve-stage[data-canvas-ready="true"] .mix-sleeve-svg {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .seam-light, .beet-seam-light {
@@ -4847,14 +4850,6 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
   .beet-eq-bar {
     animation: none;
     transform: scaleY(0.75);
-  }
-  .mix-sleeve-stage .mix-sleeve-svg {
-    opacity: 1 !important;
-    transition: none;
-  }
-  .mix-sleeve-stage .mix-sleeve-canvas {
-    opacity: 0 !important;
-    display: none !important;
   }
 }
 body {

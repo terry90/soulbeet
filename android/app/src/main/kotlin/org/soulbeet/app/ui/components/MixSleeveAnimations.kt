@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -61,7 +62,7 @@ internal fun viewBoxMapperFor(
             viewH = spec.height,
             mode = spec.scaleMode,
             viewX = 0f,
-            viewY = 0f,
+            viewY = spec.viewY,
             centerHorizontally = centerX,
         )
     }
@@ -167,6 +168,7 @@ internal class MixSleeveSizeCache(
     var decade80sWash: Brush? = null
     var decade2000sTriPath: Path? = null
     var decade2000sTriBrush: Brush? = null
+    var decadeRestBrush: Brush? = null
 
     // Rolling Radar / Deep Cuts / Fallback
     var radarBlipHaloBrush: Brush? = null
@@ -293,8 +295,8 @@ internal class MixSleeveSizeCache(
                 val rayLen = m.s(165f).coerceAtLeast(1f)
                 sunnyRayBrush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.06f to Color(0xFFFEF08A).copy(alpha = 0.26f * 0.58f),
-                        0.48f to Color(0xFFFBBF24).copy(alpha = 0.26f * 0.28f),
+                        0.06f to Color(0xFFFEF08A).copy(alpha = 0.18f),
+                        0.48f to Color(0xFFFBBF24).copy(alpha = 0.085f),
                         1f to Color.Transparent,
                     ),
                     center = m.pt(238f, 66f),
@@ -555,9 +557,24 @@ internal class MixSleeveSizeCache(
                     start = Offset.Zero,
                     end = Offset(width, height),
                 )
+                val baseA = if (isSquare) 0.22f else 0.20f
+                val baseCol = Color(244, 114, 244, (baseA * 255f).roundToInt().coerceIn(0, 255))
+                decadeRestBrush = Brush.linearGradient(
+                    colorStops = arrayOf(0f to baseCol, 1f to baseCol),
+                    start = Offset.Zero,
+                    end = Offset(width.coerceAtLeast(1f), 0f),
+                )
             }
 
-            MixMotif.DECADE_90S -> Unit
+            MixMotif.DECADE_90S -> {
+                val baseA = if (isSquare) 0.22f else 0.20f
+                val baseCol = Color(253, 164, 175, (baseA * 255f).roundToInt().coerceIn(0, 255))
+                decadeRestBrush = Brush.linearGradient(
+                    colorStops = arrayOf(0f to baseCol, 1f to baseCol),
+                    start = Offset.Zero,
+                    end = Offset(width.coerceAtLeast(1f), 0f),
+                )
+            }
 
             MixMotif.DECADE_2000S -> {
                 val ax = if (isSquare) 0f else 88f
@@ -576,6 +593,13 @@ internal class MixSleeveSizeCache(
                     ),
                     start = m.pt(ax, 0f),
                     end = m.pt(260f, cy),
+                )
+                val baseA = if (isSquare) 0.22f else 0.20f
+                val baseCol = Color(125, 211, 252, (baseA * 255f).roundToInt().coerceIn(0, 255))
+                decadeRestBrush = Brush.linearGradient(
+                    colorStops = arrayOf(0f to baseCol, 1f to baseCol),
+                    start = Offset.Zero,
+                    end = Offset(width.coerceAtLeast(1f), 0f),
                 )
             }
 
@@ -682,8 +706,8 @@ internal class MixSleeveSizeCache(
                 nyeSearchlightBrushes = listOf(
                     Brush.radialGradient(
                         colorStops = arrayOf(
-                            0f to Color(0x29FDE047),
-                            0.65f to Color(0x0DFDE047),
+                            0f to Color(0xFFFDE047).copy(alpha = 0.10f),
+                            0.65f to Color(0xFFFDE047).copy(alpha = 0.03f),
                             1f to Color.Transparent,
                         ),
                         center = m.pt(112f, 205f),
@@ -691,8 +715,8 @@ internal class MixSleeveSizeCache(
                     ),
                     Brush.radialGradient(
                         colorStops = arrayOf(
-                            0f to Color(0x29F472F4),
-                            0.65f to Color(0x0DF472F4),
+                            0f to Color(0xFFF472F4).copy(alpha = 0.10f),
+                            0.65f to Color(0xFFF472F4).copy(alpha = 0.03f),
                             1f to Color.Transparent,
                         ),
                         center = m.pt(204f, 205f),
@@ -1123,6 +1147,7 @@ internal fun buildDecadeFoilBrush(
     textTopLeft: Offset,
     isSquare: Boolean,
     elapsedMs: Long,
+    restBrush: Brush? = null,
 ): Brush {
     val baseA = if (isSquare) 0.22f else 0.20f
     val t = (elapsedMs.coerceAtLeast(0L) / 1000.0).toFloat()
@@ -1137,6 +1162,7 @@ internal fun buildDecadeFoilBrush(
             boostA = 0.48f - baseA,
             t = t,
             period = 8.5f,
+            restBrush = restBrush,
         )
         MixMotif.DECADE_90S -> makeSeamlessFoilBrush(
             canvasW = canvasW,
@@ -1148,6 +1174,7 @@ internal fun buildDecadeFoilBrush(
             boostA = 0.28f,
             t = t,
             period = 7.8f,
+            restBrush = restBrush,
         )
         MixMotif.DECADE_2000S -> makeSeamlessFoilBrush(
             canvasW = canvasW,
@@ -1159,6 +1186,7 @@ internal fun buildDecadeFoilBrush(
             boostA = 0.32f,
             t = t,
             period = 7.8f,
+            restBrush = restBrush,
         )
         else -> SolidColor(Color.Transparent)
     }
@@ -1178,6 +1206,7 @@ private fun makeSeamlessFoilBrush(
     boostA: Float,
     t: Float,
     period: Float,
+    restBrush: Brush? = null,
 ): Brush {
     val baseColor = Color(baseR, baseG, baseB, (baseA * 255f).roundToInt().coerceIn(0, 255))
     val cyc = fract(t / period)
@@ -1191,8 +1220,8 @@ private fun makeSeamlessFoilBrush(
 
     // Always return a linearGradient (never alternating SolidColor <-> ShaderBrush) so
     // AndroidTextPaint never retains stale SolidColor alpha across shader transitions.
-    if (env <= 0.003f) {
-        return Brush.linearGradient(
+    if (env <= 0.001f) {
+        return restBrush ?: Brush.linearGradient(
             colorStops = arrayOf(0f to baseColor, 1f to baseColor),
             start = Offset.Zero,
             end = Offset(canvasW.coerceAtLeast(1f), 0f),
@@ -1239,6 +1268,12 @@ private fun smoothstep(a: Float, b: Float, x: Float): Float {
 }
 
 private fun radToDeg(rad: Float): Float = rad * RAD_TO_DEG
+
+/**
+ * Keeps decorative strokes proportional on compact 44dp playlist tiles while preserving full
+ * stroke weight on wide cards and hero sheets.
+ */
+private fun scaledStroke(px: Float, minPx: Float = 0.45f): Float = maxOf(minPx, px)
 
 private fun DrawScope.drawStar4Into(
     path: Path,
@@ -1309,27 +1344,27 @@ private class RainImpactSpec(
 )
 
 private val ANIM_RAIN_FAR = arrayOf(
-    RainStreakSpec(234f, 36f, 0.65f, 0.11f, 0.13f, 0.07f),
-    RainStreakSpec(268f, 42f, 0.70f, 0.13f, 0.15f, 0.29f),
-    RainStreakSpec(306f, 34f, 0.60f, 0.10f, 0.14f, 0.53f),
-    RainStreakSpec(344f, 40f, 0.68f, 0.12f, 0.16f, 0.74f),
-    RainStreakSpec(386f, 38f, 0.65f, 0.11f, 0.13f, 0.91f),
+    RainStreakSpec(234f, 38f, 0.78f, 0.23f, 0.13f, 0.12f),
+    RainStreakSpec(268f, 44f, 0.85f, 0.26f, 0.15f, 0.34f),
+    RainStreakSpec(306f, 36f, 0.72f, 0.22f, 0.14f, 0.56f),
+    RainStreakSpec(344f, 42f, 0.80f, 0.25f, 0.16f, 0.76f),
+    RainStreakSpec(386f, 40f, 0.78f, 0.23f, 0.13f, 0.42f),
 )
 
 private val ANIM_RAIN_MID = arrayOf(
-    RainStreakSpec(254f, 48f, 0.85f, 0.19f, 0.19f, 0.16f),
-    RainStreakSpec(296f, 54f, 0.90f, 0.21f, 0.20f, 0.44f),
-    RainStreakSpec(338f, 50f, 0.85f, 0.18f, 0.18f, 0.68f),
-    RainStreakSpec(374f, 56f, 0.92f, 0.20f, 0.21f, 0.86f),
+    RainStreakSpec(254f, 50f, 1.00f, 0.34f, 0.19f, 0.18f),
+    RainStreakSpec(296f, 56f, 1.08f, 0.38f, 0.20f, 0.44f),
+    RainStreakSpec(338f, 52f, 1.00f, 0.34f, 0.18f, 0.68f),
+    RainStreakSpec(374f, 58f, 1.08f, 0.37f, 0.21f, 0.84f),
 )
 
 private val ANIM_RAIN_IMPACTS = arrayOf(
-    RainImpactSpec(322f, 178f, 3.7f, 0.05f, 1.15f, 0.34f, 60f, 34f, 0.21f),
-    RainImpactSpec(288f, 182f, 4.3f, 0.22f, 0.95f, 0.26f, 52f, 26f, 0.17f),
-    RainImpactSpec(356f, 177f, 3.9f, 0.39f, 1.05f, 0.30f, 56f, 30f, 0.19f),
-    RainImpactSpec(256f, 184f, 4.8f, 0.57f, 0.85f, 0.22f, 46f, 22f, 0.14f),
-    RainImpactSpec(378f, 180f, 4.2f, 0.73f, 1.00f, 0.27f, 54f, 28f, 0.16f),
-    RainImpactSpec(308f, 176f, 4.5f, 0.89f, 0.90f, 0.24f, 48f, 24f, 0.15f),
+    RainImpactSpec(322f, 166f, 3.8f, 0.64f, 1.45f, 0.54f, 62f, 38f, 0.36f),
+    RainImpactSpec(288f, 176f, 4.3f, 0.16f, 1.15f, 0.46f, 54f, 28f, 0.30f),
+    RainImpactSpec(356f, 171f, 4.0f, 0.35f, 1.30f, 0.50f, 58f, 32f, 0.32f),
+    RainImpactSpec(256f, 178f, 4.7f, 0.48f, 1.00f, 0.44f, 48f, 24f, 0.26f),
+    RainImpactSpec(378f, 174f, 4.2f, 0.24f, 1.20f, 0.48f, 56f, 30f, 0.28f),
+    RainImpactSpec(322f, 172f, 4.5f, 0.76f, 1.10f, 0.45f, 50f, 42f, 0.36f),
 )
 
 private fun DrawScope.drawCachedRainLine(
@@ -1350,7 +1385,7 @@ private fun DrawScope.drawCachedRainLine(
                 brush = unitBrush,
                 start = Offset.Zero,
                 end = Offset(RAIN_UX * unitPx, RAIN_UY * unitPx),
-                strokeWidth = maxOf(0.6f, m.s(w)) / sf,
+                strokeWidth = scaledStroke(m.s(w), 0.45f) / sf,
                 cap = StrokeCap.Round,
                 alpha = alpha.coerceIn(0f, 1f),
             )
@@ -1393,7 +1428,7 @@ private fun DrawScope.drawAnimRainyDay(cache: MixSleeveSizeCache, t: Float) {
             val eased = rU.pow(0.62f)
             val rx = 2.0f + d.maxR * eased
             val ry = rx * 0.16f
-            val alpha = d.rippleA * smoothstep(0f, 0.08f, rU) * (1f - rU).pow(2.15f)
+            val alpha = d.rippleA * smoothstep(0f, 0.08f, rU) * (1f - rU).pow(1.85f)
             if (alpha > 0.004f) {
                 val rxs = m.s(rx)
                 val rys = m.s(ry)
@@ -1401,7 +1436,7 @@ private fun DrawScope.drawAnimRainyDay(cache: MixSleeveSizeCache, t: Float) {
                     color = Color(0xFFBAE6FD).copy(alpha = alpha.coerceIn(0f, 1f)),
                     topLeft = Offset(m.x(d.landX) - rxs, m.y(d.landY) - rys),
                     size = Size(rxs * 2f, rys * 2f),
-                    style = Stroke(width = maxOf(0.65f, m.s(0.95f - 0.30f * rU))),
+                    style = Stroke(width = scaledStroke(m.s(0.95f - 0.30f * rU), 0.45f)),
                 )
             }
         }
@@ -1418,6 +1453,8 @@ private class SnowCrystalSpec(
     val hasV: Boolean,
     val rotSpd: Float,
     val spd: Float,
+    val swFreq: Float,
+    val swAmp: Float,
 )
 
 private class SnowDotSpec(
@@ -1428,20 +1465,21 @@ private class SnowDotSpec(
     val spd: Float,
     val swFreq: Float,
     val swAmp: Float,
-    val ph: Float,
 )
 
 private val ANIM_SNOW_CRYSTALS = arrayOf(
-    SnowCrystalSpec(250f, 42f, 0.88f, 0.36f, 14f, 1.15f, true, 0.095f, 8.2f),
-    SnowCrystalSpec(298f, 158f, 0.62f, 0.27f, 13f, 1.25f, false, -0.075f, 6.8f),
-    SnowCrystalSpec(204f, 235f, 0.42f, 0.20f, 12f, 1.35f, false, 0.065f, 5.8f),
+    SnowCrystalSpec(238f, 78f, 0.95f, 0.42f, 14f, 1.20f, true, 0.095f, 8.2f, 0.32f, 5.5f),
+    SnowCrystalSpec(278f, 132f, 0.68f, 0.34f, 13f, 1.30f, false, -0.075f, 6.8f, 0.28f, 5.0f),
+    SnowCrystalSpec(206f, 142f, 0.45f, 0.26f, 12f, 1.40f, false, 0.065f, 5.8f, 0.35f, 4.5f),
 )
 
 private val ANIM_SNOW_DOTS = arrayOf(
-    SnowDotSpec(218f, 36f, 2.0f, 0.32f, 9.5f, 0.38f, 6f, 0.3f),
-    SnowDotSpec(288f, 108f, 1.4f, 0.24f, 7.2f, 0.33f, 5f, 2.1f),
-    SnowDotSpec(256f, 192f, 2.3f, 0.20f, 11.0f, 0.29f, 7f, 4.0f),
-    SnowDotSpec(196f, 148f, 1.3f, 0.19f, 6.6f, 0.44f, 4f, 5.2f),
+    SnowDotSpec(212f, 48f, 2.2f, 0.40f, 9.2f, 0.38f, 6f),
+    SnowDotSpec(268f, 46f, 1.6f, 0.34f, 7.4f, 0.33f, 5f),
+    SnowDotSpec(294f, 86f, 2.6f, 0.28f, 10.4f, 0.29f, 7f),
+    SnowDotSpec(246f, 114f, 1.8f, 0.32f, 8.0f, 0.42f, 5f),
+    SnowDotSpec(256f, 162f, 2.3f, 0.24f, 10.8f, 0.31f, 6f),
+    SnowDotSpec(192f, 94f, 1.5f, 0.24f, 6.8f, 0.45f, 4f),
 )
 
 // 2. Snow Day: Refined Option C (Sparser Buoyant Winter Breeze)
@@ -1453,18 +1491,18 @@ private fun DrawScope.drawAnimSnowDay(
     val m = cache.mapper
     cache.ambientGlow?.let { drawRect(brush = it) }
 
-    val minX = if (cache.isSquare) 148f else 172f
+    val minX = if (cache.isSquare) 148f else 162f
     val spanX = 195f
-    val spanY = 270f
+    val spanY = 230f
 
     for (c in ANIM_SNOW_CRYSTALS) {
         val u = fract((c.y0 + t * c.spd) / spanY)
         val y = u * spanY - 24f
-        val rawX = c.x0 - t * c.spd * 0.36f + sin(t * 0.30f + c.x0) * 5.5f
+        val rawX = c.x0 - t * c.spd * 0.36f + sin(t * c.swFreq) * c.swAmp
         val x = minX + fract((rawX - minX) / spanX) * spanX
         if (y > -20f && y < 200f) {
             val envY = smoothstep(-16f, 22f, y) * (1f - smoothstep(154f, 194f, y))
-            val envX = smoothstep(minX, minX + 26f, x) * (1f - smoothstep(minX + spanX - 26f, minX + spanX, x))
+            val envX = smoothstep(minX, minX + 22f, x) * (1f - smoothstep(minX + spanX - 22f, minX + spanX, x))
             val alpha = c.alpha * envY * envX
             if (alpha > 0.004f) {
                 val sc = m.s(c.scale)
@@ -1472,7 +1510,7 @@ private fun DrawScope.drawAnimSnowDay(
                 val dx = c.arm * 0.866f * sc
                 val dy = c.arm * 0.5f * sc
                 val armS = c.arm * sc
-                val lineW = maxOf(0.7f, c.sw * sc)
+                val lineW = scaledStroke(c.sw * sc, 0.45f)
                 translate(left = m.x(x), top = m.y(y)) {
                     rotate(degrees = radToDeg(t * c.rotSpd), pivot = Offset.Zero) {
                         drawLine(color, Offset(0f, -armS), Offset(0f, armS), strokeWidth = lineW, cap = StrokeCap.Round)
@@ -1490,7 +1528,7 @@ private fun DrawScope.drawAnimSnowDay(
                             drawPath(
                                 path = chev,
                                 color = color,
-                                style = Stroke(width = maxOf(0.6f, 0.95f * sc), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                style = Stroke(width = scaledStroke(0.95f * sc, 0.40f), cap = StrokeCap.Round, join = StrokeJoin.Round),
                             )
                         }
                     }
@@ -1500,13 +1538,13 @@ private fun DrawScope.drawAnimSnowDay(
     }
 
     for (d in ANIM_SNOW_DOTS) {
-        val u = fract((d.y0 + t * d.spd) / 250f)
-        val y = u * 250f - 18f
-        val rawX = d.x0 - t * d.spd * 0.34f + sin(t * d.swFreq + d.ph) * d.swAmp
+        val u = fract((d.y0 + t * d.spd) / 224f)
+        val y = u * 224f - 18f
+        val rawX = d.x0 - t * d.spd * 0.34f + sin(t * d.swFreq) * d.swAmp
         val x = minX + fract((rawX - minX) / spanX) * spanX
         if (y > -10f && y < 192f) {
             val envY = smoothstep(-8f, 22f, y) * (1f - smoothstep(156f, 188f, y))
-            val envX = smoothstep(minX, minX + 22f, x) * (1f - smoothstep(minX + spanX - 22f, minX + spanX, x))
+            val envX = smoothstep(minX, minX + 20f, x) * (1f - smoothstep(minX + spanX - 20f, minX + spanX, x))
             val alpha = d.a * envY * envX
             if (alpha > 0.004f) {
                 drawCircle(
@@ -1624,8 +1662,8 @@ private fun DrawScope.drawAnimStormNight(
     drawRect(
         brush = Brush.radialGradient(
             colorStops = arrayOf(
-                0f to Color(0xFF8B5CF6).copy(alpha = (0.26f + cloudBoost).coerceIn(0f, 1f)),
-                0.50f to Color(0xFF38BDF8).copy(alpha = (0.09f + cloudBoost * 0.55f).coerceIn(0f, 1f)),
+                0f to Color(0xFF8B5CF6).copy(alpha = (0.34f + cloudBoost).coerceIn(0f, 1f)),
+                0.50f to Color(0xFF38BDF8).copy(alpha = (0.12f + cloudBoost * 0.55f).coerceIn(0f, 1f)),
                 1f to Color.Transparent,
             ),
             center = Offset(baseCx, baseCy),
@@ -1637,27 +1675,27 @@ private fun DrawScope.drawAnimStormNight(
     val fullBolt = cache.stormFullBoltPath ?: return
     drawPath(
         path = fullBolt,
-        color = Color(0xFFA78BFA).copy(alpha = (0.045f + afterglow * 0.14f + flashIntensity * 0.16f).coerceIn(0f, 1f)),
-        style = Stroke(width = m.s(11f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        color = Color(0xFFA78BFA).copy(alpha = (0.11f + afterglow * 0.14f + flashIntensity * 0.16f).coerceIn(0f, 1f)),
+        style = Stroke(width = scaledStroke(m.s(11f), 2.2f), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
     drawPath(
         path = fullBolt,
-        color = Color(0xFFC4B5FD).copy(alpha = (0.08f + afterglow * 0.20f + flashIntensity * 0.24f).coerceIn(0f, 1f)),
-        style = Stroke(width = m.s(4.2f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        color = Color(0xFFC4B5FD).copy(alpha = (0.20f + afterglow * 0.20f + flashIntensity * 0.24f).coerceIn(0f, 1f)),
+        style = Stroke(width = scaledStroke(m.s(4.5f), 1.0f), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
     drawPath(
         path = fullBolt,
         brush = Brush.linearGradient(
             colorStops = arrayOf(
-                0f to Color(0x0FE0E7FF),
-                0.24f to Color(0xFFF5F3FF).copy(alpha = (0.32f + afterglow * 0.32f).coerceIn(0f, 1f)),
-                0.74f to Color(0xFFA78BFA).copy(alpha = (0.20f + afterglow * 0.25f).coerceIn(0f, 1f)),
+                0f to Color(0x1FE0E7FF),
+                0.22f to Color(0xFFF5F3FF).copy(alpha = (0.76f + afterglow * 0.20f).coerceIn(0f, 1f)),
+                0.72f to Color(0xFFA78BFA).copy(alpha = (0.48f + afterglow * 0.24f).coerceIn(0f, 1f)),
                 1f to Color(0x0038BDF8),
             ),
             start = m.pt(242f, 20f),
             end = m.pt(210f, 154f),
         ),
-        style = Stroke(width = m.s(1.45f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        style = Stroke(width = scaledStroke(m.s(1.8f), 0.55f), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
 
     if (flashIntensity > 0.01f && leaderHead > 0.01f) {
@@ -1666,12 +1704,12 @@ private fun DrawScope.drawAnimStormNight(
             drawPath(
                 path = activeBolt,
                 color = Color(0xFFE0E7FF).copy(alpha = (0.34f * flashIntensity).coerceIn(0f, 1f)),
-                style = Stroke(width = m.s(6.5f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = Stroke(width = scaledStroke(m.s(6.5f), 1.4f), cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
             drawPath(
                 path = activeBolt,
                 color = Color.White.copy(alpha = (0.95f * flashIntensity).coerceIn(0f, 1f)),
-                style = Stroke(width = m.s(2.1f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = Stroke(width = scaledStroke(m.s(2.2f), 0.65f), cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
         }
         if (leaderHead < 0.99f) {
@@ -1709,14 +1747,14 @@ private fun DrawScope.drawAnimSunnyDay(
     val sunCenter = Offset(sx, sy)
     val rayLen = m.s(165f).coerceAtLeast(1f)
     val count = 7
-    val baseRot = t * (TWO_PI / 84f)
-    val halfSpread = 0.135f
+    val baseRot = 0.22f + t * (TWO_PI / 84f)
+    val halfSpread = 0.125f
     val rayPath = scratch.pathA
 
     for (i in 0 until count) {
         val ang = baseRot + (i.toFloat() / count) * TWO_PI
         val fanDir = cos(ang - 2.45f)
-        val sectorWeight = 0.28f + 0.72f * clamp01((fanDir + 0.55f) / 1.55f)
+        val sectorWeight = 0.26f + 0.74f * clamp01((fanDir + 0.55f) / 1.55f)
         rayPath.rewind()
         rayPath.moveTo(sx, sy)
         rayPath.lineTo(sx + cos(ang - halfSpread) * rayLen, sy + sin(ang - halfSpread) * rayLen)
@@ -1724,8 +1762,8 @@ private fun DrawScope.drawAnimSunnyDay(
         rayPath.close()
         drawPath(path = rayPath, brush = rayBrush, alpha = sectorWeight.coerceIn(0f, 1f))
     }
-    drawCircle(color = Color(0x38FEF08A), radius = m.s(18f), center = sunCenter)
-    drawCircle(color = Color(0x61FDE68A), radius = m.s(10f), center = sunCenter)
+    drawCircle(color = Color(0xFFFEF08A).copy(alpha = 0.20f), radius = m.s(18f), center = sunCenter)
+    drawCircle(color = Color(0xFFFDE68A).copy(alpha = 0.34f), radius = m.s(10f), center = sunCenter)
 }
 
 // =========================================================================
@@ -1737,7 +1775,7 @@ private val DRIVE_RAYS_BX = floatArrayOf(195f, 265f, 345f, 420f)
 
 private fun DrawScope.drawAnimDrive(cache: MixSleeveSizeCache, t: Float) {
     val m = cache.mapper
-    val lw = maxOf(1f, if (cache.isSquare) m.s(1f) else size.width / 400f)
+    val lw = scaledStroke(if (cache.isSquare) m.s(1f) else size.width / 400f, 0.55f)
     cache.ambientGlow?.let { drawRect(brush = it) }
 
     val hx = 225f + 150f * (0.5f + 0.5f * sin(t * 0.52f))
@@ -1847,7 +1885,7 @@ private fun DrawScope.drawAnimLateNight(
         color = Color(0x1FD8B4FE),
         start = m.pt(48f, 106f),
         end = m.pt(226f, 106f),
-        strokeWidth = maxOf(0.7f, m.s(0.9f)),
+        strokeWidth = scaledStroke(m.s(0.9f), 0.45f),
     )
 
     val path = scratch.pathA
@@ -1864,7 +1902,7 @@ private fun DrawScope.drawAnimLateNight(
             drawPath(
                 path = path,
                 color = Color(0x1CC084FC),
-                style = Stroke(width = m.s(9f), cap = StrokeCap.Round),
+                style = Stroke(width = scaledStroke(m.s(9f), 1.8f), cap = StrokeCap.Round),
             )
         }
         path.rewind()
@@ -1877,7 +1915,7 @@ private fun DrawScope.drawAnimLateNight(
             drawPath(
                 path = path,
                 brush = brush,
-                style = Stroke(width = m.s(rb.w), cap = StrokeCap.Round),
+                style = Stroke(width = scaledStroke(m.s(rb.w), 0.45f), cap = StrokeCap.Round),
             )
         }
     }
@@ -1947,7 +1985,7 @@ private fun DrawScope.drawAnimMorning(cache: MixSleeveSizeCache, t: Float) {
         useCenter = false,
         topLeft = Offset(cx - ringR, cy - ringR),
         size = Size(ringR * 2f, ringR * 2f),
-        style = Stroke(width = maxOf(0.75f, m.s(1f))),
+        style = Stroke(width = scaledStroke(m.s(1f), 0.45f)),
     )
 
     for (i in 0 until 2) {
@@ -1962,7 +2000,7 @@ private fun DrawScope.drawAnimMorning(cache: MixSleeveSizeCache, t: Float) {
                 useCenter = false,
                 topLeft = Offset(cx - r, cy - r),
                 size = Size(r * 2f, r * 2f),
-                style = Stroke(width = maxOf(0.7f, m.s(1.0f))),
+                style = Stroke(width = scaledStroke(m.s(1.0f), 0.45f)),
             )
         }
     }
@@ -1990,7 +2028,7 @@ private fun DrawScope.drawAnimMorning(cache: MixSleeveSizeCache, t: Float) {
                 endX = x1,
             ),
             topLeft = Offset(x0, m.y(b[1])),
-            size = Size(x1 - x0, maxOf(1f, m.s(b[3]))),
+            size = Size(x1 - x0, scaledStroke(m.s(b[3]), 0.55f)),
             cornerRadius = cr,
         )
     }
@@ -2029,21 +2067,21 @@ private fun DrawScope.drawAnimFocus(cache: MixSleeveSizeCache, t: Float) {
 
     val outerR = m.s(48f)
     val innerR = m.s(26f)
-    drawCircle(color = Color(0x385EEAD4), radius = outerR, center = center, style = Stroke(width = maxOf(0.75f, m.s(1f))))
-    drawCircle(color = Color(0x5C5EEAD4), radius = innerR, center = center, style = Stroke(width = maxOf(0.8f, m.s(1.1f))))
+    drawCircle(color = Color(0x385EEAD4), radius = outerR, center = center, style = Stroke(width = scaledStroke(m.s(1f), 0.45f)))
+    drawCircle(color = Color(0x5C5EEAD4), radius = innerR, center = center, style = Stroke(width = scaledStroke(m.s(1.1f), 0.45f)))
 
-    val tickW = maxOf(0.75f, m.s(1f))
+    val tickW = scaledStroke(m.s(1f), 0.45f)
     for (tk in ANIM_FOCUS_TICKS) {
         drawLine(Color(0x575EEAD4), m.pt(tk[0], tk[1]), m.pt(tk[2], tk[3]), strokeWidth = tickW, cap = StrokeCap.Round)
     }
     drawCircle(color = Color(0xBD5EEAD4), radius = m.s(4.2f), center = center)
 
-    val aOutDeg = radToDeg(t * (TWO_PI / 24f))
-    val aInDeg = radToDeg(-t * (TWO_PI / 34f))
+    val aOutDeg = -55f + radToDeg(t * (TWO_PI / 24f))
+    val aInDeg = 35f + radToDeg(-t * (TWO_PI / 34f))
     val outerSweep = radToDeg(0.65f)
     val innerSweep = radToDeg(0.85f)
-    val outerStroke = Stroke(width = maxOf(0.9f, m.s(1.35f)), cap = StrokeCap.Round)
-    val innerStroke = Stroke(width = maxOf(0.9f, m.s(1.4f)), cap = StrokeCap.Round)
+    val outerStroke = Stroke(width = scaledStroke(m.s(1.35f), 0.50f), cap = StrokeCap.Round)
+    val innerStroke = Stroke(width = scaledStroke(m.s(1.4f), 0.50f), cap = StrokeCap.Round)
     val outerTopLeft = Offset(cx - outerR, cy - outerR)
     val outerSize = Size(outerR * 2f, outerR * 2f)
     val innerTopLeft = Offset(cx - innerR, cy - innerR)
@@ -2135,7 +2173,7 @@ private fun DrawScope.drawAnimEveningUnwind(
     )
 
     val cr = CornerRadius(m.s(1f), m.s(1f))
-    val bh = maxOf(1f, m.s(1.2f))
+    val bh = scaledStroke(m.s(1.2f), 0.55f)
     for (b in EU_BANDS) {
         val x0 = m.x(b[0])
         val x1 = m.x(b[0] + b[2])
@@ -2261,7 +2299,7 @@ private fun DrawScope.drawAnimDinnerGroove(cache: MixSleeveSizeCache, t: Float) 
         }
     }
 
-    val ripW = maxOf(0.7f, m.s(0.9f))
+    val ripW = scaledStroke(m.s(0.9f), 0.45f)
     val ripLen = m.s(92f)
     cache.dinnerRippleUnitBrush?.let { ripBrush ->
         for (i in 0 until 3) {
@@ -2283,7 +2321,7 @@ private fun DrawScope.drawAnimDinnerGroove(cache: MixSleeveSizeCache, t: Float) 
         color = Color(0x3DFBBF24),
         start = m.pt(86f, 156f),
         end = m.pt(218f, 156f),
-        strokeWidth = maxOf(0.75f, m.s(1f)),
+        strokeWidth = scaledStroke(m.s(1f), 0.45f),
         cap = StrokeCap.Round,
     )
 }
@@ -2434,7 +2472,7 @@ private fun DrawScope.drawAnimForgottenGems(cache: MixSleeveSizeCache, t: Float)
     val cy = m.y(86f)
     val center = Offset(cx, cy)
     val outerR = m.s(94f).coerceAtLeast(2f)
-    val axis = t * (TWO_PI / 14f)
+    val axis = -0.58f + t * (TWO_PI / 14f)
 
     val annulus = cache.fgAnnulusPath
     val sheenBrush = cache.fgSheenBrush
@@ -2468,7 +2506,7 @@ private fun DrawScope.drawAnimForgottenGems(cache: MixSleeveSizeCache, t: Float)
             color = Color(0xFFFFD166).copy(alpha = g[1]),
             radius = m.s(g[0]),
             center = center,
-            style = Stroke(width = maxOf(0.75f, m.s(g[2]))),
+            style = Stroke(width = scaledStroke(m.s(g[2]), 0.45f)),
         )
     }
 
@@ -2477,7 +2515,7 @@ private fun DrawScope.drawAnimForgottenGems(cache: MixSleeveSizeCache, t: Float)
         val r = m.s(g[0])
         val tl = Offset(cx - r, cy - r)
         val sz = Size(r * 2f, r * 2f)
-        val st = Stroke(width = maxOf(0.8f, m.s(g[2] + 0.15f)), cap = StrokeCap.Round)
+        val st = Stroke(width = scaledStroke(m.s(g[2] + 0.15f), 0.48f), cap = StrokeCap.Round)
         val col = Color(0xFFFFE8A3).copy(alpha = (g[1] * 0.95f).coerceIn(0f, 1f))
         for (k in 0 until 2) {
             val a = axis + k * PI.toFloat()
@@ -2494,7 +2532,7 @@ private fun DrawScope.drawAnimForgottenGems(cache: MixSleeveSizeCache, t: Float)
     }
 
     drawCircle(color = Color(0x38FFD166), radius = m.s(10f), center = center)
-    drawCircle(color = Color(0x59FFD166), radius = m.s(10f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1f))))
+    drawCircle(color = Color(0x59FFD166), radius = m.s(10f), center = center, style = Stroke(width = scaledStroke(m.s(1f), 0.45f)))
     drawCircle(color = Color(0xFF1C1028), radius = m.s(2.8f), center = center)
 }
 
@@ -2512,11 +2550,11 @@ private fun DrawScope.drawAnimFreshArrivals(cache: MixSleeveSizeCache, t: Float)
     val cr = CornerRadius(m.s(2f), m.s(2f))
     for (i in FA_BARS_DATA.indices) {
         val (bx, baseH) = FA_BARS_DATA[i]
-        val w1 = sin(i * 0.68f - t * 1.45f)
-        val w2 = sin(i * 1.25f - t * 0.92f + 1.1f)
-        val mod = 0.72f + 0.34f * (0.65f * w1 + 0.35f * w2)
+        val w1 = sin((i - 3.5f) * 0.58f - t * 1.45f + 0.95f)
+        val w2 = sin(i * 1.15f - t * 0.92f + 1.1f)
+        val mod = 0.90f + 0.18f * (0.65f * w1 + 0.35f * w2)
         val bh = maxOf(10f, baseH * mod)
-        val alpha = 0.22f + 0.16f * clamp01(0.5f + 0.5f * w1)
+        val alpha = 0.25f + 0.15f * clamp01(0.5f + 0.5f * w1)
         drawRoundRect(
             color = Color(0xFF33FFB0).copy(alpha = alpha.coerceIn(0f, 1f)),
             topLeft = Offset(m.x(bx), m.y(cy - bh * 0.5f)),
@@ -2532,7 +2570,7 @@ private val D80_YS = floatArrayOf(196f, 216f, 238f)
 private fun DrawScope.drawAnimDecade80s(cache: MixSleeveSizeCache) {
     val m = cache.mapper
     cache.decade80sWash?.let { drawRect(brush = it) }
-    val lw = maxOf(0.85f, m.s(1f))
+    val lw = scaledStroke(m.s(1f), 0.50f)
     for (y in D80_YS) {
         val py = m.y(y)
         drawLine(Color(0x3822D3EE), Offset(m.x(0f), py), Offset(m.x(260f), py), strokeWidth = lw)
@@ -2545,17 +2583,21 @@ private fun DrawScope.drawAnimDecade90s(cache: MixSleeveSizeCache) {
     val x0 = if (cache.isSquare) 30f else 96f
     val y0 = if (cache.isSquare) 30f else 0f
     val x1 = if (cache.isSquare) 230f else 260f
-    val y1 = if (cache.isSquare) 230f else 156f
+    val y1 = if (cache.isSquare) 230f else 220f
     val r = m.s(1.15f)
     val col = Color(0x29FDA4AF)
-    var y = y0 + 4f
-    while (y < y1) {
-        var x = x0 + 4f
-        while (x < x1) {
-            drawCircle(color = col, radius = r, center = m.pt(x, y))
-            x += 11f
+    val startY = floor((y0 - 4f) / 11f) * 11f + 4f
+    val startX = floor((x0 - 4f) / 11f) * 11f + 4f
+    clipRect(left = m.x(x0), top = m.y(y0), right = m.x(x1), bottom = m.y(y1)) {
+        var y = startY
+        while (y <= y1 + 2f) {
+            var x = startX
+            while (x <= x1 + 2f) {
+                drawCircle(color = col, radius = r, center = m.pt(x, y))
+                x += 11f
+            }
+            y += 11f
         }
-        y += 11f
     }
 }
 
@@ -2596,7 +2638,7 @@ private fun DrawScope.drawAnimRollingComfort(
     val m = cache.mapper
     cache.ambientGlow?.let { drawRect(brush = it) }
     val center = m.pt(194f, 94f)
-    drawCircle(color = Color(0x2E33FFB0), radius = m.s(26f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1f))))
+    drawCircle(color = Color(0x2E33FFB0), radius = m.s(26f), center = center, style = Stroke(width = scaledStroke(m.s(1f), 0.45f)))
 
     val path = scratch.pathA
     for (wv in COMFORT_WAVES) {
@@ -2610,7 +2652,7 @@ private fun DrawScope.drawAnimRollingComfort(
         drawPath(
             path = path,
             color = Color(0xFF33FFB0).copy(alpha = wv.a),
-            style = Stroke(width = maxOf(0.75f, m.s(wv.sw)), cap = StrokeCap.Round),
+            style = Stroke(width = scaledStroke(m.s(wv.sw), 0.45f), cap = StrokeCap.Round),
         )
     }
     drawCircle(color = Color(0xAD33FFB0), radius = m.s(3.5f), center = center)
@@ -2627,7 +2669,8 @@ private fun DrawScope.drawAnimRollingRadar(cache: MixSleeveSizeCache, t: Float) 
     val blipY = 74f
     val blipAng = atan2(blipY - 94f, blipX - 204f)
     val period = 9.0f
-    val sweepAng = blipAng + (t / period) * TWO_PI
+    val phaseOffset = 0.04f
+    val sweepAng = blipAng + (t / period + phaseOffset) * TWO_PI
 
     val wedgeSpan = 0.85f
     val steps = 16
@@ -2648,24 +2691,24 @@ private fun DrawScope.drawAnimRollingRadar(cache: MixSleeveSizeCache, t: Float) 
         )
     }
 
-    drawCircle(color = Color(0x4DF472F4), radius = m.s(22f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1.1f))))
+    drawCircle(color = Color(0x4DF472F4), radius = m.s(22f), center = center, style = Stroke(width = scaledStroke(m.s(1.1f), 0.45f)))
     drawCircle(
         color = Color(0x33F472F4),
         radius = m.s(42f),
         center = center,
-        style = Stroke(width = maxOf(0.75f, m.s(1f)), pathEffect = cache.dashEffect),
+        style = Stroke(width = scaledStroke(m.s(1f), 0.45f), pathEffect = cache.dashEffect),
     )
-    drawCircle(color = Color(0x21F472F4), radius = m.s(64f), center = center, style = Stroke(width = maxOf(0.7f, m.s(0.9f))))
+    drawCircle(color = Color(0x21F472F4), radius = m.s(64f), center = center, style = Stroke(width = scaledStroke(m.s(0.9f), 0.45f)))
 
     drawLine(
         color = Color(0x7A33FFB0),
         start = center,
         end = Offset(cx + cos(sweepAng) * r46, cy + sin(sweepAng) * r46),
-        strokeWidth = maxOf(0.85f, m.s(1.2f)),
+        strokeWidth = scaledStroke(m.s(1.2f), 0.50f),
         cap = StrokeCap.Round,
     )
 
-    val sincePass = fract(t / period)
+    val sincePass = fract(t / period + phaseOffset)
     val phosphor = smoothstep(0f, 0.035f, sincePass) * exp(-sincePass * 4.2f)
     val blipCenter = m.pt(blipX, blipY)
 
@@ -2678,7 +2721,7 @@ private fun DrawScope.drawAnimRollingRadar(cache: MixSleeveSizeCache, t: Float) 
                 color = Color(0xFFF472F4).copy(alpha = ea.coerceIn(0f, 1f)),
                 radius = m.s(er),
                 center = blipCenter,
-                style = Stroke(width = maxOf(0.7f, m.s(0.95f))),
+                style = Stroke(width = scaledStroke(m.s(0.95f), 0.45f)),
             )
         }
     }
@@ -2696,8 +2739,8 @@ private fun DrawScope.drawAnimRollingRadar(cache: MixSleeveSizeCache, t: Float) 
 
     drawCircle(color = Color(0xB333FFB0), radius = m.s(3.2f), center = center)
     drawCircle(
-        color = Color(0xFFF472F4).copy(alpha = (0.36f + 0.60f * phosphor).coerceIn(0f, 1f)),
-        radius = m.s(2.0f + 0.6f * phosphor),
+        color = Color(0xFFF472F4).copy(alpha = (0.44f + 0.36f * phosphor).coerceIn(0f, 1f)),
+        radius = m.s(2.0f + 0.55f * phosphor),
         center = blipCenter,
     )
 }
@@ -2719,11 +2762,11 @@ private fun DrawScope.drawAnimRollingDeepCuts(cache: MixSleeveSizeCache, t: Floa
             color = Color(0x33F0ABFC),
             radius = m.s(48f),
             center = center,
-            style = Stroke(width = maxOf(0.75f, m.s(1f)), pathEffect = cache.dashEffect),
+            style = Stroke(width = scaledStroke(m.s(1f), 0.45f), pathEffect = cache.dashEffect),
         )
     }
-    drawCircle(color = Color(0x47F0ABFC), radius = m.s(28f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1f))))
-    val tickW = maxOf(0.75f, m.s(1f))
+    drawCircle(color = Color(0x47F0ABFC), radius = m.s(28f), center = center, style = Stroke(width = scaledStroke(m.s(1f), 0.45f)))
+    val tickW = scaledStroke(m.s(1f), 0.45f)
     for (tk in DC_TICKS) {
         drawLine(Color(0x57F0ABFC), m.pt(tk[0], tk[1]), m.pt(tk[2], tk[3]), strokeWidth = tickW, cap = StrokeCap.Round)
     }
@@ -2760,14 +2803,14 @@ private fun DrawScope.drawAnimFallback(cache: MixSleeveSizeCache, t: Float) {
     val cy = m.y(100f)
     val center = Offset(cx, cy)
 
-    drawCircle(color = Color(0x47F472F4), radius = m.s(26f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1.1f))))
+    drawCircle(color = Color(0x47F472F4), radius = m.s(26f), center = center, style = Stroke(width = scaledStroke(m.s(1.1f), 0.45f)))
     drawCircle(
         color = Color(0x2EF472F4),
         radius = m.s(46f),
         center = center,
-        style = Stroke(width = maxOf(0.75f, m.s(1f)), pathEffect = cache.dashEffect),
+        style = Stroke(width = scaledStroke(m.s(1f), 0.45f), pathEffect = cache.dashEffect),
     )
-    drawCircle(color = Color(0x1CF472F4), radius = m.s(66f), center = center, style = Stroke(width = maxOf(0.7f, m.s(0.9f))))
+    drawCircle(color = Color(0x1CF472F4), radius = m.s(66f), center = center, style = Stroke(width = scaledStroke(m.s(0.9f), 0.45f)))
 
     val starBreath = 0.12f * sin(t * 0.9f)
     cache.starPath?.let { star ->
@@ -2791,7 +2834,7 @@ private fun DrawScope.drawAnimFallback(cache: MixSleeveSizeCache, t: Float) {
             useCenter = false,
             topLeft = tl,
             size = sz,
-            style = Stroke(width = maxOf(0.8f, m.s(1.5f * f))),
+            style = Stroke(width = scaledStroke(m.s(1.5f * f), 0.48f)),
         )
     }
     drawCircle(
@@ -2807,15 +2850,15 @@ private fun DrawScope.drawAnimFallback(cache: MixSleeveSizeCache, t: Float) {
 
 // 22. Christmas Mix (winter_holiday): Option B (Floating Holiday Bokeh)
 private val WH_FLOATERS = arrayOf(
-    floatArrayOf(108f, 0.12f, 5.5f, 19f, 0.55f),
-    floatArrayOf(196f, 0.58f, 4.8f, 14f, 0.46f),
-    floatArrayOf(138f, 0.82f, 6.2f, 10f, 0.38f),
+    floatArrayOf(110f, 0.30f, 5.5f, 22f, 0.62f),
+    floatArrayOf(194f, 0.35f, 4.8f, 15f, 0.54f),
+    floatArrayOf(132f, 0.68f, 6.0f, 11f, 0.40f),
 )
 
 private val WH_SPARKLES = arrayOf(
-    Triple(102f, 0.2f, Color(0xFF6EE7B7)),
-    Triple(204f, 0.65f, Color(0xFFFFD166)),
-    Triple(128f, 0.44f, Color(0xFFFEF08A)),
+    Triple(102f, 0.78f, Color(0xFF6EE7B7)),
+    Triple(204f, 0.20f, Color(0xFFFFD166)),
+    Triple(128f, 0.48f, Color(0xFFFEF08A)),
 )
 
 private fun DrawScope.drawCachedHolidayBokeh(
@@ -2848,7 +2891,7 @@ private fun DrawScope.drawAnimWinterHoliday(cache: MixSleeveSizeCache, t: Float)
         for (fl in WH_FLOATERS) {
             val u = fract(fl[1] + t * fl[2] / 170f)
             val y = 175f - u * 165f
-            val x = fl[0] + sin(t * 0.4f + fl[1] * 8f) * 7f
+            val x = fl[0] + sin(t * 0.4f) * 7f
             drawCachedHolidayBokeh(unitBrush, unitR, m.x(x), m.y(y), m.s(fl[3]), fl[4] * sin(u * PI).toFloat())
         }
     }
@@ -2858,7 +2901,7 @@ private fun DrawScope.drawAnimWinterHoliday(cache: MixSleeveSizeCache, t: Float)
         drawRoundRect(
             brush = vb,
             topLeft = Offset(m.x(155.3f), m.y(26f)),
-            size = Size(maxOf(1f, m.s(1.4f)), m.y(138f) - m.y(26f)),
+            size = Size(scaledStroke(m.s(1.4f), 0.55f), m.y(138f) - m.y(26f)),
             cornerRadius = cr,
         )
     }
@@ -2866,12 +2909,12 @@ private fun DrawScope.drawAnimWinterHoliday(cache: MixSleeveSizeCache, t: Float)
         drawRoundRect(
             brush = hb,
             topLeft = Offset(m.x(106f), m.y(81.3f)),
-            size = Size(m.x(206f) - m.x(106f), maxOf(1f, m.s(1.4f))),
+            size = Size(m.x(206f) - m.x(106f), scaledStroke(m.s(1.4f), 0.55f)),
             cornerRadius = cr,
         )
     }
     val d = m.s(20f)
-    val diagW = maxOf(0.7f, m.s(0.9f))
+    val diagW = scaledStroke(m.s(0.9f), 0.45f)
     drawLine(Color(0x3DFEF08A), Offset(cx - d, cy - d), Offset(cx + d, cy + d), strokeWidth = diagW, cap = StrokeCap.Round)
     drawLine(Color(0x3DFEF08A), Offset(cx + d, cy - d), Offset(cx - d, cy + d), strokeWidth = diagW, cap = StrokeCap.Round)
     drawCircle(color = Color(0xF0FFFBEB), radius = m.s(3.2f), center = Offset(cx, cy))
@@ -2879,7 +2922,7 @@ private fun DrawScope.drawAnimWinterHoliday(cache: MixSleeveSizeCache, t: Float)
     for ((sx, sp, scol) in WH_SPARKLES) {
         val u = fract(sp + t * 0.035f)
         val y = 168f - u * 145f
-        val a = 0.55f * sin(u * PI).toFloat()
+        val a = 0.58f * sin(u * PI).toFloat()
         if (a > 0.004f) {
             drawCircle(color = scol.copy(alpha = a.coerceIn(0f, 1f)), radius = m.s(1.5f), center = m.pt(sx, y))
         }
@@ -2908,12 +2951,12 @@ private fun DrawScope.drawWillowBurstFast(
     phaseU: Float,
 ) {
     val u = clamp01(phaseU)
-    val grow = smoothstep(0f, 0.46f, u)
-    val fade = smoothstep(0f, 0.08f, u) * (1f - smoothstep(0.38f, 1.0f, u)).pow(1.6f)
+    val grow = smoothstep(0f, 0.44f, u)
+    val fade = smoothstep(0f, 0.08f, u) * (1f - smoothstep(0.44f, 1.0f, u)).pow(1.55f)
     if (fade <= 0.005f || grow <= 0.01f) return
 
     val coreR = m.s(maxR * (0.45f + 0.35f * grow)).coerceAtLeast(1f)
-    val coreA = (0.34f * (1f - u).pow(1.3f) * fade).coerceIn(0f, 1f)
+    val coreA = (0.34f * (1f - u).pow(1.2f) * fade).coerceIn(0f, 1f)
     if (coreA > 0.005f && coreUnitBrush != null) {
         val unitR = m.s(NYE_CORE_UNIT_R).coerceAtLeast(1f)
         val sc = coreR / unitR
@@ -2924,17 +2967,17 @@ private fun DrawScope.drawWillowBurstFast(
         }
     }
 
-    val tailCol = primaryColor.copy(alpha = (0.36f * fade).coerceIn(0f, 1f))
-    val headCol = tipColor.copy(alpha = (0.76f * fade).coerceIn(0f, 1f))
-    val primaryStroke = Stroke(width = maxOf(0.7f, m.s(1.25f)), cap = StrokeCap.Round)
-    val secondaryStroke = Stroke(width = maxOf(0.7f, m.s(0.95f)), cap = StrokeCap.Round)
+    val tailCol = primaryColor.copy(alpha = (0.42f * fade).coerceIn(0f, 1f))
+    val headCol = tipColor.copy(alpha = (0.82f * fade).coerceIn(0f, 1f))
+    val primaryStroke = Stroke(width = scaledStroke(m.s(1.25f), 0.48f), cap = StrokeCap.Round)
+    val secondaryStroke = Stroke(width = scaledStroke(m.s(0.95f), 0.45f), cap = StrokeCap.Round)
 
     for (i in 0 until rayCount) {
         val ang = (i.toFloat() / rayCount) * TWO_PI + (i % 2) * 0.09f
         val rScale = if (i % 2 == 0) 1.0f else 0.72f
         val rayMaxR = maxR * rScale * (0.28f + 0.72f * grow)
-        val rayGrav = grav * (0.35f + 1.05f * u)
-        val tailF = maxOf(0.08f, u * 0.52f)
+        val rayGrav = grav * (0.40f + 0.95f * u)
+        val tailF = maxOf(0.08f, u * 0.44f)
         val midF = tailF + (1.0f - tailF) * 0.55f
 
         tailPath.rewind()
@@ -2957,7 +3000,7 @@ private fun DrawScope.drawWillowBurstFast(
         drawPath(path = tailPath, color = tailCol, style = stroke)
         drawPath(path = headPath, color = headCol, style = stroke)
 
-        val tw = 0.72f + 0.28f * sin(u * 22f + i * 2.1f)
+        val tw = 0.78f + 0.22f * sin(u * 22f + i * 2.1f)
         drawCircle(
             color = Color(0xFFFFFBEB).copy(alpha = (0.78f * fade * tw).coerceIn(0f, 1f)),
             radius = m.s(if (i % 2 == 0) 1.45f else 1.05f),
@@ -2995,8 +3038,8 @@ private fun DrawScope.drawAnimNewYearsEve(
         drawPath(path = beamPath, brush = brush)
     }
 
-    val u1 = fract(t / 6.2f + 0.15f)
-    val u2 = fract(t / 6.2f + 0.65f)
+    val u1 = fract(t / 6.4f + 0.38f)
+    val u2 = fract(t / 5.2f + 0.50f)
     drawWillowBurstFast(
         m, scratch.pathA, scratch.pathB, cache.nyeCoreGoldUnitBrush,
         168f, 76f, 14, 48f, 16f, Color(0xFFFDE047), Color(0xFFFFFBEB), u1,
@@ -3028,7 +3071,7 @@ internal fun DrawScope.drawCachedCozyWinterRidges(cache: MixSleeveSizeCache) {
     val farRim = cache.cozyFarRimPath
     val farRimBrush = cache.cozyFarRimBrush
     if (farRim != null && farRimBrush != null) {
-        drawPath(path = farRim, brush = farRimBrush, style = Stroke(width = maxOf(0.8f, m.s(1.1f))))
+        drawPath(path = farRim, brush = farRimBrush, style = Stroke(width = scaledStroke(m.s(1.1f), 0.48f)))
     }
     val nearFill = cache.cozyNearFillPath
     val nearFillBrush = cache.cozyNearFillBrush
@@ -3038,7 +3081,7 @@ internal fun DrawScope.drawCachedCozyWinterRidges(cache: MixSleeveSizeCache) {
     val nearRim = cache.cozyNearRimPath
     val nearRimBrush = cache.cozyNearRimBrush
     if (nearRim != null && nearRimBrush != null) {
-        drawPath(path = nearRim, brush = nearRimBrush, style = Stroke(width = maxOf(0.75f, m.s(1.0f))))
+        drawPath(path = nearRim, brush = nearRimBrush, style = Stroke(width = scaledStroke(m.s(1.0f), 0.45f)))
     }
 }
 
@@ -3087,21 +3130,21 @@ private fun DrawScope.drawAnimLunarNewYear(cache: MixSleeveSizeCache, t: Float) 
         drawCircle(brush = disc, radius = m.s(34f).coerceAtLeast(1f), center = center)
     }
 
-    drawCircle(color = Color(0x61FBBF24), radius = m.s(48f), center = center, style = Stroke(width = maxOf(0.8f, m.s(1.2f))))
+    drawCircle(color = Color(0x61FBBF24), radius = m.s(48f), center = center, style = Stroke(width = scaledStroke(m.s(1.2f), 0.48f)))
     val r64 = m.s(64f)
     val arcTL = Offset(cx - r64, cy - r64)
     val arcSz = Size(r64 * 2f, r64 * 2f)
-    val arcStroke = Stroke(width = maxOf(0.75f, m.s(1f)), cap = StrokeCap.Round)
+    val arcStroke = Stroke(width = scaledStroke(m.s(1f), 0.45f), cap = StrokeCap.Round)
     val sweepDeg = radToDeg(1.52f)
     drawArc(Color(0x38FBBF24), radToDeg(PI.toFloat() - 0.76f), sweepDeg, false, arcTL, arcSz, style = arcStroke)
     drawArc(Color(0x38FBBF24), radToDeg(-0.76f), sweepDeg, false, arcTL, arcSz, style = arcStroke)
 
-    val cordW = maxOf(0.75f, m.s(1.1f))
+    val cordW = scaledStroke(m.s(1.1f), 0.45f)
     drawLine(Color(0x61FBBF24), m.pt(154f, 22f), m.pt(154f, 42f), strokeWidth = cordW, cap = StrokeCap.Round)
     drawLine(Color(0x6BFDA4AF), m.pt(154f, 158f), m.pt(154f, 178f), strokeWidth = cordW, cap = StrokeCap.Round)
     drawCircle(color = Color(0xADFDA4AF), radius = m.s(2.0f), center = m.pt(154f, 178f))
 
-    val ripW = maxOf(0.75f, m.s(1f))
+    val ripW = scaledStroke(m.s(1f), 0.45f)
     for (i in 0 until 2) {
         val u = fract(t / 5.4f + i * 0.5f)
         val r = 34f + 34f * u.pow(0.75f)
@@ -3131,14 +3174,14 @@ internal fun DrawScope.drawCachedValentinesVesicaAndRings(cache: MixSleeveSizeCa
         drawPath(path = vesica, brush = vesicaBrush)
     }
 
-    val ringStroke = Stroke(width = maxOf(0.85f, m.s(1.15f)))
+    val ringStroke = Stroke(width = scaledStroke(m.s(1.15f), 0.48f))
     drawCircle(color = Color(0x6BF472B6), radius = rad, center = Offset(lx, cy), style = ringStroke)
     drawCircle(color = Color(0x61D8B4FE), radius = rad, center = Offset(rx, cy), style = ringStroke)
     drawCircle(
         color = Color(0x24FDE68A),
         radius = m.s(58f),
         center = Offset(m.x(154f), cy),
-        style = Stroke(width = maxOf(0.7f, m.s(0.85f))),
+        style = Stroke(width = scaledStroke(m.s(0.85f), 0.45f)),
     )
 }
 
@@ -3160,7 +3203,7 @@ private fun DrawScope.drawAnimValentines(cache: MixSleeveSizeCache, t: Float) {
     val steps = 14
     for (i in 0 until steps) {
         val f = (i + 1f) / steps
-        val sw = maxOf(1.0f, m.s(1.6f * f))
+        val sw = scaledStroke(m.s(1.6f * f), 0.50f)
         val stroke = Stroke(width = sw, cap = StrokeCap.Round)
         val powF = f.pow(2.2f)
 
@@ -3250,7 +3293,7 @@ private fun DrawScope.drawAnimCarnival(
         drawPath(
             path = path,
             color = cv.color.copy(alpha = cv.a),
-            style = Stroke(width = maxOf(0.8f, m.s(cv.sw)), cap = StrokeCap.Round),
+            style = Stroke(width = scaledStroke(m.s(cv.sw), 0.48f), cap = StrokeCap.Round),
         )
     }
 
@@ -3302,10 +3345,10 @@ private fun DrawScope.drawAnimCelticSpring(cache: MixSleeveSizeCache, t: Float) 
     val m = cache.mapper
     cache.ambientGlow?.let { drawRect(brush = it) }
     val center = m.pt(154f, 100f)
-    drawCircle(color = Color(0x2E6EE7B7), radius = m.s(56f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1f))))
-    drawCircle(color = Color(0x4234D399), radius = m.s(26f), center = center, style = Stroke(width = maxOf(0.8f, m.s(1.1f))))
+    drawCircle(color = Color(0x2E6EE7B7), radius = m.s(56f), center = center, style = Stroke(width = scaledStroke(m.s(1f), 0.45f)))
+    drawCircle(color = Color(0x4234D399), radius = m.s(26f), center = center, style = Stroke(width = scaledStroke(m.s(1.1f), 0.45f)))
 
-    val lobeStroke = Stroke(width = maxOf(0.9f, m.s(1.35f)), join = StrokeJoin.Round)
+    val lobeStroke = Stroke(width = scaledStroke(m.s(1.35f), 0.50f), join = StrokeJoin.Round)
     for (lobe in cache.celticLobePaths) {
         drawPath(path = lobe, color = Color(0x0F34D399))
         drawPath(path = lobe, color = Color(0x756EE7B7), style = lobeStroke)
@@ -3323,7 +3366,7 @@ private fun DrawScope.drawAnimCelticSpring(cache: MixSleeveSizeCache, t: Float) 
             color = Color(0xFFA7F3D0).copy(alpha = (0.84f * f.pow(1.9f)).coerceIn(0f, 1f)),
             start = m.pt(sampleTriquetraX(u0), sampleTriquetraY(u0)),
             end = m.pt(sampleTriquetraX(u1), sampleTriquetraY(u1)),
-            strokeWidth = maxOf(1.0f, m.s(1.3f + 1.3f * taper)),
+            strokeWidth = scaledStroke(m.s(1.3f + 1.3f * taper), 0.50f),
             cap = StrokeCap.Round,
         )
     }
@@ -3356,10 +3399,10 @@ internal fun DrawScope.drawCachedSpringBoughAndLeaves(cache: MixSleeveSizeCache)
     val m = cache.mapper
     val brGrad = cache.springBoughBrush ?: return
     cache.springBoughPath?.let { bough ->
-        drawPath(path = bough, brush = brGrad, style = Stroke(width = maxOf(0.9f, m.s(1.35f)), cap = StrokeCap.Round))
+        drawPath(path = bough, brush = brGrad, style = Stroke(width = scaledStroke(m.s(1.35f), 0.50f), cap = StrokeCap.Round))
     }
     cache.springTwigPath?.let { twig ->
-        drawPath(path = twig, brush = brGrad, style = Stroke(width = maxOf(0.7f, m.s(0.95f)), cap = StrokeCap.Round))
+        drawPath(path = twig, brush = brGrad, style = Stroke(width = scaledStroke(m.s(0.95f), 0.45f), cap = StrokeCap.Round))
     }
     for (idx in SPRING_LEAF_SPECS.indices) {
         val spec = SPRING_LEAF_SPECS[idx]
@@ -3372,7 +3415,7 @@ internal fun DrawScope.drawCachedSpringBoughAndLeaves(cache: MixSleeveSizeCache)
                 drawPath(
                     path = leafPath,
                     color = Color(0xFFA7F3D0).copy(alpha = (0.32f * alpha).coerceIn(0f, 1f)),
-                    style = Stroke(width = maxOf(0.65f, 0.85f * s)),
+                    style = Stroke(width = scaledStroke(0.85f * s, 0.45f)),
                 )
             }
         }
@@ -3391,7 +3434,7 @@ internal fun DrawScope.drawCachedSakuraBloom(
     val haloBrush = cache.springBloomHaloUnitBrush ?: return
     val petalBrush = cache.springBloomPetalUnitBrush ?: return
     val petalPath = cache.springBloomPetalUnitPath ?: return
-    val petalStroke = Stroke(width = maxOf(0.65f, 0.85f * unitS))
+    val petalStroke = Stroke(width = scaledStroke(0.85f * unitS, 0.45f))
 
     translate(left = m.x(cx), top = m.y(cy)) {
         scale(scaleX = bloomScale, scaleY = bloomScale, pivot = Offset.Zero) {
@@ -3491,7 +3534,7 @@ private fun DrawScope.drawAnimSummer(cache: MixSleeveSizeCache, t: Float) {
         color = Color(0xFFFED7AA).copy(alpha = (0.20f + breath * 1.4f).coerceIn(0f, 1f)),
         radius = m.s(43f + 2f * sin(t * 0.65f)),
         center = sunCenter,
-        style = Stroke(width = maxOf(0.75f, m.s(1f))),
+        style = Stroke(width = scaledStroke(m.s(1f), 0.45f)),
     )
 
     val cr = CornerRadius(m.s(0.6f), m.s(0.6f))
@@ -3516,7 +3559,7 @@ private fun DrawScope.drawAnimSummer(cache: MixSleeveSizeCache, t: Float) {
                 endX = x1,
             ),
             topLeft = Offset(x0, m.y(b.y)),
-            size = Size(x1 - x0, maxOf(1f, m.s(b.bh))),
+            size = Size(x1 - x0, scaledStroke(m.s(b.bh), 0.55f)),
             cornerRadius = cr,
         )
     }
@@ -3534,12 +3577,12 @@ private fun DrawScope.drawAnimSummerSolstice(cache: MixSleeveSizeCache, t: Float
             color = Color(0x5CFDE047),
             radius = m.s(48f),
             center = center,
-            style = Stroke(width = maxOf(1.2f, m.s(2.2f)), pathEffect = cache.dashEffect),
+            style = Stroke(width = scaledStroke(m.s(2.2f), 0.60f), pathEffect = cache.dashEffect),
         )
     }
-    drawCircle(color = Color(0x47FEF08A), radius = m.s(28f), center = center, style = Stroke(width = maxOf(0.75f, m.s(1f))))
+    drawCircle(color = Color(0x47FEF08A), radius = m.s(28f), center = center, style = Stroke(width = scaledStroke(m.s(1f), 0.45f)))
 
-    val u = fract(t / 5.4f)
+    val u = fract(t / 5.4f + 0.28f)
     val pulseR = 13f + 42f * u.pow(0.72f)
     val pulseA = 0.24f * smoothstep(0f, 0.14f, u) * (1f - u).pow(1.9f)
     if (pulseA > 0.004f) {
@@ -3547,7 +3590,7 @@ private fun DrawScope.drawAnimSummerSolstice(cache: MixSleeveSizeCache, t: Float
             color = Color(0xFFFEF08A).copy(alpha = pulseA.coerceIn(0f, 1f)),
             radius = m.s(pulseR),
             center = center,
-            style = Stroke(width = maxOf(0.75f, m.s(1f))),
+            style = Stroke(width = scaledStroke(m.s(1f), 0.45f)),
         )
     }
 
@@ -3558,11 +3601,11 @@ private fun DrawScope.drawAnimSummerSolstice(cache: MixSleeveSizeCache, t: Float
             color = Color(0x5CF9A8D4),
             topLeft = Offset(center.x - orbitRx, center.y - orbitRy),
             size = Size(orbitRx * 2f, orbitRy * 2f),
-            style = Stroke(width = maxOf(0.8f, m.s(1.1f))),
+            style = Stroke(width = scaledStroke(m.s(1.1f), 0.48f)),
         )
     }
 
-    val orbAng = t * (TWO_PI / 14f)
+    val orbAng = 0.65f + t * (TWO_PI / 14f)
     val ex = cos(orbAng) * 68f
     val ey = sin(orbAng) * 20f
     val px = 154f + ex * cos(tilt) - ey * sin(tilt)
@@ -3622,7 +3665,7 @@ private fun DrawScope.drawAnimLateSummerReset(cache: MixSleeveSizeCache, t: Floa
                 useCenter = false,
                 topLeft = Offset(cx - r, cy - r),
                 size = Size(r * 2f, r * 2f),
-                style = Stroke(width = maxOf(0.75f, m.s(1.0f))),
+                style = Stroke(width = scaledStroke(m.s(1.0f), 0.45f)),
             )
         }
     }
@@ -3634,13 +3677,13 @@ private fun DrawScope.drawAnimLateSummerReset(cache: MixSleeveSizeCache, t: Floa
         useCenter = false,
         topLeft = domeTL,
         size = domeSz,
-        style = Stroke(width = maxOf(0.8f, m.s(1.1f)), pathEffect = cache.dashEffect),
+        style = Stroke(width = scaledStroke(m.s(1.1f), 0.48f), pathEffect = cache.dashEffect),
     )
 
-    val baseW = maxOf(0.8f, m.s(1.1f))
+    val baseW = scaledStroke(m.s(1.1f), 0.48f)
     drawLine(Color(0x57F0ABFC), Offset(m.x(58f), cy), Offset(m.x(222f), cy), strokeWidth = baseW, cap = StrokeCap.Round)
 
-    val u = fract(t / 5.8f)
+    val u = fract(t / 5.8f + 0.35f)
     val spread = 8f + 76f * u.pow(0.72f)
     val env = smoothstep(0f, 0.15f, u) * (1f - u).pow(1.6f)
     if (env > 0.01f) {
@@ -3660,12 +3703,12 @@ private fun DrawScope.drawAnimLateSummerReset(cache: MixSleeveSizeCache, t: Floa
             ),
             start = Offset(m.x(maxOf(58f, 154f - spread)), cy),
             end = Offset(m.x(minOf(222f, 154f + spread)), cy),
-            strokeWidth = maxOf(1.1f, m.s(1.5f)),
+            strokeWidth = scaledStroke(m.s(1.5f), 0.55f),
             cap = StrokeCap.Round,
         )
     }
 
-    val subW = maxOf(0.75f, m.s(1.0f))
+    val subW = scaledStroke(m.s(1.0f), 0.45f)
     drawLine(Color(0x2EF0ABFC), m.pt(94f, 152f), m.pt(214f, 152f), strokeWidth = subW, cap = StrokeCap.Round)
     drawLine(Color(0x24FDBA74), m.pt(118f, 166f), m.pt(190f, 166f), strokeWidth = subW, cap = StrokeCap.Round)
 }
@@ -3685,9 +3728,9 @@ private class AutumnLeafSpec(
 )
 
 private val AUTUMN_LEAVES = arrayOf(
-    AutumnLeafSpec(-24f, 1.0f, Color(0xFFFBBF24), 0.13f, Color(0xFFFBBF24), 0.46f, Color(0xFFFDE68A), 0.34f, 0.08f, -16f),
-    AutumnLeafSpec(16f, 0.76f, Color(0xFFFB923C), 0.11f, Color(0xFFFDBA74), 0.36f, Color(0xFFFED7AA), 0.28f, 0.42f, 4f),
-    AutumnLeafSpec(-38f, 0.56f, Color(0xFFF59E0B), 0.10f, Color(0xFFFBBF24), 0.28f, Color(0xFFFDE68A), 0.22f, 0.76f, 34f),
+    AutumnLeafSpec(-24f, 1.0f, Color(0xFFFBBF24), 0.16f, Color(0xFFFBBF24), 0.54f, Color(0xFFFDE68A), 0.40f, 0.31f, -20.4f),
+    AutumnLeafSpec(16f, 0.76f, Color(0xFFFB923C), 0.13f, Color(0xFFFDBA74), 0.44f, Color(0xFFFED7AA), 0.32f, 0.57f, -8.0f),
+    AutumnLeafSpec(-38f, 0.56f, Color(0xFFF59E0B), 0.12f, Color(0xFFFBBF24), 0.36f, Color(0xFFFDE68A), 0.26f, 0.16f, 38.0f),
 )
 
 private fun sampleBreezeX(u: Float): Float {
@@ -3708,7 +3751,7 @@ private fun DrawScope.drawAnimAutumn(
     val m = cache.mapper
     cache.ambientGlow?.let { drawRect(brush = it) }
     cache.autumnBreezePath?.let { breeze ->
-        drawPath(path = breeze, color = Color(0x33FBBF24), style = Stroke(width = maxOf(0.75f, m.s(1f)), cap = StrokeCap.Round))
+        drawPath(path = breeze, color = Color(0x33FBBF24), style = Stroke(width = scaledStroke(m.s(1f), 0.45f), cap = StrokeCap.Round))
     }
 
     val leafPath = scratch.pathA
@@ -3716,8 +3759,9 @@ private fun DrawScope.drawAnimAutumn(
         val u = fract(l.ph + t * 0.068f)
         val bu = 1f - u
         val bx = sampleBreezeX(bu)
-        val by = sampleBreezeY(bu) + l.dy * 0.7f + sin(t * 0.6f + l.ph * 8f) * 5f
-        val env = sin(u * PI).toFloat().coerceAtLeast(0f).pow(0.65f)
+        val sway = (sin(t * 0.6f + l.ph * 8f) - sin(l.ph * 8f)) * 5f
+        val by = sampleBreezeY(bu) + l.dy + sway
+        val env = smoothstep(0.0f, 0.14f, u) * (1f - smoothstep(0.86f, 1.0f, u))
         val strokeA = l.strokeA * env
         if (strokeA <= 0.004f) continue
         val rotDeg = l.rot + t * (10f + l.sc * 6f) * (if (l.rot < 0f) -1f else 1f)
@@ -3736,13 +3780,13 @@ private fun DrawScope.drawAnimAutumn(
                 drawPath(
                     path = leafPath,
                     color = l.strokeCol.copy(alpha = strokeA.coerceIn(0f, 1f)),
-                    style = Stroke(width = maxOf(0.75f, 1.1f * s)),
+                    style = Stroke(width = scaledStroke(1.1f * s, 0.45f)),
                 )
                 drawLine(
                     color = l.spineCol.copy(alpha = (l.spineA * env).coerceIn(0f, 1f)),
                     start = Offset(0f, -24f * s),
                     end = Offset(0f, 24f * s),
-                    strokeWidth = maxOf(0.65f, 0.9f * s),
+                    strokeWidth = scaledStroke(0.9f * s, 0.45f),
                 )
             }
         }
@@ -3774,7 +3818,7 @@ private fun DrawScope.drawAnimHalloween(cache: MixSleeveSizeCache, t: Float) {
     }
 
     drawCircle(color = Color(0x3DF97316), radius = m.s(34f), center = center, style = Stroke(width = m.s(4f)))
-    drawCircle(color = Color(0xB8FB923C), radius = m.s(32f), center = center, style = Stroke(width = maxOf(1f, m.s(1.5f))))
+    drawCircle(color = Color(0xB8FB923C), radius = m.s(32f), center = center, style = Stroke(width = scaledStroke(m.s(1.5f), 0.55f)))
     drawCircle(color = Color(0xFF160822), radius = m.s(30f), center = m.pt(161f, 95f))
 
     val tw = 0.72f + 0.28f * sin(t * 0.85f)

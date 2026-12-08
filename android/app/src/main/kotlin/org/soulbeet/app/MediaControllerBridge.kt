@@ -267,6 +267,13 @@ class MediaControllerBridge(
         }
     }
 
+    private fun mediaItemsToBundles(items: List<MediaItem>): ArrayList<Bundle> =
+        ArrayList<Bundle>(items.size).apply {
+            for (item in items) {
+                add(item.toBundleIncludeLocalConfiguration())
+            }
+        }
+
     fun playTrack(
         track: FfiTrack,
         isOfflineCached: Boolean = false,
@@ -285,6 +292,7 @@ class MediaControllerBridge(
         startIndex: Int = 0,
         offlineIds: Set<String> = emptySet(),
         sourceLabel: String? = null,
+        shuffle: Boolean? = null,
         isAlbumContext: Boolean = false,
     ) {
         playQueueAtPosition(
@@ -294,6 +302,7 @@ class MediaControllerBridge(
             autoPlay = true,
             offlineIds = offlineIds,
             sourceLabel = sourceLabel,
+            shuffle = shuffle,
             isAlbumContext = isAlbumContext,
         )
     }
@@ -323,6 +332,13 @@ class MediaControllerBridge(
             )
         }
         withControllerOrQueue { active ->
+            if (shuffle == true) {
+                val args = Bundle().apply {
+                    putInt(AutoCustomActions.EXTRA_START_INDEX, safeIdx)
+                    putInt(AutoCustomActions.EXTRA_EXPECTED_COUNT, mediaItems.size)
+                }
+                active.sendCustomCommand(AutoCustomActions.COMMAND_PREPARE_PINNED_SHUFFLE, args)
+            }
             shuffle?.let {
                 active.shuffleModeEnabled = it
                 _shuffleEnabled.value = it
@@ -359,15 +375,11 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
+        val args = Bundle().apply {
+            putParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, mediaItemsToBundles(mediaItems))
+        }
         withControllerOrQueue { active ->
-            if (active.mediaItemCount == 0) {
-                active.setMediaItems(mediaItems, 0, 0L)
-                active.prepare()
-            } else {
-                val insertAt = (active.currentMediaItemIndex + 1).coerceIn(0, active.mediaItemCount)
-                active.addMediaItems(insertAt, mediaItems)
-            }
-            syncQueueFlows(active)
+            active.sendCustomCommand(AutoCustomActions.COMMAND_ENQUEUE_NEXT, args)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
@@ -387,23 +399,35 @@ class MediaControllerBridge(
                 sourceLabel = sourceLabel,
             )
         }
+        val args = Bundle().apply {
+            putParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, mediaItemsToBundles(mediaItems))
+        }
         withControllerOrQueue { active ->
-            if (active.mediaItemCount == 0) {
-                active.setMediaItems(mediaItems, 0, 0L)
-                active.prepare()
-            } else {
-                val curIdx = active.currentMediaItemIndex
-                val searchStart = if (curIdx in 0 until active.mediaItemCount) curIdx + 1 else 0
-                val firstEndlessIdx = (searchStart until active.mediaItemCount).firstOrNull { idx ->
-                    AutoBrowseTree.isEndlessFromExtras(active.getMediaItemAt(idx).mediaMetadata.extras)
-                }
-                if (firstEndlessIdx != null) {
-                    active.addMediaItems(firstEndlessIdx, mediaItems)
-                } else {
-                    active.addMediaItems(mediaItems)
-                }
-            }
-            syncQueueFlows(active)
+            active.sendCustomCommand(AutoCustomActions.COMMAND_ENQUEUE_LAST, args)
+            _snapshotTriggerFlow.tryEmit(Unit)
+        }
+    }
+
+    fun replaceUpcoming(
+        tracks: List<FfiTrack>,
+        offlineIds: Set<String> = emptySet(),
+        sourceLabel: String? = null,
+    ) {
+        if (tracks.isEmpty()) return
+        val mediaItems = tracks.map { track ->
+            AutoBrowseTree.mapTrack(
+                track = track,
+                artAuthority = artAuthority,
+                isOfflineCached = offlineIds.contains(track.id),
+                mediaUri = SoulbeetDataSourceFactory.trackUri(track.id),
+                sourceLabel = sourceLabel,
+            )
+        }
+        val args = Bundle().apply {
+            putParcelableArrayList(AutoCustomActions.EXTRA_MEDIA_ITEMS, mediaItemsToBundles(mediaItems))
+        }
+        withControllerOrQueue { active ->
+            active.sendCustomCommand(AutoCustomActions.COMMAND_REPLACE_UPCOMING, args)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
     }
@@ -568,13 +592,8 @@ class MediaControllerBridge(
                         active.play()
                     }
                 } else if (active.mediaItemCount > 1) {
+                    active.pause()
                     active.removeMediaItem(curIdx)
-                    if (wasPlaying) {
-                        if (active.playbackState == Player.STATE_IDLE) {
-                            active.prepare()
-                        }
-                        active.play()
-                    }
                 } else {
                     active.pause()
                     active.removeMediaItem(curIdx)
@@ -590,30 +609,18 @@ class MediaControllerBridge(
     }
 
     /**
-     * Reorders a single item in the active Media3 queue from [fromIndex] to [toIndex].
+     * Reorders a single item in the active Media3 queue (linear index when unshuffled, shuffle
+     * display position when shuffled) from [fromIndex] to [toIndex].
      * Automatically promotes an Endless item when moved up into the manual Up Next region.
      */
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return
+        val args = Bundle().apply {
+            putInt(AutoCustomActions.EXTRA_FROM_INDEX, fromIndex)
+            putInt(AutoCustomActions.EXTRA_TO_INDEX, toIndex)
+        }
         withControllerOrQueue { active ->
-            if (fromIndex !in 0 until active.mediaItemCount) return@withControllerOrQueue
-            if (toIndex !in 0 until active.mediaItemCount) return@withControllerOrQueue
-            if (fromIndex == toIndex) return@withControllerOrQueue
-            val curIdx = active.currentMediaItemIndex
-            val movingIsEndless = AutoBrowseTree.isEndlessFromExtras(
-                active.getMediaItemAt(fromIndex).mediaMetadata.extras,
-            )
-            val targetIsEndless = AutoBrowseTree.isEndlessFromExtras(
-                active.getMediaItemAt(toIndex).mediaMetadata.extras,
-            )
-            val shouldPromote = movingIsEndless && (toIndex <= curIdx || !targetIsEndless)
-            active.moveMediaItem(fromIndex, toIndex)
-            if (shouldPromote) {
-                val args = Bundle().apply {
-                    putInt(AutoCustomActions.EXTRA_INDEX, toIndex)
-                }
-                active.sendCustomCommand(AutoCustomActions.COMMAND_PROMOTE_ENDLESS_ITEM, args)
-            }
-            syncQueueFlows(active)
+            active.sendCustomCommand(AutoCustomActions.COMMAND_MOVE_QUEUE_ITEM, args)
             _snapshotTriggerFlow.tryEmit(Unit)
         }
     }

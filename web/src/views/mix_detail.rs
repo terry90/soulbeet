@@ -507,10 +507,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 class: "inline-flex items-center justify-center gap-1.5 min-h-[40px] py-2 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
                                                 onclick: move |_| {
                                                     if !tracks_for_shuffle.is_empty() {
-                                                        if !player.snapshot().shuffle {
-                                                            player.toggle_shuffle();
-                                                        }
-                                                        player.play_queue(tracks_for_shuffle.clone(), 0);
+                                                        player.play_queue_shuffled(tracks_for_shuffle.clone());
                                                         player.set_playback_source(Some(slug_for_shuffle.clone()), None);
                                                     }
                                                 },

@@ -405,6 +405,47 @@ fn persisted_web_session_roundtrip_rederives_cover_art_and_hydrates_state() {
             autoplay: true,
         })
     );
+    assert_eq!(hydrated.shuffle_order_snapshot(), st.shuffle_order_snapshot());
+}
+
+#[test]
+fn persisted_web_session_roundtrips_shuffle_order_and_falls_back_on_invalid_order() {
+    let tracks: Vec<PlayerTrack> = (0..4)
+        .map(|i| PlayerTrack {
+            id: format!("s{i}"),
+            title: format!("Song {i}"),
+            artist: "Artist".into(),
+            duration_secs: Some(180),
+            ..Default::default()
+        })
+        .collect();
+    let mut st = PlayerState::default();
+    st.shuffle = true;
+    st.hydrate_restored_session_with_shuffle_order(
+        tracks,
+        2,
+        PlaybackStatus::Paused,
+        Some(&[2, 0, 3, 1]),
+    );
+    let session = build_persisted_web_session("user-a", &st, 12.0, 180.0, false, false, 1000)
+        .expect("session built");
+    assert_eq!(session.shuffle_order, vec![2, 0, 3, 1]);
+
+    let json = serde_json::to_string(&session).unwrap();
+    let decoded: PersistedWebSession = serde_json::from_str(&json).unwrap();
+    let prefs = PersistedWebPrefs::from_state(&st);
+    let (hydrated, _, _, _) =
+        hydrate_initial_player_state(Some(prefs.clone()), Some(decoded), Some("user-a"));
+    assert_eq!(hydrated.shuffle_order_snapshot(), vec![2, 0, 3, 1]);
+    assert_eq!(hydrated.effective_cursor(), Some(0));
+
+    // Corrupted shuffle_order falls back cleanly to a valid permutation anchored at active track 2.
+    let mut bad_session = session;
+    bad_session.shuffle_order = vec![0, 0, 2, 99];
+    let (fallback, _, _, _) =
+        hydrate_initial_player_state(Some(prefs), Some(bad_session), Some("user-a"));
+    assert_eq!(fallback.shuffle_order_snapshot().len(), 4);
+    assert_eq!(fallback.shuffle_order_snapshot()[0], 2);
 }
 
 #[test]

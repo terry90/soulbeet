@@ -107,6 +107,11 @@ internal interface ConnectPlaybackBridge {
         offlineIds: Set<String> = emptySet(),
         sourceLabel: String? = null,
     )
+    fun replaceUpcoming(
+        tracks: List<FfiTrack>,
+        offlineIds: Set<String> = emptySet(),
+        sourceLabel: String? = null,
+    )
     fun playQueueAtPosition(
         tracks: List<FfiTrack>,
         startIndex: Int = 0,
@@ -145,6 +150,8 @@ private class MediaControllerConnectBridge(
         delegate.enqueueNext(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
     override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
         delegate.enqueueLast(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
+    override fun replaceUpcoming(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) =
+        delegate.replaceUpcoming(tracks = tracks, offlineIds = offlineIds, sourceLabel = sourceLabel)
     override fun playQueueAtPosition(
         tracks: List<FfiTrack>,
         startIndex: Int,
@@ -329,6 +336,7 @@ class SoulbeetConnectController internal constructor(
             is FfiConnectCommand.Pause,
             is FfiConnectCommand.LoadQueue,
             is FfiConnectCommand.TransferPlayback,
+            is FfiConnectCommand.ReplaceUpcoming,
             -> commandGeneration.incrementAndGet()
             else -> commandGeneration.get()
         }
@@ -875,6 +883,9 @@ class SoulbeetConnectController internal constructor(
                 is FfiConnectCommand.EnqueueLast -> {
                     enqueueRemoteSongs(songIds = cmd.songIds, next = false)
                 }
+                is FfiConnectCommand.ReplaceUpcoming -> {
+                    replaceUpcomingRemoteSongs(songIds = cmd.songIds, expectedGeneration = generation)
+                }
                 is FfiConnectCommand.LoadQueue -> {
                     applyIncomingConnectQueue(
                         songIds = cmd.songIds,
@@ -1018,6 +1029,39 @@ class SoulbeetConnectController internal constructor(
                 playbackBridge.enqueueLast(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
             }
         }
+        scheduleSnapshotPublish()
+    }
+
+    private suspend fun replaceUpcomingRemoteSongs(
+        songIds: List<String>,
+        expectedGeneration: Long,
+    ) {
+        if (commandGeneration.get() != expectedGeneration) return
+        val cleaned = songIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        val core = coreAwaitProvider() ?: return
+        if (commandGeneration.get() != expectedGeneration) return
+        val knownFallbacks = collectKnownRemoteQueueItems()
+        val tracks = withContext(ioDispatcher) {
+            hydrateConnectTracks(
+                core = core,
+                songIds = cleaned,
+                fallbackItems = knownFallbacks,
+            )
+        }
+        if (tracks.isEmpty() || commandGeneration.get() != expectedGeneration) return
+        val offlineIds = withContext(ioDispatcher) {
+            runCatching { core.listOfflineTracks().mapTo(HashSet()) { it.trackId } }
+                .getOrDefault(emptySet())
+        }
+        if (commandGeneration.get() != expectedGeneration) return
+        var applied = false
+        withContext(mainDispatcher) {
+            if (commandGeneration.get() != expectedGeneration) return@withContext
+            playbackBridge.replaceUpcoming(tracks = tracks, offlineIds = offlineIds, sourceLabel = "Connect")
+            applied = true
+        }
+        if (!applied || commandGeneration.get() != expectedGeneration) return
         scheduleSnapshotPublish()
     }
 

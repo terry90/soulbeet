@@ -152,38 +152,6 @@ fn empty_tracks_message(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn shuffle_tracks(tracks: &mut [PlayerTrack]) {
-    let len = tracks.len();
-    for i in (1..len).rev() {
-        let j = (js_sys::Math::random() * ((i + 1) as f64)).floor() as usize;
-        tracks.swap(i, j.min(i));
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn shuffle_tracks(tracks: &mut [PlayerTrack]) {
-    let len = tracks.len();
-    if len <= 1 {
-        return;
-    }
-    let mut state = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15)
-        ^ (len as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    if state == 0 {
-        state = 0x9e37_79b9_7f4a_7c15;
-    }
-    for i in (1..len).rev() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        let j = (state as usize) % (i + 1);
-        tracks.swap(i, j);
-    }
-}
-
 /// Merges a fetched `getAlbumList2` page into `existing`, deduplicating album IDs
 /// while advancing the server offset by the raw page length returned by Navidrome.
 fn merge_album_page(
@@ -635,7 +603,7 @@ pub fn LibraryPage() -> Element {
         let target_cap = (total as usize).min(TRACKS_QUEUE_CAP);
 
         if (loaded.len() as u64) >= total || loaded.len() >= target_cap {
-            let mut queue: Vec<PlayerTrack> = loaded
+            let queue: Vec<PlayerTrack> = loaded
                 .iter()
                 .map(|item| {
                     let mut t = library_song_to_player_track(item);
@@ -643,11 +611,12 @@ pub fn LibraryPage() -> Element {
                     t
                 })
                 .collect();
-            if shuffle {
-                shuffle_tracks(&mut queue);
-            }
             if !queue.is_empty() {
-                player.play_queue(queue, 0);
+                if shuffle {
+                    player.play_queue_shuffled(queue);
+                } else {
+                    player.play_queue(queue, 0);
+                }
             }
             return;
         }
@@ -718,7 +687,7 @@ pub fn LibraryPage() -> Element {
             if player.offline_only() {
                 return;
             }
-            let mut queue: Vec<PlayerTrack> = collected
+            let queue: Vec<PlayerTrack> = collected
                 .iter()
                 .map(|item| {
                     let mut t = library_song_to_player_track(item);
@@ -726,11 +695,12 @@ pub fn LibraryPage() -> Element {
                     t
                 })
                 .collect();
-            if shuffle {
-                shuffle_tracks(&mut queue);
-            }
             if !queue.is_empty() {
-                player.play_queue(queue, 0);
+                if shuffle {
+                    player.play_queue_shuffled(queue);
+                } else {
+                    player.play_queue(queue, 0);
+                }
             }
         });
     });
@@ -2944,16 +2914,5 @@ mod tests {
         assert!(empty_tracks_message(false, false, "").contains("Connect Navidrome"));
         assert!(empty_tracks_message(true, false, "ambient").contains("ambient"));
         assert!(empty_tracks_message(true, false, "").contains("No tracks found"));
-    }
-
-    #[test]
-    fn shuffle_tracks_preserves_all_items() {
-        let mut tracks: Vec<PlayerTrack> = (0..10)
-            .map(|i| library_song_to_player_track(&song_item(&format!("s{i}"), &format!("Track {i}"))))
-            .collect();
-        shuffle_tracks(&mut tracks);
-        assert_eq!(tracks.len(), 10);
-        let ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids.len(), 10);
     }
 }

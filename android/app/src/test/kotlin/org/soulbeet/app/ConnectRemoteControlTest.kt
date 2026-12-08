@@ -1152,6 +1152,75 @@ class ConnectRemoteControlTest {
         }
     }
 
+    @Test
+    fun replaceUpcomingSupersededByLoadQueueDiscardsStaleReplaceUpcoming() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val replaceHydrationStarted = CompletableDeferred<Unit>()
+        val releaseReplaceHydration = CompletableDeferred<Unit>()
+        val core = StubCoreClient(
+            tracks = mapOf(
+                "r-1" to sampleTrack("r-1", "Radio 1", "Artist R"),
+                "r-2" to sampleTrack("r-2", "Radio 2", "Artist R"),
+                "q-1" to sampleTrack("q-1", "Queue 1", "Artist Q"),
+            ),
+            onGetTracksByIds = { ids ->
+                if (ids.firstOrNull() == "r-1") {
+                    replaceHydrationStarted.complete(Unit)
+                    releaseReplaceHydration.await()
+                }
+            },
+        )
+        val bridge = FakeConnectPlaybackBridge()
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = controllerScope,
+            playbackBridge = bridge,
+            mediaRepository = SoulbeetMediaRepository(),
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        try {
+            controller.attachCore(core)
+            val listener = core.capturedEventListener!!
+
+            listener.onConnectEvent(
+                FfiConnectEvent.Command(
+                    fromDeviceId = "desk-1",
+                    command = FfiConnectCommand.ReplaceUpcoming(songIds = listOf("r-1", "r-2")),
+                ),
+            )
+            replaceHydrationStarted.await()
+
+            // A newer LoadQueue arrives while ReplaceUpcoming is still hydrating on IO.
+            listener.onConnectEvent(
+                FfiConnectEvent.Command(
+                    fromDeviceId = "desk-1",
+                    command = FfiConnectCommand.LoadQueue(
+                        songIds = listOf("q-1"),
+                        startIndex = 0u,
+                        startPositionMs = 0uL,
+                        autoplay = true,
+                    ),
+                ),
+            )
+            releaseReplaceHydration.complete(Unit)
+            advanceUntilIdle()
+
+            assertTrue(
+                "Superseded ReplaceUpcoming must not mutate queue after newer LoadQueue",
+                bridge.replaceUpcomingCalls.isEmpty(),
+            )
+            assertEquals(1, bridge.playQueueCalls.size)
+            assertEquals(listOf("q-1"), bridge.playQueueCalls.single().tracks.map { it.id })
+        } finally {
+            controller.detachAndDisconnect(core)
+            controllerScope.cancel()
+        }
+    }
+
     private fun sampleSnapshot(
         songId: String? = "song-1",
         title: String? = "Song",
@@ -1244,6 +1313,7 @@ class ConnectRemoteControlTest {
         var playCount = 0
         var pauseCount = 0
         val playQueueCalls = mutableListOf<PlayQueueCall>()
+        val replaceUpcomingCalls = mutableListOf<List<String>>()
         val endlessCalls = mutableListOf<Boolean>()
 
         override fun play() { playCount++ }
@@ -1259,6 +1329,9 @@ class ConnectRemoteControlTest {
         override fun removeQueueItemAt(index: Int) = Unit
         override fun enqueueNext(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
         override fun enqueueLast(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) = Unit
+        override fun replaceUpcoming(tracks: List<FfiTrack>, offlineIds: Set<String>, sourceLabel: String?) {
+            replaceUpcomingCalls.add(tracks.map { it.id })
+        }
         override fun playQueueAtPosition(
             tracks: List<FfiTrack>,
             startIndex: Int,

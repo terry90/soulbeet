@@ -64,6 +64,7 @@ data class MediaPlaybackUiState(
     val durationMs: Long = 0L,
     val queueTrackIds: List<String> = emptyList(),
     val queueTrackMetas: List<QueueTrackMeta> = emptyList(),
+    val shuffleOrder: List<Int> = emptyList(),
     val currentIndex: Int = 0,
     val isPendingDiscovery: Boolean = false,
     val isStarred: Boolean = false,
@@ -142,6 +143,7 @@ class SoulbeetMediaRepository {
         isOfflineCached: Boolean,
         sourceLabel: String?,
         queueTrackMetas: List<QueueTrackMeta> = emptyList(),
+        shuffleOrder: List<Int> = emptyList(),
     ) {
         _playbackState.update { prev ->
             prev.copy(
@@ -154,6 +156,7 @@ class SoulbeetMediaRepository {
                 positionMs = if (prev.currentTrackId == trackId) prev.positionMs else 0L,
                 queueTrackIds = queueTrackIds,
                 queueTrackMetas = queueTrackMetas,
+                shuffleOrder = shuffleOrder,
                 currentIndex = currentIndex.coerceAtLeast(0),
                 isPendingDiscovery = isPendingDiscovery,
                 isStarred = isStarred,
@@ -199,11 +202,13 @@ class SoulbeetMediaRepository {
         queueTrackIds: List<String>,
         currentIndex: Int,
         queueTrackMetas: List<QueueTrackMeta> = emptyList(),
+        shuffleOrder: List<Int> = emptyList(),
     ) {
         _playbackState.update { prev ->
             prev.copy(
                 queueTrackIds = queueTrackIds,
                 queueTrackMetas = queueTrackMetas,
+                shuffleOrder = shuffleOrder,
                 currentIndex = currentIndex.coerceAtLeast(0),
             )
         }
@@ -289,6 +294,7 @@ class SoulbeetMediaRepository {
                 durationMs = 0L,
                 queueTrackIds = emptyList(),
                 queueTrackMetas = emptyList(),
+                shuffleOrder = emptyList(),
                 currentIndex = 0,
                 isPendingDiscovery = false,
                 isStarred = false,

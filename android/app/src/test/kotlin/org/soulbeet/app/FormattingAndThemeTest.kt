@@ -1084,20 +1084,35 @@ class FormattingAndThemeTest {
             assertEquals("Expected MEET mode for $motif", ViewBoxScaleMode.MEET, vb.scaleMode)
         }
 
-        val collectionAndRolling = listOf(
+        val stormVb = motifViewBoxSpecFor(MixMotif.STORM_NIGHT)
+        assertEquals("Expected 320 viewBox width for STORM_NIGHT", 320f, stormVb.width, 0f)
+        assertEquals("Expected 180 viewBox height for STORM_NIGHT", 180f, stormVb.height, 0f)
+        assertEquals("Expected MEET mode for STORM_NIGHT", ViewBoxScaleMode.MEET, stormVb.scaleMode)
+
+        val collectionAndDecades = listOf(
             MixMotif.FORGOTTEN_GEMS,
-            MixMotif.FRESH_ARRIVALS,
             MixMotif.DECADE_80S,
             MixMotif.DECADE_90S,
             MixMotif.DECADE_2000S,
+        )
+        for (motif in collectionAndDecades) {
+            val vb = motifViewBoxSpecFor(motif)
+            assertEquals("Expected 260 viewBox width for $motif", 260f, vb.width, 0f)
+            assertEquals("Expected 260 viewBox height for $motif", 260f, vb.height, 0f)
+            assertEquals("Expected MEET mode for $motif", ViewBoxScaleMode.MEET, vb.scaleMode)
+        }
+
+        val centeredCollectionAndRolling = listOf(
+            MixMotif.FRESH_ARRIVALS,
             MixMotif.ROLLING_COMFORT,
             MixMotif.ROLLING_RADAR,
             MixMotif.ROLLING_DEEP_CUTS,
         )
-        for (motif in collectionAndRolling) {
+        for (motif in centeredCollectionAndRolling) {
             val vb = motifViewBoxSpecFor(motif)
             assertEquals("Expected 260 viewBox width for $motif", 260f, vb.width, 0f)
-            assertEquals("Expected 260 viewBox height for $motif", 260f, vb.height, 0f)
+            assertEquals("Expected 212 viewBox height for $motif", 212f, vb.height, 0f)
+            assertEquals("Expected -18 viewY for $motif", -18f, vb.viewY, 0f)
             assertEquals("Expected MEET mode for $motif", ViewBoxScaleMode.MEET, vb.scaleMode)
         }
     }
