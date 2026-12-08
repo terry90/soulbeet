@@ -8,6 +8,7 @@
   const NEAR_END_PREEMPT_SECS = 0.35;
   const MIN_BOUNDARY_DURATION_SECS = 1.5;
   const MAX_FALLBACK_TRACK_IDS = 256;
+  const DEFAULT_PRELOAD_LEAD_SECS = 25;
 
   const UNSUPPORTED_SUFFIXES = new Set([
     "wma",
@@ -25,9 +26,12 @@
     "audio/x-ms-wma",
     "audio/x-wavpack",
     "audio/x-ape",
+    "audio/x-monkeys-audio",
     "audio/x-musepack",
     "audio/x-dsf",
     "audio/x-dff",
+    "audio/tak",
+    "audio/x-shn",
   ]);
 
   const PROBES_MP3 = ["audio/mpeg"];
@@ -181,6 +185,18 @@
   function createAudioEngine(onEvent, options) {
     const opts = options || {};
     const isIos = typeof opts.isIos === "boolean" ? opts.isIos : detectIosWebKit();
+    const preloadLeadSecs =
+      Number.isFinite(opts.preloadLeadSecs) && opts.preloadLeadSecs > 0
+        ? opts.preloadLeadSecs
+        : DEFAULT_PRELOAD_LEAD_SECS;
+    const fetchFn =
+      typeof opts.fetch === "function"
+        ? opts.fetch
+        : typeof window !== "undefined" && typeof window.fetch === "function"
+        ? window.fetch.bind(window)
+        : typeof fetch === "function"
+        ? fetch
+        : null;
 
     let destroyed = false;
     let internalGen = 0;
@@ -194,6 +210,11 @@
     let pendingSeekSecs = null;
     let pendingAutoplayGen = null;
     const fallbackTrackIds = new Set();
+
+    // Standby preloading state (non-iOS dual-deck) and iOS warm-up state.
+    let standby = null; // null | { trackId, url, fallbackUrl, activeUrl, usingFallback, state }
+    let iosWarmup = null; // null | { key, trackId, url, activeUrl, controller }
+    const unlockedDecks = new WeakSet();
 
     function rememberFallbackTrackId(trackId) {
       if (!trackId) return;
@@ -226,22 +247,6 @@
       };
     }
 
-    function resolvePlaybackUrl(spec) {
-      const rawUrl = (spec && spec.url) || "";
-      const fallbackUrl =
-        spec && typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "";
-      const trackId = (spec && spec.trackId) || "";
-      if (
-        fallbackUrl &&
-        fallbackUrl !== rawUrl &&
-        (fallbackTrackIds.has(trackId) ||
-          !isFormatNativelyPlayable(audio, spec.suffix, spec.contentType))
-      ) {
-        return { activeUrl: fallbackUrl, usingFallback: true };
-      }
-      return { activeUrl: rawUrl, usingFallback: false };
-    }
-
     // Boundary and seek tracking (for iOS loop=true wrap detection).
     let hasPlayedCurrent = false;
     let lastTimeSecs = 0;
@@ -249,7 +254,7 @@
     let ignoreWrapUntilSeeked = false;
     let bufferingActive = false;
 
-    // Gain / Web Audio state (desktop-only lazy GainNode).
+    // Gain / Web Audio state (desktop-only lazy per-deck GainNode).
     let userVolume = 1.0;
     let userMuted = false;
     let currentRgLinear = 1.0;
@@ -257,8 +262,9 @@
     let gainStage = "uninit"; // "uninit" | "pending" | "active" | "unavailable"
     let audioCtx = null;
     let pendingAudioCtx = null;
-    let mediaSourceNode = null;
-    let gainNode = null;
+    const deckSourceNodes = new WeakMap();
+    const deckGainNodes = new WeakMap();
+    const deckAttachFailed = new WeakSet();
 
     function computeEffectiveGain() {
       if (userMuted) return 0.0;
@@ -282,6 +288,7 @@
       seekto: false,
       stop: false,
     };
+    let mediaActionsBound = false;
     let lastMetaKey = "";
     let lastPlaybackState = "";
     let lastPosPushMs = 0;
@@ -297,24 +304,61 @@
       }
     }
 
-    // Create ONE persistent DOM-mounted <audio playsinline> element.
-    const audio = document.createElement("audio");
-    audio.id = "soulbeet-audio-engine";
-    audio.setAttribute("playsinline", "");
-    audio.setAttribute("webkit-playsinline", "");
-    audio.setAttribute("aria-hidden", "true");
-    audio.preload = "auto";
-    audio.style.cssText =
-      "display:none;position:fixed;width:0;height:0;pointer-events:none;opacity:0;";
+    // Platform-split persistent DOM <audio> elements:
+    // - iOS: strictly 1 element (preserves CoreMedia background session & loop=true boundary)
+    // - non-iOS: 2 elements (activeDeck + standbyDeck for seamless dual-deck preloading)
+    function createAudioElement(id) {
+      const el = document.createElement("audio");
+      el.id = id;
+      el.setAttribute("playsinline", "");
+      if (isIos) {
+        el.setAttribute("webkit-playsinline", "");
+      }
+      el.setAttribute("aria-hidden", "true");
+      el.preload = "auto";
+      el.style.cssText =
+        "display:none;position:fixed;width:0;height:0;pointer-events:none;opacity:0;";
+      return el;
+    }
 
-    function mountAudioElement() {
-      if (destroyed || audio.isConnected) return;
+    const deckA = createAudioElement("soulbeet-audio-engine");
+    const deckB = isIos ? null : createAudioElement("soulbeet-audio-engine-standby");
+    if (deckB) {
+      deckB.loop = false;
+      deckB.muted = true;
+    }
+    let activeDeck = deckA;
+    let standbyDeck = deckB;
+    const allDecks = deckB ? [deckA, deckB] : [deckA];
+
+    function mountAudioElements() {
+      if (destroyed) return;
       const parent = document.body || document.documentElement;
-      if (parent) {
-        parent.appendChild(audio);
+      if (!parent) return;
+      for (let i = 0; i < allDecks.length; i += 1) {
+        const deck = allDecks[i];
+        if (!deck.isConnected) {
+          parent.appendChild(deck);
+        }
       }
     }
-    mountAudioElement();
+    mountAudioElements();
+
+    function resolvePlaybackUrl(spec) {
+      const rawUrl = (spec && spec.url) || "";
+      const fallbackUrl =
+        spec && typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "";
+      const trackId = (spec && spec.trackId) || "";
+      if (
+        fallbackUrl &&
+        fallbackUrl !== rawUrl &&
+        (fallbackTrackIds.has(trackId) ||
+          !isFormatNativelyPlayable(activeDeck, spec.suffix, spec.contentType))
+      ) {
+        return { activeUrl: fallbackUrl, usingFallback: true };
+      }
+      return { activeUrl: rawUrl, usingFallback: false };
+    }
 
     function ensureAudioSession() {
       try {
@@ -326,9 +370,15 @@
       } catch (_) {}
     }
 
+    function currentActivePosition() {
+      return Number.isFinite(activeDeck.currentTime)
+        ? Math.max(0, activeDeck.currentTime)
+        : 0;
+    }
+
     function effectiveDuration(fallback) {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        return audio.duration;
+      if (Number.isFinite(activeDeck.duration) && activeDeck.duration > 0) {
+        return activeDeck.duration;
       }
       if (Number.isFinite(fallback) && fallback > 0) {
         return fallback;
@@ -340,21 +390,256 @@
     }
 
     function syncLoopFlag() {
+      if (standbyDeck) {
+        standbyDeck.loop = false;
+      }
       if (!currentTrack || remoteControlled) {
-        audio.loop = false;
+        activeDeck.loop = false;
         return;
       }
       if (repeatOne) {
-        audio.loop = true;
+        activeDeck.loop = true;
         return;
       }
-      // On iOS WebKit, keep audio.loop = true whenever a next track is queued AND
+      // On iOS WebKit, keep activeDeck.loop = true whenever a next track is queued AND
       // track duration is known and >= MIN_BOUNDARY_DURATION_SECS so the element
       // never hits natural `ended` (which causes RunningBoard to drop
       // ProcessAssertionType::MediaPlayback in standalone Home Screen PWAs).
       // Short/unknown-duration tracks leave loop=false so `ended` fires cleanly.
       const dur = effectiveDuration(0);
-      audio.loop = isIos && nextTrack !== null && dur >= MIN_BOUNDARY_DURATION_SECS;
+      activeDeck.loop = isIos && nextTrack !== null && dur >= MIN_BOUNDARY_DURATION_SECS;
+    }
+
+    // =========================================================================
+    // STANDBY PRELOADING (NON-iOS) & LEAD-WINDOW WARM-UP (iOS)
+    // =========================================================================
+
+    function retireDeck(deck) {
+      if (!deck) return;
+      deck.loop = false;
+      deck.muted = true;
+      try {
+        deck.pause();
+      } catch (_) {}
+      try {
+        deck.removeAttribute("src");
+      } catch (_) {}
+      try {
+        deck.load();
+      } catch (_) {}
+    }
+
+    function disarmStandby() {
+      standby = null;
+      if (!standbyDeck) return;
+      standbyDeck.loop = false;
+      standbyDeck.muted = true;
+      if (standbyDeck.getAttribute("src")) {
+        retireDeck(standbyDeck);
+      } else {
+        try {
+          standbyDeck.pause();
+        } catch (_) {}
+      }
+    }
+
+    function abortIosWarmup() {
+      if (!iosWarmup) return;
+      const controller = iosWarmup.controller;
+      iosWarmup = null;
+      if (controller && typeof controller.abort === "function") {
+        try {
+          controller.abort();
+        } catch (_) {}
+      }
+    }
+
+    function isStandbyMatchingTrack(trackSpec, resolved) {
+      if (!standby || !trackSpec || !trackSpec.trackId) return false;
+      if (standby.trackId !== trackSpec.trackId) return false;
+      if (standby.activeUrl === resolved.activeUrl) return true;
+      if (
+        standby.usingFallback &&
+        trackSpec.fallbackUrl &&
+        standby.activeUrl === trackSpec.fallbackUrl
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    function isIosWarmupMatchingTrack(trackSpec, resolved) {
+      if (!iosWarmup || !trackSpec || !trackSpec.trackId) return false;
+      return (
+        iosWarmup.trackId === trackSpec.trackId &&
+        iosWarmup.activeUrl === resolved.activeUrl
+      );
+    }
+
+    function armStandbyDeck(trackSpec, resolved) {
+      if (isIos || !standbyDeck || !trackSpec || !resolved.activeUrl) return;
+      if (standby && isStandbyMatchingTrack(trackSpec, resolved)) {
+        return;
+      }
+      disarmStandby();
+      standby = {
+        trackId: trackSpec.trackId,
+        url: trackSpec.url,
+        fallbackUrl: trackSpec.fallbackUrl,
+        activeUrl: resolved.activeUrl,
+        usingFallback: resolved.usingFallback,
+        state: "loading",
+      };
+      standbyDeck.loop = false;
+      standbyDeck.muted = true;
+      standbyDeck.preload = "auto";
+      standbyDeck.src = standby.activeUrl;
+    }
+
+    function warmIosNextTrack(trackSpec, resolved) {
+      if (!isIos || !trackSpec || !resolved.activeUrl) return;
+      if (currentTrack && resolved.activeUrl === currentTrack.activeUrl) return;
+      if (typeof fetchFn !== "function") return;
+
+      const key = (trackSpec.trackId || "") + "\0" + resolved.activeUrl;
+      if (iosWarmup && iosWarmup.key === key) return;
+      abortIosWarmup();
+
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const url = resolved.activeUrl;
+      const fetchOpts = isSameOriginUrl(url)
+        ? {
+            method: "GET",
+            headers: { Range: "bytes=0-1" },
+            credentials: "same-origin",
+          }
+        : {
+            method: "HEAD",
+            mode: "cors",
+            credentials: "omit",
+          };
+      if (controller) {
+        fetchOpts.signal = controller.signal;
+      }
+
+      iosWarmup = {
+        key,
+        trackId: trackSpec.trackId,
+        url: trackSpec.url,
+        activeUrl: url,
+        controller,
+      };
+
+      try {
+        const promise = fetchFn(url, fetchOpts);
+        if (promise && typeof promise.then === "function") {
+          promise.then(
+            (resp) => {
+              if (resp && resp.body && typeof resp.body.cancel === "function") {
+                try {
+                  const cancelRes = resp.body.cancel();
+                  if (cancelRes && typeof cancelRes.catch === "function") {
+                    cancelRes.catch(() => {});
+                  }
+                } catch (_) {}
+              }
+            },
+            () => {}
+          );
+        }
+      } catch (_) {}
+    }
+
+    function maybePreloadNext(ctArg, durArg) {
+      if (destroyed || remoteControlled || repeatOne) return;
+      if (
+        !currentTrack ||
+        !nextTrack ||
+        !hasPlayedCurrent ||
+        activeDeck.paused ||
+        bufferingActive ||
+        activeDeck.readyState < 3
+      ) {
+        return;
+      }
+      if (typeof navigator !== "undefined") {
+        if (navigator.onLine === false) return;
+        if (navigator.connection && navigator.connection.saveData === true) return;
+      }
+      const ct = Number.isFinite(ctArg) ? Math.max(0, ctArg) : currentActivePosition();
+      const dur = Number.isFinite(durArg) && durArg > 0 ? durArg : effectiveDuration(0);
+      if (!Number.isFinite(dur) || dur <= 0 || dur - ct > preloadLeadSecs) {
+        return;
+      }
+      const resolved = resolvePlaybackUrl(nextTrack);
+      if (!resolved.activeUrl) return;
+      if (isIos) {
+        warmIosNextTrack(nextTrack, resolved);
+      } else {
+        armStandbyDeck(nextTrack, resolved);
+      }
+    }
+
+    function maybeDisarmStandbyOnSeek(targetSecs, dur) {
+      if (isIos || !standbyDeck || !standby) return;
+      if (standby.state === "loading" && standbyDeck.readyState < 3) {
+        if (Number.isFinite(dur) && dur > 0 && dur - targetSecs > preloadLeadSecs + 10) {
+          disarmStandby();
+        }
+      }
+    }
+
+    function onStandbyLoadedMetadata(deck) {
+      if (destroyed || remoteControlled || deck !== standbyDeck || !standby) return;
+      if (!deck.getAttribute("src") || deck.readyState < 1) return;
+      if (standby.usingFallback) {
+        rememberFallbackTrackId(standby.trackId);
+      }
+      if (deck.readyState >= 3 && standby.state === "loading") {
+        standby.state = "ready";
+      }
+    }
+
+    function onStandbyCanPlay(deck) {
+      if (destroyed || remoteControlled || deck !== standbyDeck || !standby) return;
+      if (!deck.getAttribute("src") || deck.readyState < 3) return;
+      if (standby.usingFallback) {
+        rememberFallbackTrackId(standby.trackId);
+      }
+      if (standby.state === "loading") {
+        standby.state = "ready";
+      }
+    }
+
+    function onStandbyError(deck) {
+      if (
+        destroyed ||
+        remoteControlled ||
+        deck !== standbyDeck ||
+        !standby ||
+        !deck.getAttribute("src") ||
+        !deck.error
+      ) {
+        return;
+      }
+      const code = deck.error.code || 0;
+      if (
+        (code === 3 || code === 4) &&
+        !standby.usingFallback &&
+        standby.fallbackUrl &&
+        standby.fallbackUrl !== standby.activeUrl
+      ) {
+        standby.usingFallback = true;
+        standby.activeUrl = standby.fallbackUrl;
+        standby.state = "loading";
+        standbyDeck.loop = false;
+        standbyDeck.muted = true;
+        standbyDeck.preload = "auto";
+        standbyDeck.src = standby.activeUrl;
+        return;
+      }
+      standby.state = "failed";
+      retireDeck(standbyDeck);
     }
 
     // =========================================================================
@@ -384,13 +669,13 @@
           // genuinely progressed across a throttled timeupdate gap) accrues in full.
           const ct = Number.isFinite(observedCt)
             ? observedCt
-            : Number.isFinite(audio.currentTime)
-            ? Math.max(0, audio.currentTime)
+            : Number.isFinite(activeDeck.currentTime)
+            ? Math.max(0, activeDeck.currentTime)
             : lastTimeSecs;
           let maxProgress = dt;
           if (ct >= lastTimeSecs) {
             maxProgress = ct - lastTimeSecs + 2.0;
-          } else if (audio.loop && dur > 0) {
+          } else if (activeDeck.loop && dur > 0) {
             maxProgress = Math.max(0, dur - lastTimeSecs) + ct + 2.0;
           } else {
             maxProgress = 2.0;
@@ -434,42 +719,80 @@
     }
 
     // =========================================================================
-    // DESKTOP-ONLY LAZY WEB AUDIO GAIN GRAPH (BYPASSED ON iOS/iPadOS)
+    // DESKTOP-ONLY LAZY PER-DECK WEB AUDIO GAIN GRAPH (BYPASSED ON iOS/iPadOS)
     // =========================================================================
 
-    function applyGainToNodes(allowInitGraph) {
-      audio.muted = Boolean(userMuted);
+    function attachDeckToAudioContext(deck, ctx) {
+      if (!deck || !ctx || deckAttachFailed.has(deck)) {
+        return null;
+      }
+      if (deckSourceNodes.has(deck)) {
+        return deckGainNodes.get(deck) || null;
+      }
+      try {
+        const src = ctx.createMediaElementSource(deck);
+        const g = ctx.createGain();
+        g.gain.value = computeEffectiveGain();
+        src.connect(g);
+        g.connect(ctx.destination);
+        deckSourceNodes.set(deck, src);
+        deckGainNodes.set(deck, g);
+        return g;
+      } catch (_) {
+        deckAttachFailed.add(deck);
+        return null;
+      }
+    }
+
+    function applyGainToNodes(allowInitGraph, immediate) {
+      activeDeck.muted = Boolean(userMuted);
 
       // Never attach AudioContext / createMediaElementSource on iOS WebKit:
       // WebKit suspends AudioContext on screen lock, silencing background audio.
       if (isIos) {
-        audio.volume = 1.0;
+        activeDeck.volume = 1.0;
         return;
       }
 
-      if (gainStage === "active" && audioCtx && gainNode) {
+      const url = currentTrack ? currentTrack.activeUrl : activeDeck.src;
+      let deckGain = deckGainNodes.get(activeDeck);
+
+      if (
+        !deckGain &&
+        gainStage === "active" &&
+        audioCtx &&
+        replayGainActive &&
+        isSameOriginUrl(url) &&
+        !deckAttachFailed.has(activeDeck)
+      ) {
+        deckGain = attachDeckToAudioContext(activeDeck, audioCtx);
+      }
+
+      if (gainStage === "active" && audioCtx && deckGain) {
         if (audioCtx.state !== "running") {
           try {
             const r = audioCtx.resume();
             if (r && typeof r.catch === "function") r.catch(() => {});
           } catch (_) {}
         }
-        audio.volume = 1.0;
+        activeDeck.volume = 1.0;
         const targetGain = computeEffectiveGain();
         try {
           const now = audioCtx.currentTime;
-          gainNode.gain.cancelScheduledValues(now);
-          gainNode.gain.setTargetAtTime(targetGain, now, 0.02);
+          deckGain.gain.cancelScheduledValues(now);
+          if (immediate === true) {
+            deckGain.gain.setValueAtTime(targetGain, now);
+          } else {
+            deckGain.gain.setTargetAtTime(targetGain, now, 0.02);
+          }
         } catch (_) {
-          gainNode.gain.value = targetGain;
+          deckGain.gain.value = targetGain;
         }
         return;
       }
 
-      // Fallback volume whenever GainNode is uninitialized or unavailable.
-      audio.volume = clamp(userVolume * currentRgLinear, 0.0, 1.0);
-
-      const url = currentTrack ? currentTrack.activeUrl : audio.src;
+      // Fallback volume whenever GainNode is uninitialized or unavailable for this deck.
+      activeDeck.volume = clamp(userVolume * currentRgLinear, 0.0, 1.0);
 
       // If an earlier non-gesture attempt left a pending suspended AudioContext,
       // re-trigger resume() on this genuine user gesture so it cannot wedge.
@@ -494,7 +817,8 @@
         allowInitGraph &&
         gainStage === "uninit" &&
         replayGainActive &&
-        isSameOriginUrl(url)
+        isSameOriginUrl(url) &&
+        !deckAttachFailed.has(activeDeck)
       ) {
         const AudioCtxCtor = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtxCtor) {
@@ -518,8 +842,14 @@
             } catch (_) {}
             return;
           }
-          const activeUrl = currentTrack ? currentTrack.activeUrl : audio.src;
-          if (ctx.state !== "running" || !replayGainActive || !isSameOriginUrl(activeUrl)) {
+          const targetDeck = activeDeck;
+          const activeUrl = currentTrack ? currentTrack.activeUrl : targetDeck.src;
+          if (
+            ctx.state !== "running" ||
+            !replayGainActive ||
+            !isSameOriginUrl(activeUrl) ||
+            deckAttachFailed.has(targetDeck)
+          ) {
             // Do not permanently bind <audio> to a suspended context or cross-origin URL.
             pendingAudioCtx = null;
             gainStage = "uninit";
@@ -528,26 +858,21 @@
             } catch (_) {}
             return;
           }
-          try {
-            const src = ctx.createMediaElementSource(audio);
-            const g = ctx.createGain();
-            g.gain.value = computeEffectiveGain();
-            src.connect(g);
-            g.connect(ctx.destination);
+          const g = attachDeckToAudioContext(targetDeck, ctx);
+          if (!g) {
+            // Keep global gainStage recoverable so the other deck can still bind later.
             pendingAudioCtx = null;
-            audioCtx = ctx;
-            mediaSourceNode = src;
-            gainNode = g;
-            gainStage = "active";
-            audio.volume = 1.0;
-            ctx.addEventListener("statechange", onAudioContextStateChange);
-          } catch (_) {
-            pendingAudioCtx = null;
-            gainStage = "unavailable";
+            gainStage = "uninit";
             try {
               ctx.close();
             } catch (_) {}
+            return;
           }
+          pendingAudioCtx = null;
+          audioCtx = ctx;
+          gainStage = "active";
+          targetDeck.volume = 1.0;
+          ctx.addEventListener("statechange", onAudioContextStateChange);
         };
 
         if (ctx.state === "running") {
@@ -583,7 +908,7 @@
       if (destroyed || !audioCtx) return;
       if (
         audioCtx.state !== "running" &&
-        !audio.paused &&
+        !activeDeck.paused &&
         typeof document !== "undefined" &&
         document.visibilityState === "visible"
       ) {
@@ -683,13 +1008,13 @@
       const rawPos =
         pendingSeekSecs !== null
           ? pendingSeekSecs
-          : Number.isFinite(audio.currentTime)
-          ? audio.currentTime
+          : Number.isFinite(activeDeck.currentTime)
+          ? activeDeck.currentTime
           : 0;
       const pos = clamp(rawPos, 0, dur);
       const rate =
-        Number.isFinite(audio.playbackRate) && audio.playbackRate > 0
-          ? audio.playbackRate
+        Number.isFinite(activeDeck.playbackRate) && activeDeck.playbackRate > 0
+          ? activeDeck.playbackRate
           : 1.0;
       lastPosPushMs = now;
       try {
@@ -704,6 +1029,7 @@
     function bindMediaActions() {
       const ms = getMediaSession();
       if (!ms) return;
+      mediaActionsBound = true;
 
       // Explicitly omit seekbackward/seekforward so iOS Lock Screen and CarPlay
       // render Previous/Next track controls instead of +/-10s skip buttons.
@@ -724,7 +1050,7 @@
           ? () => {
               // Start/resume audio directly inside the MediaSession gesture (applying
               // pending seek and gain) so iOS never hands Now Playing back to Apple Music.
-              if (!remoteControlled && currentTrack && audio.paused && audio.src) {
+              if (!remoteControlled && currentTrack && activeDeck.paused && activeDeck.src) {
                 api.play(true);
               }
               emit({ type: "mediaAction", action: "play" });
@@ -737,8 +1063,8 @@
         "pause",
         mediaActions.pause
           ? () => {
-              if (!remoteControlled && !audio.paused) {
-                audio.pause();
+              if (!remoteControlled && !activeDeck.paused) {
+                activeDeck.pause();
               }
               emit({ type: "mediaAction", action: "pause" });
             }
@@ -750,8 +1076,8 @@
         "stop",
         mediaActions.stop
           ? () => {
-              if (!remoteControlled && !audio.paused) {
-                audio.pause();
+              if (!remoteControlled && !activeDeck.paused) {
+                activeDeck.pause();
               }
               emit({ type: "mediaAction", action: "stop" });
             }
@@ -787,12 +1113,13 @@
               const target = Math.max(0, details.seekTime);
               if (
                 details.fastSeek &&
-                typeof audio.fastSeek === "function" &&
-                audio.readyState >= 1
+                typeof activeDeck.fastSeek === "function" &&
+                activeDeck.readyState >= 1
               ) {
                 ignoreWrapUntilSeeked = true;
                 lastTimeSecs = target;
-                audio.fastSeek(target);
+                maybeDisarmStandbyOnSeek(target, effectiveDuration(0));
+                activeDeck.fastSeek(target);
               } else {
                 seekInternal(target);
               }
@@ -805,6 +1132,7 @@
     function clearMediaSession() {
       const ms = getMediaSession();
       if (!ms) return;
+      mediaActionsBound = false;
       lastMetaKey = "";
       lastPlaybackState = "";
       for (const a of [
@@ -848,7 +1176,7 @@
       }
 
       const shouldResumePlayback =
-        currentTrack.autoplay || hasPlayedCurrent || !audio.paused;
+        currentTrack.autoplay || hasPlayedCurrent || !activeDeck.paused;
 
       pauseScrobbleClock(0);
       mediaAttemptSeq += 1;
@@ -858,10 +1186,10 @@
 
       if (
         pendingSeekSecs === null &&
-        Number.isFinite(audio.currentTime) &&
-        audio.currentTime > 0.5
+        Number.isFinite(activeDeck.currentTime) &&
+        activeDeck.currentTime > 0.5
       ) {
-        pendingSeekSecs = audio.currentTime;
+        pendingSeekSecs = activeDeck.currentTime;
       }
 
       hasPlayedCurrent = false;
@@ -880,40 +1208,94 @@
         );
       }
 
+      const prevSrc = activeDeck.getAttribute("src") || "";
       if (pendingAutoplayGen === internalGen) {
-        audio.preload = "auto";
-        audio.src = currentTrack.activeUrl;
-        audio.load();
-        applyGainToNodes(false);
+        activeDeck.preload = "auto";
+        activeDeck.src = currentTrack.activeUrl;
+        if (isIos || prevSrc === currentTrack.activeUrl) {
+          activeDeck.load();
+        }
+        applyGainToNodes(false, false);
       } else if (shouldResumePlayback) {
-        audio.preload = "auto";
-        audio.src = currentTrack.activeUrl;
-        audio.load();
-        applyGainToNodes(false);
-        playWithRejectionTracking(internalGen);
+        activeDeck.preload = "auto";
+        activeDeck.src = currentTrack.activeUrl;
+        if (isIos || prevSrc === currentTrack.activeUrl) {
+          activeDeck.load();
+        }
+        applyGainToNodes(false, false);
+        playWithRejectionTracking(internalGen, {
+          promotedFromStandby: !unlockedDecks.has(activeDeck),
+        });
       } else {
-        audio.preload = "metadata";
-        audio.src = currentTrack.activeUrl;
-        audio.load();
-        applyGainToNodes(false);
+        activeDeck.preload = "metadata";
+        activeDeck.src = currentTrack.activeUrl;
+        if (isIos || prevSrc === currentTrack.activeUrl) {
+          activeDeck.load();
+        }
+        applyGainToNodes(false, false);
       }
 
       return true;
     }
 
-    function playWithRejectionTracking(expectedGen) {
+    function fallbackToUnlockedDeck(expectedGen) {
+      if (
+        destroyed ||
+        remoteControlled ||
+        isIos ||
+        !standbyDeck ||
+        !currentTrack ||
+        expectedGen !== internalGen ||
+        !unlockedDecks.has(standbyDeck)
+      ) {
+        return false;
+      }
+
+      const rejectedDeck = activeDeck;
+      activeDeck = standbyDeck;
+      standbyDeck = rejectedDeck;
+      disarmStandby();
+      mediaAttemptSeq += 1;
+
+      const prevSrc = activeDeck.getAttribute("src") || "";
+      activeDeck.preload = "auto";
+      activeDeck.src = currentTrack.activeUrl;
+      if (prevSrc === currentTrack.activeUrl) {
+        activeDeck.load();
+      }
+      syncLoopFlag();
+      applyGainToNodes(false, true);
+      playWithRejectionTracking(expectedGen, { promotedFromStandby: false });
+      return true;
+    }
+
+    function playWithRejectionTracking(expectedGen, playOpts) {
+      const deck = activeDeck;
       const attempt = mediaAttemptSeq;
+      const promotedFromStandby = Boolean(playOpts && playOpts.promotedFromStandby);
       ensureAudioSession();
       resumeDesktopAudioContext();
       let promise;
       try {
-        promise = audio.play();
+        promise = deck.play();
       } catch (err) {
         if (
+          deck === activeDeck &&
           expectedGen === internalGen &&
           attempt === mediaAttemptSeq &&
           !isAbortError(err)
         ) {
+          if (
+            promotedFromStandby &&
+            isNotAllowedError(err) &&
+            !unlockedDecks.has(deck) &&
+            !isIos &&
+            standbyDeck &&
+            unlockedDecks.has(standbyDeck) &&
+            fallbackToUnlockedDeck(expectedGen)
+          ) {
+            return;
+          }
           if (
             isNotSupportedError(err) &&
             tryFallbackTranscode(expectedGen, "play_not_supported_sync")
@@ -924,7 +1306,14 @@
           // Defer synchronous rejection by a microtask so Rust finishes storing
           // `load_gen = load_track(...)` before evaluating the event generation.
           scheduleMicrotask(() => {
-            if (destroyed || expectedGen !== internalGen || attempt !== mediaAttemptSeq) return;
+            if (
+              destroyed ||
+              deck !== activeDeck ||
+              expectedGen !== internalGen ||
+              attempt !== mediaAttemptSeq
+            ) {
+              return;
+            }
             emit({
               type: "playRejected",
               gen: expectedGen,
@@ -939,13 +1328,28 @@
       }
       if (promise && typeof promise.then === "function") {
         promise.then(
-          () => {},
+          () => {
+            if (destroyed) return;
+            unlockedDecks.add(deck);
+          },
           (err) => {
             if (
               destroyed ||
+              deck !== activeDeck ||
               expectedGen !== internalGen ||
               attempt !== mediaAttemptSeq ||
               isAbortError(err)
+            ) {
+              return;
+            }
+            if (
+              promotedFromStandby &&
+              isNotAllowedError(err) &&
+              !unlockedDecks.has(deck) &&
+              !isIos &&
+              standbyDeck &&
+              unlockedDecks.has(standbyDeck) &&
+              fallbackToUnlockedDeck(expectedGen)
             ) {
               return;
             }
@@ -965,6 +1369,8 @@
             });
           }
         );
+      } else if (!destroyed) {
+        unlockedDecks.add(deck);
       }
     }
 
@@ -975,10 +1381,11 @@
       ignoreWrapUntilSeeked = true;
       lastTimeSecs = clamped;
       lastTimeupdatePerfMs = perfNow();
-      if (audio.readyState >= 1) {
+      maybeDisarmStandbyOnSeek(clamped, dur);
+      if (activeDeck.readyState >= 1) {
         pendingSeekSecs = null;
         try {
-          audio.currentTime = clamped;
+          activeDeck.currentTime = clamped;
         } catch (_) {
           pendingSeekSecs = clamped;
         }
@@ -993,54 +1400,123 @@
 
       const fromTrackId = currentTrack ? currentTrack.trackId : "";
       const incoming = nextTrack;
+      const resolved = resolvePlaybackUrl(incoming);
 
-      // Flush final scrobble playtime for the outgoing track before resetting.
+      const canPromoteStandby =
+        !isIos &&
+        Boolean(standbyDeck) &&
+        Boolean(standby) &&
+        standby.state !== "failed" &&
+        Boolean(incoming.trackId) &&
+        standby.trackId === incoming.trackId &&
+        (standby.activeUrl === resolved.activeUrl ||
+          (standby.usingFallback &&
+            Boolean(incoming.fallbackUrl) &&
+            standby.activeUrl === incoming.fallbackUrl)) &&
+        Boolean(standbyDeck.getAttribute("src"));
+
+      // Flush final scrobble playtime for the outgoing track while activeDeck is still outgoing.
       pauseScrobbleClock(currentTrack ? currentTrack.duration : 0);
+      abortIosWarmup();
 
       internalGen += 1;
       mediaAttemptSeq += 1;
       const myGen = internalGen;
 
-      const resolved = resolvePlaybackUrl(incoming);
-      currentTrack = {
-        trackId: incoming.trackId || "",
-        url: incoming.url || "",
-        fallbackUrl: incoming.fallbackUrl || "",
-        suffix: incoming.suffix || "",
-        contentType: incoming.contentType || "",
-        activeUrl: resolved.activeUrl,
-        usingFallback: resolved.usingFallback,
-        autoplay: true,
-        title: incoming.title || "",
-        artist: incoming.artist || "",
-        album: incoming.album || "",
-        artwork: Array.isArray(incoming.artwork) ? incoming.artwork : ARTWORK_EMPTY,
-        duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
-        isDiscovery: Boolean(incoming.isDiscovery),
-      };
-      nextTrack = null;
-      pendingSeekSecs = null;
-      pendingAutoplayGen = null;
-      hasPlayedCurrent = false;
-      lastTimeSecs = 0;
-      lastTimeupdatePerfMs = perfNow();
-      ignoreWrapUntilSeeked = false;
-      bufferingActive = false;
+      if (canPromoteStandby) {
+        const outgoing = activeDeck;
+        const promotedStandby = standby;
+        activeDeck = standbyDeck;
+        standbyDeck = outgoing;
+        standby = null;
 
-      // Update ReplayGain multiplier for incoming track (preserving live user volume/mute).
-      currentRgLinear = Number.isFinite(incoming.rgLinear) ? incoming.rgLinear : 1.0;
+        currentTrack = {
+          trackId: incoming.trackId || "",
+          url: incoming.url || "",
+          fallbackUrl: incoming.fallbackUrl || "",
+          suffix: incoming.suffix || "",
+          contentType: incoming.contentType || "",
+          activeUrl: promotedStandby.activeUrl,
+          usingFallback: promotedStandby.usingFallback,
+          autoplay: true,
+          title: incoming.title || "",
+          artist: incoming.artist || "",
+          album: incoming.album || "",
+          artwork: Array.isArray(incoming.artwork) ? incoming.artwork : ARTWORK_EMPTY,
+          duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
+          isDiscovery: Boolean(incoming.isDiscovery),
+        };
+        nextTrack = null;
 
-      // Immediately update loop flag (Rust will re-arm setNextTrack synchronously
-      // inside the trackAdvanced callback below if another track follows).
-      syncLoopFlag();
+        if (activeDeck.readyState >= 1 && activeDeck.currentTime !== 0) {
+          try {
+            activeDeck.currentTime = 0;
+          } catch (_) {}
+        }
+        if (promotedStandby.usingFallback && activeDeck.readyState >= 1) {
+          rememberFallbackTrackId(currentTrack.trackId);
+        }
 
-      // CRITICAL: Start the next track synchronously BEFORE calling back into WASM
-      // so iOS CoreMedia receives src + load() + play() in the exact media turn.
-      audio.preload = "auto";
-      audio.src = currentTrack.activeUrl;
-      audio.load();
-      applyGainToNodes(false);
-      playWithRejectionTracking(myGen);
+        pendingSeekSecs = null;
+        pendingAutoplayGen = null;
+        hasPlayedCurrent = false;
+        lastTimeSecs = 0;
+        lastTimeupdatePerfMs = perfNow();
+        ignoreWrapUntilSeeked = false;
+        bufferingActive = false;
+        currentRgLinear = Number.isFinite(incoming.rgLinear) ? incoming.rgLinear : 1.0;
+
+        syncLoopFlag();
+        applyGainToNodes(false, true);
+
+        // Start promoted deck FIRST, then retire outgoing BEFORE emit so synchronous
+        // setNextTrack(N+2) inside trackAdvanced is never clobbered. Guard against
+        // synchronous NotAllowedError fallback having swapped activeDeck back to outgoing.
+        playWithRejectionTracking(myGen, { promotedFromStandby: true });
+        if (outgoing !== activeDeck) {
+          retireDeck(outgoing);
+        }
+      } else {
+        disarmStandby();
+        currentTrack = {
+          trackId: incoming.trackId || "",
+          url: incoming.url || "",
+          fallbackUrl: incoming.fallbackUrl || "",
+          suffix: incoming.suffix || "",
+          contentType: incoming.contentType || "",
+          activeUrl: resolved.activeUrl,
+          usingFallback: resolved.usingFallback,
+          autoplay: true,
+          title: incoming.title || "",
+          artist: incoming.artist || "",
+          album: incoming.album || "",
+          artwork: Array.isArray(incoming.artwork) ? incoming.artwork : ARTWORK_EMPTY,
+          duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
+          isDiscovery: Boolean(incoming.isDiscovery),
+        };
+        nextTrack = null;
+        pendingSeekSecs = null;
+        pendingAutoplayGen = null;
+        hasPlayedCurrent = false;
+        lastTimeSecs = 0;
+        lastTimeupdatePerfMs = perfNow();
+        ignoreWrapUntilSeeked = false;
+        bufferingActive = false;
+        currentRgLinear = Number.isFinite(incoming.rgLinear) ? incoming.rgLinear : 1.0;
+
+        syncLoopFlag();
+
+        // CRITICAL: Start the next track synchronously BEFORE calling back into WASM
+        // so iOS CoreMedia receives src + load() + play() in the exact media turn.
+        const prevSrc = activeDeck.getAttribute("src") || "";
+        activeDeck.preload = "auto";
+        activeDeck.src = currentTrack.activeUrl;
+        if (isIos || prevSrc === currentTrack.activeUrl) {
+          activeDeck.load();
+        }
+        applyGainToNodes(false, true);
+        playWithRejectionTracking(myGen, { promotedFromStandby: false });
+      }
 
       resetScrobble(incoming.trackId, incoming.isDiscovery);
       pushMediaMetadata(incoming, true);
@@ -1053,7 +1529,7 @@
         gen: myGen,
         fromTrackId,
         toTrackId: incoming.trackId,
-        duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
+        duration: effectiveDuration(incoming.duration),
         trigger: trigger || "ended",
       });
 
@@ -1069,10 +1545,10 @@
       ignoreWrapUntilSeeked = false;
       if (fromEndedEvent) {
         try {
-          audio.currentTime = 0;
+          activeDeck.currentTime = 0;
         } catch (_) {}
-        playWithRejectionTracking(internalGen);
-      } else if (!audio.paused) {
+        playWithRejectionTracking(internalGen, { promotedFromStandby: false });
+      } else if (!activeDeck.paused) {
         startScrobbleClock();
       }
       pushMediaPosition(true);
@@ -1089,8 +1565,8 @@
         remoteControlled ||
         !currentTrack ||
         !hasPlayedCurrent ||
-        audio.paused ||
-        audio.seeking ||
+        activeDeck.paused ||
+        activeDeck.seeking ||
         ignoreWrapUntilSeeked
       ) {
         return false;
@@ -1105,11 +1581,11 @@
       // Wall-clock-verified loop wrap detection: catches wraps even when iOS
       // throttles `timeupdate` past half the track or across a full cycle.
       const backwardsWrap =
-        audio.loop &&
+        activeDeck.loop &&
         ct < lastTimeSecs - 1.0 &&
         lastTimeSecs + elapsedWall >= dur - 1.5;
       const fullCycleWrap =
-        audio.loop &&
+        activeDeck.loop &&
         elapsedWall >= dur - 1.5 &&
         lastTimeSecs + elapsedWall >= dur + 1.5 &&
         ct <= lastTimeSecs + elapsedWall - dur + 3.0;
@@ -1134,17 +1610,20 @@
     }
 
     // =========================================================================
-    // DOM <audio>, DOCUMENT, AND WINDOW EVENT LISTENERS
+    // DOM <audio>, DOCUMENT, AND WINDOW EVENT LISTENERS (DECK-SCOPED)
     // =========================================================================
 
-    function onTimeUpdate() {
+    function onTimeUpdate(deck) {
+      if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
       if (pendingSeekSecs !== null) return;
-      const ct = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+      const ct = Number.isFinite(activeDeck.currentTime)
+        ? Math.max(0, activeDeck.currentTime)
+        : 0;
       const dur = effectiveDuration(0);
 
       // Recover from stuck Buffering if playback resumed without a second `playing` event.
-      if (bufferingActive && !audio.paused && audio.readyState >= 3) {
+      if (bufferingActive && !activeDeck.paused && activeDeck.readyState >= 3) {
         bufferingActive = false;
         hasPlayedCurrent = true;
         startScrobbleClock();
@@ -1162,8 +1641,8 @@
         return;
       }
 
-      if (!audio.paused) {
-        if (!bufferingActive && !audio.seeking && scrobblePlayingSinceMs === null) {
+      if (!activeDeck.paused) {
+        if (!bufferingActive && !activeDeck.seeking && scrobblePlayingSinceMs === null) {
           startScrobbleClock();
         }
         flushScrobbleClock(dur, ct);
@@ -1171,6 +1650,7 @@
 
       lastTimeSecs = ct;
       lastTimeupdatePerfMs = perfNow();
+      maybePreloadNext(ct, dur);
       pushMediaPosition(false);
 
       emit({
@@ -1182,8 +1662,16 @@
       });
     }
 
-    function onLoadedMetadata() {
+    function onLoadedMetadata(deck) {
+      if (deck === standbyDeck) {
+        onStandbyLoadedMetadata(deck);
+        return;
+      }
+      if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
+      if (currentTrack.usingFallback) {
+        rememberFallbackTrackId(currentTrack.trackId);
+      }
       const dur = effectiveDuration(0);
       let appliedSeek = null;
       if (pendingSeekSecs !== null) {
@@ -1193,7 +1681,7 @@
         ignoreWrapUntilSeeked = true;
         lastTimeSecs = clamped;
         try {
-          audio.currentTime = clamped;
+          activeDeck.currentTime = clamped;
         } catch (_) {}
         appliedSeek = clamped;
       }
@@ -1214,9 +1702,14 @@
       });
     }
 
-    function onCanPlay() {
+    function onCanPlay(deck) {
+      if (deck === standbyDeck) {
+        onStandbyCanPlay(deck);
+        return;
+      }
+      if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
-      if (bufferingActive && hasPlayedCurrent && !audio.paused) {
+      if (bufferingActive && hasPlayedCurrent && !activeDeck.paused) {
         bufferingActive = false;
         startScrobbleClock();
         pushMediaPlaybackState("playing", false);
@@ -1224,18 +1717,30 @@
           type: "playing",
           gen: internalGen,
           trackId: currentTrack.trackId,
-          currentTime: Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0,
+          currentTime: Number.isFinite(activeDeck.currentTime)
+            ? Math.max(0, activeDeck.currentTime)
+            : 0,
           duration: effectiveDuration(0),
         });
       }
+      maybePreloadNext();
     }
 
-    function onPlaying() {
-      if (destroyed || !currentTrack) return;
-      if (remoteControlled) {
-        audio.pause();
+    function onPlaying(deck) {
+      if (deck !== activeDeck) {
+        if (deck === standbyDeck) {
+          try {
+            deck.pause();
+          } catch (_) {}
+        }
         return;
       }
+      if (destroyed || !currentTrack) return;
+      if (remoteControlled) {
+        activeDeck.pause();
+        return;
+      }
+      unlockedDecks.add(deck);
       hasPlayedCurrent = true;
       bufferingActive = false;
       ignoreWrapUntilSeeked = false;
@@ -1243,6 +1748,11 @@
       resumeDesktopAudioContext();
       startScrobbleClock();
       syncLoopFlag();
+      const ct = Number.isFinite(activeDeck.currentTime)
+        ? Math.max(0, activeDeck.currentTime)
+        : 0;
+      const dur = effectiveDuration(0);
+      maybePreloadNext(ct, dur);
       pushMediaMetadata(currentTrack, false);
       pushMediaPlaybackState("playing", false);
       // Re-bind MediaSession handlers on `playing` so iOS Lock Screen never drops them.
@@ -1252,13 +1762,14 @@
         type: "playing",
         gen: internalGen,
         trackId: currentTrack.trackId,
-        currentTime: Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0,
-        duration: effectiveDuration(0),
+        currentTime: ct,
+        duration: dur,
       });
     }
 
-    function onWaitingOrStalled() {
-      if (destroyed || !currentTrack || remoteControlled || audio.paused) return;
+    function onWaitingOrStalled(deck) {
+      if (deck !== activeDeck) return;
+      if (destroyed || !currentTrack || remoteControlled || activeDeck.paused) return;
       bufferingActive = true;
       pauseScrobbleClock(0);
       // Do not report "playing" while stalled/buffering so Lock Screen scrubber pauses.
@@ -1271,9 +1782,10 @@
       });
     }
 
-    function onPause() {
+    function onPause(deck) {
+      if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
-      if (audio.ended) return;
+      if (activeDeck.ended) return;
       bufferingActive = false;
       pauseScrobbleClock(0);
       pushMediaPlaybackState("paused", false);
@@ -1282,29 +1794,40 @@
         type: "pause",
         gen: internalGen,
         trackId: currentTrack.trackId,
-        currentTime: Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0,
+        currentTime: Number.isFinite(activeDeck.currentTime)
+          ? Math.max(0, activeDeck.currentTime)
+          : 0,
         duration: effectiveDuration(0),
       });
     }
 
-    function onSeeking() {
-      if (destroyed || !currentTrack) return;
+    function onSeeking(deck) {
+      if (deck !== activeDeck) return;
+      if (destroyed || !currentTrack || remoteControlled) return;
       ignoreWrapUntilSeeked = true;
       pauseScrobbleClock(0);
     }
 
-    function onSeeked() {
-      if (destroyed || !currentTrack) return;
-      lastTimeSecs = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+    function onSeeked(deck) {
+      if (deck !== activeDeck) return;
+      if (destroyed || !currentTrack || remoteControlled) return;
+      const ct = Number.isFinite(activeDeck.currentTime)
+        ? Math.max(0, activeDeck.currentTime)
+        : 0;
+      const dur = effectiveDuration(0);
+      lastTimeSecs = ct;
       lastTimeupdatePerfMs = perfNow();
       ignoreWrapUntilSeeked = false;
-      if (!audio.paused && audio.readyState >= 2) {
+      maybeDisarmStandbyOnSeek(ct, dur);
+      if (!activeDeck.paused && activeDeck.readyState >= 2) {
         startScrobbleClock();
       }
+      maybePreloadNext(ct, dur);
       pushMediaPosition(true);
     }
 
-    function onEnded() {
+    function onEnded(deck) {
+      if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
       bufferingActive = false;
       if (repeatOne) {
@@ -1324,11 +1847,16 @@
       });
     }
 
-    function onError() {
+    function onError(deck) {
+      if (deck === standbyDeck) {
+        onStandbyError(deck);
+        return;
+      }
+      if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
-      if (!audio.getAttribute("src")) return;
-      if (!audio.error) return;
-      const code = audio.error.code || 0;
+      if (!activeDeck.getAttribute("src")) return;
+      if (!activeDeck.error) return;
+      const code = activeDeck.error.code || 0;
       if (
         (code === 3 || code === 4) &&
         tryFallbackTranscode(internalGen, "media_error_" + code)
@@ -1355,7 +1883,9 @@
 
       resumeDesktopAudioContext();
 
-      const ct = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+      const ct = Number.isFinite(activeDeck.currentTime)
+        ? Math.max(0, activeDeck.currentTime)
+        : 0;
       const dur = effectiveDuration(0);
 
       // Catch any iOS loop wrap that occurred while backgrounded before timeupdate fired.
@@ -1363,13 +1893,15 @@
         return;
       }
 
-      if (!audio.paused && audio.readyState >= 2) {
+      maybePreloadNext(ct, dur);
+
+      if (!activeDeck.paused && activeDeck.readyState >= 2) {
         flushScrobbleClock(dur, ct);
         pushMediaMetadata(currentTrack, false);
         pushMediaPlaybackState("playing", false);
         bindMediaActions();
         pushMediaPosition(true);
-      } else if (audio.paused && !audio.ended) {
+      } else if (activeDeck.paused && !activeDeck.ended) {
         pushMediaPlaybackState("paused", false);
         pushMediaPosition(true);
       }
@@ -1378,9 +1910,9 @@
         type: "visibilitySync",
         gen: internalGen,
         trackId: currentTrack.trackId,
-        paused: audio.paused,
-        ended: audio.ended,
-        readyState: audio.readyState,
+        paused: activeDeck.paused,
+        ended: activeDeck.ended,
+        readyState: activeDeck.readyState,
         currentTime: ct,
         duration: dur,
       });
@@ -1395,35 +1927,55 @@
         type: "pageHide",
         gen: internalGen,
         trackId: currentTrack ? currentTrack.trackId : "",
-        currentTime: Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0,
+        currentTime: Number.isFinite(activeDeck.currentTime)
+          ? Math.max(0, activeDeck.currentTime)
+          : 0,
         duration: effectiveDuration(0),
       });
     }
 
     function onAudioSessionStateChange() {
-      if (destroyed || !navigator.audioSession) return;
+      if (destroyed || remoteControlled || !navigator.audioSession) return;
       if (navigator.audioSession.state === "interrupted") {
         pauseScrobbleClock(0);
-      } else if (navigator.audioSession.state === "active" && !audio.paused && currentTrack) {
+      } else if (
+        navigator.audioSession.state === "active" &&
+        !activeDeck.paused &&
+        currentTrack
+      ) {
         startScrobbleClock();
       }
     }
 
-    audio.addEventListener("timeupdate", onTimeUpdate);
-    audio.addEventListener("loadedmetadata", onLoadedMetadata);
-    audio.addEventListener("canplay", onCanPlay);
-    audio.addEventListener("playing", onPlaying);
-    audio.addEventListener("waiting", onWaitingOrStalled);
-    audio.addEventListener("stalled", onWaitingOrStalled);
-    audio.addEventListener("pause", onPause);
-    audio.addEventListener("seeking", onSeeking);
-    audio.addEventListener("seeked", onSeeked);
-    audio.addEventListener("ended", onEnded);
-    audio.addEventListener("error", onError);
+    const deckCleanups = [];
+    function attachDeckListeners(deck) {
+      const bindings = [
+        ["timeupdate", () => onTimeUpdate(deck)],
+        ["loadedmetadata", () => onLoadedMetadata(deck)],
+        ["canplay", () => onCanPlay(deck)],
+        ["playing", () => onPlaying(deck)],
+        ["waiting", () => onWaitingOrStalled(deck)],
+        ["stalled", () => onWaitingOrStalled(deck)],
+        ["pause", () => onPause(deck)],
+        ["seeking", () => onSeeking(deck)],
+        ["seeked", () => onSeeked(deck)],
+        ["ended", () => onEnded(deck)],
+        ["error", () => onError(deck)],
+      ];
+      for (let i = 0; i < bindings.length; i += 1) {
+        const [evt, fn] = bindings[i];
+        deck.addEventListener(evt, fn);
+        deckCleanups.push(() => deck.removeEventListener(evt, fn));
+      }
+    }
+    for (let i = 0; i < allDecks.length; i += 1) {
+      attachDeckListeners(allDecks[i]);
+    }
+
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", onVisibilityChange);
-      if (!audio.isConnected) {
-        document.addEventListener("DOMContentLoaded", mountAudioElement, { once: true });
+      if (allDecks.some((d) => !d.isConnected)) {
+        document.addEventListener("DOMContentLoaded", mountAudioElements, { once: true });
       }
     }
     window.addEventListener("pagehide", onPageHide);
@@ -1446,23 +1998,154 @@
       },
 
       isFormatNativelyPlayable(suffix, contentType) {
-        return isFormatNativelyPlayable(audio, suffix, contentType);
+        return isFormatNativelyPlayable(activeDeck, suffix, contentType);
       },
 
       loadTrack(spec) {
         if (destroyed || !spec) return 0;
-        mountAudioElement();
+        mountAudioElements();
         pauseScrobbleClock(currentTrack ? currentTrack.duration : 0);
+        abortIosWarmup();
+
+        const resolved = resolvePlaybackUrl(spec);
+        const specFallbackUrl =
+          typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "";
+        const nextRemoteControlled =
+          typeof spec.remoteControlled === "boolean"
+            ? spec.remoteControlled
+            : remoteControlled;
+
+        const canPromoteStandby =
+          !isIos &&
+          Boolean(standbyDeck) &&
+          Boolean(standby) &&
+          standby.state !== "failed" &&
+          !nextRemoteControlled &&
+          Boolean(spec.autoplay) &&
+          !spec.deferAutoplayUntilMetadata &&
+          !(Number.isFinite(spec.seekSecs) && spec.seekSecs > 0) &&
+          Boolean(spec.trackId) &&
+          standby.trackId === spec.trackId &&
+          (standby.activeUrl === resolved.activeUrl ||
+            (standby.usingFallback &&
+              Boolean(specFallbackUrl) &&
+              standby.activeUrl === specFallbackUrl)) &&
+          Boolean(standbyDeck.getAttribute("src"));
 
         internalGen += 1;
         mediaAttemptSeq += 1;
         const myGen = internalGen;
 
-        const resolved = resolvePlaybackUrl(spec);
+        if (canPromoteStandby) {
+          const outgoing = activeDeck;
+          const promotedStandby = standby;
+          activeDeck = standbyDeck;
+          standbyDeck = outgoing;
+          standby = null;
+
+          // Mute and pause outgoing first so there is never audible overlap.
+          outgoing.loop = false;
+          outgoing.muted = true;
+          try {
+            outgoing.pause();
+          } catch (_) {}
+
+          currentTrack = {
+            trackId: spec.trackId || "",
+            url: spec.url || "",
+            fallbackUrl: specFallbackUrl,
+            suffix: typeof spec.suffix === "string" ? spec.suffix : "",
+            contentType: typeof spec.contentType === "string" ? spec.contentType : "",
+            activeUrl: promotedStandby.activeUrl,
+            usingFallback: promotedStandby.usingFallback,
+            autoplay: true,
+            title: spec.title || "",
+            artist: spec.artist || "",
+            album: spec.album || "",
+            artwork: Array.isArray(spec.artwork) ? spec.artwork : ARTWORK_EMPTY,
+            duration: Number.isFinite(spec.duration) ? spec.duration : 0,
+            isDiscovery: Boolean(spec.isDiscovery),
+          };
+          nextTrack = normalizeNextTrackSpec(spec.nextTrack);
+          if (typeof spec.repeatOne === "boolean") repeatOne = spec.repeatOne;
+          remoteControlled = nextRemoteControlled;
+          if (Number.isFinite(spec.volume)) userVolume = clamp(spec.volume, 0, 1);
+          if (typeof spec.muted === "boolean") userMuted = spec.muted;
+          if (Number.isFinite(spec.rgLinear)) currentRgLinear = spec.rgLinear;
+          if (typeof spec.replayGainActive === "boolean") {
+            replayGainActive = spec.replayGainActive;
+          }
+          if (spec.mediaActions) {
+            mediaActions = Object.assign({}, mediaActions, spec.mediaActions);
+          }
+
+          if (activeDeck.readyState >= 1 && activeDeck.currentTime !== 0) {
+            try {
+              activeDeck.currentTime = 0;
+            } catch (_) {}
+          }
+          if (promotedStandby.usingFallback && activeDeck.readyState >= 1) {
+            rememberFallbackTrackId(currentTrack.trackId);
+          }
+
+          pendingSeekSecs = null;
+          pendingAutoplayGen = null;
+          hasPlayedCurrent = false;
+          bufferingActive = false;
+          lastTimeSecs = 0;
+          lastTimeupdatePerfMs = perfNow();
+          ignoreWrapUntilSeeked = false;
+
+          resetScrobble(currentTrack.trackId, currentTrack.isDiscovery);
+          syncLoopFlag();
+          applyGainToNodes(Boolean(spec.allowGainGraph), true);
+
+          pushMediaMetadata(currentTrack, false);
+          bindMediaActions();
+          pushMediaPlaybackState("paused", false);
+          pushMediaPosition(true);
+
+          playWithRejectionTracking(myGen, { promotedFromStandby: true });
+          if (outgoing !== activeDeck) {
+            retireDeck(outgoing);
+          }
+
+          const promotedTrackId = currentTrack.trackId;
+          const promotedDeck = activeDeck;
+          if (promotedDeck.readyState >= 1) {
+            // Defer loadedmetadata to a microtask so Rust stores load_gen first.
+            Promise.resolve().then(() => {
+              if (
+                destroyed ||
+                remoteControlled ||
+                myGen !== internalGen ||
+                activeDeck !== promotedDeck ||
+                !currentTrack ||
+                currentTrack.trackId !== promotedTrackId ||
+                activeDeck.readyState < 1
+              ) {
+                return;
+              }
+              emit({
+                type: "loadedmetadata",
+                gen: myGen,
+                trackId: promotedTrackId,
+                duration: effectiveDuration(0),
+                appliedSeek: null,
+                shouldAutoResume: false,
+              });
+            });
+          }
+
+          return myGen;
+        }
+
+        disarmStandby();
+
         currentTrack = {
           trackId: spec.trackId || "",
           url: spec.url || "",
-          fallbackUrl: typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "",
+          fallbackUrl: specFallbackUrl,
           suffix: typeof spec.suffix === "string" ? spec.suffix : "",
           contentType: typeof spec.contentType === "string" ? spec.contentType : "",
           activeUrl: resolved.activeUrl,
@@ -1477,12 +2160,16 @@
         };
         nextTrack = normalizeNextTrackSpec(spec.nextTrack);
         if (typeof spec.repeatOne === "boolean") repeatOne = spec.repeatOne;
-        if (typeof spec.remoteControlled === "boolean") remoteControlled = spec.remoteControlled;
+        remoteControlled = nextRemoteControlled;
         if (Number.isFinite(spec.volume)) userVolume = clamp(spec.volume, 0, 1);
         if (typeof spec.muted === "boolean") userMuted = spec.muted;
         if (Number.isFinite(spec.rgLinear)) currentRgLinear = spec.rgLinear;
-        if (typeof spec.replayGainActive === "boolean") replayGainActive = spec.replayGainActive;
-        if (spec.mediaActions) mediaActions = Object.assign({}, mediaActions, spec.mediaActions);
+        if (typeof spec.replayGainActive === "boolean") {
+          replayGainActive = spec.replayGainActive;
+        }
+        if (spec.mediaActions) {
+          mediaActions = Object.assign({}, mediaActions, spec.mediaActions);
+        }
 
         pendingSeekSecs =
           Number.isFinite(spec.seekSecs) && spec.seekSecs > 0 ? spec.seekSecs : null;
@@ -1497,11 +2184,14 @@
         syncLoopFlag();
 
         // Avoid eagerly streaming full FLAC/MP3 files on paused restored tabs.
-        audio.preload =
+        const prevSrc = activeDeck.getAttribute("src") || "";
+        activeDeck.preload =
           spec.autoplay || spec.deferAutoplayUntilMetadata ? "auto" : "metadata";
-        audio.src = currentTrack.activeUrl;
-        audio.load();
-        applyGainToNodes(Boolean(spec.allowGainGraph));
+        activeDeck.src = currentTrack.activeUrl;
+        if (isIos || prevSrc === currentTrack.activeUrl) {
+          activeDeck.load();
+        }
+        applyGainToNodes(Boolean(spec.allowGainGraph), true);
 
         pushMediaMetadata(currentTrack, false);
         bindMediaActions();
@@ -1509,23 +2199,48 @@
         pushMediaPosition(true);
 
         if (spec.autoplay && !spec.deferAutoplayUntilMetadata) {
-          playWithRejectionTracking(myGen);
+          playWithRejectionTracking(myGen, { promotedFromStandby: false });
         } else if (!spec.autoplay && !spec.deferAutoplayUntilMetadata) {
-          audio.pause();
+          activeDeck.pause();
         }
         return myGen;
       },
 
       setNextTrack(spec) {
         if (destroyed) return;
-        nextTrack = normalizeNextTrackSpec(spec);
+        const normalized = normalizeNextTrackSpec(spec);
+        nextTrack = normalized;
+        if (!normalized) {
+          disarmStandby();
+          abortIosWarmup();
+          syncLoopFlag();
+          return;
+        }
+        const resolved = resolvePlaybackUrl(normalized);
+        if (!isIos) {
+          if (standby && !isStandbyMatchingTrack(normalized, resolved)) {
+            disarmStandby();
+          }
+        } else {
+          if (iosWarmup && !isIosWarmupMatchingTrack(normalized, resolved)) {
+            abortIosWarmup();
+          }
+        }
         syncLoopFlag();
+        maybePreloadNext();
       },
 
       setRepeatOne(enabled) {
         if (destroyed) return;
         repeatOne = Boolean(enabled);
+        if (repeatOne) {
+          disarmStandby();
+          abortIosWarmup();
+        }
         syncLoopFlag();
+        if (!repeatOne) {
+          maybePreloadNext();
+        }
       },
 
       setGain(spec) {
@@ -1533,18 +2248,31 @@
         if (Number.isFinite(spec.volume)) userVolume = clamp(spec.volume, 0, 1);
         if (typeof spec.muted === "boolean") userMuted = spec.muted;
         if (Number.isFinite(spec.rgLinear)) currentRgLinear = spec.rgLinear;
-        if (typeof spec.replayGainActive === "boolean") replayGainActive = spec.replayGainActive;
-        applyGainToNodes(Boolean(spec.allowGainGraph));
+        if (typeof spec.replayGainActive === "boolean") {
+          replayGainActive = spec.replayGainActive;
+        }
+        applyGainToNodes(Boolean(spec.allowGainGraph), false);
       },
 
       syncMediaSession(spec) {
         if (destroyed || !spec) return;
         const wasRemote = remoteControlled;
         remoteControlled = Boolean(spec.remoteControlled);
+        let actionsUnchanged = true;
         if (spec.actions) {
-          mediaActions = Object.assign({}, mediaActions, spec.actions);
+          const keys = Object.keys(spec.actions);
+          for (let i = 0; i < keys.length; i += 1) {
+            const k = keys[i];
+            const nextVal = Boolean(spec.actions[k]);
+            if (Boolean(mediaActions[k]) !== nextVal) {
+              actionsUnchanged = false;
+            }
+            mediaActions[k] = nextVal;
+          }
         }
         if (remoteControlled) {
+          disarmStandby();
+          abortIosWarmup();
           syncLoopFlag();
           clearMediaSession();
           return;
@@ -1564,9 +2292,14 @@
           return;
         }
         syncLoopFlag();
-        bindMediaActions();
+        if (wasRemote || !actionsUnchanged || !mediaActionsBound) {
+          bindMediaActions();
+        }
         if (wasRemote) {
-          const stateStr = currentTrack && !audio.paused && audio.readyState >= 2 ? "playing" : "paused";
+          const stateStr =
+            currentTrack && !activeDeck.paused && activeDeck.readyState >= 2
+              ? "playing"
+              : "paused";
           pushMediaPlaybackState(stateStr, true);
           pushMediaPosition(true);
         } else if (spec.forcePosition) {
@@ -1578,19 +2311,24 @@
         if (destroyed || remoteControlled || !currentTrack) return internalGen;
         const allowGraph = allowGainGraph !== false;
         currentTrack.autoplay = true;
-        audio.preload = "auto";
-        if (audio.readyState >= 1 && pendingSeekSecs !== null) {
+        activeDeck.preload = "auto";
+        if (activeDeck.readyState >= 1 && pendingSeekSecs !== null) {
           const target = pendingSeekSecs;
           pendingSeekSecs = null;
           seekInternal(target);
         } else {
           const dur = effectiveDuration(0);
-          if (audio.ended || (dur > 0 && Number.isFinite(audio.currentTime) && audio.currentTime >= dur - 0.5)) {
+          if (
+            activeDeck.ended ||
+            (dur > 0 &&
+              Number.isFinite(activeDeck.currentTime) &&
+              activeDeck.currentTime >= dur - 0.5)
+          ) {
             seekInternal(0);
           }
         }
-        applyGainToNodes(allowGraph);
-        playWithRejectionTracking(internalGen);
+        applyGainToNodes(allowGraph, false);
+        playWithRejectionTracking(internalGen, { promotedFromStandby: false });
         return internalGen;
       },
 
@@ -1601,7 +2339,7 @@
           currentTrack.autoplay = false;
         }
         pauseScrobbleClock(0);
-        audio.pause();
+        activeDeck.pause();
         if (currentTrack && !remoteControlled) {
           pushMediaPlaybackState("paused", false);
           pushMediaPosition(true);
@@ -1627,10 +2365,12 @@
         lastTimeSecs = 0;
         ignoreWrapUntilSeeked = false;
         resetScrobble("", false);
-        audio.loop = false;
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
+        disarmStandby();
+        abortIosWarmup();
+        activeDeck.loop = false;
+        activeDeck.pause();
+        activeDeck.removeAttribute("src");
+        activeDeck.load();
         clearMediaSession();
         return internalGen;
       },
@@ -1658,11 +2398,13 @@
           gen: internalGen,
           trackId: currentTrack ? currentTrack.trackId : null,
           nextTrackId: nextTrack ? nextTrack.trackId : null,
-          paused: audio.paused,
-          ended: audio.ended,
-          loop: audio.loop,
-          readyState: audio.readyState,
-          currentTime: Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0,
+          paused: activeDeck.paused,
+          ended: activeDeck.ended,
+          loop: activeDeck.loop,
+          readyState: activeDeck.readyState,
+          currentTime: Number.isFinite(activeDeck.currentTime)
+            ? Math.max(0, activeDeck.currentTime)
+            : 0,
           duration: effectiveDuration(0),
           isIos,
           gainStage,
@@ -1673,26 +2415,26 @@
 
       // Exposed for automated browser tests only.
       _audioElement() {
-        return audio;
+        return activeDeck;
+      },
+
+      _standbyElement() {
+        return standbyDeck;
       },
 
       destroy() {
         if (destroyed) return;
         destroyed = true;
         pauseScrobbleClock(0);
-        audio.removeEventListener("timeupdate", onTimeUpdate);
-        audio.removeEventListener("loadedmetadata", onLoadedMetadata);
-        audio.removeEventListener("canplay", onCanPlay);
-        audio.removeEventListener("playing", onPlaying);
-        audio.removeEventListener("waiting", onWaitingOrStalled);
-        audio.removeEventListener("stalled", onWaitingOrStalled);
-        audio.removeEventListener("pause", onPause);
-        audio.removeEventListener("seeking", onSeeking);
-        audio.removeEventListener("seeked", onSeeked);
-        audio.removeEventListener("ended", onEnded);
-        audio.removeEventListener("error", onError);
+        abortIosWarmup();
+        standby = null;
+        for (let i = 0; i < deckCleanups.length; i += 1) {
+          deckCleanups[i]();
+        }
+        deckCleanups.length = 0;
         if (typeof document !== "undefined") {
           document.removeEventListener("visibilitychange", onVisibilityChange);
+          document.removeEventListener("DOMContentLoaded", mountAudioElements);
         }
         window.removeEventListener("pagehide", onPageHide);
         window.removeEventListener("beforeunload", onPageHide);
@@ -1703,14 +2445,12 @@
         ) {
           navigator.audioSession.removeEventListener("statechange", onAudioSessionStateChange);
         }
-        audio.loop = false;
-        audio.pause();
-        audio.removeAttribute("src");
-        try {
-          audio.load();
-        } catch (_) {}
-        if (audio.parentNode) {
-          audio.parentNode.removeChild(audio);
+        for (let i = 0; i < allDecks.length; i += 1) {
+          const deck = allDecks[i];
+          retireDeck(deck);
+          if (deck.parentNode) {
+            deck.parentNode.removeChild(deck);
+          }
         }
         if (pendingAudioCtx) {
           try {
@@ -1724,8 +2464,6 @@
             audioCtx.close();
           } catch (_) {}
           audioCtx = null;
-          mediaSourceNode = null;
-          gainNode = null;
         }
         clearMediaSession();
       },

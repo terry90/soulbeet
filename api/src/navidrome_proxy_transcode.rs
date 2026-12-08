@@ -42,6 +42,8 @@ pub(crate) const ENTRY_TTL: Duration = Duration::from_secs(1800);
 pub(crate) const MAX_INFLIGHT_FILLS: usize = 8;
 pub(crate) const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(600);
 pub(crate) const MAX_NEGATIVE_ENTRIES: usize = 64;
+pub(crate) const AUTH_CACHE_TTL: Duration = Duration::from_secs(45);
+pub(crate) const MAX_AUTH_CACHE_ENTRIES: usize = 128;
 
 const FILL_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
@@ -188,6 +190,80 @@ fn normalize_upstream_base(raw: &str) -> String {
         Ok(u) => u.as_str().trim_end_matches('/').to_string(),
         Err(_) => trimmed.trim_end_matches('/').to_string(),
     }
+}
+
+fn single_param_raw<'a>(query_pairs: &'a [(String, String)], name: &str) -> SingleParam<'a> {
+    let mut found: Option<&'a str> = None;
+    for (k, v) in query_pairs {
+        if k == name {
+            if found.is_some() {
+                return SingleParam::Duplicated;
+            }
+            found = Some(v.as_str());
+        }
+    }
+    match found {
+        None => SingleParam::Missing,
+        Some(v) => SingleParam::Single(v),
+    }
+}
+
+fn hash_opt_field(hasher: &mut Sha256, value: Option<&str>) {
+    match value {
+        None => hasher.update([0u8]),
+        Some(v) => {
+            hasher.update([1u8]);
+            hasher.update((v.len() as u64).to_be_bytes());
+            hasher.update(v.as_bytes());
+        }
+    }
+}
+
+/// Computes a SHA-256 digest keying a verified Subsonic query-auth credential tuple for
+/// `(upstream_base, u, t, s, p)` so zero raw credentials are stored in memory.
+///
+/// Enforces a single non-empty `u`, at most one each of `t`, `s`, `p`, and at least one
+/// complete credential form (`t` & `s`, or `p`). Returns `None` if any auth param is
+/// duplicated or incomplete.
+pub(crate) fn extract_auth_cache_key(
+    upstream_base: &str,
+    query_pairs: &[(String, String)],
+) -> Option<[u8; 32]> {
+    let u = match single_param_raw(query_pairs, "u") {
+        SingleParam::Single(v) if !v.trim().is_empty() => v,
+        SingleParam::Missing | SingleParam::Single(_) | SingleParam::Duplicated => return None,
+    };
+    let t = match single_param_raw(query_pairs, "t") {
+        SingleParam::Missing => None,
+        SingleParam::Single(v) => Some(v),
+        SingleParam::Duplicated => return None,
+    };
+    let s = match single_param_raw(query_pairs, "s") {
+        SingleParam::Missing => None,
+        SingleParam::Single(v) => Some(v),
+        SingleParam::Duplicated => return None,
+    };
+    let p = match single_param_raw(query_pairs, "p") {
+        SingleParam::Missing => None,
+        SingleParam::Single(v) => Some(v),
+        SingleParam::Duplicated => return None,
+    };
+
+    let has_token =
+        t.is_some_and(|v| !v.trim().is_empty()) && s.is_some_and(|v| !v.trim().is_empty());
+    let has_password = p.is_some_and(|v| !v.trim().is_empty());
+    if !has_token && !has_password {
+        return None;
+    }
+
+    let base = normalize_upstream_base(upstream_base);
+    let mut hasher = Sha256::new();
+    hash_opt_field(&mut hasher, Some(&base));
+    hash_opt_field(&mut hasher, Some(u));
+    hash_opt_field(&mut hasher, t);
+    hash_opt_field(&mut hasher, s);
+    hash_opt_field(&mut hasher, p);
+    Some(hasher.finalize().into())
 }
 
 /// Returns the `Content-Type` header value if and only if its media type starts with `audio/`
@@ -572,7 +648,10 @@ pub(crate) struct TranscodeCache {
     max_inflight_fills: usize,
     negative_ttl: Duration,
     max_negative_entries: usize,
+    auth_cache_ttl: Duration,
+    max_auth_cache_entries: usize,
     inner: Mutex<CacheInner>,
+    auth_cache: Mutex<HashMap<[u8; 32], Instant>>,
 }
 
 impl TranscodeCache {
@@ -607,6 +686,8 @@ impl TranscodeCache {
             max_inflight_fills,
             negative_ttl: NEGATIVE_CACHE_TTL,
             max_negative_entries: MAX_NEGATIVE_ENTRIES,
+            auth_cache_ttl: AUTH_CACHE_TTL,
+            max_auth_cache_entries: MAX_AUTH_CACHE_ENTRIES,
             inner: Mutex::new(CacheInner {
                 entries: HashMap::new(),
                 total_bytes: 0,
@@ -615,7 +696,44 @@ impl TranscodeCache {
                 inflight: HashMap::new(),
                 negative_cache: HashMap::new(),
             }),
+            auth_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Returns `true` if `auth_key` has a non-expired positive verification entry.
+    /// Prunes an expired entry if encountered.
+    pub(crate) fn is_auth_verified(&self, auth_key: &[u8; 32]) -> bool {
+        let now = Instant::now();
+        let mut cache = self.auth_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&expires_at) = cache.get(auth_key) {
+            if now < expires_at {
+                return true;
+            }
+            cache.remove(auth_key);
+        }
+        false
+    }
+
+    /// Records a positive Subsonic credential verification for `auth_key` bounded by
+    /// `auth_cache_ttl` and `max_auth_cache_entries`. Never call for failed/rejected auth.
+    pub(crate) fn record_auth_verified(&self, auth_key: [u8; 32]) {
+        if self.max_auth_cache_entries == 0 || self.auth_cache_ttl.is_zero() {
+            return;
+        }
+        let now = Instant::now();
+        let expires_at = now + self.auth_cache_ttl;
+        let mut cache = self.auth_cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|_, exp| now < *exp);
+        if !cache.contains_key(&auth_key) && cache.len() >= self.max_auth_cache_entries {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| *k)
+            {
+                cache.remove(&oldest_key);
+            }
+        }
+        cache.insert(auth_key, expires_at);
     }
 
     fn effective_max_entry_bytes(&self) -> u64 {
@@ -1048,6 +1166,20 @@ impl TranscodeCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .negative_cache
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_auth_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.auth_cache_ttl = ttl;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn auth_cache_len(&self) -> usize {
+        self.auth_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .len()
     }
 }

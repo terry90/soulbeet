@@ -92,6 +92,10 @@ pub struct EndlessTrack {
     pub replay_gain: Option<ReplayGainInfo>,
     #[serde(default)]
     pub score: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// Response from the Endless continuation endpoint.
@@ -240,6 +244,8 @@ mod tests {
                     album_peak: None,
                 }),
                 score: 0.91,
+                suffix: Some("flac".into()),
+                content_type: Some("audio/flac".into()),
             }],
             feel: EndlessFeel::Balanced,
             used_sonic: true,

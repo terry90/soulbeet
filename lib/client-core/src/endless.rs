@@ -1603,6 +1603,8 @@ fn local_track_to_endless(track: &LocalTrack, reason_label: &str, score: f32) ->
         reason_label: reason_label.to_string(),
         replay_gain,
         score,
+        suffix: track.suffix.clone(),
+        content_type: track.content_type.clone(),
     }
 }
 
@@ -1629,6 +1631,8 @@ fn seed_radio_track_to_endless(track: SeedRadioTrack) -> EndlessTrack {
         reason_label,
         replay_gain: track.replay_gain.and_then(ReplayGainInfo::sanitized),
         score: 1.0,
+        suffix: track.suffix,
+        content_type: track.content_type,
     }
 }
 
@@ -2274,6 +2278,8 @@ mod tests {
                         reason_label: "Sonic match".into(),
                         replay_gain: None,
                         score: 0.95,
+                        suffix: None,
+                        content_type: None,
                     }],
                     feel: EndlessFeel::Balanced,
                     used_sonic: true,

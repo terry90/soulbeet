@@ -313,6 +313,10 @@ pub struct ConnectQueueItem {
     pub cover_art_id: Option<String>,
     #[serde(default)]
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -367,6 +371,10 @@ pub struct PlaybackSnapshot {
     pub queue_tracks_offset: usize,
     #[serde(default)]
     pub endless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 impl PlaybackSnapshot {
@@ -545,6 +553,8 @@ mod tests {
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
             endless: false,
+            suffix: None,
+            content_type: None,
         }
     }
 
@@ -599,6 +609,8 @@ mod tests {
         assert_eq!(snap.queue_window_start, 0);
         assert_eq!(snap.queue_tracks_offset, 0);
         assert!(!snap.endless);
+        assert_eq!(snap.suffix, None);
+        assert_eq!(snap.content_type, None);
         assert_eq!(snap.true_queue_index(), 0);
         assert_eq!(snap.effective_updated_at_ms(), 1_700_000_000_000);
     }
@@ -617,6 +629,8 @@ mod tests {
                 album: "Album".into(),
                 cover_art_id: None,
                 duration_ms: 180_000,
+                suffix: None,
+                content_type: None,
             })
             .collect();
         snap.queue_tracks_offset = 500;

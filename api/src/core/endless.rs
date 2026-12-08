@@ -294,6 +294,8 @@ pub(crate) struct CatalogSong {
     pub languages: Vec<String>,
     pub groupings: Vec<String>,
     pub track_key: String,
+    pub suffix: Option<String>,
+    pub content_type: Option<String>,
 }
 
 impl CatalogSong {
@@ -344,6 +346,10 @@ impl CatalogSong {
         let track_key = CandidateSet::key(&artist, &song.title);
         let cover_art_id = (!song.id.is_empty()).then(|| song.id.clone());
         let album_id = (!song.album_id.is_empty()).then_some(song.album_id);
+        let suffix = {
+            let trimmed = song.suffix.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
+        };
 
         Self {
             id: song.id,
@@ -372,6 +378,8 @@ impl CatalogSong {
             languages,
             groupings,
             track_key,
+            suffix,
+            content_type: None,
         }
     }
 
@@ -396,6 +404,18 @@ impl CatalogSong {
         let album_key = discovery_name(&album);
         let track_key = CandidateSet::key(&artist, &song.title);
         let cover_art_id = (!song.id.is_empty()).then(|| song.id.clone());
+        let suffix = song
+            .suffix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let content_type = song
+            .content_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
 
         Self {
             id: song.id,
@@ -424,6 +444,8 @@ impl CatalogSong {
             languages: Vec::new(),
             groupings: Vec::new(),
             track_key,
+            suffix,
+            content_type,
         }
     }
 }
@@ -1767,6 +1789,8 @@ pub(crate) async fn next_tracks_in(
             reason_label: cand.reason_label.to_string(),
             replay_gain: cand.song.replay_gain,
             score: cand.score,
+            suffix: cand.song.suffix.clone(),
+            content_type: cand.song.content_type.clone(),
         })
         .collect();
 
@@ -1898,6 +1922,20 @@ pub(crate) async fn start_radio_in(
                 reason: CandidateReason::RadioSeed {
                     seed_artist: artist_name,
                 },
+                suffix: song
+                    .suffix
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase())
+                    .or_else(|| catalog_entry.and_then(|c| c.suffix.clone())),
+                content_type: song
+                    .content_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| catalog_entry.and_then(|c| c.content_type.clone())),
             });
         }
     }
@@ -2133,6 +2171,8 @@ fn catalog_song_to_radio_track(
         replay_gain: song.replay_gain,
         reason_label: Some(reason_label),
         reason,
+        suffix: song.suffix.clone(),
+        content_type: song.content_type.clone(),
     }
 }
 
@@ -2290,6 +2330,8 @@ mod tests {
             languages: vec![],
             groupings: vec![],
             track_key: CandidateSet::key(artist, title),
+            suffix: Some("flac".into()),
+            content_type: None,
         }
     }
 

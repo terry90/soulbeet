@@ -21,6 +21,8 @@ const MAX_DEVICE_NAME_CHARS: usize = 128;
 const MAX_QUEUE_SONG_IDS: usize = 500;
 const MAX_QUEUE_TRACKS: usize = 100;
 const MAX_QUEUE_ITEM_FIELD_CHARS: usize = 256;
+const MAX_SUFFIX_CHARS: usize = 32;
+const MAX_CONTENT_TYPE_CHARS: usize = 128;
 const PAUSE_ACK_WINDOW_MS: i64 = 1_500;
 
 fn cap_chars(s: String, max_chars: usize) -> String {
@@ -51,6 +53,16 @@ fn sanitize_volume(volume: f32) -> f32 {
 
 fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
     snapshot.volume = sanitize_volume(snapshot.volume);
+    snapshot.suffix = snapshot
+        .suffix
+        .take()
+        .map(|s| cap_chars(s, MAX_SUFFIX_CHARS))
+        .filter(|s| !s.is_empty());
+    snapshot.content_type = snapshot
+        .content_type
+        .take()
+        .map(|s| cap_chars(s, MAX_CONTENT_TYPE_CHARS))
+        .filter(|s| !s.is_empty());
     if snapshot.queue_song_ids.is_empty() {
         snapshot.queue_index = 0;
         snapshot.queue_window_start = 0;
@@ -105,6 +117,16 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot) -> PlaybackSnapshot {
             .cover_art_id
             .take()
             .map(|s| cap_chars(s, MAX_QUEUE_ITEM_FIELD_CHARS))
+            .filter(|s| !s.is_empty());
+        item.suffix = item
+            .suffix
+            .take()
+            .map(|s| cap_chars(s, MAX_SUFFIX_CHARS))
+            .filter(|s| !s.is_empty());
+        item.content_type = item
+            .content_type
+            .take()
+            .map(|s| cap_chars(s, MAX_CONTENT_TYPE_CHARS))
             .filter(|s| !s.is_empty());
     }
     snapshot
@@ -1147,6 +1169,8 @@ mod tests {
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
             endless: false,
+            suffix: None,
+            content_type: None,
         }
     }
 
@@ -1966,6 +1990,8 @@ mod tests {
     fn sanitize_snapshot_clamps_volume_truncates_queue_tracks_and_caps_fields() {
         let mut snap = sample_snapshot("s1", true);
         snap.volume = f32::NAN;
+        snap.suffix = Some("s".repeat(64));
+        snap.content_type = Some("m".repeat(200));
         snap.queue_tracks = (0..150)
             .map(|i| shared::client::ConnectQueueItem {
                 song_id: format!("id-{i}-{}", "x".repeat(300)),
@@ -1974,11 +2000,21 @@ mod tests {
                 album: "b".repeat(300),
                 cover_art_id: Some("c".repeat(300)),
                 duration_ms: 180_000,
+                suffix: Some("f".repeat(64)),
+                content_type: Some("c".repeat(200)),
             })
             .collect();
 
         let sanitized = sanitize_snapshot(snap);
         assert_eq!(sanitized.volume, 1.0);
+        assert_eq!(
+            sanitized.suffix.as_ref().unwrap().chars().count(),
+            MAX_SUFFIX_CHARS
+        );
+        assert_eq!(
+            sanitized.content_type.as_ref().unwrap().chars().count(),
+            MAX_CONTENT_TYPE_CHARS
+        );
         assert_eq!(sanitized.queue_tracks.len(), MAX_QUEUE_TRACKS);
         let first = &sanitized.queue_tracks[0];
         assert_eq!(first.song_id.chars().count(), MAX_QUEUE_ITEM_FIELD_CHARS);
@@ -1988,6 +2024,14 @@ mod tests {
         assert_eq!(
             first.cover_art_id.as_ref().unwrap().chars().count(),
             MAX_QUEUE_ITEM_FIELD_CHARS
+        );
+        assert_eq!(
+            first.suffix.as_ref().unwrap().chars().count(),
+            MAX_SUFFIX_CHARS
+        );
+        assert_eq!(
+            first.content_type.as_ref().unwrap().chars().count(),
+            MAX_CONTENT_TYPE_CHARS
         );
 
         let mut high = sample_snapshot("s1", false);
@@ -2344,6 +2388,8 @@ mod tests {
                 album: "Album".into(),
                 cover_art_id: None,
                 duration_ms: 180_000,
+                suffix: None,
+                content_type: None,
             })
             .collect();
         snap.queue_tracks_offset = 500;
@@ -2376,6 +2422,8 @@ mod tests {
                 album: "Album".into(),
                 cover_art_id: None,
                 duration_ms: 180_000,
+                suffix: None,
+                content_type: None,
             })
             .collect();
         big_tracks.queue_tracks_offset = 0;

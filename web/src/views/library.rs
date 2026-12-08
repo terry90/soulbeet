@@ -2707,6 +2707,8 @@ fn LibraryStatsPanel() -> Element {
                     cover_art_id: Some(t.song_id),
                     duration_secs: t.duration,
                     rating: t.rating.unwrap_or(0).min(5),
+                    suffix: t.suffix,
+                    content_type: t.content_type,
                     ..Default::default()
                 };
                 studio.apply_curation_overrides(&mut track);

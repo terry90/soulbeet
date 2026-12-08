@@ -2369,6 +2369,10 @@ pub struct ContextualMixTrack {
     pub reason: Option<CandidateReason>,
     #[serde(default)]
     pub culture_bucket: Option<CultureBucket>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// Materialized playable playlist for a contextual mix (owned library + staged fresh tracks),
@@ -2439,6 +2443,10 @@ pub struct SeedRadioTrack {
     #[serde(default)]
     pub reason_label: Option<String>,
     pub reason: CandidateReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// Response from `POST /api/radio/start`: owned matches play immediately while unowned
@@ -2853,6 +2861,8 @@ mod tests {
         assert_eq!(decoded.cover_art_id, None);
         assert_eq!(decoded.replay_gain, None);
         assert_eq!(decoded.reason_label, None);
+        assert_eq!(decoded.suffix, None);
+        assert_eq!(decoded.content_type, None);
 
         let enriched = SeedRadioTrack {
             album_id: Some("alb-1".into()),
@@ -2864,10 +2874,34 @@ mod tests {
                 album_peak: Some(1.0),
             }),
             reason_label: Some("Because you played Justice".into()),
+            suffix: Some("flac".into()),
+            content_type: Some("audio/flac".into()),
             ..decoded
         };
         let json = serde_json::to_string(&enriched).unwrap();
         let roundtrip: SeedRadioTrack = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, enriched);
+    }
+
+    #[test]
+    fn contextual_mix_track_codec_metadata_serde_backwards_compatible() {
+        let legacy = r#"{
+            "song_id": "s2",
+            "artist": "Air",
+            "title": "Sexy Boy",
+            "owned": true
+        }"#;
+        let decoded: ContextualMixTrack = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.suffix, None);
+        assert_eq!(decoded.content_type, None);
+
+        let enriched = ContextualMixTrack {
+            suffix: Some("opus".into()),
+            content_type: Some("audio/ogg".into()),
+            ..decoded
+        };
+        let json = serde_json::to_string(&enriched).unwrap();
+        let roundtrip: ContextualMixTrack = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, enriched);
     }
 }

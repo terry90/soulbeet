@@ -1355,6 +1355,8 @@ impl From<FfiConnectQueueItem> for ConnectQueueItemDto {
             album: v.album,
             cover_art_id: v.cover_art_id,
             duration_ms: v.duration_ms,
+            suffix: None,
+            content_type: None,
         }
     }
 }
@@ -1433,6 +1435,8 @@ impl TryFrom<FfiPlaybackSnapshot> for PlaybackSnapshotDto {
             queue_tracks: v.queue_tracks.into_iter().map(Into::into).collect(),
             queue_tracks_offset: v.queue_tracks_offset as usize,
             endless: v.endless,
+            suffix: None,
+            content_type: None,
         })
     }
 }

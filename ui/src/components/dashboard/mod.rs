@@ -1018,6 +1018,8 @@ mod tests {
                 play_count: 42,
                 rating: Some(5),
                 duration: Some(301),
+                suffix: Some("flac".into()),
+                content_type: Some("audio/flac".into()),
             }],
         };
 

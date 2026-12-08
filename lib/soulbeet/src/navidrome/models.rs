@@ -292,6 +292,8 @@ pub struct SubsonicSong {
     pub music_brainz_id: Option<String>,
     #[serde(default)]
     pub suffix: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
     /// kbps
     #[serde(default)]
     pub bit_rate: Option<u32>,

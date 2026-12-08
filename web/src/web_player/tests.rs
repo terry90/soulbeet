@@ -46,6 +46,8 @@ fn connect_device_visible_equality_ignores_keepalive_timestamps() {
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
             endless: true,
+            suffix: None,
+            content_type: None,
         }),
     };
     let mut heartbeat_update = base.clone();
@@ -1001,6 +1003,8 @@ fn claim_active_suppression_and_playback_updated_prevent_snap_back() {
         queue_tracks: Vec::new(),
         queue_tracks_offset: 0,
         endless: true,
+        suffix: None,
+        content_type: None,
     };
     let desktop_active = ConnectDevice {
         device_id: "desktop-1".into(),
@@ -1153,6 +1157,8 @@ fn snapshots_visibly_equal_detects_queue_window_offset_changes() {
         queue_tracks: Vec::new(),
         queue_tracks_offset: 100,
         endless: true,
+        suffix: None,
+        content_type: None,
     };
     assert!(snapshots_visibly_equal(Some(&base), Some(&base)));
 
@@ -1205,4 +1211,136 @@ fn persisted_track_and_connect_snapshot_preserve_endless_state() {
     };
     let (mirrored, _, _, _) = build_mirrored_player_state(&dev, None, 1_700_000_000_000);
     assert!(!mirrored.endless);
+}
+
+#[test]
+fn connect_snapshot_and_mirrored_state_roundtrip_codec_metadata_with_legacy_defaults() {
+    // Legacy ConnectQueueItem and PlaybackSnapshot JSON without suffix/content_type must still deserialize.
+    let legacy_item_json = r#"{
+        "song_id": "s-leg",
+        "title": "Legacy",
+        "artist": "Artist",
+        "album": "Album",
+        "duration_ms": 180000
+    }"#;
+    let legacy_item: shared::client::ConnectQueueItem =
+        serde_json::from_str(legacy_item_json).unwrap();
+    assert_eq!(legacy_item.suffix, None);
+    assert_eq!(legacy_item.content_type, None);
+
+    // Populated PlayerTrack round-trips suffix/content_type through PlaybackSnapshot and back.
+    let track = PlayerTrack {
+        id: "s-codec".into(),
+        title: "Lossless Track".into(),
+        artist: "Artist".into(),
+        album: Some("Album".into()),
+        suffix: Some("flac".into()),
+        content_type: Some("audio/flac".into()),
+        duration_secs: Some(240),
+        ..Default::default()
+    };
+    let mut st = PlayerState::default();
+    st.current_track = Some(track.clone());
+    st.queue = vec![track];
+    st.queue_index = Some(0);
+
+    let snap = build_connect_snapshot_from_parts(&st, 12.0, 240.0, 1_700_000_000_000);
+    assert_eq!(snap.suffix.as_deref(), Some("flac"));
+    assert_eq!(snap.content_type.as_deref(), Some("audio/flac"));
+    assert_eq!(snap.queue_tracks[0].suffix.as_deref(), Some("flac"));
+    assert_eq!(
+        snap.queue_tracks[0].content_type.as_deref(),
+        Some("audio/flac")
+    );
+
+    let wire = serde_json::to_string(&snap).unwrap();
+    let decoded: PlaybackSnapshot = serde_json::from_str(&wire).unwrap();
+    assert_eq!(decoded.suffix.as_deref(), Some("flac"));
+    assert_eq!(decoded.content_type.as_deref(), Some("audio/flac"));
+    assert_eq!(decoded.queue_tracks[0].suffix.as_deref(), Some("flac"));
+    assert_eq!(
+        decoded.queue_tracks[0].content_type.as_deref(),
+        Some("audio/flac")
+    );
+
+    let dev = ConnectDevice {
+        device_id: "remote-1".into(),
+        name: "Desktop".into(),
+        platform: shared::client::DevicePlatform::Desktop,
+        is_active: true,
+        last_seen_unix: 1_700_000_000,
+        snapshot: Some(decoded),
+    };
+    let (mirrored, _, _, _) = build_mirrored_player_state(&dev, None, 1_700_000_000_000);
+    let cur = mirrored.current_track.expect("mirrored active track");
+    assert_eq!(cur.suffix.as_deref(), Some("flac"));
+    assert_eq!(cur.content_type.as_deref(), Some("audio/flac"));
+}
+
+#[test]
+fn reconcile_transfer_hydrated_queue_preserves_hydrated_active_track_fields() {
+    use shared::replaygain::ReplayGainInfo;
+
+    let live_rg = ReplayGainInfo {
+        track_gain: Some(-6.2),
+        album_gain: Some(-5.5),
+        track_peak: Some(0.98),
+        album_peak: Some(0.99),
+    };
+    let live_active = PlayerTrack {
+        id: "song-2".into(),
+        title: "Track 2".into(),
+        artist: "Artist".into(),
+        replay_gain: Some(live_rg),
+        suffix: Some("flac".into()),
+        content_type: Some("audio/flac".into()),
+        codec_badge: Some("FLAC 24/96".into()),
+        ..Default::default()
+    };
+
+    // Case 1: Hydrated entry at requested_index has None for replay_gain/suffix/content_type/codec_badge.
+    let hydrated_unpopulated = vec![
+        PlayerTrack {
+            id: "song-1".into(),
+            title: "Track 1".into(),
+            artist: "Artist".into(),
+            ..Default::default()
+        },
+        PlayerTrack {
+            id: "song-2".into(),
+            title: "Track 2".into(),
+            artist: "Artist".into(),
+            ..Default::default()
+        },
+    ];
+    let (reconciled, idx) =
+        reconcile_transfer_hydrated_queue(hydrated_unpopulated, 0, 1, &live_active);
+    assert_eq!(idx, 1);
+    assert_eq!(reconciled[idx].replay_gain, Some(live_rg));
+    assert_eq!(reconciled[idx].suffix.as_deref(), Some("flac"));
+    assert_eq!(reconciled[idx].content_type.as_deref(), Some("audio/flac"));
+    assert_eq!(reconciled[idx].codec_badge.as_deref(), Some("FLAC 24/96"));
+
+    // Case 2: Earlier track dropped so active track shifted to index 0; hydrated fields still preserved,
+    // while already-populated fields on the hydrated track are not overwritten.
+    let hydrated_shifted = vec![PlayerTrack {
+        id: "song-2".into(),
+        title: "Track 2".into(),
+        artist: "Artist".into(),
+        suffix: Some("opus".into()),
+        ..Default::default()
+    }];
+    let (reconciled_shifted, shifted_idx) =
+        reconcile_transfer_hydrated_queue(hydrated_shifted, 0, 1, &live_active);
+    assert_eq!(shifted_idx, 0);
+    assert_eq!(reconciled_shifted[0].suffix.as_deref(), Some("opus"));
+    assert_eq!(reconciled_shifted[0].replay_gain, Some(live_rg));
+    assert_eq!(
+        reconciled_shifted[0].content_type.as_deref(),
+        Some("audio/flac")
+    );
+    assert_eq!(
+        reconciled_shifted[0].codec_badge.as_deref(),
+        Some("FLAC 24/96")
+    );
 }

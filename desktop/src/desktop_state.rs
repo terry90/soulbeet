@@ -1049,8 +1049,8 @@ pub fn endless_track_to_player_track(
         starred: track.starred,
         rating: track.rating.min(5),
         codec_badge: None,
-        suffix: None,
-        content_type: None,
+        suffix: track.suffix.clone(),
+        content_type: track.content_type.clone(),
         is_offline_cached: cached_ids.contains(&track.song_id),
         reason_label,
         replay_gain: track
@@ -1660,6 +1660,8 @@ fn player_track_to_connect_queue_item(track: &PlayerTrack) -> ConnectQueueItemDt
             .duration_secs
             .map(|s| u64::from(s).saturating_mul(1000))
             .unwrap_or(0),
+        suffix: track.suffix.clone(),
+        content_type: track.content_type.clone(),
     }
 }
 
@@ -1684,6 +1686,8 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
         repeat_mode: core_repeat_to_shared(s.repeat_mode),
         muted: s.muted,
         endless: s.endless,
+        suffix: s.suffix.clone(),
+        content_type: s.content_type.clone(),
         queue_tracks: s
             .queue_tracks
             .iter()
@@ -1694,6 +1698,8 @@ fn core_snapshot_to_shared(s: &PlaybackSnapshotDto) -> PlaybackSnapshot {
                 album: q.album.clone(),
                 cover_art_id: q.cover_art_id.clone(),
                 duration_ms: q.duration_ms,
+                suffix: q.suffix.clone(),
+                content_type: q.content_type.clone(),
             })
             .collect(),
         queue_tracks_offset: s.queue_tracks_offset,
@@ -1721,6 +1727,8 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
         repeat_mode: shared_repeat_to_core(s.repeat_mode),
         muted: s.muted,
         endless: s.endless,
+        suffix: s.suffix.clone(),
+        content_type: s.content_type.clone(),
         queue_tracks: s
             .queue_tracks
             .iter()
@@ -1731,6 +1739,8 @@ fn shared_snapshot_to_core(s: &PlaybackSnapshot) -> PlaybackSnapshotDto {
                 album: q.album.clone(),
                 cover_art_id: q.cover_art_id.clone(),
                 duration_ms: q.duration_ms,
+                suffix: q.suffix.clone(),
+                content_type: q.content_type.clone(),
             })
             .collect(),
         queue_tracks_offset: s.queue_tracks_offset,
@@ -1840,6 +1850,11 @@ pub fn build_connect_snapshot_from_state(
         repeat_mode: ui_repeat_to_core(st.repeat),
         muted: st.muted,
         endless: st.endless,
+        suffix: st.current_track.as_ref().and_then(|t| t.suffix.clone()),
+        content_type: st
+            .current_track
+            .as_ref()
+            .and_then(|t| t.content_type.clone()),
         queue_tracks,
         queue_tracks_offset,
     }
@@ -1924,6 +1939,7 @@ pub fn resolve_transfer_snapshot(
     build_connect_snapshot_from_state(local_state, pos_secs, dur_secs, now_ms)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn connect_queue_item_to_player_track(
     song_id: &str,
     title: &str,
@@ -1932,6 +1948,8 @@ fn connect_queue_item_to_player_track(
     cover_art_id: Option<&str>,
     duration_ms: u64,
     is_discovery: bool,
+    suffix: Option<&str>,
+    content_type: Option<&str>,
 ) -> PlayerTrack {
     let cover_id = cover_art_id
         .map(str::trim)
@@ -1955,6 +1973,14 @@ fn connect_queue_item_to_player_track(
         cover_art_id: cover_id,
         duration_secs: (duration_ms > 0).then_some((duration_ms / 1000) as u32),
         is_discovery,
+        suffix: suffix
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        content_type: content_type
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
         origin: QueueItemOrigin::Manual,
         ..Default::default()
     }
@@ -1980,6 +2006,8 @@ pub fn build_mirrored_remote_queue(
                     item.cover_art_id.as_deref(),
                     item.duration_ms,
                     false,
+                    item.suffix.as_deref(),
+                    item.content_type.as_deref(),
                 )
             })
             .collect();
@@ -2038,6 +2066,12 @@ pub fn build_mirrored_remote_queue(
             if snap.is_pending_discovery {
                 cur.is_discovery = true;
             }
+            if cur.suffix.is_none() {
+                cur.suffix = snap.suffix.clone();
+            }
+            if cur.content_type.is_none() {
+                cur.content_type = snap.content_type.clone();
+            }
         }
         let current = queue.get(rel_idx).cloned();
         return (queue, Some(rel_idx), current, offset);
@@ -2057,6 +2091,8 @@ pub fn build_mirrored_remote_queue(
             snap.cover_art_id.as_deref(),
             snap.duration_ms,
             snap.is_pending_discovery,
+            snap.suffix.as_deref(),
+            snap.content_type.as_deref(),
         );
         return (vec![track.clone()], Some(0), Some(track), 0);
     }
@@ -2121,6 +2157,8 @@ pub fn connect_devices_visibly_equal(a: &[ConnectDevice], b: &[ConnectDevice]) -
                             && sx.repeat_mode == sy.repeat_mode
                             && sx.muted == sy.muted
                             && sx.endless == sy.endless
+                            && sx.suffix == sy.suffix
+                            && sx.content_type == sy.content_type
                             && sx.queue_tracks == sy.queue_tracks
                             && sx.queue_tracks_offset == sy.queue_tracks_offset
                             && (!sx.is_playing || sx.updated_at_ms == sy.updated_at_ms)
@@ -8023,6 +8061,8 @@ async fn hydrate_connect_tracks(
                         item.cover_art_id.as_deref(),
                         item.duration_ms,
                         is_cur && snap.is_pending_discovery,
+                        item.suffix.as_deref(),
+                        item.content_type.as_deref(),
                     ),
                 );
             }
@@ -8039,6 +8079,8 @@ async fn hydrate_connect_tracks(
                         snap.cover_art_id.as_deref(),
                         snap.duration_ms,
                         snap.is_pending_discovery,
+                        snap.suffix.as_deref(),
+                        snap.content_type.as_deref(),
                     ),
                 );
             }
@@ -9639,6 +9681,8 @@ mod tests {
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
                 endless: true,
+                suffix: None,
+                content_type: None,
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
             }),
@@ -9854,6 +9898,8 @@ mod tests {
                 repeat_mode: SharedConnectRepeatMode::Off,
                 muted: false,
                 endless: false,
+                suffix: None,
+                content_type: None,
                 queue_tracks: Vec::new(),
                 queue_tracks_offset: 0,
             }),
@@ -9965,6 +10011,8 @@ mod tests {
             repeat_mode: SharedConnectRepeatMode::Off,
             muted: false,
             endless: true,
+            suffix: None,
+            content_type: None,
             queue_tracks: Vec::new(),
             queue_tracks_offset: 0,
         };
@@ -10446,6 +10494,8 @@ mod tests {
                 album_peak: None,
             }),
             score: 0.93,
+            suffix: Some("flac".into()),
+            content_type: Some("audio/flac".into()),
         };
         let cached: HashSet<String> = ["s-42".to_string()].into_iter().collect();
         let disc: HashMap<String, LocalDiscoveryTrack> = HashMap::new();

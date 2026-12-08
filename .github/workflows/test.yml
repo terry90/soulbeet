@@ -210,3 +210,20 @@ jobs:
             echo "::error::web/assets/tailwind.css is out of date. Run: npm ci && npx @tailwindcss/cli -i ./web/assets/input.css -o ./web/assets/tailwind.css"
             exit 1
           fi
+
+  # Plain-JS Media Engine dual-deck preloading and iOS warm-up unit tests.
+  audio-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Test web audio engine
+        run: node --test web/tests/audio_engine/*.test.mjs

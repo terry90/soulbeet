@@ -458,6 +458,18 @@ pub async fn stats(navi: &NavidromeClient) -> Result<LibraryStats, Failure> {
                 play_count: plays,
                 rating: valid_rating,
                 duration: song.duration.filter(|&d| d > 0),
+                suffix: song
+                    .suffix
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_ascii_lowercase()),
+                content_type: song
+                    .content_type
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
             });
         }
     }
