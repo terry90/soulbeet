@@ -9,9 +9,10 @@ use api::{SidecarReport, SidecarSettings, SidecarSettingsUpdate};
 use dioxus::prelude::*;
 
 use super::panel::{
-    LoadError, Messages, COMPACT_PRIMARY_BUTTON_CLASS, LABEL_CLASS, SECONDARY_BUTTON_CLASS,
+    LoadError, Messages, SecretInput, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS,
+    PRIMARY_BUTTON_CLASS,
 };
-use crate::{friendly_error, submitted_text, use_auth, Autofill, FieldKind, TextInput};
+use crate::{friendly_error, submitted_text, use_auth, TextInput};
 
 const URL: &str = "airdcpp_url";
 const USERNAME: &str = "airdcpp_username";
@@ -126,6 +127,7 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             placeholder: "http://airdcpp:5600",
                             aria_label: "AirDC++ address",
                             no_autocorrect: true,
+                            class: "bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
                         }
                     }
                     div {
@@ -137,29 +139,29 @@ fn DirectConnectForm(stored: SidecarSettings, save: Saver, check: Checker) -> El
                             placeholder: "The web user Soulbeet signs in as",
                             aria_label: "AirDC++ user name",
                             no_autocorrect: true,
+                            class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
                         }
                     }
                     div {
                         label { r#for: "airdcpp-password", class: LABEL_CLASS, "AirDC++ password" }
-                        TextInput {
+                        SecretInput {
                             id: "airdcpp-password",
                             name: PASSWORD,
                             placeholder: password_hint,
                             aria_label: "AirDC++ password",
-                            autofill: Autofill::NewPassword,
-                            kind: FieldKind::Password,
+                            autocomplete: "new-password",
                         }
                     }
-                    div { class: "flex flex-wrap items-center gap-2",
+                    div { class: "flex flex-wrap items-center gap-2.5",
                         button {
-                            class: COMPACT_PRIMARY_BUTTON_CLASS,
-                            "type": "submit",
+                            class: PRIMARY_BUTTON_CLASS,
+                            r#type: "submit",
                             disabled: saving(),
                             if saving() { "Saving..." } else { "Save Direct Connect" }
                         }
                         button {
-                            class: SECONDARY_BUTTON_CLASS,
-                            "type": "button",
+                            class: FORM_SECONDARY_BUTTON_CLASS,
+                            r#type: "button",
                             disabled: checking(),
                             onclick: run_check,
                             if checking() { "Checking..." } else { "Check AirDC++" }
@@ -371,8 +373,8 @@ mod tests {
         let clicks = crate::listeners(&mut dom, "click");
         assert_eq!(
             clicks.len(),
-            1,
-            "the check is the one button that listens to clicks"
+            2,
+            "password reveal toggle and check button listen to clicks"
         );
         crate::click(&mut dom, clicks[0]);
         let html = dioxus_ssr::render(&dom);

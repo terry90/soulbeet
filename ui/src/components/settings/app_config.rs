@@ -4,10 +4,11 @@ use shared::system::NavidromeStatus;
 use super::backends::BackendSwitches;
 use super::connection_status_row::{beets_row, ConnectionStatusRow, ImporterDetails};
 use super::panel::{
-    LoadError, Loading, Messages, Panel, SectionTitle, LABEL_CLASS, PRIMARY_BUTTON_CLASS,
+    BadgeTone, LoadError, Loading, Messages, SecretInput, SettingBadge, SettingList, SettingRow,
+    SettingsSection, LABEL_CLASS, PRIMARY_BUTTON_CLASS, SETTINGS_INPUT_CLASS,
 };
 use crate::friendly_error;
-use crate::{use_auth, use_system_health, FieldKind, TextInput, NOT_LINKED_HINT};
+use crate::{use_auth, use_system_health, NOT_LINKED_HINT};
 
 #[component]
 pub fn AppConfigManager() -> Element {
@@ -18,13 +19,19 @@ pub fn AppConfigManager() -> Element {
     let config = match &*config_resource.read() {
         None => {
             return rsx! {
-                Panel { title: "Connections", Loading {} }
+                SettingsSection { title: "Soulseek (slskd)",
+                    SettingList { SettingRow { Loading {} } }
+                }
             };
         }
         Some(Err(e)) => {
             return rsx! {
-                Panel { title: "Connections",
-                    LoadError { message: friendly_error(e), on_retry: move |_| config_resource.restart() }
+                SettingsSection { title: "Soulseek (slskd)",
+                    SettingList {
+                        SettingRow { stack: true,
+                            LoadError { message: friendly_error(e), on_retry: move |_| config_resource.restart() }
+                        }
+                    }
                 }
             };
         }
@@ -32,9 +39,12 @@ pub fn AppConfigManager() -> Element {
     };
 
     rsx! {
-        AppConfigForm {
-            initial_slskd_url: config.slskd_url.unwrap_or_default(),
-            initial_slskd_api_key_configured: config.slskd_api_key_configured,
+        div { class: "space-y-8",
+            AppConfigForm {
+                initial_slskd_url: config.slskd_url.unwrap_or_default(),
+                initial_slskd_api_key_configured: config.slskd_api_key_configured,
+            }
+            BackendSwitches {}
         }
     }
 }
@@ -45,6 +55,7 @@ fn AppConfigForm(
     initial_slskd_api_key_configured: bool,
 ) -> Element {
     let auth = use_auth();
+    let health = try_use_context::<crate::Health>();
     let mut slskd_url = use_signal(|| initial_slskd_url.clone());
     let mut slskd_api_key = use_signal(String::new);
     let mut slskd_api_key_configured = use_signal(|| initial_slskd_api_key_configured);
@@ -103,30 +114,38 @@ fn AppConfigForm(
         "Enter slskd API key"
     };
 
-    rsx! {
-        Panel { title: "Connections",
-            Messages { error: error(), success: success_msg() }
+    let status_badge = match health.and_then(|h| h.downloader("slskd")) {
+        Some(h) if h.online => rsx! { SettingBadge { label: "Connected", tone: BadgeTone::Leaf, dot: true } },
+        Some(_) => rsx! { SettingBadge { label: "Offline", tone: BadgeTone::Crimson, dot: true } },
+        None => rsx! { SettingBadge { label: "Primary", tone: BadgeTone::Muted } },
+    };
 
-            form { method: "post", onsubmit: handle_save,
-                div { class: "space-y-6 mb-6",
-                    // Soulseek
-                    div {
-                        SectionTitle { title: "Soulseek (slskd)" }
-                        div { class: "space-y-4",
+    rsx! {
+        SettingsSection {
+            title: "Soulseek (slskd)",
+            header_right: Some(status_badge),
+            Messages { error: error(), success: success_msg() }
+            SettingList {
+                SettingRow { stack: true,
+                    form { method: "post", class: "space-y-4", onsubmit: handle_save,
+                        div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
                             div {
                                 label { r#for: "slskd-url", class: LABEL_CLASS, "slskd URL" }
-                                TextInput {
+                                input {
                                     id: "slskd-url",
-                                    value: slskd_url(),
-                                    oninput: move |v| slskd_url.set(v),
+                                    r#type: "text",
+                                    value: "{slskd_url}",
+                                    oninput: move |e| slskd_url.set(e.value()),
                                     placeholder: "http://localhost:5030",
-                                    no_autocorrect: true,
-                                    class: "tabular-nums-mono",
+                                    autocapitalize: "none",
+                                    "autocorrect": "off",
+                                    spellcheck: "false",
+                                    class: "{SETTINGS_INPUT_CLASS} tabular-nums-mono",
                                 }
                             }
                             div {
                                 label { r#for: "slskd-api-key", class: LABEL_CLASS, "slskd API Key" }
-                                TextInput {
+                                SecretInput {
                                     id: "slskd-api-key",
                                     value: slskd_api_key(),
                                     oninput: move |v: String| {
@@ -136,12 +155,12 @@ fn AppConfigForm(
                                         slskd_api_key.set(v);
                                     },
                                     placeholder: key_placeholder,
-                                    kind: FieldKind::Password,
+                                    mono: true,
                                 }
                                 if slskd_api_key_configured() {
                                     label {
                                         r#for: "clear-slskd-api-key",
-                                        class: "mt-2 flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer",
+                                        class: "mt-2 flex items-center gap-2 min-h-[32px] text-[12.5px] text-beet-text-secondary cursor-pointer",
                                         input {
                                             id: "clear-slskd-api-key",
                                             r#type: "checkbox",
@@ -160,60 +179,69 @@ fn AppConfigForm(
                                 }
                             }
                         }
+
+                        div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1",
+                            p { class: "text-[12.5px] text-beet-text-tertiary leading-[1.4]",
+                                "Used for lossless searches, manual downloads, and background FLAC upgrades."
+                            }
+                            button {
+                                r#type: "submit",
+                                class: PRIMARY_BUTTON_CLASS,
+                                disabled: saving(),
+                                if saving() { "Saving..." } else { "Save Configuration" }
+                            }
+                        }
                     }
                 }
-
-                button {
-                    r#type: "submit",
-                    class: PRIMARY_BUTTON_CLASS,
-                    disabled: saving(),
-                    if saving() { "Saving..." } else { "Save Configuration" }
-                }
             }
-
-            BackendSwitches {}
         }
     }
 }
 
-/// Navidrome and Beets status, shown to every user.
+/// Navidrome and Beets service status.
 #[component]
 pub fn ConnectionStatusPanel() -> Element {
     let auth = use_auth();
     let health = use_system_health();
 
+    let (navi_dot, navi_summary, navi_ok) = match auth.navidrome_status() {
+        NavidromeStatus::Connected => ("bg-beet-leaf-solid", "Connected", true),
+        NavidromeStatus::InvalidCredentials => ("bg-beet-gold", "User not found in Navidrome", false),
+        NavidromeStatus::Offline => ("bg-beet-text-tertiary", "Server unreachable", false),
+        NavidromeStatus::NotLinked => ("bg-beet-gold", NOT_LINKED_HINT, false),
+        NavidromeStatus::Unknown => ("bg-beet-text-tertiary", "Not configured", false),
+    };
+    let importer = health.importer();
+    let beets = beets_row(&importer);
+    let has_beets_details = !importer.issues.is_empty() || !importer.facts.is_empty();
+    let all_ok = navi_ok && importer.issues.is_empty();
+
     rsx! {
-        Panel { title: "Status",
-            div { class: "space-y-4",
-                {
-                    let (dot_class, summary) = match auth.navidrome_status() {
-                        NavidromeStatus::Connected => ("bg-beet-leaf-solid", "Connected"),
-                        NavidromeStatus::InvalidCredentials => ("bg-beet-gold", "User not found in Navidrome"),
-                        NavidromeStatus::Offline => ("bg-beet-text-tertiary", "Server unreachable"),
-                        NavidromeStatus::NotLinked => ("bg-beet-gold", NOT_LINKED_HINT),
-                        NavidromeStatus::Unknown => ("bg-beet-text-tertiary", "Not configured"),
-                    };
-                    rsx! {
-                        ConnectionStatusRow {
-                            label: "Navidrome",
-                            dot_class,
-                            summary,
-                            note: "Each user's Navidrome password is stored when they sign in with it or use Connect Navidrome in Settings > Users. Set the NAVIDROME_URL environment variable on the server.".to_string(),
-                        }
+        SettingsSection {
+            title: "Service Status",
+            header_right: Some(rsx! {
+                if all_ok {
+                    SettingBadge { label: "All nominal", tone: BadgeTone::Leaf, dot: true }
+                } else {
+                    SettingBadge { label: "Attention needed", tone: BadgeTone::Gold, dot: true }
+                }
+            }),
+            SettingList {
+                SettingRow { stack: true,
+                    ConnectionStatusRow {
+                        label: "Navidrome",
+                        dot_class: navi_dot,
+                        summary: navi_summary,
+                        note: "Each user's Navidrome password is stored when they sign in with it or update credentials in Settings > Account & Apps. Set NAVIDROME_URL on the server.".to_string(),
                     }
                 }
-                {
-                    let importer = health.importer();
-                    let row = beets_row(&importer);
-                    let has_details = !importer.issues.is_empty() || !importer.facts.is_empty();
-                    rsx! {
-                        ConnectionStatusRow {
-                            label: "Beets",
-                            dot_class: row.dot_class,
-                            summary: row.summary,
-                            note: row.note,
-                            details: has_details.then(|| rsx! { ImporterDetails { health: importer.clone() } }),
-                        }
+                SettingRow { stack: true,
+                    ConnectionStatusRow {
+                        label: "Beets",
+                        dot_class: beets.dot_class,
+                        summary: beets.summary,
+                        note: beets.note,
+                        details: has_beets_details.then(|| rsx! { ImporterDetails { health: importer.clone() } }),
                     }
                 }
             }

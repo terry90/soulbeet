@@ -104,13 +104,12 @@ test('a user who never takes lossy files is not offered them', async ({ context,
   await freshSession(context, page, 'ytdlp-never');
   await openSettings(page);
   await openLibraryTab(page);
-  const choice = page.getByRole('combobox', { name: `When only ${YOUTUBE} has it` });
+  const choice = page.getByRole('radiogroup', { name: `When only ${YOUTUBE} has it` });
   await expect(choice).toBeVisible();
   const saved = page.waitForResponse(
     (r) => new URL(r.url()).pathname === '/api/settings' && r.request().method() === 'POST',
   );
-  await choice.click();
-  await page.getByRole('option', { name: 'Never use it', exact: true }).click();
+  await choice.getByRole('radio', { name: 'Never', exact: true }).click();
   expect((await saved).ok()).toBeTruthy();
 
   await page.getByRole('link', { name: 'Search', exact: true }).click();

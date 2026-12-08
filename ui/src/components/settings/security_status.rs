@@ -1,7 +1,9 @@
 use api::security::SecurityStatus;
 use dioxus::prelude::*;
 
-use super::panel::{LoadError, Loading, Panel};
+use super::panel::{
+    BadgeTone, LoadError, Loading, SettingBadge, SettingList, SettingRow, SettingsSection,
+};
 use crate::auth::use_auth;
 use crate::friendly_error;
 
@@ -13,14 +15,32 @@ pub fn SecurityStatusPanel() -> Element {
     let mut status =
         use_resource(move || async move { auth.call(api::get_security_status()).await });
 
+    let all_pass = matches!(
+        &*status.read(),
+        Some(Ok(s)) if s.mcp_off.is_none()
+            && s.sign_in_problem.is_none()
+            && s.sso_off.is_none()
+            && s.mcp_blocked_by.is_empty()
+    );
+
     rsx! {
-        Panel { title: "Security Checks",
-            match &*status.read() {
-                None => rsx! { Loading {} },
-                Some(Err(e)) => rsx! {
-                    LoadError { message: friendly_error(e), on_retry: move |_| status.restart() }
-                },
-                Some(Ok(s)) => rsx! { SecurityChecks { status: s.clone() } },
+        SettingsSection {
+            title: "Security Checks",
+            header_right: Some(if all_pass {
+                rsx! { SettingBadge { label: "Passed", tone: BadgeTone::Leaf, dot: true } }
+            } else {
+                rsx! { SettingBadge { label: "Review", tone: BadgeTone::Gold, dot: true } }
+            }),
+            SettingList {
+                SettingRow { stack: true,
+                    match &*status.read() {
+                        None => rsx! { Loading {} },
+                        Some(Err(e)) => rsx! {
+                            LoadError { message: friendly_error(e), on_retry: move |_| status.restart() }
+                        },
+                        Some(Ok(s)) => rsx! { SecurityChecks { status: s.clone() } },
+                    }
+                }
             }
         }
     }
@@ -42,25 +62,27 @@ fn SecurityChecks(status: SecurityStatus) -> Element {
     }
     rsx! {
         if let Some(problem) = status.sign_in_problem {
-            p { class: "px-4 py-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-solid/40 text-[13px] leading-[1.4] text-beet-crimson-text mb-3", "{problem}" }
+            p { class: "px-4 py-3 rounded-[8px] bg-beet-crimson-surface border border-beet-crimson-solid/40 text-[13px] leading-[1.4] text-beet-crimson-text", "{problem}" }
         }
         if let Some(why) = status.sso_off {
-            p { class: "px-4 py-3 rounded-[8px] bg-beet-gold-surface border border-beet-gold/25 text-[13px] leading-[1.4] text-beet-gold mb-3",
+            p { class: "px-4 py-3 rounded-[8px] bg-beet-gold-surface border border-beet-gold/25 text-[13px] leading-[1.4] text-beet-gold",
                 "Single sign-on is off: {why}."
             }
         }
         if let Some(why) = status.mcp_off {
-            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-3",
+            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                 "MCP access is turned off: {why}."
             }
         }
         if !status.mcp_blocked_by.is_empty() {
-            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-3",
-                "MCP access stays off until these are fixed:"
-            }
-            ul { class: "list-disc pl-4 space-y-2 text-[13px] leading-[1.4] text-beet-gold",
-                for reason in status.mcp_blocked_by {
-                    li { "{reason.message}" }
+            div { class: "space-y-2",
+                p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
+                    "MCP access stays off until these are fixed:"
+                }
+                ul { class: "list-disc pl-4 space-y-1.5 text-[13px] leading-[1.4] text-beet-gold",
+                    for reason in status.mcp_blocked_by {
+                        li { "{reason.message}" }
+                    }
                 }
             }
         }

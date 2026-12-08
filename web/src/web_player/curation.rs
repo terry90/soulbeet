@@ -316,8 +316,18 @@ impl WebStudioContext {
                             disc_id.as_deref(),
                         );
                         studio.prune_triage_entry(&effective_id, disc_id.as_deref());
+                        if res.archival_upgrade_queued {
+                            studio.show_toast(format!(
+                                "Favorited & kept \"{title}\" · archival FLAC upgrade queued"
+                            ));
+                        } else {
+                            studio.show_toast(format!(
+                                "Favorited & kept \"{title}\" in permanent library"
+                            ));
+                        }
+                    } else if res.archival_upgrade_queued {
                         studio.show_toast(format!(
-                            "Favorited & kept \"{title}\" in permanent library"
+                            "Starred \"{title}\" · archival FLAC upgrade queued"
                         ));
                     }
                     if is_disc_promote {

@@ -3,7 +3,11 @@ use api::{get_connected_apps, revoke_connected_app, set_app_deletion, set_grant_
 use dioxus::prelude::*;
 use shared::navidrome::DAILY_APP_DELETIONS;
 
-use super::panel::{utc_time, ListRow, LoadError, Loading, Messages, Panel, REMOVE_BUTTON_CLASS};
+use super::panel::{
+    utc_time, BadgeTone, LoadError, Loading, Messages, SettingBadge, SettingList, SettingRow,
+    SettingsSection, FORM_SECONDARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS,
+};
+use super::toggle::Toggle;
 use crate::auth::use_auth;
 use crate::{friendly_error, ConfirmModal};
 
@@ -49,33 +53,51 @@ pub fn ConnectedAppsPanel() -> Element {
         apps.restart();
     };
 
+    let active_count = apps
+        .read()
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(Vec::len);
+
     rsx! {
-        Panel { title: "Connected apps",
+        SettingsSection {
+            title: "Connected Apps (MCP)",
+            header_right: active_count.map(|n| rsx! {
+                SettingBadge {
+                    label: format!("{n} active"),
+                    tone: if n > 0 { BadgeTone::Leaf } else { BadgeTone::Muted },
+                    mono: true,
+                }
+            }),
             Messages { error: error() }
-            match &*apps.read() {
-                None => rsx! { Loading {} },
-                Some(Err(e)) => rsx! {
-                    LoadError { message: friendly_error(e), on_retry: move |_| apps.restart() }
-                },
-                Some(Ok(list)) => rsx! {
-                    AppList {
-                        apps: list.clone(),
-                        origin: origin(),
-                        is_admin: auth.is_admin(),
-                        saving: saving(),
-                        on_allow_delete: move |(grant_id, allowed): (String, bool)| {
-                            saving.set(Some(grant_id.clone()));
-                            spawn(async move { finish(auth.call(set_app_deletion(grant_id, allowed)).await) });
-                        },
-                        on_allow_admin: move |(grant_id, allowed): (String, bool)| {
-                            saving.set(Some(grant_id.clone()));
-                            spawn(async move { finish(auth.call(set_grant_allow_admin(grant_id, allowed)).await) });
-                        },
-                        on_disconnect: move |grant_id: String| {
-                            spawn(async move { finish(auth.call(revoke_connected_app(grant_id)).await) });
-                        },
-                    }
-                },
+            SettingList {
+                match &*apps.read() {
+                    None => rsx! { SettingRow { Loading {} } },
+                    Some(Err(e)) => rsx! {
+                        SettingRow { stack: true,
+                            LoadError { message: friendly_error(e), on_retry: move |_| apps.restart() }
+                        }
+                    },
+                    Some(Ok(list)) => rsx! {
+                        AppList {
+                            apps: list.clone(),
+                            origin: origin(),
+                            is_admin: auth.is_admin(),
+                            saving: saving(),
+                            on_allow_delete: move |(grant_id, allowed): (String, bool)| {
+                                saving.set(Some(grant_id.clone()));
+                                spawn(async move { finish(auth.call(set_app_deletion(grant_id, allowed)).await) });
+                            },
+                            on_allow_admin: move |(grant_id, allowed): (String, bool)| {
+                                saving.set(Some(grant_id.clone()));
+                                spawn(async move { finish(auth.call(set_grant_allow_admin(grant_id, allowed)).await) });
+                            },
+                            on_disconnect: move |grant_id: String| {
+                                spawn(async move { finish(auth.call(revoke_connected_app(grant_id)).await) });
+                            },
+                        }
+                    },
+                }
             }
         }
     }
@@ -125,111 +147,141 @@ fn AppList(
     let mut pending = use_signal(|| None::<PendingApp>);
     let mut pending_enable = use_signal(|| None::<PendingApp>);
     let mut pending_enable_admin = use_signal(|| None::<PendingApp>);
+    let mut copied = use_signal(|| false);
+    let mcp_url = format!("{origin}/mcp");
 
     rsx! {
+        // Remote MCP endpoint row
+        if !origin.is_empty() {
+            SettingRow { stack: true,
+                div { class: "min-w-0 space-y-1",
+                    p { class: "text-[14px] font-medium text-beet-text-primary", "Remote MCP Endpoint" }
+                    p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
+                        "Add this URL as a remote MCP server in your AI assistant to connect."
+                    }
+                }
+                div { class: "flex items-center gap-2 w-full min-w-0",
+                    div { class: "flex-1 min-w-0 flex items-center h-10 min-h-[40px] px-3 rounded-[8px] bg-beet-sunken border border-beet-border-subtle tabular-nums-mono text-[12px] text-beet-text-primary",
+                        span { class: "block truncate", "{mcp_url}" }
+                    }
+                    button {
+                        r#type: "button",
+                        class: FORM_SECONDARY_BUTTON_CLASS,
+                        onclick: {
+                            let url_copy = mcp_url.clone();
+                            move |_| {
+                                if let Ok(js_val) = serde_json::to_string(&url_copy) {
+                                    let _ = dioxus::document::eval(&format!(
+                                        "navigator.clipboard && navigator.clipboard.writeText({js_val})"
+                                    ));
+                                }
+                                copied.set(true);
+                            }
+                        },
+                        if copied() { "Copied" } else { "Copy" }
+                    }
+                }
+            }
+        }
+
         if apps.is_empty() {
-            p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
-                "No app is connected. Add {origin}/mcp as a remote MCP server in your AI assistant to connect one."
+            SettingRow {
+                p { class: "text-[13px] text-beet-text-secondary leading-[1.45]",
+                    "No app is connected. Add {origin}/mcp as a remote MCP server in your AI assistant to connect one."
+                }
             }
         } else {
-            ul { class: "space-y-3",
+            ul { class: "divide-y divide-beet-border-subtle",
                 for app in apps {
-                    ListRow { key: "{app.grant_id}",
+                    li { key: "{app.grant_id}", class: "px-5 py-4 flex flex-col gap-3",
                         div { class: "flex justify-between items-start flex-wrap gap-3",
-                            div { class: "text-[13px] text-beet-text-secondary space-y-1",
-                                div { class: "flex flex-wrap items-center gap-2",
-                                    span { class: "text-[15px] font-semibold text-beet-text-primary font-display", "{app.app_host}" }
-                                    if let Some(owner) = &app.owner {
-                                        span { class: "text-[13px] text-beet-text-tertiary", "({owner})" }
-                                    }
-                                    if !app.mine && app.allow_admin {
-                                        span { class: "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold text-beet-accent-text bg-beet-accent-surface border border-beet-accent-solid/40",
-                                            "Admin access"
-                                        }
-                                    }
+                        div { class: "min-w-0 flex-1 space-y-1",
+                            div { class: "flex flex-wrap items-center gap-2",
+                                span { class: "text-[14px] font-semibold text-beet-text-primary font-display", "{app.app_host}" }
+                                if let Some(owner) = &app.owner {
+                                    span { class: "text-[12.5px] text-beet-text-tertiary", "({owner})" }
                                 }
-                                if let Some(name) = &app.client_name {
-                                    div { class: "text-[13px] text-beet-text-secondary", "It calls itself \"{name}\"." }
+                                if !app.mine && app.allow_admin {
+                                    SettingBadge { label: "Admin access", tone: BadgeTone::Accent }
                                 }
-                                div { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
-                                    match app.last_used_at {
-                                        Some(at) => format!("Last used {}", utc_time(at, "%Y-%m-%d")),
-                                        None => "Never used".to_string(),
-                                    }
+                            }
+                            if let Some(name) = &app.client_name {
+                                p { class: "text-[12.5px] text-beet-text-secondary", "Client: {name}" }
+                            }
+                            p { class: "text-[12px] tabular-nums-mono text-beet-text-tertiary",
+                                match app.last_used_at {
+                                    Some(at) => format!("Last used {}", utc_time(at, "%Y-%m-%d")),
+                                    None => "Never used".to_string(),
                                 }
-                                if app.mine {
-                                    div { class: "space-y-1 pt-1",
-                                        label { class: "flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer",
-                                            input {
-                                                class: "w-4 h-4 shrink-0 accent-beet-leaf-solid",
-                                                r#type: "checkbox",
-                                                checked: app.allow_delete,
-                                                // A box being saved fires no click, so a second click
-                                                // before the list is read again sends nothing.
-                                                disabled: saving.as_deref() == Some(app.grant_id.as_str()),
-                                                // The click is cancelled so the browser never toggles the
-                                                // box itself: it only changes when `checked` changes, that
-                                                // is when the stored value does. A cancelled confirmation
-                                                // therefore leaves it as stored. (Resource::restart keeps
-                                                // the old value, so a reload would not reset a toggled box.)
-                                                onclick: {
-                                                    let asked = PendingApp {
-                                                        grant_id: app.grant_id.clone(),
-                                                        app_host: app.app_host.clone(),
-                                                    };
-                                                    let was_allowed = app.allow_delete;
-                                                    move |evt: MouseEvent| {
-                                                        evt.prevent_default();
-                                                        if needs_confirmation(was_allowed) {
-                                                            pending_enable.set(Some(asked.clone()));
-                                                        } else {
-                                                            on_allow_delete.call((asked.grant_id.clone(), false));
-                                                        }
-                                                    }
-                                                },
+                            }
+                        }
+                        button {
+                            r#type: "button",
+                            class: REMOVE_BUTTON_CLASS,
+                            onclick: {
+                                let asked = PendingApp {
+                                    grant_id: app.grant_id.clone(),
+                                    app_host: app.app_host.clone(),
+                                };
+                                move |_| pending.set(Some(asked.clone()))
+                            },
+                            "Disconnect"
+                        }
+                    }
+                    if app.mine {
+                        div { class: "flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 pt-1",
+                            div { class: "flex items-center gap-2.5",
+                                Toggle {
+                                    on: app.allow_delete,
+                                    on_class: "bg-beet-leaf-solid",
+                                    aria_label: "Allow managing library files (delete, move, re-tag)",
+                                    disabled: saving.as_deref() == Some(app.grant_id.as_str()),
+                                    onclick: {
+                                        let asked = PendingApp {
+                                            grant_id: app.grant_id.clone(),
+                                            app_host: app.app_host.clone(),
+                                        };
+                                        let was_allowed = app.allow_delete;
+                                        move |_| {
+                                            if needs_confirmation(was_allowed) {
+                                                pending_enable.set(Some(asked.clone()));
+                                            } else {
+                                                on_allow_delete.call((asked.grant_id.clone(), false));
                                             }
-                                            "Allow managing library files (delete, move, re-tag)"
                                         }
-                                        if is_admin {
-                                            label { class: "flex items-center gap-2 min-h-[36px] py-1 text-[13px] text-beet-text-secondary cursor-pointer",
-                                                input {
-                                                    class: "w-4 h-4 shrink-0 accent-beet-accent-solid",
-                                                    r#type: "checkbox",
-                                                    checked: app.allow_admin,
-                                                    disabled: saving.as_deref() == Some(app.grant_id.as_str()),
-                                                    onclick: {
-                                                        let asked = PendingApp {
-                                                            grant_id: app.grant_id.clone(),
-                                                            app_host: app.app_host.clone(),
-                                                        };
-                                                        let was_allowed = app.allow_admin;
-                                                        move |evt: MouseEvent| {
-                                                            evt.prevent_default();
-                                                            if needs_confirmation(was_allowed) {
-                                                                pending_enable_admin.set(Some(asked.clone()));
-                                                            } else {
-                                                                on_allow_admin.call((asked.grant_id.clone(), false));
-                                                            }
-                                                        }
-                                                    },
+                                    },
+                                }
+                                span { class: "text-[13px] text-beet-text-secondary",
+                                    "Allow managing library files (delete, move, re-tag)"
+                                }
+                            }
+                            if is_admin {
+                                div { class: "flex items-center gap-2.5",
+                                    Toggle {
+                                        on: app.allow_admin,
+                                        on_class: "bg-beet-accent-solid",
+                                        aria_label: "Admin library access (all users' folders)",
+                                        disabled: saving.as_deref() == Some(app.grant_id.as_str()),
+                                        onclick: {
+                                            let asked = PendingApp {
+                                                grant_id: app.grant_id.clone(),
+                                                app_host: app.app_host.clone(),
+                                            };
+                                            let was_allowed = app.allow_admin;
+                                            move |_| {
+                                                if needs_confirmation(was_allowed) {
+                                                    pending_enable_admin.set(Some(asked.clone()));
+                                                } else {
+                                                    on_allow_admin.call((asked.grant_id.clone(), false));
                                                 }
-                                                "Admin library access (all users' folders)"
                                             }
-                                        }
+                                        },
+                                    }
+                                    span { class: "text-[13px] text-beet-text-secondary",
+                                        "Admin library access (all users' folders)"
                                     }
                                 }
                             }
-                            button {
-                                r#type: "button",
-                                class: REMOVE_BUTTON_CLASS,
-                                onclick: {
-                                    let asked = PendingApp {
-                                        grant_id: app.grant_id.clone(),
-                                        app_host: app.app_host.clone(),
-                                    };
-                                    move |_| pending.set(Some(asked.clone()))
-                                },
-                                "Disconnect"
                             }
                         }
                     }
@@ -364,10 +416,10 @@ mod tests {
         // which writes a quote as &#34; (askama_escape 0.13.0 src/html.rs:64,113)
         for text in [
             "claude.ai",
-            "It calls itself &#34;Claude&#34;.",
+            "Client: Claude",
             "Last used 2027-01-15",
             "Allow managing library files (delete, move, re-tag)",
-            "checked",
+            "aria-checked=\"true\"",
             "Disconnect",
         ] {
             assert!(html.contains(text), "{text}");
@@ -378,11 +430,11 @@ mod tests {
     fn the_switch_being_saved_takes_no_click() {
         let apps = || vec![app(true, None, false, None)];
         let html = render_saving(apps(), "https://music.example.com", Some("g1"));
-        let checkbox = crate::opening_tag(&html, "type=\"checkbox\"");
-        assert!(checkbox.contains("disabled"), "{checkbox}");
+        let switch_el = crate::opening_tag(&html, "role=\"switch\"");
+        assert!(switch_el.contains("disabled=true"), "{switch_el}");
         let html = render(apps(), "https://music.example.com");
-        let checkbox = crate::opening_tag(&html, "type=\"checkbox\"");
-        assert!(!checkbox.contains("disabled"), "{checkbox}");
+        let switch_el = crate::opening_tag(&html, "role=\"switch\"");
+        assert!(!switch_el.contains("disabled=true"), "{switch_el}");
     }
 
     #[test]

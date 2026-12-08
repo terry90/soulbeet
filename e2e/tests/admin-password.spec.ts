@@ -29,8 +29,9 @@ test('the shipped admin password signs in only to choose a new one', async ({ br
   // The server refuses the session everything else, not just the page.
   expect((await page.request.get('/api/users')).status()).toBe(403);
 
-  await page.getByPlaceholder('Current password').fill(shippedAdmin.password);
-  await page.getByPlaceholder('New password').fill(admin.password);
+  await page.getByPlaceholder('Current password', { exact: true }).fill(shippedAdmin.password);
+  await page.getByPlaceholder('New password', { exact: true }).fill(admin.password);
+  await page.getByPlaceholder('Repeat new password', { exact: true }).fill(admin.password);
   await page.getByRole('button', { name: 'Change Password' }).click();
 
   await expect(page).toHaveURL(/\/$/);

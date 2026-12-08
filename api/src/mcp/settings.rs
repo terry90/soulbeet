@@ -47,6 +47,7 @@ pub(crate) fn settings_fields(s: &UserSettings) -> Map<String, Value> {
     let Value::Object(fields) = json!({
         "auto_delete_enabled": s.auto_delete_enabled,
         "accept_shares": s.accept_shares,
+        "archival_upgrade_mode": s.archival_upgrade_mode,
         "listenbrainz": {
             "username": s.listenbrainz_username,
             "token_saved": saved(&s.listenbrainz_token),
@@ -405,6 +406,7 @@ mod tests {
             json!({
                 "auto_delete_enabled": false,
                 "accept_shares": true,
+                "archival_upgrade_mode": "kept_only",
                 "listenbrainz": {"username": "alice_lb", "token_saved": true, "publish_feedback": false},
                 "discovery": {"enabled": false, "seasonal_enabled": true, "profiles": ["Conservative", "Balanced", "Adventurous"],
                     "track_count": {"Conservative": 10, "Balanced": 10, "Adventurous": 10},

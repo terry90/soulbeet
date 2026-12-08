@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use shared::system::{HealthLevel, ImporterHealth};
 
-use super::panel::COMPACT_SECONDARY_BUTTON_CLASS;
+use super::panel::{BadgeTone, SettingBadge, COMPACT_SECONDARY_BUTTON_CLASS};
 use crate::importer_chip;
 
 #[derive(Props, Clone, PartialEq)]
@@ -43,16 +43,16 @@ pub(crate) fn ConnectionStatusRow(props: ConnectionStatusRowProps) -> Element {
     }
 
     rsx! {
-        div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-            h3 { class: "text-[15px] font-semibold text-beet-text-primary mb-2", "{props.label}" }
-            div { class: "mb-2",
+        div { class: "space-y-2",
+            div { class: "flex items-center justify-between gap-3 flex-wrap",
+                h3 { class: "text-[14px] font-semibold text-beet-text-primary", "{props.label}" }
                 StatusLine { dot_class: props.dot_class, summary: props.summary }
             }
             if let Some(note) = &props.note {
-                p { class: "text-[13px] text-beet-text-secondary leading-[1.4]", "{note}" }
+                p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]", "{note}" }
             }
             if let Some(details) = props.details {
-                div { class: "mt-3",
+                div { class: "pt-1",
                     button {
                         r#type: "button",
                         class: COMPACT_SECONDARY_BUTTON_CLASS,
@@ -118,27 +118,28 @@ pub(crate) fn beets_row(h: &ImporterHealth) -> BeetsRow {
 #[component]
 pub(crate) fn ImporterDetails(health: ImporterHealth) -> Element {
     rsx! {
-        div { class: "mt-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle space-y-3 text-[13px]",
+        div { class: "mt-3 pt-3 border-t border-beet-border-subtle space-y-3 text-[13px]",
             if !health.issues.is_empty() {
-                ul { class: "space-y-2",
+                ul { class: "space-y-2.5",
                     for issue in health.issues.iter() {
-                        li {
-                            div { class: "flex items-center gap-2",
-                                span {
-                                    class: "inline-flex items-center px-2 py-0.5 rounded-full border tabular-nums-mono text-[11px] font-semibold {issue_class(issue.severity)}",
-                                    "{issue_label(issue.severity)}"
+                        li { class: "space-y-1",
+                            div { class: "flex items-center gap-2 flex-wrap",
+                                SettingBadge {
+                                    label: issue_label(issue.severity),
+                                    tone: issue_tone(issue.severity),
+                                    mono: true,
                                 }
                                 span { class: "text-[13px] font-medium text-beet-text-primary", "{issue.title}" }
                             }
                             if !issue.detail.is_empty() {
-                                p { class: "text-[13px] text-beet-text-secondary mt-1 whitespace-pre-wrap break-words leading-[1.4]", "{issue.detail}" }
+                                p { class: "text-[12.5px] text-beet-text-secondary whitespace-pre-wrap break-words leading-[1.45]", "{issue.detail}" }
                             }
                         }
                     }
                 }
             }
             if !health.facts.is_empty() {
-                dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-[12px] tabular-nums-mono",
+                dl { class: "grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[12px] tabular-nums-mono",
                     for (name, value) in health.facts.iter() {
                         dt { class: "text-beet-text-tertiary", "{name}" }
                         dd { class: "text-beet-text-secondary break-all", "{value}" }
@@ -149,26 +150,21 @@ pub(crate) fn ImporterDetails(health: ImporterHealth) -> Element {
     }
 }
 
+fn issue_tone(severity: HealthLevel) -> BadgeTone {
+    match severity {
+        HealthLevel::Broken => BadgeTone::Crimson,
+        HealthLevel::Degraded => BadgeTone::Gold,
+        HealthLevel::Ready => BadgeTone::Leaf,
+        HealthLevel::Checking => BadgeTone::Muted,
+    }
+}
+
 fn issue_label(severity: HealthLevel) -> &'static str {
     match severity {
         HealthLevel::Broken => "Broken",
         HealthLevel::Degraded => "Warning",
         HealthLevel::Ready => "Ready",
         HealthLevel::Checking => "Checking",
-    }
-}
-
-fn issue_class(severity: HealthLevel) -> &'static str {
-    match severity {
-        HealthLevel::Broken => {
-            "bg-beet-crimson-surface border-beet-crimson-solid/35 text-beet-crimson-text shrink-0"
-        }
-        HealthLevel::Degraded => {
-            "bg-beet-gold-surface border-beet-gold/35 text-beet-gold shrink-0"
-        }
-        HealthLevel::Ready | HealthLevel::Checking => {
-            "bg-beet-surface-high border-beet-border-subtle text-beet-text-tertiary shrink-0"
-        }
     }
 }
 

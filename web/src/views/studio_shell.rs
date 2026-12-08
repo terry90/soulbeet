@@ -1385,8 +1385,8 @@ fn ImporterBanner() -> Element {
             Link {
                 class: ui::STATUS_ACTION_CLASS,
                 to: Route::SettingsPage {},
-                onclick: move |_| requested_tab.set(Some(SettingsTab::Config)),
-                "Fix in Config"
+                onclick: move |_| requested_tab.set(Some(SettingsTab::System)),
+                "Fix in System"
             }
         }
     }
@@ -1461,7 +1461,7 @@ fn NavidromeBanner() -> Element {
                 Link {
                     class: ui::STATUS_ACTION_CLASS,
                     to: Route::SettingsPage {},
-                    onclick: move |_| requested_tab.set(Some(SettingsTab::Users)),
+                    onclick: move |_| requested_tab.set(Some(SettingsTab::Account)),
                     "Connect"
                 }
             }

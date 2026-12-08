@@ -1154,7 +1154,7 @@ pub struct TriggerArchivalUpgradeRequest {
     /// Known duration of the kept track in seconds, when available.
     #[serde(default)]
     pub duration_s: Option<u32>,
-    /// Reason that gated this upgrade (`"keep"`, `"star"`, `"promote"`, `"manual"`).
+    /// Reason that gated this upgrade (`"keep"`, `"star"`, `"promote"`, `"auto_upgrade"`, `"manual"`).
     pub trigger_reason: String,
 }
 
@@ -1171,6 +1171,8 @@ pub enum ArchivalUpgradeOutcome {
     /// Track lacks a verified MusicBrainz recording ID or was imported as-is, so auto-upgrading
     /// could overwrite a bootleg, live cut, or custom edit with a studio release.
     SkippedUnmatched,
+    /// User has automatic archival FLAC upgrades turned off in Settings.
+    Disabled,
 }
 
 fn has_format_token(input: &str, tokens: &[&str]) -> bool {

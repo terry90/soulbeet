@@ -20,9 +20,14 @@ pub use app_config::{AppConfigManager, ConnectionStatusPanel};
 pub use choose_password::ChoosePassword;
 pub use connected_apps::ConnectedAppsPanel;
 pub use deletion_checks::DeletionChecksPanel;
-pub use folder_admin::FolderAdminPanel;
-pub use folder_manager::FolderManager;
+pub use folder_admin::{FolderAdminPanel, NavidromeAdminServicePanel};
+pub use folder_manager::{DiscoverySettingsPanel, LibrarySettingsPanel};
 pub use library_import_modal::LibraryImportModal;
+pub use panel::{
+    BadgeTone, NumberStepper, SecretInput, SegmentOption, SegmentedControl, SettingBadge,
+    SettingList, SettingRow, SettingsSection,
+};
 pub use remote_access::RemoteAccessPanel;
 pub use security_status::SecurityStatusPanel;
+pub use toggle::Toggle;
 pub use user_manager::{AccountPanel, UserManager};

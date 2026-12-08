@@ -8,7 +8,6 @@ import {
   changePassword,
   loginViaApi,
   loginViaUi,
-  openConfigTab,
   openSettings,
   registerUser,
   uniqueUser,
@@ -27,7 +26,7 @@ test('authenticates through Navidrome and reports the connection', async ({ cont
     await loginViaUi(page, { username: navidromeAdminUser, password: navidromeAdminPassword });
 
     await openSettings(page);
-    await openConfigTab(page);
+    await page.getByRole('tab', { name: 'System & Health', exact: true }).click();
 
     await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 30_000 });
   } finally {

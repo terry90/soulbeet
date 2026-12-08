@@ -191,19 +191,17 @@ export async function openSettings(page: Page): Promise<void> {
 }
 
 /**
- * Opens the Config tab of the settings page. Its name is matched exactly: while the tab is
- * open, its "Save Configuration" button holds "Config" too.
+ * Opens the Connections & Backends tab of the settings page.
  */
 export async function openConfigTab(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'Config', exact: true }).click();
+  await page.getByRole('tab', { name: 'Connections & Backends', exact: true }).click();
 }
 
 /**
- * Opens the Library tab of the settings page. Its name is matched exactly: while the tab is
- * open, its "Import Existing Library" button holds "Library" too.
+ * Opens the Library & Quality tab of the settings page.
  */
 export async function openLibraryTab(page: Page): Promise<void> {
-  await page.getByRole('tab', { name: 'Library', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library & Quality', exact: true }).click();
 }
 
 export type SearchFilterType = 'ALL' | 'ALBUM' | 'TRACK' | 'ARTIST';

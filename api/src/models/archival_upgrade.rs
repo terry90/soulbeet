@@ -46,6 +46,97 @@ impl FastAcquisitionRow {
         db: &SqlitePool,
         item: NewFastAcquisition<'_>,
     ) -> Result<Self, String> {
+        if let Some(song_id) = item
+            .navidrome_song_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(existing) = sqlx::query_as::<_, Self>(
+                "SELECT * FROM fast_acquisitions \
+                 WHERE user_id = ? AND navidrome_song_id = ? \
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            )
+            .bind(item.user_id)
+            .bind(song_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?
+            {
+                let next_mbid = item
+                    .recording_mbid
+                    .filter(|s| !s.trim().is_empty())
+                    .or(existing.recording_mbid.as_deref());
+                let next_album = item
+                    .album
+                    .filter(|s| !s.trim().is_empty())
+                    .or(existing.album.as_deref());
+                let next_dt = item
+                    .discovery_track_id
+                    .filter(|s| !s.trim().is_empty())
+                    .or(existing.discovery_track_id.as_deref());
+                let next_duration = item
+                    .duration_s
+                    .map(i64::from)
+                    .or(existing.duration_s);
+                let next_codec = if item.codec.trim().is_empty()
+                    || item.codec.eq_ignore_ascii_case("unknown")
+                {
+                    existing.codec.as_str()
+                } else {
+                    item.codec
+                };
+                let next_is_lossy = if shared::download::is_lossless_format(next_codec) {
+                    0_i64
+                } else if shared::download::is_lossy_format(next_codec) || item.is_lossy {
+                    1_i64
+                } else {
+                    existing.is_lossy
+                };
+                // A fresh autotagged import with a verified recording MBID clears an earlier
+                // as-is flag on the same Navidrome PID (e.g., deleted and re-acquired cleanly).
+                let next_imported_as_is = if item.imported_as_is {
+                    1_i64
+                } else if item
+                    .recording_mbid
+                    .is_some_and(|m| !m.trim().is_empty())
+                {
+                    0_i64
+                } else {
+                    existing.imported_as_is
+                };
+                sqlx::query(
+                    "UPDATE fast_acquisitions \
+                     SET folder_id = ?, discovery_track_id = ?, album = ?, recording_mbid = ?, \
+                         backend_id = ?, codec = ?, is_lossy = ?, duration_s = ?, \
+                         imported_as_is = ?, created_at = datetime('now') \
+                     WHERE id = ?",
+                )
+                .bind(item.folder_id)
+                .bind(next_dt)
+                .bind(next_album)
+                .bind(next_mbid)
+                .bind(if item.backend_id.trim().is_empty() {
+                    existing.backend_id.as_str()
+                } else {
+                    item.backend_id
+                })
+                .bind(next_codec)
+                .bind(next_is_lossy)
+                .bind(next_duration)
+                .bind(next_imported_as_is)
+                .bind(&existing.id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+
+                return sqlx::query_as::<_, Self>("SELECT * FROM fast_acquisitions WHERE id = ?")
+                    .bind(&existing.id)
+                    .fetch_one(db)
+                    .await
+                    .map_err(|e| e.to_string());
+            }
+        }
+
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO fast_acquisitions \
@@ -253,10 +344,20 @@ impl ArchivalUpgradeRow {
         title: &str,
     ) -> Result<Option<Self>, String> {
         if let Some(song_id) = navidrome_song_id.filter(|s| !s.is_empty()) {
+            // An active job for the same song_id always blocks. A historical completed job only
+            // blocks when no fresher lossy acquisition has replaced that song_id since completion
+            // (e.g., user deleted the FLAC and re-acquired a lossy copy under the same Navidrome PID).
             if let Some(row) = sqlx::query_as::<_, Self>(
                 "SELECT * FROM archival_upgrade_jobs \
                  WHERE user_id = ? AND navidrome_song_id = ? \
-                   AND status IN ('queued', 'searching', 'downloading', 'completed') \
+                   AND (status IN ('queued', 'searching', 'downloading') \
+                        OR (status = 'completed' AND NOT EXISTS ( \
+                            SELECT 1 FROM fast_acquisitions f \
+                            WHERE f.user_id = archival_upgrade_jobs.user_id \
+                              AND f.navidrome_song_id = archival_upgrade_jobs.navidrome_song_id \
+                              AND f.is_lossy = 1 \
+                              AND f.created_at > archival_upgrade_jobs.updated_at \
+                        ))) \
                  ORDER BY created_at DESC, rowid DESC LIMIT 1",
             )
             .bind(user_id)
@@ -267,6 +368,23 @@ impl ArchivalUpgradeRow {
             {
                 return Ok(Some(row));
             }
+            // When a distinct navidrome_song_id is supplied (e.g., track deleted and re-acquired),
+            // still dedupe active in-flight rows by artist+title (matching the active unique index),
+            // plus historical completed rows that had no navidrome_song_id recorded, without letting
+            // a completed upgrade for a different deleted song ID block a fresh acquisition.
+            return sqlx::query_as::<_, Self>(
+                "SELECT * FROM archival_upgrade_jobs \
+                 WHERE user_id = ? AND lower(artist) = lower(?) AND lower(title) = lower(?) \
+                   AND (status IN ('queued', 'searching', 'downloading') \
+                        OR (status = 'completed' AND (navidrome_song_id IS NULL OR navidrome_song_id = ''))) \
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            )
+            .bind(user_id)
+            .bind(artist)
+            .bind(title)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string());
         }
 
         sqlx::query_as::<_, Self>(
@@ -337,15 +455,37 @@ impl ArchivalUpgradeRow {
         db: &SqlitePool,
         max_attempts: i64,
     ) -> Result<Option<Self>, String> {
+        // Explicit keep/star/promote/manual upgrades jump ahead of bulk auto_upgrade jobs.
         sqlx::query_as::<_, Self>(
             "SELECT * FROM archival_upgrade_jobs \
              WHERE status = 'queued' AND attempts < ? \
-             ORDER BY updated_at ASC, created_at ASC, rowid ASC LIMIT 1",
+             ORDER BY CASE WHEN trigger_reason = 'auto_upgrade' THEN 1 ELSE 0 END ASC, \
+                      updated_at ASC, created_at ASC, rowid ASC LIMIT 1",
         )
         .bind(max_attempts)
         .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())
+    }
+
+    pub async fn count_downloading_in(db: &SqlitePool) -> Result<i64, String> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM archival_upgrade_jobs WHERE status = 'downloading'",
+        )
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    pub async fn is_archival_job_in(db: &SqlitePool, job_id: &str) -> Result<bool, String> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM archival_upgrade_jobs WHERE job_id = ? LIMIT 1",
+        )
+        .bind(job_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(found.is_some())
     }
 
     pub async fn list_downloading_in(db: &SqlitePool) -> Result<Vec<Self>, String> {

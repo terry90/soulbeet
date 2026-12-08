@@ -9,8 +9,11 @@ use shared::replaygain::{
 };
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
-    AccountPanel, AppConfigManager, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
-    FolderAdminPanel, FolderManager, RemoteAccessPanel, SecurityStatusPanel, UserManager,
+    AccountPanel, AppConfigManager, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel,
+    DeletionChecksPanel, DiscoverySettingsPanel, FolderAdminPanel, LibrarySettingsPanel,
+    NavidromeAdminServicePanel, NumberStepper, RemoteAccessPanel, SecurityStatusPanel,
+    SegmentOption, SegmentedControl, SettingBadge, SettingList, SettingRow, SettingsSection,
+    Toggle, UserManager,
 };
 use ui::{
     friendly_error, use_player, use_settings, use_system_health, IconLibrary, IconLoader,
@@ -21,61 +24,97 @@ use crate::views::{set_web_oled_mode, OledMode};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub(crate) enum SettingsTab {
+    General,
     #[default]
     Library,
+    Discovery,
+    Account,
     Users,
-    Config,
+    Connections,
+    System,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 3] = [Self::Library, Self::Users, Self::Config];
+    const PERSONAL: [Self; 4] = [
+        Self::General,
+        Self::Library,
+        Self::Discovery,
+        Self::Account,
+    ];
+    const ADMIN: [Self; 3] = [Self::Users, Self::Connections, Self::System];
+    const ALL: [Self; 7] = [
+        Self::General,
+        Self::Library,
+        Self::Discovery,
+        Self::Account,
+        Self::Users,
+        Self::Connections,
+        Self::System,
+    ];
+
+    fn visible(is_admin: bool) -> &'static [Self] {
+        if is_admin {
+            &Self::ALL
+        } else {
+            // Non-admins see the 4 personal tabs plus System & Health (status + sonic).
+            &[
+                Self::General,
+                Self::Library,
+                Self::Discovery,
+                Self::Account,
+                Self::System,
+            ]
+        }
+    }
+
+    fn is_admin_only(self) -> bool {
+        matches!(self, Self::Users | Self::Connections)
+    }
 
     fn id(self) -> &'static str {
         match self {
+            Self::General => "general",
             Self::Library => "library",
+            Self::Discovery => "discovery",
+            Self::Account => "account",
             Self::Users => "users",
-            Self::Config => "config",
+            Self::Connections => "connections",
+            Self::System => "system",
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Library => "Library",
-            Self::Users => "Users",
-            Self::Config => "Config",
+            Self::General => "General & Playback",
+            Self::Library => "Library & Quality",
+            Self::Discovery => "Discovery & Taste",
+            Self::Account => "Account & Apps",
+            Self::Users => "Users & Libraries",
+            Self::Connections => "Connections & Backends",
+            Self::System => "System & Health",
         }
     }
 
     fn index(self) -> usize {
         match self {
-            Self::Library => 0,
-            Self::Users => 1,
-            Self::Config => 2,
+            Self::General => 0,
+            Self::Library => 1,
+            Self::Discovery => 2,
+            Self::Account => 3,
+            Self::Users => 4,
+            Self::Connections => 5,
+            Self::System => 6,
         }
     }
 
-    fn next(self) -> Self {
-        match self {
-            Self::Library => Self::Users,
-            Self::Users => Self::Config,
-            Self::Config => Self::Library,
-        }
-    }
-
-    fn prev(self) -> Self {
-        match self {
-            Self::Library => Self::Config,
-            Self::Users => Self::Library,
-            Self::Config => Self::Users,
-        }
-    }
-
-    fn navigate(self, key: &Key) -> Option<Self> {
+    fn navigate(self, key: &Key, is_admin: bool) -> Option<Self> {
+        let list = Self::visible(is_admin);
+        let pos = list.iter().position(|t| *t == self).unwrap_or(0);
         match key {
-            Key::ArrowRight => Some(self.next()),
-            Key::ArrowLeft => Some(self.prev()),
-            Key::Home => Some(Self::Library),
-            Key::End => Some(Self::Config),
+            Key::ArrowRight | Key::ArrowDown => Some(list[(pos + 1) % list.len()]),
+            Key::ArrowLeft | Key::ArrowUp => Some(list[(pos + list.len() - 1) % list.len()]),
+            Key::Home => list.first().copied(),
+            Key::End => list.last().copied(),
             _ => None,
         }
     }
@@ -100,7 +139,7 @@ pub fn SsoLinkResultPage(code: String) -> Element {
     let nav = use_navigator();
 
     use_effect(move || {
-        requested_tab.set(Some(SettingsTab::Users));
+        requested_tab.set(Some(SettingsTab::Account));
         notice.set(Some(SsoLinkResult::from_code(&code)));
         nav.replace(crate::Route::SettingsPage {});
     });
@@ -112,117 +151,199 @@ pub fn SsoLinkResultPage(code: String) -> Element {
 pub fn SettingsPage() -> Element {
     let SettingsTabRequest(mut requested_tab) = use_context();
     let SsoLinkNotice(sso_notice) = use_context();
-    let mut active_tab = use_signal(|| requested_tab.peek().unwrap_or_default());
-    let mut tab_elements = use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None]));
     let auth = crate::auth::use_auth();
+    let is_admin = auth.is_admin();
+    let mut active_tab = use_signal(|| {
+        let initial = requested_tab.peek().unwrap_or_default();
+        if initial.is_admin_only() && !is_admin {
+            SettingsTab::Library
+        } else {
+            initial
+        }
+    });
+    let mut tab_elements =
+        use_hook(|| CopyValue::new([None::<Rc<MountedData>>, None, None, None, None, None, None]));
     let mut studio = crate::web_player::use_studio();
     let nav = use_navigator();
 
     use_effect(move || {
         if let Some(tab) = requested_tab() {
-            if *active_tab.peek() != tab {
-                active_tab.set(tab);
+            let resolved = if tab.is_admin_only() && !auth.is_admin() {
+                SettingsTab::Library
+            } else {
+                tab
+            };
+            if *active_tab.peek() != resolved {
+                active_tab.set(resolved);
             }
             requested_tab.set(None);
         }
     });
 
-    let active = active_tab();
+    let active = {
+        let cur = active_tab();
+        if cur.is_admin_only() && !is_admin {
+            SettingsTab::Library
+        } else {
+            cur
+        }
+    };
     let tab_id = active.id();
+    let admin_tabs: &[SettingsTab] = if is_admin {
+        &SettingsTab::ADMIN
+    } else {
+        &[SettingsTab::System]
+    };
 
     rsx! {
-        div { class: "w-full max-w-4xl mx-auto space-y-6 text-beet-text-primary",
-            header { class: "space-y-4",
-                div { class: "space-y-1",
-                    h1 { class: "text-[24px] font-bold tracking-[-0.02em] leading-[1.2] text-beet-text-primary",
-                        "Settings"
-                    }
-                    p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
-                        "Manage library folders, accounts, download backends, and server connections."
-                    }
+        div { class: "w-full max-w-5xl mx-auto space-y-6 text-beet-text-primary",
+            header { class: "space-y-1",
+                h1 { class: "text-[24px] font-bold tracking-[-0.025em] leading-[1.2] text-beet-text-primary font-display",
+                    "Settings"
                 }
-
-                // WAI-ARIA Segmented Studio tab strip
-                div {
-                    role: "tablist",
-                    aria_label: "Settings sections",
-                    class: "w-full sm:w-auto flex sm:inline-flex items-center gap-1 p-1 rounded-[12px] bg-beet-surface-low border border-beet-border-subtle overflow-x-auto no-scrollbar",
-                    for tab in SettingsTab::ALL {
-                        TabButton {
-                            key: "{tab.id()}",
-                            tab,
-                            active: active == tab,
-                            onclick: move |_| active_tab.set(tab),
-                            onmounted: move |evt: MountedEvent| {
-                                tab_elements.write()[tab.index()] = Some(evt.data());
-                            },
-                            onkeydown: move |evt: KeyboardEvent| {
-                                if let Some(next_tab) = tab.navigate(&evt.key()) {
-                                    evt.prevent_default();
-                                    active_tab.set(next_tab);
-                                    if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
-                                        spawn(async move {
-                                            let _ = el.set_focus(true).await;
-                                        });
-                                    }
-                                }
-                            },
-                        }
-                    }
+                p { class: "text-[13.5px] leading-[1.45] text-beet-text-secondary",
+                    "Tune playback, library quality, discovery playlists, and server connections."
                 }
             }
 
-            // Active tab panel
-            div {
-                id: "settings-panel-{tab_id}",
-                role: "tabpanel",
-                tabindex: "0",
-                aria_labelledby: "settings-tab-{tab_id}",
-                class: "space-y-6 md:space-y-8",
-                match active {
-                    SettingsTab::Library => rsx! {
-                        FolderManager {
-                            on_import_started: move |_| {
-                                nav.push(crate::Route::ActivityPage {});
-                            },
-                            on_discovery_settings_changed: move |_| {
-                                studio.refresh_playlists();
-                                studio.refresh_contextual_mixes();
-                                let mut s = studio;
-                                spawn(async move {
-                                    if let Ok(progress) = auth.call(api::get_discovery_progress()).await {
-                                        if *s.discovery_progress.peek() != progress {
-                                            s.discovery_progress.set(progress);
+            // 2-column Studio Settings workspace on md+, horizontal scrollable pills on mobile
+            div { class: "grid grid-cols-1 md:grid-cols-[216px_minmax(0,1fr)] gap-5 md:gap-8 items-start",
+                // Left Category Rail (desktop) / Full-bleed Scrollable Pill Bar (mobile)
+                nav {
+                    role: "tablist",
+                    aria_label: "Settings sections",
+                    class: "md:sticky md:top-6 -mx-4 px-4 md:mx-0 md:px-0 flex md:flex-col gap-1.5 md:gap-4 overflow-x-auto md:overflow-visible pb-1 md:pb-0 no-scrollbar",
+                    div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0",
+                        span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
+                            "Personal"
+                        }
+                        for tab in SettingsTab::PERSONAL {
+                            RailTabButton {
+                                key: "{tab.id()}",
+                                tab,
+                                active: active == tab,
+                                onclick: move |_| active_tab.set(tab),
+                                onmounted: move |evt: MountedEvent| {
+                                    tab_elements.write()[tab.index()] = Some(evt.data());
+                                },
+                                onkeydown: move |evt: KeyboardEvent| {
+                                    if let Some(next_tab) = tab.navigate(&evt.key(), is_admin) {
+                                        evt.prevent_default();
+                                        active_tab.set(next_tab);
+                                        if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
+                                            spawn(async move {
+                                                let _ = el.set_focus(true).await;
+                                            });
                                         }
                                     }
-                                });
-                            },
+                                },
+                            }
                         }
-                        DeletionChecksPanel {}
-                        if auth.is_admin() {
-                            FolderAdminPanel {}
+                    }
+
+                    span {
+                        "aria-hidden": "true",
+                        class: "md:hidden w-px h-5 bg-beet-border-default self-center shrink-0 mx-1",
+                    }
+
+                    div { class: "flex md:flex-col gap-1.5 md:gap-1 shrink-0 md:pt-3 md:border-t md:border-beet-border-subtle",
+                        span { class: "hidden md:block px-3 pb-1 tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.1em] text-beet-text-tertiary",
+                            if is_admin { "Administration" } else { "Server" }
                         }
-                    },
-                    SettingsTab::Users => rsx! {
-                        AccountPanel { sso_notice }
-                        ConnectedAppsPanel {}
-                        if auth.is_admin() {
-                            UserManager {}
+                        for &tab in admin_tabs {
+                            RailTabButton {
+                                key: "{tab.id()}",
+                                tab,
+                                active: active == tab,
+                                onclick: move |_| active_tab.set(tab),
+                                onmounted: move |evt: MountedEvent| {
+                                    tab_elements.write()[tab.index()] = Some(evt.data());
+                                },
+                                onkeydown: move |evt: KeyboardEvent| {
+                                    if let Some(next_tab) = tab.navigate(&evt.key(), is_admin) {
+                                        evt.prevent_default();
+                                        active_tab.set(next_tab);
+                                        if let Some(el) = tab_elements.read()[next_tab.index()].clone() {
+                                            spawn(async move {
+                                                let _ = el.set_focus(true).await;
+                                            });
+                                        }
+                                    }
+                                },
+                            }
                         }
-                    },
-                    SettingsTab::Config => rsx! {
-                        AppearancePanel {}
-                        PlaybackAudioPanel {}
-                        EndlessPlaybackPanel {}
-                        if auth.is_admin() {
-                            AppConfigManager {}
-                            SecurityStatusPanel {}
-                            RemoteAccessPanel {}
-                        }
-                        ConnectionStatusPanel {}
-                        SonicAnalysisPanel {}
-                        StorageHealthPanel {}
-                    },
+                    }
+                }
+
+                // Active category panel
+                div {
+                    id: "settings-panel-{tab_id}",
+                    role: "tabpanel",
+                    tabindex: "0",
+                    aria_labelledby: "settings-tab-{tab_id}",
+                    class: "min-w-0 max-w-[740px] space-y-8",
+                    match active {
+                        SettingsTab::General => rsx! {
+                            AppearancePanel {}
+                            PlaybackAudioPanel {}
+                            EndlessPlaybackPanel {}
+                        },
+                        SettingsTab::Library => rsx! {
+                            LibrarySettingsPanel {
+                                on_import_started: move |_| {
+                                    nav.push(crate::Route::ActivityPage {});
+                                },
+                                on_open_upgrades: move |_| {
+                                    nav.push(crate::Route::ActivityPage {});
+                                },
+                            }
+                            DeletionChecksPanel {}
+                        },
+                        SettingsTab::Discovery => rsx! {
+                            DiscoverySettingsPanel {
+                                on_discovery_settings_changed: move |_| {
+                                    studio.refresh_playlists();
+                                    studio.refresh_contextual_mixes();
+                                    let mut s = studio;
+                                    spawn(async move {
+                                        if let Ok(progress) = auth.call(api::get_discovery_progress()).await {
+                                            if *s.discovery_progress.peek() != progress {
+                                                s.discovery_progress.set(progress);
+                                            }
+                                        }
+                                    });
+                                },
+                                on_open_discover: move |_| {
+                                    nav.push(crate::Route::DiscoverPage {});
+                                },
+                            }
+                        },
+                        SettingsTab::Account => rsx! {
+                            AccountPanel { sso_notice }
+                            ConnectedAppsPanel {}
+                        },
+                        SettingsTab::Users => rsx! {
+                            if is_admin {
+                                UserManager {}
+                                FolderAdminPanel {}
+                            }
+                        },
+                        SettingsTab::Connections => rsx! {
+                            if is_admin {
+                                AppConfigManager {}
+                                NavidromeAdminServicePanel {}
+                            }
+                        },
+                        SettingsTab::System => rsx! {
+                            ConnectionStatusPanel {}
+                            SonicAnalysisPanel {}
+                            if is_admin {
+                                StorageHealthPanel {}
+                                SecurityStatusPanel {}
+                                RemoteAccessPanel {}
+                            }
+                        },
+                    }
                 }
             }
         }
@@ -230,7 +351,7 @@ pub fn SettingsPage() -> Element {
 }
 
 #[component]
-fn TabButton(
+fn RailTabButton(
     tab: SettingsTab,
     active: bool,
     onclick: EventHandler<MouseEvent>,
@@ -238,10 +359,15 @@ fn TabButton(
     onmounted: EventHandler<MountedEvent>,
 ) -> Element {
     let tab_id = tab.id();
-    let state_class = if active {
-        "bg-beet-surface-high text-beet-text-primary border-beet-border-default"
+    let state_cls = if active {
+        "bg-beet-leaf-solid md:bg-beet-surface text-beet-leaf-ink md:text-beet-text-primary border-beet-leaf-solid md:border-beet-border-default font-semibold"
     } else {
-        "text-beet-text-secondary border-transparent hover:text-beet-text-primary hover:bg-beet-surface/60"
+        "bg-beet-surface-low md:bg-transparent text-beet-text-secondary border-beet-border-subtle md:border-transparent hover:text-beet-text-primary hover:bg-beet-surface-low font-medium"
+    };
+    let icon_cls = if active {
+        "text-beet-leaf-ink md:text-beet-leaf-text"
+    } else {
+        "text-beet-text-tertiary"
     };
 
     rsx! {
@@ -252,17 +378,52 @@ fn TabButton(
             tabindex: if active { "0" } else { "-1" },
             aria_selected: if active { "true" } else { "false" },
             aria_controls: active.then(|| format!("settings-panel-{tab_id}")),
-            class: "flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[36px] py-1.5 px-3 rounded-[8px] border text-[13px] font-medium transition-colors cursor-pointer shrink-0 {state_class}",
+            class: "inline-flex items-center md:w-full gap-2.5 h-10 min-h-[40px] md:h-9 md:min-h-[36px] px-3.5 md:px-3 rounded-full md:rounded-[10px] border text-[13px] leading-none whitespace-nowrap transition-colors duration-150 cursor-pointer shrink-0 {state_cls}",
             onclick: move |e| onclick.call(e),
             onkeydown: move |e| onkeydown.call(e),
             onmounted: move |e| onmounted.call(e),
-            match tab {
-                SettingsTab::Library => rsx! { IconLibrary { size: 15 } },
-                SettingsTab::Users => rsx! { IconUsers { size: 15 } },
-                SettingsTab::Config => rsx! { IconSlidersHorizontal { size: 15 } },
+            span { class: "inline-flex items-center justify-center shrink-0 {icon_cls}",
+                TabIcon { tab }
             }
             span { "{tab.label()}" }
         }
+    }
+}
+
+#[component]
+fn TabIcon(tab: SettingsTab) -> Element {
+    match tab {
+        SettingsTab::General => rsx! { IconSlidersHorizontal { size: 15 } },
+        SettingsTab::Library => rsx! { IconLibrary { size: 15 } },
+        SettingsTab::Discovery => rsx! {
+            svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                circle { cx: "12", cy: "12", r: "10" }
+                polygon { points: "16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" }
+            }
+        },
+        SettingsTab::Account => rsx! {
+            svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                path { d: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" }
+                circle { cx: "12", cy: "7", r: "4" }
+            }
+        },
+        SettingsTab::Users => rsx! { IconUsers { size: 15 } },
+        SettingsTab::Connections => rsx! {
+            svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                path { d: "M12 22v-5" }
+                path { d: "M9 8V2" }
+                path { d: "M15 8V2" }
+                path { d: "M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" }
+            }
+        },
+        SettingsTab::System => rsx! {
+            svg { width: "15", height: "15", view_box: "0 0 24 24", fill: "none", stroke: "currentColor", stroke_width: "1.75", stroke_linecap: "round", stroke_linejoin: "round", "aria-hidden": "true",
+                rect { width: "20", height: "8", x: "2", y: "2", rx: "2", ry: "2" }
+                rect { width: "20", height: "8", x: "2", y: "14", rx: "2", ry: "2" }
+                line { x1: "6", x2: "6.01", y1: "6", y2: "6" }
+                line { x1: "6", x2: "6.01", y1: "18", y2: "18" }
+            }
+        },
     }
 }
 
@@ -296,31 +457,27 @@ fn AppearancePanel() -> Element {
     let enabled = oled_mode();
 
     rsx! {
-        section {
-            aria_label: "Appearance & Display",
-            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
-            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] mb-4 text-beet-text-primary font-display",
-                "Appearance & Display"
-            }
-            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle flex flex-wrap items-center justify-between gap-3",
-                div { class: "min-w-0",
-                    p { class: "text-[14px] font-medium text-beet-text-primary",
-                        "True-Black OLED Mode"
+        SettingsSection {
+            title: "Appearance",
+            header_right: Some(rsx! {
+                SettingBadge { label: "This browser", tone: BadgeTone::Muted }
+            }),
+            SettingList {
+                SettingRow {
+                    div { class: "min-w-0 flex-1 space-y-1",
+                        p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                            "True-Black OLED Mode"
+                        }
+                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                            "Replace midnight violet backgrounds with pure black surfaces (#000000) to save battery on OLED screens."
+                        }
                     }
-                    p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                        "Switches the deep midnight-violet canvas to #000000."
+                    Toggle {
+                        on: enabled,
+                        on_class: "bg-beet-leaf-solid",
+                        aria_label: "True-Black OLED Mode",
+                        onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
                     }
-                }
-                button {
-                    r#type: "button",
-                    aria_pressed: if enabled { "true" } else { "false" },
-                    class: if enabled {
-                        "min-h-[36px] h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
-                    } else {
-                        "min-h-[36px] h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors"
-                    },
-                    onclick: move |_| set_web_oled_mode(oled_mode, !enabled),
-                    if enabled { "OLED On" } else { "Midnight Default" }
                 }
             }
         }
@@ -349,96 +506,84 @@ fn PlaybackAudioPanel() -> Element {
     let preamp_label = format_preamp_db(preamp_db);
 
     rsx! {
-        section {
-            aria_label: "Audio & Loudness",
-            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
-            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] mb-4 text-beet-text-primary font-display",
-                "Audio & Loudness"
-            }
-            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-4",
-                div { class: "flex flex-wrap items-start justify-between gap-3",
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Volume Normalization (ReplayGain)"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "{mode.description()}"
-                        }
-                    }
-                    div {
-                        role: "radiogroup",
-                        aria_label: "ReplayGain mode",
-                        class: "inline-flex items-center gap-1 p-1 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
-                        for option in ReplayGainMode::ALL {
-                            {
-                                let selected = mode == option;
-                                let btn_class = if selected {
-                                    "bg-beet-leaf-solid text-beet-leaf-ink font-semibold border-transparent"
-                                } else {
-                                    "text-beet-text-secondary border-transparent hover:text-beet-text-primary hover:bg-beet-surface-high"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "{option.as_str()}",
-                                        r#type: "button",
-                                        role: "radio",
-                                        aria_checked: if selected { "true" } else { "false" },
-                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] whitespace-nowrap transition-colors cursor-pointer {btn_class}",
-                                        onclick: move |_| player.set_replay_gain_mode(option),
-                                        "{option.label()}"
-                                    }
-                                }
+        SettingsSection {
+            title: "Audio & Loudness",
+            header_right: Some(rsx! {
+                SettingBadge { label: "This browser", tone: BadgeTone::Muted }
+            }),
+            SettingList {
+                SettingRow { stack: true,
+                    div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
+                        div { class: "min-w-0 flex-1 space-y-1",
+                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                                "ReplayGain Normalization"
                             }
+                            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                                "{mode.description()}"
+                            }
+                        }
+                        SegmentedControl {
+                            aria_label: "ReplayGain mode",
+                            value: mode.as_str().to_string(),
+                            full_width_mobile: true,
+                            options: ReplayGainMode::ALL
+                                .into_iter()
+                                .map(|o| SegmentOption::new(o.as_str(), o.label()))
+                                .collect(),
+                            on_change: move |val: String| {
+                                if let Some(opt) = ReplayGainMode::ALL.into_iter().find(|o| o.as_str() == val) {
+                                    player.set_replay_gain_mode(opt);
+                                }
+                            },
                         }
                     }
                 }
 
-                div {
-                    class: if is_off {
-                        "pt-3 border-t border-beet-border-subtle space-y-2 opacity-50"
-                    } else {
-                        "pt-3 border-t border-beet-border-subtle space-y-2"
-                    },
+                SettingRow {
+                    stack: true,
+                    class: if is_off { "opacity-50".to_string() } else { String::new() },
                     div { class: "flex items-center justify-between gap-3",
-                        label {
-                            r#for: "replaygain-preamp-slider",
-                            class: "text-[13px] font-medium text-beet-text-primary",
-                            "Preamp Gain"
-                        }
-                        div { class: "flex items-center gap-2",
-                            span { class: "tabular-nums-mono text-[12px] font-medium text-beet-text-secondary",
-                                "{preamp_label}"
+                        div { class: "min-w-0 space-y-0.5",
+                            label {
+                                r#for: "replaygain-preamp-slider",
+                                class: "text-[14px] font-medium text-beet-text-primary block",
+                                "Preamp Gain"
                             }
+                            p { class: "text-[12.5px] text-beet-text-secondary",
+                                "Headroom adjustment applied alongside ReplayGain tags."
+                            }
+                        }
+                        div { class: "flex items-center gap-2 shrink-0",
+                            SettingBadge { label: preamp_label, tone: BadgeTone::Muted, mono: true }
                             if preamp_db.abs() >= 0.05 && !is_off {
                                 button {
                                     r#type: "button",
-                                    class: "px-2 py-0.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[11px] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
+                                    class: "h-[22px] px-2.5 rounded-full bg-beet-surface border border-beet-border-default text-[10px] font-semibold uppercase tracking-[0.06em] text-beet-text-secondary hover:text-beet-text-primary cursor-pointer transition-colors",
                                     onclick: move |_| player.set_replay_gain_preamp_db(0.0),
                                     "Reset"
                                 }
                             }
                         }
                     }
-                    input {
-                        id: "replaygain-preamp-slider",
-                        r#type: "range",
-                        min: "{MIN_PREAMP_DB}",
-                        max: "{MAX_PREAMP_DB}",
-                        step: "0.5",
-                        value: "{preamp_db}",
-                        disabled: is_off,
-                        aria_label: "ReplayGain preamp in decibels",
-                        class: "w-full accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
-                        oninput: move |evt| {
-                            if let Ok(val) = evt.value().parse::<f32>() {
-                                player.set_replay_gain_preamp_db(val);
-                            }
-                        },
-                    }
-                    div { class: "flex items-center justify-between text-[11px] tabular-nums-mono text-beet-text-tertiary",
-                        span { "-6 dB" }
-                        span { "0 dB" }
-                        span { "+6 dB" }
+                    div { class: "flex items-center gap-3",
+                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0", "-6 dB" }
+                        input {
+                            id: "replaygain-preamp-slider",
+                            r#type: "range",
+                            min: "{MIN_PREAMP_DB}",
+                            max: "{MAX_PREAMP_DB}",
+                            step: "0.5",
+                            value: "{preamp_db}",
+                            disabled: is_off,
+                            aria_label: "ReplayGain preamp in decibels",
+                            class: "flex-1 accent-beet-leaf-solid cursor-pointer disabled:cursor-not-allowed",
+                            oninput: move |evt| {
+                                if let Ok(val) = evt.value().parse::<f32>() {
+                                    player.set_replay_gain_preamp_db(val);
+                                }
+                            },
+                        }
+                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0", "+6 dB" }
                     }
                 }
             }
@@ -446,7 +591,7 @@ fn PlaybackAudioPanel() -> Element {
     }
 }
 
-/// Endless Playback preferences panel under Settings > Config.
+/// Endless Playback preferences panel under Settings > General & Playback.
 #[component]
 fn EndlessPlaybackPanel() -> Element {
     let mut settings = use_settings();
@@ -459,6 +604,7 @@ fn EndlessPlaybackPanel() -> Element {
     let mut include_disc_sig = use_signal(|| current.endless_include_discovery);
     let mut saving = use_signal(|| false);
     let mut feedback = use_signal(|| None::<(bool, String)>);
+    let mut req_gen = use_signal(|| 0u64);
     let mut last_synced = use_signal(|| {
         (
             current.endless_enabled,
@@ -469,7 +615,6 @@ fn EndlessPlaybackPanel() -> Element {
         )
     });
 
-    // Keep local optimistic signals synced when server settings load or change externally.
     use_effect(move || {
         if let Some(s) = settings.get() {
             let next_tuple = (
@@ -491,10 +636,16 @@ fn EndlessPlaybackPanel() -> Element {
     });
 
     let persist = use_callback(move |update: UpdateUserSettings| {
+        let gen = req_gen.peek().wrapping_add(1);
+        req_gen.set(gen);
         saving.set(true);
         feedback.set(None);
         spawn(async move {
-            match settings.update(update).await {
+            let res = settings.update(update).await;
+            if *req_gen.peek() != gen {
+                return;
+            }
+            match res {
                 Ok(saved) => {
                     last_synced.set((
                         saved.endless_enabled,
@@ -542,55 +693,50 @@ fn EndlessPlaybackPanel() -> Element {
         }
     };
 
+    let error_banner = feedback()
+        .and_then(|(ok, msg)| (!ok).then_some(msg));
+
+    let header_status = if saving() {
+        rsx! { SettingBadge { label: "Saving", tone: BadgeTone::Muted } }
+    } else if error_banner.is_some() {
+        rsx! { SettingBadge { label: "Error", tone: BadgeTone::Crimson, dot: true } }
+    } else if feedback().is_some() {
+        rsx! { SettingBadge { label: "Saved", tone: BadgeTone::Leaf, dot: true } }
+    } else {
+        rsx! { SettingBadge { label: "Synced", tone: BadgeTone::Leaf } }
+    };
+
+    let dim_cls = if enabled { "" } else { "opacity-55" };
+
     rsx! {
-        section {
-            aria_label: "Endless Playback",
-            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
-            div { class: "flex flex-wrap items-center justify-between gap-2 mb-4",
-                div { class: "flex items-center gap-2",
-                    IconSparkles { size: 17, class: "text-beet-leaf-text".to_string() }
-                    h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary font-display",
-                        "Endless Playback"
-                    }
-                }
-                if saving() {
-                    span { class: "inline-flex items-center gap-1.5 text-[12px] text-beet-text-tertiary",
-                        IconLoader { size: 13, class: "animate-spin motion-reduce:animate-none".to_string() }
-                        "Saving..."
-                    }
-                } else if let Some((ok, msg)) = feedback() {
-                    span {
-                        class: if ok {
-                            "text-[12px] font-medium text-beet-leaf-text"
-                        } else {
-                            "text-[12px] font-medium text-beet-crimson-text"
-                        },
-                        "{msg}"
-                    }
+        SettingsSection {
+            title: "Endless Playback",
+            header_right: Some(header_status),
+            if let Some(err_msg) = error_banner {
+                div {
+                    role: "alert",
+                    class: "px-4 py-3 bg-beet-crimson-surface border border-beet-crimson-solid/35 rounded-[8px] text-beet-crimson-text text-[13px] leading-[1.4]",
+                    "{err_msg}"
                 }
             }
-
-            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-4",
+            SettingList {
                 // Master toggle
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Endless Queue Continuation"
+                SettingRow {
+                    div { class: "min-w-0 flex-1 space-y-1",
+                        div { class: "flex items-center gap-2",
+                            IconSparkles { size: 15, class: "text-beet-leaf-text shrink-0".to_string() }
+                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                                "Queue Continuation"
+                            }
                         }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "Automatically queues matching library tracks when your Up Next queue runs low."
+                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                            "Automatically queue matching library tracks when your Up Next queue runs low."
                         }
                     }
-                    button {
-                        r#type: "button",
-                        role: "switch",
-                        aria_checked: if enabled { "true" } else { "false" },
+                    Toggle {
+                        on: enabled,
+                        on_class: "bg-beet-leaf-solid",
                         aria_label: "Endless Playback",
-                        class: if enabled {
-                            "min-h-[36px] h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
-                        } else {
-                            "min-h-[36px] h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors"
-                        },
                         onclick: move |_| {
                             let next = !enabled;
                             enabled_sig.set(next);
@@ -599,186 +745,101 @@ fn EndlessPlaybackPanel() -> Element {
                                 ..Default::default()
                             });
                         },
-                        if enabled { "On" } else { "Off" }
                     }
                 }
 
                 // Feel segmented control
-                div {
-                    class: if enabled {
-                        "pt-3 border-t border-beet-border-subtle flex flex-wrap items-start justify-between gap-3"
-                    } else {
-                        "pt-3 border-t border-beet-border-subtle flex flex-wrap items-start justify-between gap-3 opacity-55"
-                    },
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
-                            "Endless Feel"
-                        }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "{feel_desc}"
-                        }
-                    }
-                    div {
-                        role: "radiogroup",
-                        aria_label: "Endless feel",
-                        class: "inline-flex items-center gap-1 p-1 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
-                        for option in EndlessFeel::ALL {
-                            {
-                                let selected = feel == option;
-                                let btn_class = if selected {
-                                    "bg-beet-leaf-solid text-beet-leaf-ink font-semibold border-transparent"
-                                } else {
-                                    "text-beet-text-secondary border-transparent hover:text-beet-text-primary hover:bg-beet-surface-high"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "{option.as_str()}",
-                                        r#type: "button",
-                                        role: "radio",
-                                        aria_checked: if selected { "true" } else { "false" },
-                                        class: "min-h-[32px] px-3 py-1 rounded-[8px] border text-[12px] whitespace-nowrap transition-colors cursor-pointer {btn_class}",
-                                        onclick: move |_| {
-                                            if feel_sig() != option {
-                                                feel_sig.set(option);
-                                                persist.call(UpdateUserSettings {
-                                                    endless_feel: Some(option.as_str().to_string()),
-                                                    ..Default::default()
-                                                });
-                                            }
-                                        },
-                                        "{option.label()}"
-                                    }
-                                }
+                SettingRow {
+                    stack: true,
+                    class: dim_cls.to_string(),
+                    div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-5",
+                        div { class: "min-w-0 flex-1 space-y-1",
+                            p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
+                                "Selection Feel"
                             }
+                            p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                                "{feel_desc}"
+                            }
+                        }
+                        SegmentedControl {
+                            aria_label: "Endless feel",
+                            value: feel.as_str().to_string(),
+                            full_width_mobile: true,
+                            options: EndlessFeel::ALL
+                                .into_iter()
+                                .map(|o| SegmentOption::new(o.as_str(), o.label()))
+                                .collect(),
+                            on_change: move |val: String| {
+                                let opt = EndlessFeel::from_str_lossy(&val);
+                                if feel_sig() != opt {
+                                    feel_sig.set(opt);
+                                    persist.call(UpdateUserSettings {
+                                        endless_feel: Some(opt.as_str().to_string()),
+                                        ..Default::default()
+                                    });
+                                }
+                            },
                         }
                     }
                 }
 
-                // Batch size & refill trigger
-                div {
-                    class: if enabled {
-                        "pt-3 border-t border-beet-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4"
-                    } else {
-                        "pt-3 border-t border-beet-border-subtle grid grid-cols-1 sm:grid-cols-2 gap-4 opacity-55"
-                    },
-                    div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
-                        div { class: "min-w-0",
-                            p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "Batch Size"
-                            }
-                            p { class: "text-[11px] text-beet-text-tertiary",
-                                "Tracks appended per refill (1 to 20)"
-                            }
+                // Batch size & refill trigger (hairline-split 2-column row at xl+, stacked below xl)
+                div { class: "grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-beet-border-subtle {dim_cls}",
+                    div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
+                        div { class: "min-w-0 space-y-0.5",
+                            p { class: "text-[14px] font-medium text-beet-text-primary", "Batch Size" }
+                            p { class: "text-[12px] text-beet-text-tertiary", "Tracks added per refill" }
                         }
-                        div { class: "inline-flex items-center gap-1.5 shrink-0",
-                            button {
-                                r#type: "button",
-                                aria_label: "Decrease Endless batch size",
-                                disabled: batch_size <= 1,
-                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let next = (batch_size - 1).clamp(1, 20);
-                                    batch_sig.set(next);
-                                    persist.call(UpdateUserSettings {
-                                        endless_batch_size: Some(next),
-                                        ..Default::default()
-                                    });
-                                },
-                                "-"
-                            }
-                            span { class: "w-7 text-center tabular-nums-mono text-[13px] font-semibold text-beet-text-primary",
-                                "{batch_size}"
-                            }
-                            button {
-                                r#type: "button",
-                                aria_label: "Increase Endless batch size",
-                                disabled: batch_size >= 20,
-                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let next = (batch_size + 1).clamp(1, 20);
-                                    batch_sig.set(next);
-                                    persist.call(UpdateUserSettings {
-                                        endless_batch_size: Some(next),
-                                        ..Default::default()
-                                    });
-                                },
-                                "+"
-                            }
+                        NumberStepper {
+                            aria_label: "Endless batch size",
+                            value: batch_size,
+                            min: 1,
+                            max: 20,
+                            on_change: move |next: i64| {
+                                batch_sig.set(next);
+                                persist.call(UpdateUserSettings {
+                                    endless_batch_size: Some(next),
+                                    ..Default::default()
+                                });
+                            },
                         }
                     }
-
-                    div { class: "flex items-center justify-between gap-3 p-3 rounded-[10px] bg-beet-surface-low border border-beet-border-subtle",
-                        div { class: "min-w-0",
-                            p { class: "text-[13px] font-medium text-beet-text-primary",
-                                "Refill Trigger"
-                            }
-                            p { class: "text-[11px] text-beet-text-tertiary",
-                                "Fetch more when tracks left reach (1 to 10)"
-                            }
+                    div { class: "px-4 sm:px-5 py-4 flex items-center justify-between gap-4",
+                        div { class: "min-w-0 space-y-0.5",
+                            p { class: "text-[14px] font-medium text-beet-text-primary", "Refill Trigger" }
+                            p { class: "text-[12px] text-beet-text-tertiary", "Remaining queue tracks" }
                         }
-                        div { class: "inline-flex items-center gap-1.5 shrink-0",
-                            button {
-                                r#type: "button",
-                                aria_label: "Decrease Endless refill trigger",
-                                disabled: trigger_remaining <= 1,
-                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let next = (trigger_remaining - 1).clamp(1, 10);
-                                    trigger_sig.set(next);
-                                    persist.call(UpdateUserSettings {
-                                        endless_trigger_remaining: Some(next),
-                                        ..Default::default()
-                                    });
-                                },
-                                "-"
-                            }
-                            span { class: "w-7 text-center tabular-nums-mono text-[13px] font-semibold text-beet-text-primary",
-                                "{trigger_remaining}"
-                            }
-                            button {
-                                r#type: "button",
-                                aria_label: "Increase Endless refill trigger",
-                                disabled: trigger_remaining >= 10,
-                                class: "w-10 h-10 md:w-8 md:h-8 rounded-[8px] bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed text-[14px] font-semibold",
-                                onclick: move |_| {
-                                    let next = (trigger_remaining + 1).clamp(1, 10);
-                                    trigger_sig.set(next);
-                                    persist.call(UpdateUserSettings {
-                                        endless_trigger_remaining: Some(next),
-                                        ..Default::default()
-                                    });
-                                },
-                                "+"
-                            }
+                        NumberStepper {
+                            aria_label: "Endless refill trigger",
+                            value: trigger_remaining,
+                            min: 1,
+                            max: 10,
+                            on_change: move |next: i64| {
+                                trigger_sig.set(next);
+                                persist.call(UpdateUserSettings {
+                                    endless_trigger_remaining: Some(next),
+                                    ..Default::default()
+                                });
+                            },
                         }
                     }
                 }
 
                 // Include staged Discovery tracks
-                div {
-                    class: if enabled {
-                        "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3"
-                    } else {
-                        "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3 opacity-55"
-                    },
-                    div { class: "min-w-0",
-                        p { class: "text-[14px] font-medium text-beet-text-primary",
+                SettingRow {
+                    class: dim_cls.to_string(),
+                    div { class: "min-w-0 flex-1 space-y-1",
+                        p { class: "text-[14px] font-medium leading-[1.35] text-beet-text-primary",
                             "Include Staged Discovery Tracks"
                         }
-                        p { class: "text-[12px] text-beet-text-tertiary mt-0.5",
-                            "Allow Endless to weave unreviewed Discovery staging tracks into your queue."
+                        p { class: "text-[12.5px] leading-[1.45] text-beet-text-secondary max-w-[58ch]",
+                            "Weave unreviewed Discovery staging tracks into Endless queues alongside your library."
                         }
                     }
-                    button {
-                        r#type: "button",
-                        role: "switch",
-                        aria_checked: if include_discovery { "true" } else { "false" },
+                    Toggle {
+                        on: include_discovery,
+                        on_class: "bg-beet-leaf-solid",
                         aria_label: "Include staged Discovery tracks",
-                        class: if include_discovery {
-                            "min-h-[36px] h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold cursor-pointer transition-colors"
-                        } else {
-                            "min-h-[36px] h-9 px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-highest text-[12px] font-medium cursor-pointer transition-colors"
-                        },
                         onclick: move |_| {
                             let next = !include_discovery;
                             include_disc_sig.set(next);
@@ -787,7 +848,6 @@ fn EndlessPlaybackPanel() -> Element {
                                 ..Default::default()
                             });
                         },
-                        if include_discovery { "Included" } else { "Library Only" }
                     }
                 }
             }
@@ -795,32 +855,17 @@ fn EndlessPlaybackPanel() -> Element {
     }
 }
 
-fn sonic_state_pill(state: SonicIndexerState) -> (&'static str, &'static str) {
+fn sonic_state_badge(state: SonicIndexerState) -> (&'static str, BadgeTone) {
     match state {
-        SonicIndexerState::Idle => (
-            "Idle",
-            "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-        ),
-        SonicIndexerState::Indexing => (
-            "Indexing",
-            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-        ),
-        SonicIndexerState::Yielding => (
-            "Yielding",
-            "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
-        ),
-        SonicIndexerState::Paused => (
-            "Paused",
-            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-        ),
-        SonicIndexerState::Unavailable => (
-            "Unavailable",
-            "bg-beet-surface-high border-beet-border-default text-beet-text-tertiary",
-        ),
+        SonicIndexerState::Idle => ("Idle", BadgeTone::Leaf),
+        SonicIndexerState::Indexing => ("Indexing", BadgeTone::Accent),
+        SonicIndexerState::Yielding => ("Yielding", BadgeTone::Gold),
+        SonicIndexerState::Paused => ("Paused", BadgeTone::Muted),
+        SonicIndexerState::Unavailable => ("Unavailable", BadgeTone::Muted),
     }
 }
 
-/// Sonic Audio Analysis status & admin controls panel under Settings > Config.
+/// Sonic Audio Analysis status & admin controls panel under Settings > System & Health.
 #[component]
 fn SonicAnalysisPanel() -> Element {
     let auth = crate::auth::use_auth();
@@ -832,7 +877,6 @@ fn SonicAnalysisPanel() -> Element {
     let mut control_error = use_signal(|| None::<String>);
     let mut poll_tick = use_signal(|| 0u64);
 
-    // Fetch live status initially and whenever poll_tick increments.
     use_effect(move || {
         let _ = poll_tick();
         spawn(async move {
@@ -848,7 +892,6 @@ fn SonicAnalysisPanel() -> Element {
         });
     });
 
-    // Periodically refresh while the indexer is actively running or yielding.
     use_effect(move || {
         let active = status_sig
             .read()
@@ -888,17 +931,13 @@ fn SonicAnalysisPanel() -> Element {
     let status_opt = status_sig();
 
     rsx! {
-        section {
-            aria_label: "Sonic Audio Analysis",
-            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
-            div { class: "flex flex-wrap items-center justify-between gap-2 mb-4",
-                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] text-beet-text-primary font-display",
-                    "Sonic Audio Analysis"
-                }
+        SettingsSection {
+            title: "Sonic Audio Analysis",
+            header_right: Some(rsx! {
                 button {
                     r#type: "button",
                     aria_label: "Refresh Sonic status",
-                    class: "inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
+                    class: "inline-flex items-center gap-1.5 h-8 min-h-[32px] px-2.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
                     onclick: move |_| {
                         let next = poll_tick.peek().wrapping_add(1);
                         poll_tick.set(next);
@@ -906,106 +945,93 @@ fn SonicAnalysisPanel() -> Element {
                     IconRefreshCw { size: 12 }
                     span { "Refresh" }
                 }
-            }
-
-            if let Some(err) = load_error() {
-                div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-crimson-text/30 text-[13px] text-beet-crimson-text",
-                    "{err}"
-                }
-            } else if let Some(status) = status_opt {
-                if !status.available {
-                    div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-1.5",
-                        div { class: "flex items-center gap-2",
-                            span { class: "px-2 py-0.5 rounded-full border text-[11px] font-semibold bg-beet-surface-high border-beet-border-default text-beet-text-tertiary",
-                                "Optional (:full)"
-                            }
-                            p { class: "text-[14px] font-medium text-beet-text-primary",
-                                "Sonic embeddings not enabled in this build"
-                            }
-                        }
-                        p { class: "text-[12px] text-beet-text-secondary leading-[1.45]",
-                            "Audio similarity indexing is included in the :full container image. Graph and metadata Endless recommendations remain active on all builds."
-                        }
+            }),
+            SettingList {
+                if let Some(err) = load_error() {
+                    SettingRow {
+                        p { class: "text-[13px] text-beet-crimson-text", "{err}" }
                     }
-                } else {
-                    {
-                        let (pill_label, pill_cls) = sonic_state_pill(status.state);
-                        let pct: u64 = status
-                            .analyzed_tracks
-                            .saturating_mul(100)
-                            .checked_div(status.total_tracks)
-                            .unwrap_or(0)
-                            .min(100);
-                        let model_display = if status.model_name.trim().is_empty() {
-                            "discogs-effnet-bsdynamic-1".to_string()
-                        } else {
-                            status.model_name.clone()
-                        };
-                        let is_paused = status.paused || status.state == SonicIndexerState::Paused;
-                        rsx! {
-                            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-4",
-                                div { class: "flex flex-wrap items-center justify-between gap-2",
-                                    div { class: "flex flex-wrap items-center gap-2",
-                                        span { class: "px-2.5 py-0.5 rounded-full border text-[11px] font-semibold {pill_cls}",
-                                            "{pill_label}"
-                                        }
-                                        if status.state == SonicIndexerState::Yielding {
-                                            if let Some(ref reason) = status.yield_reason {
-                                                span { class: "text-[12px] text-beet-text-secondary",
-                                                    "({reason})"
+                } else if let Some(status) = status_opt {
+                    if !status.available {
+                        SettingRow { stack: true,
+                            div { class: "flex items-center gap-2 flex-wrap",
+                                p { class: "text-[14px] font-medium text-beet-text-primary",
+                                    "Sonic embeddings not enabled in this build"
+                                }
+                                SettingBadge { label: "Optional (:full)", tone: BadgeTone::Muted, mono: true }
+                            }
+                            p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
+                                "Audio similarity indexing is included in the :full container image. Graph and metadata Endless recommendations remain active on all builds."
+                            }
+                        }
+                    } else {
+                        {
+                            let (pill_label, pill_tone) = sonic_state_badge(status.state);
+                            let pct: u64 = status
+                                .analyzed_tracks
+                                .saturating_mul(100)
+                                .checked_div(status.total_tracks)
+                                .unwrap_or(0)
+                                .min(100);
+                            let model_display = if status.model_name.trim().is_empty() {
+                                "discogs-effnet-bsdynamic-1".to_string()
+                            } else {
+                                status.model_name.clone()
+                            };
+                            let is_paused = status.paused || status.state == SonicIndexerState::Paused;
+                            rsx! {
+                                SettingRow { stack: true,
+                                    div { class: "flex flex-wrap items-center justify-between gap-2",
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            SettingBadge { label: pill_label, tone: pill_tone, dot: true }
+                                            if status.state == SonicIndexerState::Yielding {
+                                                if let Some(ref reason) = status.yield_reason {
+                                                    span { class: "text-[12px] text-beet-text-secondary", "({reason})" }
                                                 }
                                             }
                                         }
-                                    }
-                                    span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                        "Model: {model_display}"
-                                    }
-                                }
-
-                                // Progress bar & counts
-                                div { class: "space-y-1.5",
-                                    div { class: "flex flex-wrap items-center justify-between gap-2 text-[12px]",
-                                        span { class: "tabular-nums-mono font-medium text-beet-text-primary",
-                                            "{status.analyzed_tracks} / {status.total_tracks} tracks analyzed ({pct}%)"
+                                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                            "Model: {model_display}"
                                         }
-                                        div { class: "flex items-center gap-3 tabular-nums-mono text-[11px] text-beet-text-tertiary",
-                                            if status.pending_tracks > 0 {
-                                                span { "{status.pending_tracks} pending" }
+                                    }
+
+                                    div { class: "space-y-2",
+                                        div { class: "flex flex-wrap items-center justify-between gap-2 text-[12.5px]",
+                                            span { class: "tabular-nums-mono font-medium text-beet-text-primary",
+                                                "{status.analyzed_tracks} / {status.total_tracks} tracks analyzed ({pct}%)"
                                             }
-                                            if status.failed_tracks > 0 {
-                                                span { class: "text-beet-crimson-text",
-                                                    "{status.failed_tracks} failed"
+                                            div { class: "flex items-center gap-3 tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                if status.pending_tracks > 0 {
+                                                    span { "{status.pending_tracks} pending" }
+                                                }
+                                                if status.failed_tracks > 0 {
+                                                    span { class: "text-beet-crimson-text", "{status.failed_tracks} failed" }
                                                 }
                                             }
                                         }
-                                    }
-                                    div { class: "w-full h-2 rounded-full bg-beet-surface-high overflow-hidden",
-                                        div {
-                                            class: "h-full rounded-full bg-beet-leaf-solid transition-all duration-300",
-                                            style: "width: {pct}%;",
+                                        div { class: "w-full h-1.5 rounded-full bg-beet-sunken overflow-hidden",
+                                            div {
+                                                class: "h-full rounded-full bg-beet-leaf-solid transition-all duration-300",
+                                                style: "width: {pct}%;",
+                                            }
                                         }
                                     }
-                                }
 
-                                if let Some(ref err) = status.last_error {
-                                    p { class: "text-[12px] text-beet-crimson-text",
-                                        "Last error: {err}"
+                                    if let Some(ref err) = status.last_error {
+                                        p { class: "text-[12.5px] text-beet-crimson-text", "Last error: {err}" }
                                     }
-                                }
-
-                                if let Some(ref err) = control_error() {
-                                    p { class: "text-[12px] text-beet-crimson-text",
-                                        "{err}"
+                                    if let Some(ref err) = control_error() {
+                                        p { class: "text-[12.5px] text-beet-crimson-text", "{err}" }
                                     }
                                 }
 
                                 if is_admin {
-                                    div { class: "pt-3 border-t border-beet-border-subtle flex flex-wrap items-center justify-between gap-3",
+                                    SettingRow {
                                         div { class: "flex flex-wrap items-center gap-2",
                                             button {
                                                 r#type: "button",
                                                 disabled: control_busy(),
-                                                class: "inline-flex items-center justify-center min-h-[34px] px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 cursor-pointer transition-colors",
+                                                class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                                                 onclick: move |_| {
                                                     send_control.call(if is_paused {
                                                         SonicControlAction::Resume
@@ -1018,46 +1044,28 @@ fn SonicAnalysisPanel() -> Element {
                                             button {
                                                 r#type: "button",
                                                 disabled: control_busy(),
-                                                class: "inline-flex items-center justify-center min-h-[34px] px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-medium text-beet-text-primary hover:bg-beet-surface-highest disabled:opacity-50 cursor-pointer transition-colors",
+                                                class: "inline-flex items-center justify-center h-10 min-h-[40px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-primary hover:bg-beet-surface-high disabled:opacity-50 cursor-pointer transition-colors",
                                                 onclick: move |_| send_control.call(SonicControlAction::Rescan),
                                                 "Rescan Library"
                                             }
                                         }
 
-                                        div { class: "flex items-center gap-2",
-                                            span { class: "text-[12px] text-beet-text-secondary",
-                                                "Workers"
-                                            }
-                                            div {
-                                                role: "radiogroup",
+                                        div { class: "flex items-center gap-3",
+                                            span { class: "text-[12.5px] font-medium text-beet-text-secondary", "Workers" }
+                                            SegmentedControl {
                                                 aria_label: "Sonic analysis workers",
-                                                class: "inline-flex items-center gap-1 p-0.5 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle",
-                                                for w in 1u8..=4u8 {
-                                                    {
-                                                        let selected = status.workers == w;
-                                                        let cls = if selected {
-                                                            "bg-beet-leaf-solid text-beet-leaf-ink font-semibold"
-                                                        } else {
-                                                            "text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high"
-                                                        };
-                                                        rsx! {
-                                                            button {
-                                                                key: "w-{w}",
-                                                                r#type: "button",
-                                                                role: "radio",
-                                                                aria_checked: if selected { "true" } else { "false" },
-                                                                disabled: control_busy(),
-                                                                class: "min-w-[28px] h-7 px-2 rounded-[6px] tabular-nums-mono text-[12px] cursor-pointer disabled:opacity-50 transition-colors {cls}",
-                                                                onclick: move |_| {
-                                                                    if status.workers != w {
-                                                                        send_control.call(SonicControlAction::SetWorkers { workers: w });
-                                                                    }
-                                                                },
-                                                                "{w}"
-                                                            }
+                                                value: status.workers.to_string(),
+                                                disabled: control_busy(),
+                                                options: (1u8..=4u8)
+                                                    .map(|w| SegmentOption::new(w.to_string(), w.to_string()))
+                                                    .collect(),
+                                                on_change: move |val: String| {
+                                                    if let Ok(w) = val.parse::<u8>() {
+                                                        if status.workers != w {
+                                                            send_control.call(SonicControlAction::SetWorkers { workers: w });
                                                         }
                                                     }
-                                                }
+                                                },
                                             }
                                         }
                                     }
@@ -1065,20 +1073,20 @@ fn SonicAnalysisPanel() -> Element {
                             }
                         }
                     }
-                }
-            } else {
-                div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle flex items-center gap-2 text-[13px] text-beet-text-tertiary",
-                    IconLoader { size: 14, class: "animate-spin motion-reduce:animate-none".to_string() }
-                    span { "Checking Sonic status..." }
+                } else {
+                    SettingRow {
+                        div { class: "flex items-center gap-2 text-[13px] text-beet-text-tertiary",
+                            IconLoader { size: 14, class: "animate-spin motion-reduce:animate-none".to_string() }
+                            span { "Checking Sonic status..." }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/// Storage & mount diagnostics panel under Settings > Config. Auto-expands whenever
-/// `/data` filesystem checks or `DOWNLOAD_PATH` / `slskd` volume probes report
-/// Degraded or Broken status.
+/// Storage & mount diagnostics panel under Settings > System & Health (admin-only).
 #[component]
 fn StorageHealthPanel() -> Element {
     let health = use_system_health();
@@ -1088,24 +1096,12 @@ fn StorageHealthPanel() -> Element {
     }
 }
 
-fn severity_pill(level: HealthLevel) -> (&'static str, &'static str) {
+fn severity_pill(level: HealthLevel) -> (&'static str, BadgeTone) {
     match level {
-        HealthLevel::Broken => (
-            "Broken",
-            "bg-beet-crimson-surface border-beet-crimson-text/30 text-beet-crimson-text",
-        ),
-        HealthLevel::Degraded => (
-            "Warning",
-            "bg-beet-gold-surface border-beet-gold/30 text-beet-gold",
-        ),
-        HealthLevel::Ready => (
-            "Ready",
-            "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text",
-        ),
-        HealthLevel::Checking => (
-            "Checking",
-            "bg-beet-surface border-beet-border-default text-beet-text-tertiary",
-        ),
+        HealthLevel::Broken => ("Broken", BadgeTone::Crimson),
+        HealthLevel::Degraded => ("Warning", BadgeTone::Gold),
+        HealthLevel::Ready => ("Ready", BadgeTone::Leaf),
+        HealthLevel::Checking => ("Checking", BadgeTone::Muted),
     }
 }
 
@@ -1124,63 +1120,58 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
         }
     }));
 
-    let (dot_class, summary) = match storage.level {
-        HealthLevel::Checking => (
-            "bg-beet-text-tertiary animate-pulse motion-reduce:animate-none",
-            "Checking...",
-        ),
-        HealthLevel::Ready => ("bg-beet-leaf-solid", "Healthy"),
-        HealthLevel::Degraded => ("bg-beet-gold", "Warnings detected"),
-        HealthLevel::Broken => ("bg-beet-crimson-text", "Storage error"),
+    let (summary, summary_tone) = match storage.level {
+        HealthLevel::Checking => ("Checking...", BadgeTone::Muted),
+        HealthLevel::Ready => ("Healthy", BadgeTone::Leaf),
+        HealthLevel::Degraded => ("Warnings detected", BadgeTone::Gold),
+        HealthLevel::Broken => ("Storage error", BadgeTone::Crimson),
     };
     let has_details = !storage.issues.is_empty() || !storage.facts.is_empty();
 
     rsx! {
-        section {
-            aria_label: "Storage & Mount Health",
-            class: "bg-beet-surface-low border border-beet-border-subtle p-4 md:p-6 rounded-[12px]",
-            h2 { class: "text-[18px] font-semibold tracking-[-0.015em] leading-[1.25] mb-4 text-beet-text-primary font-display",
-                "Storage & Mount Health"
-            }
-            div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle",
-                h3 { class: "text-[15px] font-semibold leading-[1.35] text-beet-text-primary mb-2",
-                    "Data & Downloads Volumes"
-                }
-                div { class: "flex items-center gap-2 mb-2",
-                    span { class: "w-2 h-2 rounded-full shrink-0 {dot_class}" }
-                    span { class: "text-[13px] font-medium text-beet-text-primary", "{summary}" }
-                }
-                p { class: "text-[13px] text-beet-text-secondary leading-[1.4]",
-                    "Checks that /data sits on local disk for SQLite safety, DOWNLOAD_PATH is readable and writable, and slskd shares the same physical downloads mount."
-                }
-                if has_details {
-                    div { class: "mt-3",
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center justify-center min-h-[36px] py-1.5 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default text-[13px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer",
-                            aria_expanded: if open() { "true" } else { "false" },
-                            onclick: move |_| open.toggle(),
-                            if open() { "Hide details" } else { "Show details" }
+        SettingsSection {
+            title: "Storage & Mount Health",
+            header_right: Some(rsx! {
+                SettingBadge { label: summary, tone: summary_tone, dot: true }
+            }),
+            SettingList {
+                SettingRow { stack: true,
+                    div { class: "flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+                        div { class: "min-w-0 flex-1 space-y-1",
+                            p { class: "text-[14px] font-medium text-beet-text-primary",
+                                "Data & Downloads Volumes"
+                            }
+                            p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45] max-w-[60ch]",
+                                "Checks that /data sits on local disk for SQLite safety, DOWNLOAD_PATH is readable and writable, and slskd shares the same physical downloads mount."
+                            }
                         }
-                        if open() {
-                            div { class: "mt-3 p-3 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle space-y-3",
-                                if !storage.issues.is_empty() {
-                                    ul { class: "space-y-2",
-                                        for issue in storage.issues.iter() {
-                                            {
-                                                let (sev_label, sev_class) = severity_pill(issue.severity);
-                                                rsx! {
-                                                    li {
-                                                        div { class: "flex items-center gap-2 flex-wrap",
-                                                            span { class: "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none shrink-0 {sev_class}",
-                                                                "{sev_label}"
-                                                            }
-                                                            span { class: "text-[13px] leading-[1.4] text-beet-text-primary", "{issue.title}" }
-                                                        }
-                                                        if !issue.detail.is_empty() {
-                                                            p { class: "text-[13px] text-beet-text-secondary mt-1 whitespace-pre-wrap break-words leading-[1.4]",
-                                                                "{issue.detail}"
-                                                            }
+                        if has_details {
+                            button {
+                                r#type: "button",
+                                class: "inline-flex items-center justify-center h-9 min-h-[36px] px-3.5 rounded-[8px] bg-beet-surface border border-beet-border-default text-[12.5px] font-medium text-beet-text-secondary hover:bg-beet-surface-high hover:text-beet-text-primary transition-colors cursor-pointer shrink-0 self-start sm:self-center",
+                                aria_expanded: if open() { "true" } else { "false" },
+                                onclick: move |_| open.toggle(),
+                                if open() { "Hide details" } else { "Show details" }
+                            }
+                        }
+                    }
+
+                    if has_details && open() {
+                        div { class: "pt-3 border-t border-beet-border-subtle space-y-3",
+                            if !storage.issues.is_empty() {
+                                ul { class: "space-y-2.5",
+                                    for issue in storage.issues.iter() {
+                                        {
+                                            let (sev_label, sev_tone) = severity_pill(issue.severity);
+                                            rsx! {
+                                                li { class: "space-y-1",
+                                                    div { class: "flex items-center gap-2 flex-wrap",
+                                                        SettingBadge { label: sev_label, tone: sev_tone }
+                                                        span { class: "text-[13px] font-medium leading-[1.4] text-beet-text-primary", "{issue.title}" }
+                                                    }
+                                                    if !issue.detail.is_empty() {
+                                                        p { class: "text-[12.5px] text-beet-text-secondary whitespace-pre-wrap break-words leading-[1.45]",
+                                                            "{issue.detail}"
                                                         }
                                                     }
                                                 }
@@ -1188,12 +1179,12 @@ pub(crate) fn StorageHealthCard(storage: StorageHealth) -> Element {
                                         }
                                     }
                                 }
-                                if !storage.facts.is_empty() {
-                                    dl { class: "grid grid-cols-[auto_1fr] gap-x-3 gap-y-2 text-[12px] tabular-nums-mono",
-                                        for (name, value) in storage.facts.iter() {
-                                            dt { class: "text-beet-text-tertiary", "{name}" }
-                                            dd { class: "text-beet-text-secondary break-all", "{value}" }
-                                        }
+                            }
+                            if !storage.facts.is_empty() {
+                                dl { class: "grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[12px] tabular-nums-mono",
+                                    for (name, value) in storage.facts.iter() {
+                                        dt { class: "text-beet-text-tertiary", "{name}" }
+                                        dd { class: "text-beet-text-secondary break-all", "{value}" }
                                     }
                                 }
                             }
@@ -1217,26 +1208,30 @@ mod tests {
     #[test]
     fn settings_tabs_support_arrow_home_end_keys() {
         assert_eq!(
-            SettingsTab::Library.navigate(&Key::ArrowRight),
-            Some(SettingsTab::Users)
+            SettingsTab::Library.navigate(&Key::ArrowRight, true),
+            Some(SettingsTab::Discovery)
         );
         assert_eq!(
-            SettingsTab::Config.navigate(&Key::ArrowRight),
-            Some(SettingsTab::Library)
+            SettingsTab::System.navigate(&Key::ArrowRight, true),
+            Some(SettingsTab::General)
         );
         assert_eq!(
-            SettingsTab::Library.navigate(&Key::ArrowLeft),
-            Some(SettingsTab::Config)
+            SettingsTab::General.navigate(&Key::ArrowLeft, true),
+            Some(SettingsTab::System)
         );
         assert_eq!(
-            SettingsTab::Users.navigate(&Key::Home),
-            Some(SettingsTab::Library)
+            SettingsTab::Account.navigate(&Key::ArrowDown, false),
+            Some(SettingsTab::System)
         );
         assert_eq!(
-            SettingsTab::Library.navigate(&Key::End),
-            Some(SettingsTab::Config)
+            SettingsTab::Users.navigate(&Key::Home, true),
+            Some(SettingsTab::General)
         );
-        assert_eq!(SettingsTab::Library.navigate(&Key::Enter), None);
+        assert_eq!(
+            SettingsTab::Library.navigate(&Key::End, true),
+            Some(SettingsTab::System)
+        );
+        assert_eq!(SettingsTab::Library.navigate(&Key::Enter, true), None);
     }
 
     #[test]
