@@ -1,0 +1,201 @@
+//! Shared state/modal structs and small triage/acquire predicates for the Web Studio player.
+
+use std::collections::HashMap;
+
+use shared::client::{AlbumDeleteGuardPreview, DeleteGuardPreview};
+#[cfg(test)]
+use shared::download::DownloadProgress;
+use shared::download::DownloadableGroup;
+use shared::navidrome::DiscoveryTrack;
+use ui::{
+    discovery_days_remaining, AcquireStageBadge, PendingDropQueue, PlayerState, PlayerTrack,
+};
+
+/// Counts Acquire & Play requests currently requiring user attention
+/// (`NeedsManualChoice` or `Failed`).
+pub(crate) fn count_acquire_needs_attention<'a>(
+    acquire_states: impl IntoIterator<Item = &'a AcquireTrackState>,
+) -> usize {
+    acquire_states
+        .into_iter()
+        .filter(|s| {
+            matches!(
+                s.badge,
+                AcquireStageBadge::NeedsManualChoice { .. } | AcquireStageBadge::Failed { .. }
+            )
+        })
+        .count()
+}
+
+/// Counts total items needing attention across downloads and Acquire & Play requests.
+#[cfg(test)]
+pub(crate) fn count_total_needs_attention(
+    downloads: &HashMap<String, DownloadProgress>,
+    acquire_states: &HashMap<String, AcquireTrackState>,
+) -> usize {
+    ui::downloads_needs_attention_count(downloads)
+        + count_acquire_needs_attention(acquire_states.values())
+}
+
+/// In-flight or terminal state for an `Acquire & Play` request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcquireTrackState {
+    pub request_id: String,
+    pub job_id: Option<String>,
+    pub recording_mbid: Option<String>,
+    pub catalog_id: Option<String>,
+    pub artist: String,
+    pub title: String,
+    pub badge: AcquireStageBadge,
+    pub manual_choice: Option<(String, Vec<DownloadableGroup>)>,
+}
+
+/// Active manual source picker modal opened from `AcquireAndPlayStage::NeedsManualChoice`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManualChoiceModalState {
+    pub recording_mbid: Option<String>,
+    pub catalog_id: Option<String>,
+    pub artist: String,
+    pub title: String,
+    pub search_id: String,
+    pub groups: Vec<DownloadableGroup>,
+}
+
+/// Active Multi-Listener Delete Guard confirmation modal state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GuardModalState {
+    pub track: PlayerTrack,
+    pub preview: DeleteGuardPreview,
+    pub busy: bool,
+}
+
+/// Loading placeholder while `curation_album_guard_preview` evaluates an album's tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumGuardLoading {
+    pub album_id: String,
+    pub album_name: String,
+    pub artist: String,
+}
+
+/// Active Album Multi-Listener Delete Guard confirmation modal state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlbumGuardModalState {
+    pub preview: AlbumDeleteGuardPreview,
+    pub busy: bool,
+}
+
+/// Active playlist management modal state (Create, Edit, or Add Tracks).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PlaylistModalState {
+    Create {
+        initial_name: String,
+        initial_song_ids: Vec<String>,
+    },
+    Edit {
+        playlist_id: String,
+        initial_name: String,
+        initial_comment: String,
+        initial_public: bool,
+    },
+    AddTracks {
+        item_label: String,
+        song_ids: Vec<String>,
+    },
+}
+
+/// Builds all non-empty deduplicated triage guard keys for a track (`discovery_track_id` and `song_id`)
+/// so concurrent actions from different UI surfaces (triage card vs player bar) share the same guard.
+pub(super) fn triage_guard_keys(disc_id: Option<&str>, song_id: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(did) = disc_id.filter(|s| !s.is_empty()) {
+        keys.push(did.to_string());
+    }
+    if !song_id.is_empty() && !keys.iter().any(|k| k == song_id) {
+        keys.push(song_id.to_string());
+    }
+    keys
+}
+
+/// Normalized lookup key for mapping `Acquire & Play` events back to search/catalog rows.
+/// Prefers the MusicBrainz recording MBID when present, then a catalog track ID (for providers
+/// like Deezer where `mbid` is `None`), and finally normalized `artist::title` so distinct
+/// recordings sharing the same `(artist, title)` never collide.
+pub fn acquire_key(
+    recording_mbid: Option<&str>,
+    catalog_id: Option<&str>,
+    artist: &str,
+    title: &str,
+) -> String {
+    if let Some(mbid) = recording_mbid.map(str::trim).filter(|m| !m.is_empty()) {
+        return format!("mbid:{}", mbid.to_ascii_lowercase());
+    }
+    if let Some(cid) = catalog_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return format!("id:{}", cid.to_ascii_lowercase());
+    }
+    format!(
+        "{}::{}",
+        artist.trim().to_lowercase(),
+        title.trim().to_lowercase()
+    )
+}
+
+/// UI action routed from `StudioPlayerBar` or `CommandPalette` into `WebStudioProvider`'s
+/// Connect remote-control controller (which has direct access to `WebAudioEngine`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnectUiAction {
+    ControlDevice(Option<String>),
+    ClaimActive,
+    TransferTo(String),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LocalPlaybackBackup {
+    pub state: PlayerState,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+}
+
+/// Reactive per-session star/rating/discovery overrides synced across visible track rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrackCurationOverride {
+    pub starred: Option<bool>,
+    pub rating: Option<u8>,
+    pub is_discovery: Option<bool>,
+}
+
+/// Returns `true` when a `DiscoveryTrack` belongs to a seasonal pack (which uses a
+/// seasonal window rather than a per-track rolling expiry countdown).
+pub(crate) fn is_seasonal_discovery_track(dt: &DiscoveryTrack) -> bool {
+    dt.pack_slug
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || dt.profile.starts_with("Seasonal:")
+}
+
+/// Computes remaining days for a `DiscoveryTrack`, returning `None` for seasonal pack
+/// tracks and delegating to `discovery_days_remaining` for rolling discovery profiles.
+pub(crate) fn discovery_track_days_remaining(
+    dt: &DiscoveryTrack,
+    lifetimes: &HashMap<String, u32>,
+) -> Option<u32> {
+    if is_seasonal_discovery_track(dt) {
+        return None;
+    }
+    let lifetime = lifetimes.get(&dt.profile).copied().unwrap_or(14);
+    discovery_days_remaining(&dt.created_at, lifetime)
+}
+
+/// Returns `true` when `track` is optimistically hidden by the 5s pending-drop queue
+/// (matching either its `song_id` or its `discovery_track_id`), using the same key
+/// matching semantics as `visible_triage_tracks`.
+pub(crate) fn is_player_track_hidden_by_pending_drop(
+    pending: &PendingDropQueue,
+    track: &PlayerTrack,
+) -> bool {
+    (!track.id.is_empty() && pending.is_hidden(&track.id))
+        || track
+            .discovery_track_id
+            .as_deref()
+            .filter(|d| !d.is_empty())
+            .is_some_and(|did| pending.is_hidden(did))
+}

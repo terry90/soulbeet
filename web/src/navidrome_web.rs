@@ -335,6 +335,8 @@ mod wire {
         pub(super) starred: Option<String>,
         #[serde(default)]
         pub(super) suffix: Option<String>,
+        #[serde(rename = "contentType", default)]
+        pub(super) content_type: Option<String>,
         #[serde(rename = "bitRate", default)]
         pub(super) bit_rate: Option<u32>,
         #[serde(rename = "bitDepth", default)]
@@ -357,6 +359,18 @@ mod wire {
                 self.bit_depth,
                 self.sampling_rate,
             );
+            let suffix = self
+                .suffix
+                .as_deref()
+                .map(|s| s.trim().trim_start_matches('.'))
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase);
+            let content_type = self
+                .content_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             let is_discovery = self.path.as_deref().is_some_and(is_discovery_path);
             let replay_gain = self
                 .replay_gain
@@ -375,6 +389,8 @@ mod wire {
                 starred: self.starred.is_some(),
                 rating: self.user_rating.unwrap_or(0).min(5),
                 codec_badge,
+                suffix,
+                content_type,
                 is_offline_cached: false,
                 reason_label: None,
                 replay_gain,

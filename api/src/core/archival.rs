@@ -829,6 +829,13 @@ async fn finalize_completed_upgrade(
 
     clear_track_context_in(db, &row.id).await;
 
+    if let Some(old_sid) = row.navidrome_song_id.as_deref() {
+        crate::navidrome_proxy::invalidate_transcode_song(old_sid);
+    }
+    if let Some(new_sid) = new_song_id.as_deref() {
+        crate::navidrome_proxy::invalidate_transcode_song(new_sid);
+    }
+
     mark_upgrade_status_in(
         db,
         &row.id,

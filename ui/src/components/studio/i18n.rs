@@ -338,6 +338,28 @@ pub fn subsonic_stream_url(info: &NavidromeSessionInfo, song_id: &str) -> String
     )
 }
 
+/// Builds a transcoded OpenSubsonic media stream URL (`rest/stream.view`) with `format`
+/// and optional `maxBitRate` (omitted when `max_bit_rate == 0`).
+/// Never appends `estimateContentLength`, which Navidrome overestimates and causes truncation.
+pub fn subsonic_stream_url_transcode(
+    info: &NavidromeSessionInfo,
+    song_id: &str,
+    format: &str,
+    max_bit_rate: u32,
+) -> String {
+    let mut url = subsonic_stream_url(info, song_id);
+    let fmt = format.trim();
+    if !fmt.is_empty() {
+        url.push_str("&format=");
+        url.push_str(&percent_encode_param(fmt));
+    }
+    if max_bit_rate > 0 {
+        use std::fmt::Write;
+        let _ = write!(&mut url, "&maxBitRate={max_bit_rate}");
+    }
+    url
+}
+
 /// Builds a direct OpenSubsonic cover art URL (`rest/getCoverArt.view`).
 pub fn subsonic_cover_art_url(info: &NavidromeSessionInfo, cover_id: &str, size: u32) -> String {
     let base = info.base_url.trim_end_matches('/');
@@ -717,5 +739,33 @@ mod tests {
             .starts_with("/api/navidrome-proxy/rest/stream.view?id=song-9&"));
         assert!(subsonic_cover_art_url(&proxied, "al-9", 300)
             .starts_with("/api/navidrome-proxy/rest/getCoverArt.view?id=al-9&size=300&"));
+    }
+
+    #[test]
+    fn builds_transcoded_subsonic_stream_urls_without_estimate_content_length() {
+        let info = NavidromeSessionInfo {
+            base_url: "/api/navidrome-proxy/".into(),
+            username: "alice+dev".into(),
+            subsonic_salt: "salt123".into(),
+            subsonic_token: "deadbeef".into(),
+            api_version: "1.16.1".into(),
+            client_name: "Soulbeet".into(),
+            server_version: None,
+        };
+
+        let raw = subsonic_stream_url(&info, "song/1 2");
+        let transcoded = subsonic_stream_url_transcode(&info, "song/1 2", "mp3", 320);
+        assert_eq!(transcoded, format!("{raw}&format=mp3&maxBitRate=320"));
+        assert!(!transcoded.contains("estimateContentLength"));
+
+        let unlimited = subsonic_stream_url_transcode(&info, "song-9", "mp3", 0);
+        assert!(unlimited.starts_with("/api/navidrome-proxy/rest/stream.view?id=song-9&"));
+        assert!(unlimited.ends_with("&format=mp3"));
+        assert!(!unlimited.contains("maxBitRate"));
+        assert!(!unlimited.contains("estimateContentLength"));
+
+        let encoded_fmt = subsonic_stream_url_transcode(&info, "song-9", "mp3 / hi", 192);
+        assert!(encoded_fmt.ends_with("&format=mp3%20%2F%20hi&maxBitRate=192"));
+        assert!(!encoded_fmt.contains("estimateContentLength"));
     }
 }

@@ -855,6 +855,10 @@ async fn promote_claimed(
         .await
         .map_err(|e| database_failure(Stage::Import, e))?;
 
+    if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        crate::navidrome_proxy::invalidate_transcode_song(song_id);
+    }
+
     let archival_upgrade_queued = match crate::core::archival::maybe_enqueue_for_promoted_discovery_in(
         db,
         &source_folder.user_id,

@@ -8,11 +8,64 @@ use serde::{Deserialize, Serialize};
 use shared::client::NavidromeSessionInfo;
 use shared::replaygain::compute_replay_gain_linear;
 use ui::{
-    subsonic_cover_art_url, subsonic_stream_url, web_cover_art_url, PlaybackStatus, PlayerState,
-    PlayerTrack, RepeatMode,
+    subsonic_cover_art_url, subsonic_stream_url, subsonic_stream_url_transcode, web_cover_art_url,
+    PlaybackStatus, PlayerState, PlayerTrack, RepeatMode,
 };
 
 const ARTWORK_SIZES: [u32; 4] = [96, 192, 256, 512];
+
+/// Target format for proactive and runtime web playback transcoding fallback.
+pub const WEB_FALLBACK_TRANSCODE_FORMAT: &str = "mp3";
+/// Maximum bitrate (kbps) requested from Navidrome for fallback MP3 transcoding.
+pub const WEB_FALLBACK_TRANSCODE_BITRATE_KBPS: u32 = 320;
+
+const KNOWN_AUDIO_SUFFIXES: &[&str] = &[
+    "flac", "mp3", "m4a", "mp4", "m4b", "aac", "alac", "wav", "aiff", "aif", "ogg", "oga", "opus",
+    "webm", "wma", "wv", "ape", "mpc", "dsf", "dff", "tak", "tta", "shn",
+];
+
+/// Resolves a normalized lowercase audio file suffix from `track.suffix`, falling back
+/// to the first whitespace-separated token of `track.codec_badge` when it matches a known
+/// audio extension.
+pub fn resolve_track_suffix(track: &PlayerTrack) -> Option<String> {
+    if let Some(raw) = track.suffix.as_deref() {
+        let cleaned = raw.trim().trim_start_matches('.');
+        if !cleaned.is_empty() {
+            return Some(cleaned.to_ascii_lowercase());
+        }
+    }
+    let badge = track.codec_badge.as_deref()?;
+    let first = badge
+        .split_whitespace()
+        .next()?
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    KNOWN_AUDIO_SUFFIXES
+        .contains(&first.as_str())
+        .then_some(first)
+}
+
+/// Builds a transcoded MP3 fallback stream URL for web playback.
+/// Returns `None` for tracks already encoded as MP3 (Navidrome treats MP3 -> MP3 as a no-op
+/// raw fallback) or when the track ID is empty.
+pub fn build_fallback_stream_url(
+    info: &NavidromeSessionInfo,
+    track: &PlayerTrack,
+) -> Option<String> {
+    if track.id.trim().is_empty() {
+        return None;
+    }
+    if resolve_track_suffix(track).as_deref() == Some(WEB_FALLBACK_TRANSCODE_FORMAT) {
+        return None;
+    }
+    Some(subsonic_stream_url_transcode(
+        info,
+        &track.id,
+        WEB_FALLBACK_TRANSCODE_FORMAT,
+        WEB_FALLBACK_TRANSCODE_BITRATE_KBPS,
+    ))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeArtworkEntry {
@@ -36,6 +89,12 @@ pub struct BridgeMediaActions {
 pub struct BridgeNextTrackSpec {
     pub track_id: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -50,6 +109,12 @@ pub struct BridgeNextTrackSpec {
 pub struct BridgeLoadTrackSpec {
     pub track_id: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -127,6 +192,8 @@ pub struct BridgeEngineSnapshot {
     pub gain_stage: String,
     #[serde(default)]
     pub scrobble_accum_secs: f64,
+    #[serde(default)]
+    pub using_fallback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -369,9 +436,20 @@ where
         return None;
     }
     let url = subsonic_stream_url(info, &next.id);
+    let fallback_url = build_fallback_stream_url(info, next);
+    let suffix = resolve_track_suffix(next);
+    let content_type = next
+        .content_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Some(BridgeNextTrackSpec {
         track_id: next.id.clone(),
         url,
+        fallback_url,
+        suffix,
+        content_type,
         title: next.title.trim().to_string(),
         artist: next.artist.trim().to_string(),
         album: next
@@ -783,6 +861,12 @@ mod tests {
         let load = BridgeLoadTrackSpec {
             track_id: meta.track_id.clone(),
             url: "/api/navidrome-proxy/rest/stream.view?id=s1".to_string(),
+            fallback_url: Some(
+                "/api/navidrome-proxy/rest/stream.view?id=s1&format=mp3&maxBitRate=320"
+                    .to_string(),
+            ),
+            suffix: Some("opus".to_string()),
+            content_type: Some("audio/ogg".to_string()),
             title: meta.title.clone(),
             artist: meta.artist.clone(),
             album: meta.album.clone(),
@@ -804,6 +888,12 @@ mod tests {
         };
         let load_json = serde_json::to_value(&load).unwrap();
         assert_eq!(load_json["trackId"], "s1");
+        assert_eq!(
+            load_json["fallbackUrl"],
+            "/api/navidrome-proxy/rest/stream.view?id=s1&format=mp3&maxBitRate=320"
+        );
+        assert_eq!(load_json["suffix"], "opus");
+        assert_eq!(load_json["contentType"], "audio/ogg");
         assert_eq!(load_json["deferAutoplayUntilMetadata"], false);
         assert_eq!(load_json["replayGainActive"], true);
         assert_eq!(load_json["repeatOne"], false);
@@ -837,17 +927,118 @@ mod tests {
         assert_eq!(sync_json["track"]["trackId"], "s1");
 
         let snap: BridgeEngineSnapshot = serde_json::from_str(
-            r#"{"gen":3,"trackId":"s1","nextTrackId":"s2","paused":false,"ended":false,"loop":true,"readyState":4,"currentTime":42.5,"duration":200.0,"isIos":true,"gainStage":"uninit","scrobbleAccumSecs":40.0}"#,
+            r#"{"gen":3,"trackId":"s1","nextTrackId":"s2","paused":false,"ended":false,"loop":true,"readyState":4,"currentTime":42.5,"duration":200.0,"isIos":true,"gainStage":"uninit","scrobbleAccumSecs":40.0,"usingFallback":true}"#,
         )
         .unwrap();
         assert_eq!(snap.gen, 3);
         assert!(snap.loop_enabled);
         assert!(snap.is_ios);
+        assert!(snap.using_fallback);
         assert_eq!(snap.next_track_id.as_deref(), Some("s2"));
+
+        let snap_default: BridgeEngineSnapshot = serde_json::from_str(r#"{"gen":1}"#).unwrap();
+        assert!(!snap_default.using_fallback);
 
         assert!(media_error_message(2).contains("Network"));
         assert!(media_error_message(3).contains("decoding"));
         assert!(media_error_message(4).contains("Unsupported"));
         assert_eq!(media_error_message(99), "Playback error");
+    }
+
+    #[test]
+    fn resolve_track_suffix_prefers_explicit_suffix_and_falls_back_to_codec_badge() {
+        let mut t = sample_track("s1", "Track");
+        assert_eq!(resolve_track_suffix(&t), None);
+
+        t.codec_badge = Some("FLAC 24/96".to_string());
+        assert_eq!(resolve_track_suffix(&t).as_deref(), Some("flac"));
+
+        t.codec_badge = Some("OPUS 160".to_string());
+        assert_eq!(resolve_track_suffix(&t).as_deref(), Some("opus"));
+
+        t.codec_badge = Some("WV".to_string());
+        assert_eq!(resolve_track_suffix(&t).as_deref(), Some("wv"));
+
+        t.codec_badge = Some("UNKNOWN 320".to_string());
+        assert_eq!(resolve_track_suffix(&t), None);
+
+        // Explicit suffix wins over codec_badge and strips leading dots / whitespace.
+        t.suffix = Some("  .Opus ".to_string());
+        t.codec_badge = Some("FLAC 16/44.1".to_string());
+        assert_eq!(resolve_track_suffix(&t).as_deref(), Some("opus"));
+
+        // Blank explicit suffix falls back to codec_badge.
+        t.suffix = Some("  .. ".to_string());
+        assert_eq!(resolve_track_suffix(&t).as_deref(), Some("flac"));
+    }
+
+    #[test]
+    fn build_fallback_stream_url_skips_mp3_and_builds_320k_mp3_for_other_formats() {
+        let nav = sample_nav(true);
+
+        let mut mp3_track = sample_track("s-mp3", "MP3 Track");
+        mp3_track.suffix = Some("MP3".to_string());
+        assert_eq!(build_fallback_stream_url(&nav, &mp3_track), None);
+
+        let mut mp3_badge = sample_track("s-mp3b", "MP3 Badge");
+        mp3_badge.codec_badge = Some("MP3 320".to_string());
+        assert_eq!(build_fallback_stream_url(&nav, &mp3_badge), None);
+
+        let mut opus_track = sample_track("s-opus", "Opus Track");
+        opus_track.suffix = Some("opus".to_string());
+        let fallback = build_fallback_stream_url(&nav, &opus_track).expect("opus fallback URL");
+        assert!(fallback.contains("/rest/stream.view?id=s-opus&"));
+        assert!(fallback.ends_with("&format=mp3&maxBitRate=320"));
+        assert!(!fallback.contains("estimateContentLength"));
+
+        // Unknown format still receives a fallback URL so runtime error fallback works.
+        let unknown_track = sample_track("s-unk", "Unknown Format");
+        let unknown_fb =
+            build_fallback_stream_url(&nav, &unknown_track).expect("unknown format fallback URL");
+        assert!(unknown_fb.ends_with("&format=mp3&maxBitRate=320"));
+        assert!(!unknown_fb.contains("estimateContentLength"));
+    }
+
+    #[test]
+    fn build_next_track_spec_populates_codec_fields_and_camel_case_json() {
+        let nav = sample_nav(true);
+        let mut state = PlayerState::default();
+        let t1 = sample_track("s1", "One");
+        let mut t2 = sample_track("s2", "Two");
+        t2.suffix = Some("OPUS".to_string());
+        t2.content_type = Some("audio/ogg".to_string());
+        let mut t3 = sample_track("s3", "Three");
+        t3.suffix = Some("mp3".to_string());
+        t3.content_type = Some("audio/mpeg".to_string());
+
+        state.queue = vec![t1.clone(), t2, t3];
+        state.queue_index = Some(0);
+        state.current_track = Some(t1);
+
+        let next = build_next_track_spec(&state, Some(&nav), None, |_| false)
+            .expect("should resolve opus next track");
+        assert_eq!(next.suffix.as_deref(), Some("opus"));
+        assert_eq!(next.content_type.as_deref(), Some("audio/ogg"));
+        assert!(next
+            .fallback_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("&format=mp3&maxBitRate=320")));
+
+        let next_json = serde_json::to_value(&next).unwrap();
+        assert_eq!(next_json["suffix"], "opus");
+        assert_eq!(next_json["contentType"], "audio/ogg");
+        assert!(next_json["fallbackUrl"]
+            .as_str()
+            .is_some_and(|u| u.ends_with("&format=mp3&maxBitRate=320")));
+
+        // Advance to index 1 so next track is MP3 (no fallbackUrl).
+        state.queue_index = Some(1);
+        let next_mp3 = build_next_track_spec(&state, Some(&nav), None, |_| false)
+            .expect("should resolve mp3 next track");
+        assert_eq!(next_mp3.suffix.as_deref(), Some("mp3"));
+        assert_eq!(next_mp3.content_type.as_deref(), Some("audio/mpeg"));
+        assert_eq!(next_mp3.fallback_url, None);
+        let mp3_json = serde_json::to_value(&next_mp3).unwrap();
+        assert!(mp3_json.get("fallbackUrl").is_none());
     }
 }

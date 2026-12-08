@@ -940,6 +940,8 @@ pub fn local_track_to_player_track(
         starred: track.starred,
         rating: u8::try_from(track.user_rating.clamp(0, 5)).unwrap_or(0),
         codec_badge,
+        suffix: track.suffix.clone(),
+        content_type: track.content_type.clone(),
         is_offline_cached: cached_ids.contains(&track.id),
         reason_label,
         replay_gain: shared::replaygain::ReplayGainInfo {
@@ -987,6 +989,8 @@ pub fn discovery_to_player_track(
             .and_then(|t| u8::try_from(t.user_rating.clamp(0, 5)).ok())
             .unwrap_or(0),
         codec_badge,
+        suffix: local_track.and_then(|t| t.suffix.clone()),
+        content_type: local_track.and_then(|t| t.content_type.clone()),
         is_offline_cached: cached_ids.contains(&song_id),
         reason_label: extract_reason_label(disc.reason_json.as_deref()),
         replay_gain: local_track.and_then(|t| {
@@ -1045,6 +1049,8 @@ pub fn endless_track_to_player_track(
         starred: track.starred,
         rating: track.rating.min(5),
         codec_badge: None,
+        suffix: None,
+        content_type: None,
         is_offline_cached: cached_ids.contains(&track.song_id),
         reason_label,
         replay_gain: track
@@ -7771,6 +7777,8 @@ async fn fetch_remote_subsonic_song(
         starred: song.starred.is_some(),
         rating,
         codec_badge,
+        suffix: song.suffix,
+        content_type: song.content_type,
         is_offline_cached: false,
         reason_label: None,
         replay_gain: song
@@ -10012,6 +10020,8 @@ mod tests {
             starred: false,
             rating: 0,
             codec_badge: None,
+            suffix: None,
+            content_type: None,
             is_offline_cached: false,
             reason_label: None,
             replay_gain: None,

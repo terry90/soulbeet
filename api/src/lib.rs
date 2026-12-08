@@ -34,6 +34,8 @@ pub mod models;
 #[cfg(feature = "server")]
 pub mod navidrome_proxy;
 #[cfg(feature = "server")]
+mod navidrome_proxy_transcode;
+#[cfg(feature = "server")]
 pub mod oauth;
 #[cfg(feature = "server")]
 pub mod oidc;

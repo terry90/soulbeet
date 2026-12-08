@@ -17,7 +17,7 @@
 //!   overall request timeout so lossless FLAC streams never truncate.
 
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use axum::{
@@ -36,6 +36,12 @@ use axum::{
     Router,
 };
 use futures::TryStreamExt;
+
+use crate::navidrome_proxy_transcode::{
+    audio_content_type, extract_transcode_key, is_non_seekable_response, serve_cached_entry,
+    sweep_stale_temp_dirs, wait_inflight, CacheLookup, ClaimMissResult, InflightGuard,
+    InflightState, PeekStatus, ServeError, TranscodeCache,
+};
 
 /// Base path advertised by `/api/client/bootstrap` when `NAVIDROME_PUBLIC_URL` is unset.
 pub const PROXY_BASE_PATH: &str = "/api/navidrome-proxy";
@@ -103,6 +109,28 @@ static PROXY_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .build()
         .expect("navidrome proxy HTTP client")
 });
+
+/// Shared bounded LRU temp-file cache for non-seekable Navidrome transcode streams.
+///
+/// Lazily initialized on first production router creation so unit tests and processes that never
+/// mount the proxy do not allocate temp directories, and so [`invalidate_transcode_song`] is a
+/// zero-cost no-op when uninitialized.
+static TRANSCODE_CACHE: OnceLock<Arc<TranscodeCache>> = OnceLock::new();
+
+fn production_transcode_cache() -> Arc<TranscodeCache> {
+    Arc::clone(TRANSCODE_CACHE.get_or_init(|| {
+        sweep_stale_temp_dirs();
+        Arc::new(TranscodeCache::new())
+    }))
+}
+
+/// Evicts any cached transcodes and negative-cache entries for `song_id` from the production
+/// transcode proxy cache. Zero-cost no-op if the proxy has not been initialized.
+pub fn invalidate_transcode_song(song_id: &str) {
+    if let Some(cache) = TRANSCODE_CACHE.get() {
+        cache.invalidate_song(song_id);
+    }
+}
 
 const SCROBBLE_OK_JSON: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","openSubsonic":true}}"#;
 const SCROBBLE_OK_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?><subsonic-response xmlns="http://subsonic.org/restapi" status="ok" version="1.16.1"/>"#;
@@ -259,6 +287,7 @@ impl DiscoverySongLookup {
 struct ProxyState {
     upstream: UpstreamSource,
     discovery: DiscoverySongLookup,
+    transcode_cache: Arc<TranscodeCache>,
 }
 
 /// Builds the Subsonic proxy router using `CONFIG.navidrome_url()`.
@@ -266,6 +295,7 @@ pub fn router() -> Router {
     router_with_state(ProxyState {
         upstream: UpstreamSource::Config,
         discovery: DiscoverySongLookup::Database,
+        transcode_cache: production_transcode_cache(),
     })
 }
 
@@ -283,7 +313,20 @@ fn fixed_upstream(upstream_url: Option<String>) -> UpstreamSource {
 pub(crate) fn router_with_upstream(upstream_url: Option<String>) -> Router {
     router_with_state(ProxyState {
         upstream: fixed_upstream(upstream_url),
-        discovery: DiscoverySongLookup::Static(std::sync::Arc::new(HashSet::new())),
+        discovery: DiscoverySongLookup::Static(Arc::new(HashSet::new())),
+        transcode_cache: Arc::new(TranscodeCache::new()),
+    })
+}
+
+#[cfg(test)]
+fn router_with_transcode_cache(
+    upstream_url: Option<String>,
+    transcode_cache: Arc<TranscodeCache>,
+) -> Router {
+    router_with_state(ProxyState {
+        upstream: fixed_upstream(upstream_url),
+        discovery: DiscoverySongLookup::Static(Arc::new(HashSet::new())),
+        transcode_cache,
     })
 }
 
@@ -294,7 +337,7 @@ pub(crate) fn router_with_proxy_auth(
     upstream_url: Option<String>,
     proxy_user_header: Option<String>,
     db: sqlx::SqlitePool,
-    key: std::sync::Arc<crate::secret_key::SecretKey>,
+    key: Arc<crate::secret_key::SecretKey>,
 ) -> Router {
     router_with_state(ProxyState {
         upstream: UpstreamSource::Fixed {
@@ -303,6 +346,7 @@ pub(crate) fn router_with_proxy_auth(
             session_store: Some((db.clone(), key)),
         },
         discovery: DiscoverySongLookup::Sqlite(db),
+        transcode_cache: Arc::new(TranscodeCache::new()),
     })
     .layer(tower_cookies::CookieManagerLayer::new())
 }
@@ -311,7 +355,8 @@ pub(crate) fn router_with_proxy_auth(
 fn router_with_discovery_ids(upstream_url: Option<String>, ids: HashSet<String>) -> Router {
     router_with_state(ProxyState {
         upstream: fixed_upstream(upstream_url),
-        discovery: DiscoverySongLookup::Static(std::sync::Arc::new(ids)),
+        discovery: DiscoverySongLookup::Static(Arc::new(ids)),
+        transcode_cache: Arc::new(TranscodeCache::new()),
     })
 }
 
@@ -320,6 +365,7 @@ fn router_with_db(upstream_url: Option<String>, db: sqlx::SqlitePool) -> Router 
     router_with_state(ProxyState {
         upstream: fixed_upstream(upstream_url),
         discovery: DiscoverySongLookup::Sqlite(db),
+        transcode_cache: Arc::new(TranscodeCache::new()),
     })
 }
 
@@ -328,6 +374,7 @@ fn router_with_failing_discovery_lookup(upstream_url: Option<String>) -> Router 
     router_with_state(ProxyState {
         upstream: fixed_upstream(upstream_url),
         discovery: DiscoverySongLookup::Failing,
+        transcode_cache: Arc::new(TranscodeCache::new()),
     })
 }
 
@@ -841,6 +888,7 @@ async fn proxy_subsonic(
 
     let mut injected_proxy_header: Option<(HeaderName, HeaderValue)> = None;
     let mut authed_user_id: Option<crate::auth::UserId> = None;
+    let mut authed_username: Option<String> = None;
 
     if !has_subsonic_auth(&query_pairs) {
         let Some(header_name_str) = configured_proxy_header else {
@@ -886,6 +934,7 @@ async fn proxy_subsonic(
 
         // Strip empty/partial credential params and pin `u` to the authenticated Soulbeet user.
         query_pairs.retain(|(k, _)| !matches!(k.as_str(), "u" | "t" | "s" | "p"));
+        authed_username = Some(auth_user.username.clone());
         query_pairs.push(("u".to_string(), auth_user.username));
         injected_proxy_header = Some((header_name, header_value));
     }
@@ -965,6 +1014,104 @@ async fn proxy_subsonic(
         Err(status) => return error_response(status),
     };
 
+    let transcode_key = extract_transcode_key(
+        canonical,
+        upstream_base,
+        &query_pairs,
+        authed_username.as_deref(),
+    );
+    let mut inflight_guard: Option<InflightGuard> = None;
+    let mut allow_post_upstream_fill = true;
+
+    if let Some(ref key) = transcode_key {
+        let lookup = if injected_proxy_header.is_some() {
+            state
+                .transcode_cache
+                .lookup_or_claim(key, method == Method::GET)
+        } else if method == Method::GET {
+            match state.transcode_cache.try_claim_on_miss_only(key) {
+                ClaimMissResult::Claimed(guard) => CacheLookup::Claimed(guard),
+                ClaimMissResult::Bypass => CacheLookup::Bypass,
+                ClaimMissResult::ExistsOrInflight => {
+                    if let Err(err_resp) =
+                        verify_subsonic_auth_via_ping(upstream_base, &query_pairs, None, &method)
+                            .await
+                    {
+                        return err_resp;
+                    }
+                    state.transcode_cache.lookup_or_claim(key, true)
+                }
+            }
+        } else {
+            match state.transcode_cache.peek_status(key) {
+                PeekStatus::Cached => {
+                    if let Err(err_resp) =
+                        verify_subsonic_auth_via_ping(upstream_base, &query_pairs, None, &method)
+                            .await
+                    {
+                        return err_resp;
+                    }
+                    state.transcode_cache.lookup_or_claim(key, false)
+                }
+                PeekStatus::Inflight | PeekStatus::Miss => CacheLookup::Miss,
+            }
+        };
+
+        match lookup {
+            CacheLookup::Hit(entry) => {
+                match serve_cached_entry(
+                    &state.transcode_cache,
+                    key,
+                    entry,
+                    &method,
+                    &req_headers,
+                    injected_proxy_header.is_some(),
+                )
+                .await
+                {
+                    Ok(resp) => return resp,
+                    Err(ServeError::EvictedMissing) => {}
+                    Err(ServeError::IoError) => return error_response(StatusCode::BAD_GATEWAY),
+                }
+            }
+            CacheLookup::Inflight(rx) => {
+                if method == Method::GET {
+                    match wait_inflight(rx).await {
+                        InflightState::Ready(entry) => {
+                            match serve_cached_entry(
+                                &state.transcode_cache,
+                                key,
+                                entry,
+                                &method,
+                                &req_headers,
+                                injected_proxy_header.is_some(),
+                            )
+                            .await
+                            {
+                                Ok(resp) => return resp,
+                                Err(ServeError::EvictedMissing) => {}
+                                Err(ServeError::IoError) => {
+                                    return error_response(StatusCode::BAD_GATEWAY);
+                                }
+                            }
+                        }
+                        InflightState::PassThrough => {}
+                        InflightState::Failed | InflightState::Pending => {
+                            allow_post_upstream_fill = false;
+                        }
+                    }
+                }
+            }
+            CacheLookup::Claimed(guard) => {
+                inflight_guard = Some(guard);
+            }
+            CacheLookup::Bypass => {
+                allow_post_upstream_fill = false;
+            }
+            CacheLookup::Miss => {}
+        }
+    }
+
     // Request identity encoding from upstream so Navidrome preserves exact Content-Length and
     // byte ranges for audio/artwork; Soulbeet's own compression layer compresses JSON responses.
     let mut upstream_req = PROXY_CLIENT
@@ -1005,6 +1152,96 @@ async fn proxy_subsonic(
     };
 
     let status = upstream_resp.status();
+
+    if let Some(ref key) = transcode_key {
+        if method == Method::GET
+            && status == StatusCode::OK
+            && allow_post_upstream_fill
+            && is_non_seekable_response(upstream_resp.headers(), &req_headers)
+        {
+            if let Some(content_type) = audio_content_type(upstream_resp.headers()) {
+                let guard = match inflight_guard.take() {
+                    Some(g) => Some(g),
+                    None => match state.transcode_cache.lookup_or_claim(key, true) {
+                        CacheLookup::Hit(entry) => {
+                            // Keep `upstream_resp` alive until serving succeeds so a missing temp
+                            // file falls through cleanly to our already-open upstream stream.
+                            if let Ok(resp) = serve_cached_entry(
+                                &state.transcode_cache,
+                                key,
+                                entry,
+                                &method,
+                                &req_headers,
+                                injected_proxy_header.is_some(),
+                            )
+                            .await
+                            {
+                                drop(upstream_resp);
+                                return resp;
+                            }
+                            None
+                        }
+                        CacheLookup::Inflight(rx) => {
+                            // Keep `upstream_resp` alive while awaiting the leader: if the leader
+                            // completes with PassThrough or Failed (or if the cached file vanished),
+                            // stream our already-open `upstream_resp` cleanly instead of returning 502.
+                            if let InflightState::Ready(entry) = wait_inflight(rx).await {
+                                if let Ok(resp) = serve_cached_entry(
+                                    &state.transcode_cache,
+                                    key,
+                                    entry,
+                                    &method,
+                                    &req_headers,
+                                    injected_proxy_header.is_some(),
+                                )
+                                .await
+                                {
+                                    drop(upstream_resp);
+                                    return resp;
+                                }
+                            }
+                            None
+                        }
+                        CacheLookup::Claimed(g) => Some(g),
+                        CacheLookup::Miss | CacheLookup::Bypass => None,
+                    },
+                };
+
+                if let Some(guard) = guard {
+                    let rx = state.transcode_cache.spawn_fill(
+                        key.clone(),
+                        upstream_resp,
+                        content_type,
+                        guard,
+                    );
+                    return match wait_inflight(rx).await {
+                        InflightState::Ready(entry) => {
+                            match serve_cached_entry(
+                                &state.transcode_cache,
+                                key,
+                                entry,
+                                &method,
+                                &req_headers,
+                                injected_proxy_header.is_some(),
+                            )
+                            .await
+                            {
+                                Ok(resp) => resp,
+                                Err(_) => error_response(StatusCode::BAD_GATEWAY),
+                            }
+                        }
+                        InflightState::Failed
+                        | InflightState::PassThrough
+                        | InflightState::Pending => error_response(StatusCode::BAD_GATEWAY),
+                    };
+                }
+            }
+        }
+    }
+    // Release any held single-flight slot before streaming a passthrough response so concurrent
+    // waiters wake up immediately instead of waiting for our body stream to finish.
+    drop(inflight_guard);
+
     let mut builder = Response::builder().status(status);
     if let Some(headers) = builder.headers_mut() {
         for header_name in FORWARDED_RESPONSE_HEADERS {
@@ -2448,6 +2685,7 @@ mod tests {
         let app = router_with_state(ProxyState {
             upstream: fixed_upstream(Some(upstream_url)),
             discovery: DiscoverySongLookup::Sqlite(db),
+            transcode_cache: Arc::new(TranscodeCache::new()),
         });
 
         let user_id = crate::auth::UserId::new(&user.id);
@@ -2485,5 +2723,1570 @@ mod tests {
         let after_ok = crate::events::current_revisions(&user_id);
         assert_eq!(after_ok.curation, before.curation + 1);
         assert_eq!(after_ok.mixes, before.mixes + 1);
+    }
+
+    // -------------------------------------------------------------------------
+    // Transcode 206 Partial Content cache unit & Axum integration tests
+    // -------------------------------------------------------------------------
+
+    struct TranscodeMockCounters {
+        stream_hits: std::sync::atomic::AtomicUsize,
+        ping_hits: std::sync::atomic::AtomicUsize,
+        download_hits: std::sync::atomic::AtomicUsize,
+    }
+
+    impl TranscodeMockCounters {
+        fn new() -> Self {
+            Self {
+                stream_hits: std::sync::atomic::AtomicUsize::new(0),
+                ping_hits: std::sync::atomic::AtomicUsize::new(0),
+                download_hits: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    async fn start_mock_transcoding_navidrome(
+        payload: Vec<u8>,
+        gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    ) -> (String, Arc<TranscodeMockCounters>) {
+        use std::sync::atomic::Ordering;
+
+        let counters = Arc::new(TranscodeMockCounters::new());
+        let counters_clone = Arc::clone(&counters);
+        let payload = Arc::new(payload);
+
+        let app = Router::new().route(
+            "/rest/{*endpoint}",
+            get({
+                let counters = counters_clone;
+                let payload = Arc::clone(&payload);
+                move |Path(endpoint): Path<String>,
+                      headers: HeaderMap,
+                      Query(q): Query<Vec<(String, String)>>| {
+                    let counters = Arc::clone(&counters);
+                    let payload = Arc::clone(&payload);
+                    let gate = gate.clone();
+                    async move {
+                        let canonical = endpoint.strip_suffix(".view").unwrap_or(&endpoint);
+                        match canonical {
+                            "ping" => {
+                                counters.ping_hits.fetch_add(1, Ordering::SeqCst);
+                                if q.iter().any(|(k, v)| {
+                                    (k == "u" && v == "unauth401")
+                                        || (k == "t" && v == "unauth401")
+                                }) {
+                                    return (
+                                        StatusCode::UNAUTHORIZED,
+                                        [(CONTENT_TYPE, "text/plain")],
+                                        "unauthorized",
+                                    )
+                                        .into_response();
+                                }
+                                let bad_auth = q.iter().any(|(k, v)| {
+                                    (k == "u" && v == "intruder")
+                                        || (k == "t" && v == "invalid")
+                                        || (k == "p" && v == "wrong")
+                                });
+                                if bad_auth {
+                                    return (
+                                        StatusCode::OK,
+                                        [(CONTENT_TYPE, "application/json")],
+                                        r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":40,"message":"Wrong username or password"}}}"#,
+                                    )
+                                        .into_response();
+                                }
+                                (
+                                    StatusCode::OK,
+                                    [(CONTENT_TYPE, "application/json")],
+                                    r#"{"subsonic-response":{"status":"ok","version":"1.16.1"}}"#,
+                                )
+                                    .into_response()
+                            }
+                            "download" => {
+                                counters.download_hits.fetch_add(1, Ordering::SeqCst);
+                                let chunks = vec![Ok::<_, std::io::Error>(
+                                    axum::body::Bytes::copy_from_slice(&payload),
+                                )];
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, "audio/mpeg")
+                                    .header(ACCEPT_RANGES, "none")
+                                    .body(Body::from_stream(futures::stream::iter(chunks)))
+                                    .unwrap()
+                            }
+                            "stream" => {
+                                counters.stream_hits.fetch_add(1, Ordering::SeqCst);
+                                let song_id = q
+                                    .iter()
+                                    .find(|(k, _)| k == "id")
+                                    .map(|(_, v)| v.as_str())
+                                    .unwrap_or("");
+
+                                if song_id == "subsonic-error" {
+                                    return Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header(CONTENT_TYPE, "application/json")
+                                        .header(ACCEPT_RANGES, "none")
+                                        .body(Body::from(
+                                            r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Song not found"}}}"#,
+                                        ))
+                                        .unwrap();
+                                }
+
+                                if song_id == "navidrome-hit" {
+                                    if let Some(range) =
+                                        headers.get(RANGE).and_then(|v| v.to_str().ok())
+                                    {
+                                        if let crate::navidrome_proxy_transcode::ByteRangeResult::Satisfiable { start, end } =
+                                            crate::navidrome_proxy_transcode::parse_byte_range(
+                                                range,
+                                                payload.len() as u64,
+                                            )
+                                        {
+                                            let slice = payload[start as usize..=end as usize].to_vec();
+                                            return Response::builder()
+                                                .status(StatusCode::PARTIAL_CONTENT)
+                                                .header(CONTENT_TYPE, "audio/mpeg")
+                                                .header(ACCEPT_RANGES, "bytes")
+                                                .header(
+                                                    CONTENT_RANGE,
+                                                    format!("bytes {start}-{end}/{}", payload.len()),
+                                                )
+                                                .header(CONTENT_LENGTH, slice.len().to_string())
+                                                .body(Body::from(slice))
+                                                .unwrap();
+                                        }
+                                    }
+                                    return Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header(CONTENT_TYPE, "audio/mpeg")
+                                        .header(ACCEPT_RANGES, "bytes")
+                                        .header(CONTENT_LENGTH, payload.len().to_string())
+                                        .body(Body::from(payload.as_ref().clone()))
+                                        .unwrap();
+                                }
+
+                                if song_id == "alice-only" {
+                                    let effective_user = headers
+                                        .get("remote-user")
+                                        .and_then(|v| v.to_str().ok())
+                                        .or_else(|| {
+                                            q.iter()
+                                                .find(|(k, _)| k == "u")
+                                                .map(|(_, v)| v.as_str())
+                                        })
+                                        .unwrap_or("");
+                                    if effective_user != "alice" {
+                                        return Response::builder()
+                                            .status(StatusCode::OK)
+                                            .header(CONTENT_TYPE, "application/json")
+                                            .header(ACCEPT_RANGES, "none")
+                                            .body(Body::from(
+                                                r#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":70,"message":"Access denied"}}}"#,
+                                            ))
+                                            .unwrap();
+                                    }
+                                }
+
+                                if song_id == "per-client" {
+                                    let client = q
+                                        .iter()
+                                        .find(|(k, _)| k == "c")
+                                        .map(|(_, v)| v.as_str())
+                                        .unwrap_or("");
+                                    let per_client_body =
+                                        format!("CLIENT:{client}:AUDIO-PAYLOAD-0123456789")
+                                            .into_bytes();
+                                    let chunks = vec![Ok::<_, std::io::Error>(
+                                        axum::body::Bytes::from(per_client_body),
+                                    )];
+                                    return Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header(CONTENT_TYPE, "audio/mpeg")
+                                        .header(ACCEPT_RANGES, "none")
+                                        .body(Body::from_stream(futures::stream::iter(chunks)))
+                                        .unwrap();
+                                }
+
+                                if song_id != "ungated" {
+                                    if let Some((started, release)) = gate {
+                                        started.notify_one();
+                                        release.notified().await;
+                                    }
+                                }
+
+                                // Simulate a Navidrome transcode cache miss:
+                                // ignores Range, returns 200 OK + Accept-Ranges: none + chunked body (no Content-Length).
+                                let mut chunks: Vec<Result<axum::body::Bytes, std::io::Error>> =
+                                    Vec::new();
+                                for chunk in payload.chunks(4096) {
+                                    chunks.push(Ok(axum::body::Bytes::copy_from_slice(chunk)));
+                                }
+                                Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, "audio/mpeg")
+                                    .header(ACCEPT_RANGES, "none")
+                                    .body(Body::from_stream(futures::stream::iter(chunks)))
+                                    .unwrap()
+                            }
+                            _ => StatusCode::NOT_FOUND.into_response(),
+                        }
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}"), counters)
+    }
+
+    #[test]
+    fn parse_byte_range_covers_rfc_9110_cases() {
+        use crate::navidrome_proxy_transcode::{parse_byte_range, ByteRangeResult};
+
+        // Standard bounded range
+        assert_eq!(
+            parse_byte_range("bytes=0-1", 100),
+            ByteRangeResult::Satisfiable { start: 0, end: 1 }
+        );
+        // Open-ended range
+        assert_eq!(
+            parse_byte_range("bytes=10-", 100),
+            ByteRangeResult::Satisfiable { start: 10, end: 99 }
+        );
+        // Suffix range
+        assert_eq!(
+            parse_byte_range("bytes=-5", 100),
+            ByteRangeResult::Satisfiable { start: 95, end: 99 }
+        );
+        // Suffix larger than file clamps to whole file
+        assert_eq!(
+            parse_byte_range("bytes=-500", 10),
+            ByteRangeResult::Satisfiable { start: 0, end: 9 }
+        );
+        // Suffix zero is unsatisfiable
+        assert_eq!(parse_byte_range("bytes=-0", 100), ByteRangeResult::Unsatisfiable);
+        // End beyond EOF clamps to total_size - 1
+        assert_eq!(
+            parse_byte_range("bytes=50-999", 100),
+            ByteRangeResult::Satisfiable { start: 50, end: 99 }
+        );
+        // Start at or past EOF -> 416
+        assert_eq!(
+            parse_byte_range("bytes=100-105", 100),
+            ByteRangeResult::Unsatisfiable
+        );
+        assert_eq!(
+            parse_byte_range("bytes=999-1000", 100),
+            ByteRangeResult::Unsatisfiable
+        );
+        assert_eq!(
+            parse_byte_range("bytes=100-", 100),
+            ByteRangeResult::Unsatisfiable
+        );
+        // Multi-range -> ignore (fallback to 200 OK)
+        assert_eq!(parse_byte_range("bytes=0-1, 4-5", 100), ByteRangeResult::Ignore);
+        // Invalid syntax / reversed bounds / unknown unit / signed digits -> ignore
+        assert_eq!(parse_byte_range("bytes=10-5", 100), ByteRangeResult::Ignore);
+        assert_eq!(parse_byte_range("items=0-1", 100), ByteRangeResult::Ignore);
+        assert_eq!(parse_byte_range("garbage", 100), ByteRangeResult::Ignore);
+        assert_eq!(parse_byte_range("bytes=-", 100), ByteRangeResult::Ignore);
+        assert_eq!(parse_byte_range("bytes=abc-def", 100), ByteRangeResult::Ignore);
+        assert_eq!(parse_byte_range("bytes=+0-1", 100), ByteRangeResult::Ignore);
+        // Empty file
+        assert_eq!(parse_byte_range("bytes=0-0", 0), ByteRangeResult::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=0-", 0), ByteRangeResult::Unsatisfiable);
+        assert_eq!(parse_byte_range("bytes=-5", 0), ByteRangeResult::Unsatisfiable);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_miss_buffers_non_seekable_stream_and_serves_exact_206_and_subsequent_hits() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"ID3-FAKE-MP3-PAYLOAD-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".to_vec();
+        let (base, counters) = start_mock_transcoding_navidrome(audio.clone(), None).await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        // 1. iOS Safari probe: Range: bytes=0-1 on transcode cache miss
+        let probe_uri = format!(
+            "/api/navidrome-proxy/rest/stream.view?id=s-ogg&format=mp3&maxBitRate=320&{AUTH_QS}"
+        );
+        let resp1 = app
+            .clone()
+            .oneshot(
+                Request::get(&probe_uri)
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp1.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp1.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(resp1.headers()[CACHE_CONTROL], "private, no-cache");
+        assert_eq!(
+            resp1.headers()[CONTENT_RANGE],
+            format!("bytes 0-1/{}", audio.len())
+        );
+        assert_eq!(resp1.headers()[CONTENT_LENGTH], "2");
+        assert_eq!(resp1.headers()[CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(resp1.headers()[X_ACCEL_BUFFERING], "no");
+        assert_eq!(resp1.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let etag = resp1.headers()[ETAG].to_str().unwrap().to_string();
+        assert_eq!(etag.len(), 66, "strong SHA-256 content ETag must be 64 hex + quotes");
+        assert!(etag.starts_with('"') && etag.ends_with('"'));
+        let body1 = to_bytes(resp1.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body1[..], &audio[0..=1]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(cache.entry_count(), 1);
+
+        // 2. Subsequent Range request hits cache; upstream /rest/stream hit count stays 1!
+        let resp2 = app
+            .clone()
+            .oneshot(
+                Request::get(&probe_uri)
+                    .header(RANGE, "bytes=2-9")
+                    .header(IF_RANGE, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp2.headers()[CACHE_CONTROL], "private, no-cache");
+        assert_eq!(
+            resp2.headers()[CONTENT_RANGE],
+            format!("bytes 2-9/{}", audio.len())
+        );
+        assert_eq!(resp2.headers()[CONTENT_LENGTH], "8");
+        let body2 = to_bytes(resp2.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body2[..], &audio[2..=9]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 1);
+
+        // 3. Mismatched If-Range falls back to full 200 OK
+        let resp3 = app
+            .clone()
+            .oneshot(
+                Request::get(&probe_uri)
+                    .header(RANGE, "bytes=2-9")
+                    .header(IF_RANGE, "\"stale-etag\"")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp3.status(), StatusCode::OK);
+        assert_eq!(resp3.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(resp3.headers()[CACHE_CONTROL], "private, no-cache");
+        assert_eq!(resp3.headers()[CONTENT_LENGTH], audio.len().to_string());
+        let body3 = to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body3[..], &audio[..]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // 4. Unsatisfiable Range returns 416 with Content-Range: bytes */<size> and Cache-Control: no-store
+        let resp4 = app
+            .clone()
+            .oneshot(
+                Request::get(&probe_uri)
+                    .header(RANGE, "bytes=9999-10000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp4.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(resp4.headers()[CACHE_CONTROL], "no-store");
+        assert_eq!(
+            resp4.headers()[CONTENT_RANGE],
+            format!("bytes */{}", audio.len())
+        );
+        let body4 = to_bytes(resp4.into_body(), usize::MAX).await.unwrap();
+        assert!(body4.is_empty());
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // 5. HEAD request on cached entry returns 200 OK with exact Content-Length and empty body
+        let resp5 = app
+            .oneshot(
+                Request::head(&probe_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp5.status(), StatusCode::OK);
+        assert_eq!(resp5.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(resp5.headers()[CACHE_CONTROL], "private, no-cache");
+        assert_eq!(resp5.headers()[CONTENT_LENGTH], audio.len().to_string());
+        assert_eq!(resp5.headers()[ETAG], etag.as_str());
+        let body5 = to_bytes(resp5.into_body(), usize::MAX).await.unwrap();
+        assert!(body5.is_empty());
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_coalesces_concurrent_range_misses_into_single_upstream_request() {
+        use std::sync::atomic::Ordering;
+
+        let audio: Vec<u8> = (0..150_000usize).map(|i| (i % 251) as u8).collect();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (base, counters) = start_mock_transcoding_navidrome(
+            audio.clone(),
+            Some((Arc::clone(&started), Arc::clone(&release))),
+        )
+        .await;
+
+        let db = crate::db::test_db::migrated().await;
+        let alice = crate::models::user::User::create_in(&db, "alice", "pw")
+            .await
+            .unwrap();
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let token = crate::auth::create_token(&key, &alice.id, alice.credentials_version).unwrap();
+        let app = router_with_proxy_auth(
+            Some(base),
+            Some("Remote-User".to_string()),
+            db,
+            key,
+        );
+
+        let uri = "/api/navidrome-proxy/rest/stream?id=s-concurrent&format=mp3&maxBitRate=320&v=1.16.1&c=Soulbeet";
+
+        let app1 = app.clone();
+        let tok1 = token.clone();
+        let task1 = tokio::spawn(async move {
+            app1.oneshot(
+                Request::get(uri)
+                    .header("authorization", format!("Bearer {tok1}"))
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+
+        // Wait until request 1 has entered upstream /rest/stream.
+        started.notified().await;
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // Launch request 2 concurrently for a range past the 64 KiB chunk boundary.
+        let app2 = app.clone();
+        let tok2 = token.clone();
+        let task2 = tokio::spawn(async move {
+            app2.oneshot(
+                Request::get(uri)
+                    .header("authorization", format!("Bearer {tok2}"))
+                    .header(RANGE, "bytes=70000-140000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+
+        // Give task2 a brief turn to register as a single-flight waiter before releasing upstream.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        release.notify_one();
+
+        let (r1, r2) = tokio::join!(task1, task2);
+        let r1 = r1.unwrap();
+        let r2 = r2.unwrap();
+
+        assert_eq!(r1.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r1.headers()[VARY], "Cookie, Authorization");
+        let b1 = to_bytes(r1.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&b1[..], &audio[0..=1]);
+
+        assert_eq!(r2.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r2.headers()[VARY], "Cookie, Authorization");
+        let b2 = to_bytes(r2.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&b2[..], &audio[70_000..=140_000]);
+
+        // Coalesced into exactly 1 upstream request, and zero ping calls for session auth.
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+
+        // Follow-up Range request with session auth hits cache with zero additional upstream traffic.
+        let r3 = app
+            .oneshot(
+                Request::get(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .header(RANGE, "bytes=-10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r3.status(), StatusCode::PARTIAL_CONTENT);
+        let b3 = to_bytes(r3.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&b3[..], &audio[audio.len() - 10..]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_rejects_invalid_query_auth_without_leaking_cached_audio() {
+        use std::sync::atomic::Ordering;
+
+        let secret_audio = b"PRIVATE-USER-AUDIO-BYTES-DO-NOT-LEAK".to_vec();
+        let (base, counters) = start_mock_transcoding_navidrome(secret_audio.clone(), None).await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        // Legitimate user populates the transcode cache.
+        let valid_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=s-secret&format=mp3&maxBitRate=320&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-3")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(valid_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let valid_bytes = to_bytes(valid_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&valid_bytes[..], &secret_audio[0..=3]);
+        assert_eq!(cache.entry_count(), 1);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // Intruder impersonating Alice with bogus Subsonic credentials tries to read Alice's
+        // cached audio (Subsonic status=failed). Must be rejected via /rest/ping before cache read.
+        let bad_resp = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream?id=s-secret&format=mp3&maxBitRate=320&u=alice&t=invalid&s=salt&v=1.16.1&c=Soulbeet",
+                )
+                .header(RANGE, "bytes=0-10")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.headers()[CONTENT_TYPE], "application/json");
+        let bad_body = to_bytes(bad_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(std::str::from_utf8(&bad_body).unwrap().contains("\"failed\""));
+        assert!(!bad_body.windows(7).any(|w| w == b"PRIVATE"));
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // Intruder impersonating Alice whose ping returns HTTP 401 is also rejected cleanly.
+        let unauth_resp = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream?id=s-secret&format=mp3&maxBitRate=320&u=alice&t=unauth401&s=salt&v=1.16.1&c=Soulbeet",
+                )
+                .header(RANGE, "bytes=0-10")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+        let unauth_body = to_bytes(unauth_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(!unauth_body.windows(7).any(|w| w == b"PRIVATE"));
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // HEAD impersonating Alice with invalid credentials is also rejected via ping.
+        let head_bad = app
+            .oneshot(
+                Request::head(
+                    "/api/navidrome-proxy/rest/stream?id=s-secret&format=mp3&maxBitRate=320&u=alice&t=unauth401&s=salt&v=1.16.1&c=Soulbeet",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head_bad.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_skips_non_audio_raw_omitted_format_time_offset_download_and_upstream_206() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"AUDIO-BYTES-0123456789-ABCDEFGHIJ".to_vec();
+        let (base, counters) = start_mock_transcoding_navidrome(audio.clone(), None).await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        // 1. Non-audio (Subsonic 200 OK JSON error) is NEVER cached and passed verbatim.
+        let err_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=subsonic-error&format=mp3&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-1")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(err_resp.status(), StatusCode::OK);
+        assert_eq!(err_resp.headers()[CONTENT_TYPE], "application/json");
+        let err_body = to_bytes(err_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(std::str::from_utf8(&err_body).unwrap().contains("Song not found"));
+        assert_eq!(cache.entry_count(), 0);
+
+        // 2. format=raw bypasses transcode cache completely.
+        let raw_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=s-raw&format=RAW&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-1")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_resp.status(), StatusCode::OK);
+        assert_eq!(raw_resp.headers()[ACCEPT_RANGES], "none");
+        let _ = to_bytes(raw_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(cache.entry_count(), 0);
+
+        // 3. Omitted format bypasses transcode cache completely.
+        let no_fmt_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/navidrome-proxy/rest/stream?id=s-nofmt&{AUTH_QS}"))
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(no_fmt_resp.status(), StatusCode::OK);
+        let _ = to_bytes(no_fmt_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(cache.entry_count(), 0);
+
+        // 4. timeOffset > 0 bypasses transcode cache completely.
+        let offset_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=s-off&format=mp3&timeOffset=30&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-1")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(offset_resp.status(), StatusCode::OK);
+        let _ = to_bytes(offset_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(cache.entry_count(), 0);
+
+        // 5. download endpoint bypasses transcode cache completely.
+        let dl_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/download?id=s-dl&format=mp3&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-1")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        let _ = to_bytes(dl_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(counters.download_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.entry_count(), 0);
+
+        // 6. Upstream 206 Partial Content (Navidrome fscache hit) passes straight through without
+        // populating Soulbeet's transcode cache.
+        let hit_resp = app
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=navidrome-hit&format=mp3&maxBitRate=320&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-4")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hit_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(hit_resp.headers()[CONTENT_LENGTH], "5");
+        let hit_body = to_bytes(hit_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&hit_body[..], &audio[0..=4]);
+        assert_eq!(cache.entry_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_lru_eviction_deletes_temp_files_and_drop_cleans_up_dir() {
+        let audio = vec![b'X'; 40];
+        let (base, _counters) = start_mock_transcoding_navidrome(audio.clone(), None).await;
+
+        // Allow at most 2 entries and 80 bytes total (each entry is 40 bytes).
+        let cache = Arc::new(TranscodeCache::with_limits(
+            80,
+            64,
+            2,
+            Duration::from_secs(1800),
+            crate::navidrome_proxy_transcode::MAX_INFLIGHT_FILLS,
+        ));
+        let cache_dir = cache.dir_path().to_path_buf();
+        let app = router_with_transcode_cache(Some(base.clone()), Arc::clone(&cache));
+
+        // Insert song-1 and song-2.
+        for song in ["song-1", "song-2"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(format!(
+                        "/api/navidrome-proxy/rest/stream?id={song}&format=mp3&{AUTH_QS}"
+                    ))
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+            let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        }
+        assert!(cache_dir.exists());
+        assert_eq!(cache.entry_count(), 2);
+
+        let key1 = extract_transcode_key(
+            "stream",
+            &base,
+            &[
+                ("id".to_string(), "song-1".to_string()),
+                ("format".to_string(), "mp3".to_string()),
+                ("u".to_string(), "alice".to_string()),
+                ("c".to_string(), "Soulbeet".to_string()),
+            ],
+            None,
+        )
+        .unwrap();
+        let key2 = extract_transcode_key(
+            "stream",
+            &base,
+            &[
+                ("id".to_string(), "song-2".to_string()),
+                ("format".to_string(), "mp3".to_string()),
+                ("u".to_string(), "alice".to_string()),
+                ("c".to_string(), "Soulbeet".to_string()),
+            ],
+            None,
+        )
+        .unwrap();
+
+        let path1 = cache.entry_path(&key1).expect("song-1 cached");
+        let path2 = cache.entry_path(&key2).expect("song-2 cached");
+        assert!(path1.exists());
+        assert!(path2.exists());
+
+        // Touch song-1 so song-2 becomes the LRU victim.
+        let touch_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=song-1&format=mp3&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-1")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(touch_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let _ = to_bytes(touch_resp.into_body(), usize::MAX).await.unwrap();
+
+        // Insert song-3 -> must evict song-2 and delete path2 from disk while keeping path1.
+        let resp3 = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=song-3&format=mp3&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-1")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp3.status(), StatusCode::PARTIAL_CONTENT);
+        let _ = to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
+
+        assert_eq!(cache.entry_count(), 2);
+        assert!(path1.exists(), "recently accessed song-1 must remain");
+        assert!(!path2.exists(), "evicted song-2 temp file must be deleted");
+
+        // Dropping router and cache must remove the temp directory completely.
+        drop(app);
+        drop(cache);
+        assert!(
+            !cache_dir.exists(),
+            "cache temp directory must be removed on Drop"
+        );
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_rejects_oversized_entry_removes_partial_and_negative_caches_retry() {
+        let oversized = vec![b'Z'; 128];
+        let (base, _counters) = start_mock_transcoding_navidrome(oversized.clone(), None).await;
+        let cache = Arc::new(TranscodeCache::with_limits(
+            256,
+            64,
+            4,
+            Duration::from_secs(1800),
+            crate::navidrome_proxy_transcode::MAX_INFLIGHT_FILLS,
+        ));
+        let cache_dir = cache.dir_path().to_path_buf();
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        let uri = format!("/api/navidrome-proxy/rest/stream?id=too-big&format=mp3&{AUTH_QS}");
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(&uri)
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(cache.entry_count(), 0);
+        assert_eq!(cache.negative_cache_len(), 1);
+
+        // No leftover partial temp files in cache_dir.
+        if cache_dir.exists() {
+            let leftover: Vec<_> = std::fs::read_dir(&cache_dir).unwrap().collect();
+            assert!(leftover.is_empty(), "partial temp file leaked: {leftover:?}");
+        }
+
+        // Retry of the oversized key MUST bypass cache via negative cache and stream 200 OK
+        // directly from upstream instead of repeating 502!
+        let retry_resp = app
+            .clone()
+            .oneshot(
+                Request::get(&uri)
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retry_resp.status(), StatusCode::OK);
+        let retry_body = to_bytes(retry_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&retry_body[..], &oversized[..]);
+        assert_eq!(cache.entry_count(), 0);
+
+        drop(app);
+        drop(cache);
+        assert!(!cache_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_rejects_invalid_query_auth_on_inflight_join_before_completion() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"INFLIGHT-SECRET-AUDIO-BYTES-0123456789".to_vec();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (base, counters) = start_mock_transcoding_navidrome(
+            audio.clone(),
+            Some((Arc::clone(&started), Arc::clone(&release))),
+        )
+        .await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        // Legitimate user starts an in-flight cache fill (with timeOffset=0, which is eligible).
+        let app1 = app.clone();
+        let leader = tokio::spawn(async move {
+            app1.oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=s-inflight-auth&format=MP3&timeOffset=0&{AUTH_QS}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+
+        started.notified().await;
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // Intruder impersonating Alice attempts to join the in-flight fill while upstream is
+        // still blocked. Must be rejected immediately via /rest/ping without waiting for release
+        // or leaking audio.
+        let intruder_resp = app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream?id=s-inflight-auth&format=mp3&u=alice&t=invalid&s=salt&v=1.16.1&c=Soulbeet",
+                )
+                .header(RANGE, "bytes=0-7")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(intruder_resp.headers()[CONTENT_TYPE], "application/json");
+        let intruder_body = to_bytes(intruder_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(std::str::from_utf8(&intruder_body).unwrap().contains("\"failed\""));
+        assert!(!intruder_body.windows(8).any(|w| w == b"INFLIGHT"));
+        assert_eq!(counters.ping_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        // Release the leader; because no Range was sent on Accept-Ranges: none, leader receives
+        // 200 OK + Accept-Ranges: bytes + exact Content-Length.
+        release.notify_one();
+        let leader_resp = leader.await.unwrap();
+        assert_eq!(leader_resp.status(), StatusCode::OK);
+        assert_eq!(leader_resp.headers()[ACCEPT_RANGES], "bytes");
+        assert_eq!(leader_resp.headers()[CONTENT_LENGTH], audio.len().to_string());
+        let leader_body = to_bytes(leader_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&leader_body[..], &audio[..]);
+        assert_eq!(cache.entry_count(), 1);
+    }
+
+    #[test]
+    fn extract_transcode_key_normalizes_bitrate_validates_format_and_isolates_user_and_client() {
+        let pairs = |raw: &[(&str, &str)]| -> Vec<(String, String)> {
+            raw.iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+
+        // maxBitRate normalization: "0128" == "128", absent == "" == "0" == 0u32
+        let k_padded = extract_transcode_key(
+            "stream",
+            "http://navi:4533/",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", "MP3"),
+                ("maxBitRate", "0128"),
+                ("u", "alice"),
+                ("c", "Web"),
+            ]),
+            None,
+        )
+        .unwrap();
+        let k_plain = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", "mp3"),
+                ("maxBitRate", "128"),
+                ("u", "alice"),
+                ("c", "Web"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(k_padded, k_plain);
+        assert_eq!(k_padded.max_bit_rate, 128);
+        assert_eq!(k_padded.navidrome_user, "alice");
+        assert_eq!(k_padded.client_name, "Web");
+
+        let k_zero = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "opus"), ("maxBitRate", "0"), ("u", "alice")]),
+            None,
+        )
+        .unwrap();
+        let k_absent = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "opus"), ("u", "alice")]),
+            None,
+        )
+        .unwrap();
+        let k_empty = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "opus"), ("maxBitRate", ""), ("u", "alice")]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(k_zero, k_absent);
+        assert_eq!(k_zero, k_empty);
+        assert_eq!(k_zero.max_bit_rate, 0);
+        assert_eq!(k_zero.client_name, "");
+
+        // Invalid maxBitRate values bypass cache.
+        for bad_br in ["-128", "+128", "abc", "128k", "999999999999999"] {
+            assert!(
+                extract_transcode_key(
+                    "stream",
+                    "http://navi:4533",
+                    &pairs(&[
+                        ("id", "s1"),
+                        ("format", "mp3"),
+                        ("maxBitRate", bad_br),
+                        ("u", "alice"),
+                    ]),
+                    None,
+                )
+                .is_none(),
+                "expected invalid maxBitRate {bad_br:?} to bypass cache"
+            );
+        }
+
+        // Invalid format values bypass cache (raw, empty, >16 chars, non-alphanumeric).
+        for bad_fmt in ["", "raw", "RAW", "mp-3", "mp/3", "abcdefghijklmnopq"] {
+            assert!(
+                extract_transcode_key(
+                    "stream",
+                    "http://navi:4533",
+                    &pairs(&[("id", "s1"), ("format", bad_fmt), ("u", "alice")]),
+                    None,
+                )
+                .is_none(),
+                "expected invalid format {bad_fmt:?} to bypass cache"
+            );
+        }
+
+        // Missing or duplicated `u` in query-auth mode bypasses cache.
+        assert!(extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "mp3")]),
+            None,
+        )
+        .is_none());
+        assert!(extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "mp3"), ("u", "alice"), ("u", "bob")]),
+            None,
+        )
+        .is_none());
+
+        // Duplicated `c` bypasses cache.
+        assert!(extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[
+                ("id", "s1"),
+                ("format", "mp3"),
+                ("u", "alice"),
+                ("c", "Web"),
+                ("c", "Mobile"),
+            ]),
+            None,
+        )
+        .is_none());
+
+        // Authenticated user override in proxy-header mode takes precedence.
+        let k_proxy = extract_transcode_key(
+            "stream",
+            "http://navi:4533",
+            &pairs(&[("id", "s1"), ("format", "mp3"), ("c", "Soulbeet")]),
+            Some("alice"),
+        )
+        .unwrap();
+        assert_eq!(k_proxy.navidrome_user, "alice");
+        assert_eq!(k_proxy.client_name, "Soulbeet");
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_isolates_users_in_proxy_auth_and_query_auth_and_isolates_clients() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"ALICE-PRIVATE-LIBRARY-AUDIO-0123456789".to_vec();
+        let (base, counters) = start_mock_transcoding_navidrome(audio.clone(), None).await;
+
+        // 1. Proxy-header auth mode: Alice caches `alice-only`, Bob (valid Soulbeet session)
+        // MUST NOT receive Alice's cached audio; Bob hits upstream and gets Navidrome's denial.
+        let db = crate::db::test_db::migrated().await;
+        let alice = crate::models::user::User::create_in(&db, "alice", "pw")
+            .await
+            .unwrap();
+        let bob = crate::models::user::User::create_in(&db, "bob", "pw")
+            .await
+            .unwrap();
+        let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+        let alice_tok =
+            crate::auth::create_token(&key, &alice.id, alice.credentials_version).unwrap();
+        let bob_tok = crate::auth::create_token(&key, &bob.id, bob.credentials_version).unwrap();
+        let proxy_app = router_with_proxy_auth(
+            Some(base.clone()),
+            Some("Remote-User".to_string()),
+            db,
+            key,
+        );
+
+        let acl_uri =
+            "/api/navidrome-proxy/rest/stream?id=alice-only&format=mp3&maxBitRate=128&v=1.16.1&c=Soulbeet";
+        let alice_resp = proxy_app
+            .clone()
+            .oneshot(
+                Request::get(acl_uri)
+                    .header("authorization", format!("Bearer {alice_tok}"))
+                    .header(RANGE, "bytes=0-4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(alice_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let alice_bytes = to_bytes(alice_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&alice_bytes[..], &audio[0..=4]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+
+        let bob_resp = proxy_app
+            .oneshot(
+                Request::get(acl_uri)
+                    .header("authorization", format!("Bearer {bob_tok}"))
+                    .header(RANGE, "bytes=0-4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bob_resp.status(), StatusCode::OK);
+        assert_eq!(bob_resp.headers()[CONTENT_TYPE], "application/json");
+        let bob_bytes = to_bytes(bob_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(std::str::from_utf8(&bob_bytes).unwrap().contains("Access denied"));
+        assert!(!bob_bytes.windows(5).any(|w| w == b"ALICE"));
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 2);
+
+        // 2. Subsonic query-auth mode: Alice caches `alice-only`, Bob (`u=bob`) MUST NOT read
+        // Alice's cached transcode.
+        let query_cache = Arc::new(TranscodeCache::new());
+        let query_app = router_with_transcode_cache(Some(base.clone()), Arc::clone(&query_cache));
+        let alice_q_resp = query_app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=alice-only&format=mp3&maxBitRate=128&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-4")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(alice_q_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let _ = to_bytes(alice_q_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 3);
+
+        let bob_q_resp = query_app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream?id=alice-only&format=mp3&maxBitRate=128&u=bob&t=validbob&s=salt&v=1.16.1&c=Soulbeet&f=json",
+                )
+                .header(RANGE, "bytes=0-4")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bob_q_resp.status(), StatusCode::OK);
+        assert_eq!(bob_q_resp.headers()[CONTENT_TYPE], "application/json");
+        let bob_q_bytes = to_bytes(bob_q_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(std::str::from_utf8(&bob_q_bytes).unwrap().contains("Access denied"));
+        assert!(!bob_q_bytes.windows(5).any(|w| w == b"ALICE"));
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 4);
+
+        // 3. Per-player transcode isolation: distinct `c` client names MUST NOT cross-serve.
+        let web_resp = query_app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream?id=per-client&format=mp3&u=alice&t=ok&s=salt&v=1.16.1&c=WebPlayer",
+                )
+                .header(RANGE, "bytes=0-15")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(web_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let web_bytes = to_bytes(web_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&web_bytes[..], b"CLIENT:WebPlayer");
+
+        let mobile_resp = query_app
+            .oneshot(
+                Request::get(
+                    "/api/navidrome-proxy/rest/stream?id=per-client&format=mp3&u=alice&t=ok&s=salt&v=1.16.1&c=MobileApp",
+                )
+                .header(RANGE, "bytes=0-15")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mobile_resp.status(), StatusCode::PARTIAL_CONTENT);
+        let mobile_bytes = to_bytes(mobile_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&mobile_bytes[..], b"CLIENT:MobileApp");
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 6);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_max_inflight_fills_saturation_bypasses_cleanly() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"SATURATION-TEST-AUDIO-BYTES-0123456789".to_vec();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (base, counters) = start_mock_transcoding_navidrome(
+            audio.clone(),
+            Some((Arc::clone(&started), Arc::clone(&release))),
+        )
+        .await;
+
+        // Limit concurrent in-flight fills to 1.
+        let cache = Arc::new(TranscodeCache::with_limits(
+            1024 * 1024,
+            512 * 1024,
+            16,
+            Duration::from_secs(1800),
+            1,
+        ));
+        let app = router_with_transcode_cache(Some(base), Arc::clone(&cache));
+
+        // Start fill #1 (holds the single in-flight slot while gated).
+        let app1 = app.clone();
+        let fill1 = tokio::spawn(async move {
+            app1.oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=gated-1&format=mp3&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-3")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+        });
+        started.notified().await;
+
+        // Fill #2 arrives for a different song while max_inflight_fills (1) is saturated:
+        // MUST bypass the cache cleanly and stream 200 OK directly from upstream without error!
+        let bypass_resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/navidrome-proxy/rest/stream?id=ungated&format=mp3&{AUTH_QS}"
+                ))
+                .header(RANGE, "bytes=0-3")
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bypass_resp.status(), StatusCode::OK);
+        let bypass_body = to_bytes(bypass_resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&bypass_body[..], &audio[..]);
+        assert_eq!(cache.entry_count(), 0, "bypassed stream must not populate cache");
+
+        // Release fill #1 and confirm it completes normally.
+        release.notify_one();
+        let resp1 = fill1.await.unwrap();
+        assert_eq!(resp1.status(), StatusCode::PARTIAL_CONTENT);
+        let body1 = to_bytes(resp1.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body1[..], &audio[0..=3]);
+        assert_eq!(cache.entry_count(), 1);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_recovers_from_deleted_temp_file_enoent_with_upstream_206() {
+        use std::sync::atomic::Ordering;
+
+        let audio = b"ENOENT-RECOVERY-AUDIO-BYTES-0123456789ABCDEF".to_vec();
+        let (base, counters) = start_mock_transcoding_navidrome(audio.clone(), None).await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base.clone()), Arc::clone(&cache));
+
+        let uri = format!("/api/navidrome-proxy/rest/stream?id=s-enoent&format=mp3&{AUTH_QS}");
+        let r1 = app
+            .clone()
+            .oneshot(
+                Request::get(&uri)
+                    .header(RANGE, "bytes=0-3")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::PARTIAL_CONTENT);
+        let _ = to_bytes(r1.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cache.entry_count(), 1);
+
+        // Simulate external /tmp cleanup deleting the cached temp file out from under the cache.
+        let key = extract_transcode_key(
+            "stream",
+            &base,
+            &[
+                ("id".to_string(), "s-enoent".to_string()),
+                ("format".to_string(), "mp3".to_string()),
+                ("u".to_string(), "alice".to_string()),
+                ("c".to_string(), "Soulbeet".to_string()),
+            ],
+            None,
+        )
+        .unwrap();
+        let old_path = cache.entry_path(&key).expect("entry cached");
+        assert!(old_path.exists());
+        std::fs::remove_file(&old_path).unwrap();
+        assert!(!old_path.exists());
+
+        // Next Range request MUST evict the broken entry, refetch upstream, and return 206!
+        let r2 = app
+            .oneshot(
+                Request::get(&uri)
+                    .header(RANGE, "bytes=4-15")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r2.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r2.headers()[CACHE_CONTROL], "private, no-cache");
+        let b2 = to_bytes(r2.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&b2[..], &audio[4..=15]);
+        assert_eq!(counters.stream_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(cache.entry_count(), 1);
+        let new_path = cache.entry_path(&key).expect("entry refilled");
+        assert!(new_path.exists());
+    }
+
+    #[test]
+    fn sweep_stale_temp_dirs_removes_dead_pid_dirs_and_preserves_live_and_unrelated_dirs() {
+        let root = std::env::temp_dir().join(format!("soulbeet-sweep-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let current_pid = std::process::id();
+        // Use a PID that is guaranteed not to exist on Linux (u32::MAX - 1).
+        let dead_pid = u32::MAX - 1;
+        let live_dir = root.join(format!("soulbeet-transcode-v1-{current_pid}-live"));
+        let dead_dir = root.join(format!("soulbeet-transcode-v1-{dead_pid}-stale"));
+        let unrelated_dir = root.join("some-other-app-temp");
+
+        std::fs::create_dir_all(&live_dir).unwrap();
+        std::fs::create_dir_all(&dead_dir).unwrap();
+        std::fs::create_dir_all(&unrelated_dir).unwrap();
+        std::fs::write(dead_dir.join("orphan.bin"), b"stale").unwrap();
+
+        crate::navidrome_proxy_transcode::sweep_stale_temp_dirs_in(
+            &root,
+            current_pid,
+            Duration::from_secs(0),
+        );
+
+        assert!(live_dir.exists(), "current process cache dir must be preserved");
+        assert!(unrelated_dir.exists(), "unrelated dirs must never be touched");
+        assert!(!dead_dir.exists(), "stale dead-PID cache dir must be swept");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_invalidate_song_evicts_all_users_and_formats_for_song_only() {
+        let audio = b"INVALIDATE-TEST-AUDIO-BYTES-0123456789".to_vec();
+        let (base, _counters) = start_mock_transcoding_navidrome(audio, None).await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base.clone()), Arc::clone(&cache));
+
+        // Populate 3 entries for `song-del` across users & formats, plus 1 entry for `song-keep`.
+        let uris = [
+            "/api/navidrome-proxy/rest/stream?id=song-del&format=mp3&u=alice&t=ok&s=s&v=1.16.1&c=Web",
+            "/api/navidrome-proxy/rest/stream?id=song-del&format=opus&u=bob&t=ok&s=s&v=1.16.1&c=Mobile",
+            "/api/navidrome-proxy/rest/stream?id=song-keep&format=mp3&u=alice&t=ok&s=s&v=1.16.1&c=Web",
+        ];
+        for uri in uris {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::get(uri)
+                        .header(RANGE, "bytes=0-1")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+            let _ = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        }
+        assert_eq!(cache.entry_count(), 3);
+
+        let keep_key = extract_transcode_key(
+            "stream",
+            &base,
+            &[
+                ("id".to_string(), "song-keep".to_string()),
+                ("format".to_string(), "mp3".to_string()),
+                ("u".to_string(), "alice".to_string()),
+                ("c".to_string(), "Web".to_string()),
+            ],
+            None,
+        )
+        .unwrap();
+        let del_key = extract_transcode_key(
+            "stream",
+            &base,
+            &[
+                ("id".to_string(), "song-del".to_string()),
+                ("format".to_string(), "mp3".to_string()),
+                ("u".to_string(), "alice".to_string()),
+                ("c".to_string(), "Web".to_string()),
+            ],
+            None,
+        )
+        .unwrap();
+        let keep_path = cache.entry_path(&keep_key).unwrap();
+        let del_path = cache.entry_path(&del_key).unwrap();
+        assert!(keep_path.exists());
+        assert!(del_path.exists());
+
+        cache.invalidate_song("song-del");
+
+        assert_eq!(cache.entry_count(), 1);
+        assert!(keep_path.exists(), "other songs must remain intact");
+        assert!(!del_path.exists(), "invalidated song temp file must be removed");
+        assert!(cache.entry_path(&del_key).is_none());
+        assert!(cache.entry_path(&keep_key).is_some());
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_streams_open_upstream_response_on_concurrent_passthrough_instead_of_502() {
+        let audio = b"PASSTHROUGH-RECOVERY-AUDIO-BYTES-0123456789".to_vec();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (base, _counters) = start_mock_transcoding_navidrome(
+            audio.clone(),
+            Some((Arc::clone(&started), Arc::clone(&release))),
+        )
+        .await;
+        let cache = Arc::new(TranscodeCache::new());
+        let app = router_with_transcode_cache(Some(base.clone()), Arc::clone(&cache));
+
+        let key = extract_transcode_key(
+            "stream",
+            &base,
+            &[
+                ("id".to_string(), "s-pt-race".to_string()),
+                ("format".to_string(), "mp3".to_string()),
+                ("u".to_string(), "alice".to_string()),
+                ("c".to_string(), "Soulbeet".to_string()),
+            ],
+            None,
+        )
+        .unwrap();
+
+        // Simulate leader #1 holding the inflight slot, then dropping as PassThrough so request A
+        // wakes up with `inflight_guard = None` and proceeds to upstream.
+        let leader1 = match cache.lookup_or_claim(&key, true) {
+            CacheLookup::Claimed(g) => g,
+            _ => panic!("expected Claimed for leader1"),
+        };
+
+        let uri = format!("/api/navidrome-proxy/rest/stream?id=s-pt-race&format=mp3&{AUTH_QS}");
+        let req_task = tokio::spawn({
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::get(&uri)
+                        .header(RANGE, "bytes=0-3")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        });
+
+        // Give req_task time to verify ping and attach as a waiter on leader1.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        // Leader #1 completes with PassThrough!
+        drop(leader1);
+
+        // Wait until req_task reaches upstream /rest/stream (now holding no inflight_guard).
+        started.notified().await;
+
+        // While req_task is awaiting upstream, leader #2 claims the inflight slot.
+        let leader2 = match cache.lookup_or_claim(&key, true) {
+            CacheLookup::Claimed(g) => g,
+            _ => panic!("expected Claimed for leader2"),
+        };
+
+        // Release upstream so req_task receives a valid `upstream_resp` and enters post-upstream
+        // `lookup_or_claim`, hitting `CacheLookup::Inflight(rx_leader2)`!
+        release.notify_one();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // Leader #2 now ends in PassThrough! req_task MUST stream its already-open `upstream_resp`
+        // cleanly with 200 OK instead of returning a spurious 502 Bad Gateway!
+        drop(leader2);
+
+        let resp = req_task.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&body[..], &audio[..]);
+    }
+
+    #[tokio::test]
+    async fn transcode_cache_uses_sha256_content_etag_distinguishing_same_size_payloads() {
+        let payload_a = b"CONTENT-HASH-AUDIO-PAYLOAD-AAAA-0123456789".to_vec();
+        let payload_b = b"CONTENT-HASH-AUDIO-PAYLOAD-BBBB-0123456789".to_vec();
+        assert_eq!(payload_a.len(), payload_b.len());
+
+        let (base_a, _) = start_mock_transcoding_navidrome(payload_a.clone(), None).await;
+        let (base_b, _) = start_mock_transcoding_navidrome(payload_b.clone(), None).await;
+        let app_a = router_with_transcode_cache(Some(base_a), Arc::new(TranscodeCache::new()));
+        let app_b = router_with_transcode_cache(Some(base_b), Arc::new(TranscodeCache::new()));
+
+        let uri = format!("/api/navidrome-proxy/rest/stream?id=same-id&format=mp3&{AUTH_QS}");
+        let resp_a = app_a
+            .oneshot(
+                Request::get(&uri)
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let resp_b = app_b
+            .oneshot(
+                Request::get(&uri)
+                    .header(RANGE, "bytes=0-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let etag_a = resp_a.headers()[ETAG].to_str().unwrap().to_string();
+        let etag_b = resp_b.headers()[ETAG].to_str().unwrap().to_string();
+        assert_ne!(etag_a, etag_b, "content-hashed ETag must differ for distinct bytes of same length");
+
+        use sha2::{Digest, Sha256};
+        let expected_hex: String = Sha256::digest(&payload_a)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(etag_a, format!("\"{expected_hex}\""));
     }
 }
