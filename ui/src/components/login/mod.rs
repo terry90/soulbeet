@@ -110,7 +110,10 @@ pub fn Login(props: Props) -> Element {
             method: "post",
             onsubmit: move |e: Event<FormData>| {
                 e.prevent_default();
-                handle_login(submitted_text(&e, USERNAME), submitted_text(&e, PASSWORD));
+                handle_login(
+                    submitted_text(&e, USERNAME).trim().to_string(),
+                    submitted_text(&e, PASSWORD),
+                );
             },
             div { class: "space-y-4",
               div {
@@ -331,6 +334,9 @@ mod tests {
                 format!("name=\"{name}\""),
                 format!("type=\"{kind}\""),
                 format!("autocomplete=\"{autocomplete}\""),
+                "autocapitalize=\"none\"".to_string(),
+                "autocorrect=\"off\"".to_string(),
+                "spellcheck=\"false\"".to_string(),
             ] {
                 assert!(field.contains(&attribute), "{attribute} in {field}");
             }
@@ -370,6 +376,32 @@ mod tests {
         );
         // The app signs in, not the browser's own form post.
         assert!(!browser_submits);
+    }
+
+    #[test]
+    fn a_sign_in_trims_username_and_keeps_password_spaces() {
+        let mut dom = VirtualDom::new(|| {
+            let login: LoginCallback = Callback::new(|sent| {
+                SENT.with(|s| s.borrow_mut().push(sent));
+                Box::pin(async { Ok(()) }) as Pin<Box<dyn Future<Output = Result<(), String>>>>
+            });
+            rsx! {
+              Login { login, sso_provider: None, sso_error: None, return_to: None }
+            }
+        });
+        let submits = crate::listeners(&mut dom, "submit");
+        assert_eq!(submits.len(), 1);
+
+        crate::submit_form(
+            &mut dom,
+            submits[0],
+            &[(USERNAME, "  ann  "), (PASSWORD, " from the vault ")],
+        );
+
+        assert_eq!(
+            SENT.with(|s| s.take()),
+            [("ann".to_string(), " from the vault ".to_string())]
+        );
     }
 
     thread_local! {

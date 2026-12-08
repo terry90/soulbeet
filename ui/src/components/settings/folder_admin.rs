@@ -313,6 +313,7 @@ pub fn FolderAdminPanel() -> Element {
                                 value: new_root(),
                                 oninput: move |v| new_root.set(v),
                                 placeholder: "/music",
+                                no_autocorrect: true,
                                 class: "tabular-nums-mono",
                             }
                         }
@@ -320,8 +321,14 @@ pub fn FolderAdminPanel() -> Element {
                             r#type: "button",
                             class: COMPACT_PRIMARY_BUTTON_CLASS,
                             onclick: move |_| async move {
-                                let result = auth.call(add_folder_root(new_root())).await;
-                                if result.is_ok() {
+                                let raw_root = new_root();
+                                let trimmed = raw_root.trim().to_string();
+                                if trimmed.is_empty() {
+                                    error.set("Folder path cannot be empty.".to_string());
+                                    return;
+                                }
+                                let result = auth.call(add_folder_root(trimmed)).await;
+                                if result.is_ok() && *new_root.peek() == raw_root {
                                     new_root.set(String::new());
                                 }
                                 finish(result);
@@ -821,7 +828,7 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
 
     let submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let username = submitted_text(&e, NAVIDROME_ADMIN_USER_FIELD);
+        let username = submitted_text(&e, NAVIDROME_ADMIN_USER_FIELD).trim().to_string();
         let password = submitted_text(&e, NAVIDROME_ADMIN_PASS_FIELD);
         let update = NavidromeAdminSettingsUpdate {
             username,
@@ -927,6 +934,7 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
                                 value: settings.username.clone(),
                                 placeholder: "navidrome-admin",
                                 aria_label: "Navidrome Admin Username",
+                                no_autocorrect: true,
                             }
                         }
                         div {

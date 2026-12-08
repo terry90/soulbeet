@@ -194,7 +194,8 @@ impl TransfersClient {
         let base = self
             .soulbeet_base_url
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         let ws_base = http_to_ws_url(base, "/api/downloads/updates")?;
         let mut ws_url = Url::parse(&ws_base)?;
@@ -672,7 +673,8 @@ impl TransfersClient {
         let base = self
             .soulbeet_base_url
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .ok_or(CoreError::NotConfigured("soulbeet_base_url"))?;
         Ok(format!("{}{path}", base.trim_end_matches('/')))
     }

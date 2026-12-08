@@ -15,7 +15,7 @@ pub struct NavidromeCredentials {
 
 impl NavidromeCredentials {
     pub fn normalized_base_url(&self) -> String {
-        self.base_url.trim_end_matches('/').to_string()
+        self.base_url.trim().trim_end_matches('/').to_string()
     }
 
     /// Resolves a root-relative `base_url` (such as `"/api/navidrome-proxy"`) against the

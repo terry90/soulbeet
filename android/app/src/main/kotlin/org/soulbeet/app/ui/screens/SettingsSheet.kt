@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -58,6 +60,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -966,6 +971,17 @@ private fun ChangePasswordDialog(
         PasswordVisualTransformation()
     }
     val displayedError = validationError ?: serverError
+    val submit = {
+        when {
+            currentPassword.isEmpty() -> validationError = "Enter your current password."
+            newPassword.isEmpty() -> validationError = "Enter a new password."
+            newPassword != confirmPassword -> validationError = "New passwords do not match."
+            else -> {
+                validationError = null
+                onSubmit(currentPassword, newPassword)
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!inFlight) onDismiss() },
@@ -992,6 +1008,12 @@ private fun ChangePasswordDialog(
                     singleLine = true,
                     enabled = !inFlight,
                     visualTransformation = visualTransformation,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
                     trailingIcon = {
                         IconButton(onClick = { showPasswords = !showPasswords }) {
                             Icon(
@@ -1017,6 +1039,12 @@ private fun ChangePasswordDialog(
                     singleLine = true,
                     enabled = !inFlight,
                     visualTransformation = visualTransformation,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Next,
+                    ),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colors.leafSolid,
                         unfocusedBorderColor = colors.borderDefault,
@@ -1033,6 +1061,15 @@ private fun ChangePasswordDialog(
                     singleLine = true,
                     enabled = !inFlight,
                     visualTransformation = visualTransformation,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (!inFlight) submit() },
+                    ),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colors.leafSolid,
                         unfocusedBorderColor = colors.borderDefault,
@@ -1050,17 +1087,7 @@ private fun ChangePasswordDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    when {
-                        currentPassword.isEmpty() -> validationError = "Enter your current password."
-                        newPassword.isEmpty() -> validationError = "Enter a new password."
-                        newPassword != confirmPassword -> validationError = "New passwords do not match."
-                        else -> {
-                            validationError = null
-                            onSubmit(currentPassword, newPassword)
-                        }
-                    }
-                },
+                onClick = submit,
                 enabled = !inFlight,
                 shape = SoulbeetShapes.full,
                 colors = ButtonDefaults.buttonColors(

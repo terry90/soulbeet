@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -171,6 +172,8 @@ fun OnboardingScreen(
                     colors = fieldColors,
                     shape = SoulbeetShapes.sm,
                     keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Next,
                     ),
@@ -213,7 +216,11 @@ fun OnboardingScreen(
                         singleLine = true,
                         colors = fieldColors,
                         shape = SoulbeetShapes.sm,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next,
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -246,6 +253,8 @@ fun OnboardingScreen(
                         colors = fieldColors,
                         shape = SoulbeetShapes.sm,
                         keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done,
                         ),
@@ -299,7 +308,11 @@ fun OnboardingScreen(
                         singleLine = true,
                         colors = fieldColors,
                         shape = SoulbeetShapes.sm,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done,
+                        ),
                         keyboardActions = KeyboardActions(
                             onDone = { onConnectToken(serverUrl, token, tokenIsBearer) },
                         ),

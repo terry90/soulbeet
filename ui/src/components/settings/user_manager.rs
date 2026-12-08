@@ -67,17 +67,18 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
         }
         error.set("".to_string());
         success_msg.set("".to_string());
-        let username = new_username();
-        if username.trim().is_empty() {
+        let raw_username = new_username();
+        let username = raw_username.trim().to_string();
+        if username.is_empty() {
             error.set("Username cannot be empty".to_string());
             return;
         }
         saving.set(true);
         spawn(async move {
-            match auth.call(update_username(username.clone())).await {
+            match auth.call(update_username(username)).await {
                 Ok(_) => {
                     success_msg.set("Username updated".to_string());
-                    if *new_username.peek() == username {
+                    if *new_username.peek() == raw_username {
                         new_username.set("".to_string());
                     }
                 }
@@ -102,6 +103,7 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
               value: new_username(),
               oninput: move |v| new_username.set(v),
               placeholder: "New username",
+              no_autocorrect: true,
             }
             button {
               r#type: "submit",
@@ -211,7 +213,8 @@ pub fn UserManager() -> Element {
         error.set("".to_string());
         success_msg.set("".to_string());
 
-        let username = new_username();
+        let raw_username = new_username();
+        let username = raw_username.trim().to_string();
         let password = new_password();
         if username.is_empty() || password.is_empty() {
             error.set("Username and Password are required".to_string());
@@ -226,7 +229,7 @@ pub fn UserManager() -> Element {
             {
                 Ok(_) => {
                     success_msg.set(format!("User '{username}' created successfully"));
-                    if *new_username.peek() == username {
+                    if *new_username.peek() == raw_username {
                         new_username.set("".to_string());
                     }
                     if *new_password.peek() == password {
@@ -352,6 +355,7 @@ pub fn UserManager() -> Element {
                 value: new_username(),
                 oninput: move |v| new_username.set(v),
                 placeholder: "Username",
+                no_autocorrect: true,
               }
             }
             div {

@@ -308,6 +308,9 @@ pub fn FolderManager(
                                 input {
                                     id: "library-folder-path",
                                     r#type: "text",
+                                    autocapitalize: "none",
+                                    "autocorrect": "off",
+                                    spellcheck: "false",
                                     class: "w-full min-h-[40px] h-10 px-3 rounded-[8px] bg-beet-surface border border-beet-border-default {FOCUS_RING} text-[13px] tabular-nums-mono text-beet-text-primary placeholder:text-beet-text-tertiary transition-colors",
                                     value: "{folder_path}",
                                     oninput: move |e| folder_path.set(e.value()),
@@ -856,13 +859,16 @@ fn FolderSettingsForm(
                                             oninput: move |e| lb_username.set(e.value()),
                                             onchange: move |_| {
                                                 let change = api::UpdateUserSettings {
-                                                    listenbrainz_username: Some(lb_username()),
+                                                    listenbrainz_username: Some(lb_username().trim().to_string()),
                                                     ..Default::default()
                                                 };
                                                 discovery_saver.save(Ok(change), show_lb_username)
                                             },
                                             placeholder: "Enter ListenBrainz username",
                                             r#type: "text",
+                                            autocapitalize: "none",
+                                            "autocorrect": "off",
+                                            spellcheck: "false",
                                         }
                                         p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                                             "Your ListenBrainz history joins your Navidrome plays for recommendations."
@@ -884,13 +890,16 @@ fn FolderSettingsForm(
                                             oninput: move |e| lb_token.set(e.value()),
                                             onchange: move |_| {
                                                 let change = api::UpdateUserSettings {
-                                                    listenbrainz_token: Some(lb_token()),
+                                                    listenbrainz_token: Some(lb_token().trim().to_string()),
                                                     ..Default::default()
                                                 };
                                                 discovery_saver.save(Ok(change), show_lb_token)
                                             },
                                             placeholder: "Enter ListenBrainz token",
                                             r#type: "password",
+                                            autocapitalize: "none",
+                                            "autocorrect": "off",
+                                            spellcheck: "false",
                                         }
                                     }
                                     {

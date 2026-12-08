@@ -50,11 +50,12 @@ pub async fn create_user(
 ) -> Result<models::user::User, ServerFnError> {
     use models::user::User;
 
-    if username.trim().is_empty() || username != username.trim() || password.is_empty() {
+    let username = username.trim();
+    if username.is_empty() || password.is_empty() {
         return Err(refusal_error("Username and password are required"));
     }
-    check_username_length(&username)?;
-    let user = User::create(&username, &password)
+    check_username_length(username)?;
+    let user = User::create(username, &password)
         .await
         .map_err(user_change_error)?;
     name_taken_by_account(&user.username);
@@ -69,14 +70,15 @@ pub async fn update_username(new_username: String) -> Result<(), ServerFnError> 
             "Usernames follow Navidrome while NAVIDROME_URL is set, so they cannot be changed here.",
         ));
     }
-    if new_username.trim().is_empty() {
-        return Err(server_error("Username cannot be empty"));
+    let new_username = new_username.trim();
+    if new_username.is_empty() {
+        return Err(refusal_error("Username cannot be empty"));
     }
-    check_username_length(new_username.trim())?;
-    models::user::User::update_username(&auth.0.user_id, new_username.trim())
+    check_username_length(new_username)?;
+    models::user::User::update_username(&auth.0.user_id, new_username)
         .await
         .map_err(user_change_error)?;
-    name_taken_by_account(new_username.trim());
+    name_taken_by_account(new_username);
     Ok(())
 }
 

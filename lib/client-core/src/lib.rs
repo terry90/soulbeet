@@ -71,8 +71,17 @@ pub struct SoulbeetCore {
     transfers: Arc<TransfersClient>,
 }
 
+pub(crate) fn normalize_base_url(url: Option<String>) -> Option<String> {
+    url.as_deref()
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 impl SoulbeetCore {
-    pub async fn init(config: ClientConfig) -> CoreResult<Self> {
+    pub async fn init(mut config: ClientConfig) -> CoreResult<Self> {
+        config.soulbeet_base_url = normalize_base_url(config.soulbeet_base_url);
         let runtime = tokio::runtime::Handle::current();
         let pool = db::open_pool(&config.db_path).await?;
         let http = Client::builder()
