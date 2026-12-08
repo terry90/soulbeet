@@ -2,8 +2,6 @@ use api::auth::AuthResponse;
 use dioxus::prelude::*;
 use ui::{friendly_error, Auth, ChoosePassword, IconRefreshCw};
 
-const MANIFEST: Asset = asset!("/assets/manifest.webmanifest");
-
 pub fn use_auth() -> Auth {
     use_context::<Auth>()
 }
@@ -118,7 +116,6 @@ fn render_auth_provider(
     if !*initialized.read() {
         let retry_msg = if retrying() { None } else { boot_error() };
         return rsx! {
-            document::Link { rel: "manifest", href: MANIFEST }
             document::Title { "Soulbeet" }
             if let Some(message) = retry_msg {
                 BootRetryScreen {
@@ -147,14 +144,12 @@ fn render_auth_provider(
     // so nothing that would call the server for more is mounted.
     if auth.password_change_required() {
         return rsx! {
-            document::Link { rel: "manifest", href: MANIFEST }
             document::Title { "Choose Password · Soulbeet" }
             ChoosePassword {}
         };
     }
 
     rsx! {
-        document::Link { rel: "manifest", href: MANIFEST }
         document::Title { "Soulbeet" }
         {children}
     }

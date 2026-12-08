@@ -8,6 +8,12 @@ use dioxus::logger::tracing::{info, warn};
 #[cfg(feature = "web")]
 use dioxus::prelude::*;
 #[cfg(feature = "web")]
+use futures::channel::oneshot;
+#[cfg(feature = "web")]
+use futures::future::{select, Either};
+#[cfg(feature = "web")]
+use futures::pin_mut;
+#[cfg(feature = "web")]
 use gloo_timers::future::TimeoutFuture;
 #[cfg(feature = "web")]
 use serde::de::DeserializeOwned;
@@ -59,6 +65,82 @@ fn next_retry_count(current: u32, received_any: bool) -> u32 {
     } else {
         current.saturating_add(1)
     }
+}
+
+/// Sleeps for `delay_ms`, returning early (`true`) if the page returns to the foreground
+/// (`visibilitychange` with `!document.hidden()`) or regains connectivity (`online`).
+///
+/// Always detaches its DOM listeners on drop so cancelled reconnect loops never leak closures.
+#[cfg(feature = "web")]
+pub(crate) async fn sleep_or_wake_on_foreground(delay_ms: u32) -> bool {
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::JsCast;
+
+    struct WakeListenerGuard {
+        doc_cb: Option<Closure<dyn FnMut(web_sys::Event)>>,
+        online_cb: Option<Closure<dyn FnMut(web_sys::Event)>>,
+    }
+
+    impl Drop for WakeListenerGuard {
+        fn drop(&mut self) {
+            if let Some(win) = web_sys::window() {
+                if let Some(cb) = self.online_cb.take() {
+                    let _ = win.remove_event_listener_with_callback(
+                        "online",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+                if let (Some(doc), Some(cb)) = (win.document(), self.doc_cb.take()) {
+                    let _ = doc.remove_event_listener_with_callback(
+                        "visibilitychange",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
+            }
+        }
+    }
+
+    let (tx, rx) = oneshot::channel::<()>();
+    let tx_cell = Rc::new(RefCell::new(Some(tx)));
+    let mut guard = WakeListenerGuard {
+        doc_cb: None,
+        online_cb: None,
+    };
+
+    if let Some(win) = web_sys::window() {
+        if let Some(doc) = win.document() {
+            let doc_clone = doc.clone();
+            let tx_vis = Rc::clone(&tx_cell);
+            let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                if !doc_clone.hidden() {
+                    if let Some(sender) = tx_vis.borrow_mut().take() {
+                        let _ = sender.send(());
+                    }
+                }
+            });
+            let _ = doc.add_event_listener_with_callback(
+                "visibilitychange",
+                cb.as_ref().unchecked_ref(),
+            );
+            guard.doc_cb = Some(cb);
+        }
+
+        let tx_online = Rc::clone(&tx_cell);
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            if let Some(sender) = tx_online.borrow_mut().take() {
+                let _ = sender.send(());
+            }
+        });
+        let _ = win.add_event_listener_with_callback("online", cb.as_ref().unchecked_ref());
+        guard.online_cb = Some(cb);
+    }
+
+    let timer = TimeoutFuture::new(delay_ms);
+    pin_mut!(timer);
+    pin_mut!(rx);
+    let woken_early = matches!(select(rx, timer).await, Either::Left((Ok(()), _)));
+    drop(guard);
+    woken_early
 }
 
 #[cfg(feature = "web")]
@@ -140,7 +222,9 @@ pub fn use_resilient_websocket_with_state<T, F, S, Fut, C>(
                     "WebSocket disconnected, reconnecting in {}ms (attempt {})",
                     delay, retry_count
                 );
-                TimeoutFuture::new(delay).await;
+                if sleep_or_wake_on_foreground(delay).await {
+                    retry_count = 0;
+                }
             }
         }
     });

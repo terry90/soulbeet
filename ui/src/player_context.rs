@@ -239,6 +239,38 @@ impl PlayerState {
         }
     }
 
+    /// Returns the queue index that [`PlayerCommand::Next`] (or track completion when not in
+    /// [`RepeatMode::One`]) will advance to, respecting shuffle order and [`RepeatMode::All`].
+    pub fn peek_next_queue_index(&self) -> Option<usize> {
+        if self.queue.is_empty() {
+            return None;
+        }
+        if self.shuffle && !self.shuffle_order.is_empty() {
+            match self.shuffle_cursor {
+                Some(cur) if cur + 1 < self.shuffle_order.len() => {
+                    self.shuffle_order.get(cur + 1).copied()
+                }
+                None => self.shuffle_order.first().copied(),
+                Some(_) if self.repeat == RepeatMode::All => self.shuffle_order.first().copied(),
+                Some(_) => None,
+            }
+        } else {
+            match self.queue_index {
+                Some(cur) if cur + 1 < self.queue.len() => Some(cur + 1),
+                None => Some(0),
+                Some(_) if self.repeat == RepeatMode::All => Some(0),
+                Some(_) => None,
+            }
+        }
+    }
+
+    /// Returns the next [`PlayerTrack`] in the queue (respecting shuffle order and
+    /// [`RepeatMode::All`]), or `None` when playback will stop at the end of the current track.
+    pub fn peek_next_track(&self) -> Option<&PlayerTrack> {
+        self.peek_next_queue_index()
+            .and_then(|idx| self.queue.get(idx))
+    }
+
     /// Returns `true` when dispatching [`PlayerCommand::Next`] will advance to another track
     /// in the queue (respecting active shuffle order and [`RepeatMode::All`] wrap-around).
     pub fn has_next_track(&self) -> bool {
