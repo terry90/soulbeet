@@ -7,16 +7,15 @@ use api::{
 use dioxus::prelude::*;
 
 use super::panel::{
-    ListRow, LoadError, Loading, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS,
-    COMPACT_SECONDARY_BUTTON_CLASS, LABEL_CLASS, PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS,
+    BadgeTone, LoadError, Loading, Messages, SettingBadge, SettingList, SettingRow,
+    SettingsSection, COMPACT_SECONDARY_BUTTON_CLASS, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS,
+    PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS,
 };
 use super::sign_in_methods::{NavidromeSection, PasswordSection, SingleSignOnSection};
 use crate::auth::use_auth;
 use crate::components::friendly_error;
 use crate::{Autofill, ConfirmModal, FieldKind, FieldLook, TextInput};
-
-const TAG_CLASS: &str = "inline-flex items-center px-2 py-0.5 rounded-full border tabular-nums-mono text-[11px] font-semibold";
-const NEUTRAL_TAG_CLASS: &str = "bg-beet-surface-high border-beet-border-subtle text-beet-text-secondary";
+use shared::system::NavidromeStatus;
 
 /// How an account signs in, when it is not just with a password: the
 /// provider's name for its single sign-on identity, and a missing password.
@@ -88,61 +87,112 @@ pub fn AccountPanel(sso_notice: Signal<Option<SsoLinkResult>>) -> Element {
         });
     };
 
+    let current_username = auth.username().unwrap_or_else(|| "User".to_string());
+    let initial_char = current_username
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "U".to_string());
+    let role_badge = if auth.is_admin() {
+        ("Admin", BadgeTone::Accent)
+    } else {
+        ("Member", BadgeTone::Muted)
+    };
+    let navi_badge = match auth.navidrome_status() {
+        NavidromeStatus::Connected => Some(("Navidrome Linked", BadgeTone::Leaf, true)),
+        NavidromeStatus::InvalidCredentials => Some(("Navidrome Auth Issue", BadgeTone::Gold, true)),
+        NavidromeStatus::NotLinked => Some(("Navidrome Not Linked", BadgeTone::Muted, false)),
+        _ => None,
+    };
+
     rsx! {
-      Panel { title: "Your Account",
+      SettingsSection { title: "Your Account",
         Messages { error: error(), success: success_msg() }
-
-        if auth.rename_allowed() {
-          form {
-            method: "post",
-            class: "pb-6 mb-6 border-b border-beet-border-subtle",
-            onsubmit: handle_rename,
-            label { r#for: "account-username", class: LABEL_CLASS, "Username" }
-            TextInput {
-              id: "account-username",
-              value: new_username(),
-              oninput: move |v| new_username.set(v),
-              placeholder: "New username",
-              no_autocorrect: true,
-            }
-            button {
-              r#type: "submit",
-              class: "{PRIMARY_BUTTON_CLASS} mt-3",
-              disabled: saving(),
-              if saving() { "Renaming..." } else { "Rename" }
-            }
-          }
-        }
-
-        match &*sign_in_methods.read() {
-          Some(Ok(methods)) => rsx! {
-            PasswordSection {
-              proof: methods.password_proof,
-              // A password of its own may let the account unlink single sign-on.
-              on_change: move |_| sign_in_methods.restart(),
-            }
-            SingleSignOnSection {
-              methods: methods.clone(),
-              notice: sso_notice,
-              on_change: move |_| sign_in_methods.restart(),
-            }
-            if methods.navidrome {
-              NavidromeSection { on_change: move |_| sign_in_methods.restart() }
-            }
-          },
-          Some(Err(e)) => rsx! {
-            div { class: "mt-6",
-              LoadError {
-                message: friendly_error(e),
-                on_retry: move |_| sign_in_methods.restart(),
+        SettingList {
+          SettingRow {
+            div { class: "flex items-center gap-3.5 min-w-0",
+              div { class: "w-10 h-10 rounded-full bg-beet-accent-surface border border-beet-accent-solid/35 text-beet-accent-text inline-flex items-center justify-center font-bold text-[15px] shrink-0",
+                "{initial_char}"
+              }
+              div { class: "min-w-0 space-y-1",
+                div { class: "flex items-center gap-2 flex-wrap",
+                  span { class: "text-[15px] font-semibold text-beet-text-primary font-display leading-snug",
+                    "{current_username}"
+                  }
+                  SettingBadge { label: role_badge.0, tone: role_badge.1, mono: true }
+                  if let Some((lbl, tone, dot)) = navi_badge {
+                    SettingBadge { label: lbl, tone, dot }
+                  }
+                }
+                p { class: "text-[12.5px] text-beet-text-secondary leading-[1.4]",
+                  "Manage your sign-in credentials and linked services."
+                }
               }
             }
-          },
-          None => rsx! {
-            div { class: "mt-6",
-              Loading {}
+          }
+
+          if auth.rename_allowed() {
+            SettingRow { stack: true,
+              form {
+                method: "post",
+                class: "space-y-3",
+                onsubmit: handle_rename,
+                div { class: "max-w-sm",
+                  label { r#for: "account-username", class: LABEL_CLASS, "Username" }
+                  TextInput {
+                    id: "account-username",
+                    value: new_username(),
+                    oninput: move |v| new_username.set(v),
+                    placeholder: "New username",
+                    no_autocorrect: true,
+                    class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                  }
+                }
+                button {
+                  r#type: "submit",
+                  class: FORM_SECONDARY_BUTTON_CLASS,
+                  disabled: saving(),
+                  if saving() { "Renaming..." } else { "Rename" }
+                }
+              }
             }
-          },
+          }
+
+          match &*sign_in_methods.read() {
+            Some(Ok(methods)) => rsx! {
+              SettingRow { stack: true,
+                PasswordSection {
+                  proof: methods.password_proof,
+                  on_change: move |_| sign_in_methods.restart(),
+                }
+              }
+              if methods.sso_name.is_some() || methods.sso_provider.is_some() {
+                SettingRow { stack: true,
+                  SingleSignOnSection {
+                    methods: methods.clone(),
+                    notice: sso_notice,
+                    on_change: move |_| sign_in_methods.restart(),
+                  }
+                }
+              }
+              if methods.navidrome {
+                SettingRow { stack: true,
+                  NavidromeSection { on_change: move |_| sign_in_methods.restart() }
+                }
+              }
+            },
+            Some(Err(e)) => rsx! {
+              SettingRow { stack: true,
+                LoadError {
+                  message: friendly_error(e),
+                  on_retry: move |_| sign_in_methods.restart(),
+                }
+              }
+            },
+            None => rsx! {
+              SettingRow { Loading {} }
+            },
+          }
         }
       }
     }
@@ -170,6 +220,7 @@ fn OtherAccountPassword(
         placeholder,
         autofill: Autofill::Off,
         kind: FieldKind::Password,
+        class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
       }
     }
 }
@@ -342,48 +393,25 @@ pub fn UserManager() -> Element {
     };
 
     rsx! {
-      Panel { title: "User Management",
+      SettingsSection {
+        title: "Household Users",
+        header_right: Some(rsx! {
+          SettingBadge {
+            label: format!("{} accounts", users.read().len()),
+            tone: BadgeTone::Muted,
+            mono: true,
+          }
+        }),
         Messages { error: error(), success: success_msg() }
 
-        // Create User
-        form { method: "post", class: "mb-6", onsubmit: handle_create_user,
-          div { class: "grid grid-cols-1 md:grid-cols-2 gap-4 mb-4",
-            div {
-              label { r#for: "new-user-username", class: LABEL_CLASS, "New Username" }
-              TextInput {
-                id: "new-user-username",
-                value: new_username(),
-                oninput: move |v| new_username.set(v),
-                placeholder: "Username",
-                no_autocorrect: true,
-              }
+        SettingList {
+          if users_loading() {
+            SettingRow { Loading {} }
+          } else if users.read().is_empty() {
+            SettingRow {
+              p { class: "text-[13px] text-beet-text-tertiary", "No users found." }
             }
-            div {
-              label { r#for: "new-user-password", class: LABEL_CLASS, "New Password" }
-              OtherAccountPassword {
-                id: "new-user-password",
-                value: new_password(),
-                oninput: move |v| new_password.set(v),
-                placeholder: "Password",
-              }
-            }
-          }
-          button {
-            r#type: "submit",
-            class: PRIMARY_BUTTON_CLASS,
-            disabled: creating(),
-            if creating() { "Creating..." } else { "Create User" }
-          }
-        }
-
-        // User List
-        SectionTitle { title: "Existing Users" }
-        if users_loading() {
-          Loading {}
-        } else if users.read().is_empty() {
-          p { class: "text-[13px] text-beet-text-tertiary", "No users found." }
-        } else {
-          ul { class: "space-y-2",
+          } else {
             {
                 let row_busy = busy_user().is_some();
                 users
@@ -398,54 +426,61 @@ pub fn UserManager() -> Element {
                         let id_unlink = user.id.clone();
                         let tags = sign_in_tags(&user);
                         let reset_note = reset_note(&user);
-                        // Their own takes the current one, under Your Account.
                         let own = auth.user_id().as_deref() == Some(user.id.as_str());
-                        let (role_label, role_tag_cls, other_role, role_action) = if user.role.is_admin() {
-                            (
-                                "Admin",
-                                "bg-beet-leaf-surface border-beet-leaf-solid/35 text-beet-leaf-text",
-                                Role::User,
-                                "Make user",
-                            )
+                        let avatar_letter = user
+                            .username
+                            .chars()
+                            .next()
+                            .map(|c| c.to_ascii_uppercase().to_string())
+                            .unwrap_or_else(|| "U".to_string());
+                        let (role_label, role_tone, other_role, role_action) = if user.role.is_admin() {
+                            ("Admin", BadgeTone::Accent, Role::User, "Make user")
                         } else {
-                            (
-                                "User",
-                                NEUTRAL_TAG_CLASS,
-                                Role::Admin,
-                                "Make admin",
-                            )
+                            ("Member", BadgeTone::Muted, Role::Admin, "Make admin")
+                        };
+                        let avatar_cls = if user.role.is_admin() {
+                            "bg-beet-accent-surface border-beet-accent-solid/35 text-beet-accent-text"
+                        } else {
+                            "bg-beet-leaf-surface border-beet-leaf-solid/30 text-beet-leaf-text"
                         };
                         rsx! {
-                          ListRow {
+                          SettingRow { stack: true,
                             if editing_user_id() == Some(user.id.clone()) {
-                              div { class: "flex flex-col gap-3",
+                              form {
+                                method: "post",
+                                class: "w-full flex flex-col gap-3",
+                                onsubmit: move |e: Event<FormData>| {
+                                    e.prevent_default();
+                                    handle_update_password(id_pw.clone());
+                                },
                                 label {
                                   r#for: "reset-user-password",
-                                  class: "font-semibold text-beet-text-primary font-display text-[15px]",
-                                  "{user.username}"
+                                  class: "font-semibold text-beet-text-primary font-display text-[14px]",
+                                  "Reset password for {user.username}"
                                 }
-                                OtherAccountPassword {
-                                  id: "reset-user-password",
-                                  aria_label: format!("New password for {}", user.username),
-                                  look: FieldLook::Compact,
-                                  value: edit_user_password(),
-                                  oninput: move |v| edit_user_password.set(v),
-                                  placeholder: "New password",
+                                div { class: "max-w-sm",
+                                  OtherAccountPassword {
+                                    id: "reset-user-password",
+                                    aria_label: format!("New password for {}", user.username),
+                                    look: FieldLook::Form,
+                                    value: edit_user_password(),
+                                    oninput: move |v| edit_user_password.set(v),
+                                    placeholder: "New password",
+                                  }
                                 }
                                 if let Some(note) = reset_note {
-                                  p { class: "text-[13px] text-beet-text-tertiary leading-[1.4]", "{note}" }
+                                  p { class: "text-[12.5px] text-beet-text-tertiary leading-[1.4]", "{note}" }
                                 }
-                                div { class: "flex gap-2 mt-1",
+                                div { class: "flex gap-2.5",
                                   button {
-                                    r#type: "button",
-                                    class: COMPACT_PRIMARY_BUTTON_CLASS,
+                                    r#type: "submit",
+                                    class: PRIMARY_BUTTON_CLASS,
                                     disabled: row_busy,
-                                    onclick: move |_| handle_update_password(id_pw.clone()),
                                     "Save"
                                   }
                                   button {
                                     r#type: "button",
-                                    class: COMPACT_SECONDARY_BUTTON_CLASS,
+                                    class: FORM_SECONDARY_BUTTON_CLASS,
                                     disabled: row_busy,
                                     onclick: move |_| editing_user_id.set(None),
                                     "Cancel"
@@ -453,12 +488,22 @@ pub fn UserManager() -> Element {
                                 }
                               }
                             } else {
-                              div { class: "flex justify-between items-center flex-wrap gap-3",
-                                div { class: "flex items-center flex-wrap gap-x-2 gap-y-1",
-                                  span { class: "font-semibold text-beet-text-primary font-display text-[15px]", "{user.username}" }
-                                  span { class: "{TAG_CLASS} {role_tag_cls}", "{role_label}" }
-                                  for tag in tags {
-                                    span { class: "{TAG_CLASS} {NEUTRAL_TAG_CLASS}", "{tag}" }
+                              div { class: "flex flex-col xl:flex-row xl:items-center justify-between gap-3",
+                                div { class: "flex items-center gap-3 min-w-0 flex-1",
+                                  div { class: "w-9 h-9 rounded-full border inline-flex items-center justify-center font-semibold text-[13px] shrink-0 {avatar_cls}",
+                                    "{avatar_letter}"
+                                  }
+                                  div { class: "min-w-0 space-y-1",
+                                    div { class: "flex items-center flex-wrap gap-2",
+                                      span { class: "font-semibold text-beet-text-primary font-display text-[14px]", "{user.username}" }
+                                      SettingBadge { label: role_label, tone: role_tone, mono: true }
+                                      if own {
+                                        SettingBadge { label: "You", tone: BadgeTone::Leaf }
+                                      }
+                                      for tag in tags {
+                                        SettingBadge { label: tag, tone: BadgeTone::Muted }
+                                      }
+                                    }
                                   }
                                 }
                                 div { class: "flex flex-wrap items-center gap-2",
@@ -490,14 +535,12 @@ pub fn UserManager() -> Element {
                                       "Unlink SSO"
                                     }
                                   }
-                                  div { class: "sm:ml-2 sm:pl-2 sm:border-l sm:border-beet-border-subtle",
-                                    button {
-                                      r#type: "button",
-                                      class: REMOVE_BUTTON_CLASS,
-                                      disabled: row_busy,
-                                      onclick: move |_| pending_delete.set(Some(to_delete.clone())),
-                                      "Delete"
-                                    }
+                                  button {
+                                    r#type: "button",
+                                    class: REMOVE_BUTTON_CLASS,
+                                    disabled: row_busy,
+                                    onclick: move |_| pending_delete.set(Some(to_delete.clone())),
+                                    "Delete"
                                   }
                                 }
                               }
@@ -505,6 +548,40 @@ pub fn UserManager() -> Element {
                           }
                         }
                     })
+            }
+          }
+
+          SettingRow { stack: true,
+            p { class: "text-[14px] font-medium text-beet-text-primary", "Add User" }
+            form { method: "post", class: "space-y-3.5", onsubmit: handle_create_user,
+              div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
+                div {
+                  label { r#for: "new-user-username", class: LABEL_CLASS, "New Username" }
+                  TextInput {
+                    id: "new-user-username",
+                    value: new_username(),
+                    oninput: move |v| new_username.set(v),
+                    placeholder: "Username",
+                    no_autocorrect: true,
+                    class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                  }
+                }
+                div {
+                  label { r#for: "new-user-password", class: LABEL_CLASS, "New Password" }
+                  OtherAccountPassword {
+                    id: "new-user-password",
+                    value: new_password(),
+                    oninput: move |v| new_password.set(v),
+                    placeholder: "Password",
+                  }
+                }
+              }
+              button {
+                r#type: "submit",
+                class: PRIMARY_BUTTON_CLASS,
+                disabled: creating(),
+                if creating() { "Creating..." } else { "Create User" }
+              }
             }
           }
         }

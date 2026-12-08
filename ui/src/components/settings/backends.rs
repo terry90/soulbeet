@@ -9,9 +9,24 @@ use shared::system::DownloaderHealth;
 
 use super::connection_status_row::StatusLine;
 use super::direct_connect::DirectConnectSettings;
-use super::panel::{LoadError, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS};
+use super::panel::{
+    BadgeTone, LoadError, SettingBadge, SettingList, SettingRow, SettingsSection,
+    FORM_SECONDARY_BUTTON_CLASS, PRIMARY_BUTTON_CLASS,
+};
 use super::toggle::{save_switch, Toggle};
 use crate::{friendly_error, use_auth, use_system_health};
+
+fn backend_tag(meta: &BackendMeta) -> (&'static str, BadgeTone) {
+    if meta.delivery == shared::backends::Delivery::LossyOnly {
+        ("Lossy Fallback", BadgeTone::Gold)
+    } else if meta.id == shared::airdcpp::BACKEND_ID {
+        ("Sidecar", BadgeTone::Muted)
+    } else if meta.id == "archive" {
+        ("Free · Lossless", BadgeTone::Muted)
+    } else {
+        ("Third-Party", BadgeTone::Muted)
+    }
+}
 
 /// Saves the switch of the backend with an id. Resolves to what the server stored.
 type SwitchSaver =
@@ -48,14 +63,18 @@ pub(super) fn BackendSwitches() -> Element {
         Some(Ok(switches)) => switches.clone(),
     };
     rsx! {
-        div { class: "mt-6 pt-6 border-t border-beet-border-subtle space-y-4",
-            for meta in switchable {
-                BackendSwitchRow {
-                    key: "{meta.id}",
-                    meta,
-                    enabled: switches.iter().any(|s| s.id == meta.id && s.enabled),
-                    health: health.downloader(meta.id),
-                    save,
+        SettingsSection {
+            title: "Additional Download Sources",
+            subtitle: Some("Enable extra sources alongside Soulseek. Lossy-only sources automatically work with Automatic FLAC Upgrades.".to_string()),
+            SettingList {
+                for meta in switchable {
+                    BackendSwitchRow {
+                        key: "{meta.id}",
+                        meta,
+                        enabled: switches.iter().any(|s| s.id == meta.id && s.enabled),
+                        health: health.downloader(meta.id),
+                        save,
+                    }
                 }
             }
         }
@@ -77,11 +96,27 @@ fn BackendSwitchRow(
     let mut saving = use_signal(|| false);
     let id = meta.id;
     let store = move |value: bool| save.call((id.to_string(), value));
+    let (tag_label, tag_tone) = backend_tag(meta);
+    let summary_line = meta.about.first().copied().unwrap_or("");
+    let extra_lines = if meta.about.len() > 1 {
+        &meta.about[1..]
+    } else {
+        &[]
+    };
 
     rsx! {
-        div { class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-3",
-            div { class: "flex items-center justify-between gap-3",
-                h3 { class: "text-[15px] font-semibold text-beet-text-primary", "{meta.name}" }
+        SettingRow { stack: true,
+            div { role: "group", aria_label: "{meta.name}", class: "space-y-3",
+                div { class: "flex items-start sm:items-center justify-between gap-4",
+                div { class: "min-w-0 flex-1 space-y-1",
+                    div { class: "flex items-center gap-2 flex-wrap",
+                        h3 { class: "text-[14px] font-medium text-beet-text-primary leading-snug", "{meta.name}" }
+                        SettingBadge { label: tag_label, tone: tag_tone, mono: true }
+                    }
+                    if !summary_line.is_empty() {
+                        p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45] max-w-[60ch]", "{summary_line}" }
+                    }
+                }
                 Toggle {
                     on: on(),
                     on_class: "bg-beet-leaf-solid",
@@ -104,20 +139,48 @@ fn BackendSwitchRow(
                     },
                 }
             }
-            for line in meta.about {
-                p { class: "text-[13px] text-beet-text-secondary leading-[1.4]", "{line}" }
-            }
-            if let Some((text, url)) = meta.link {
-                a {
-                    class: "inline-block text-[13px] font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
-                    href: "{url}",
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    "{text}"
+
+            if !extra_lines.is_empty() || meta.link.is_some() {
+                if confirming() {
+                    div { class: "space-y-2 rounded-[8px] bg-beet-surface border border-beet-border-subtle p-3.5",
+                        for line in extra_lines {
+                            p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]", "{line}" }
+                        }
+                        if let Some((text, url)) = meta.link {
+                            a {
+                                class: "inline-block text-[12.5px] font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
+                                href: "{url}",
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                "{text}"
+                            }
+                        }
+                    }
+                } else {
+                    details { class: "text-[12.5px] text-beet-text-tertiary",
+                        summary { class: "cursor-pointer select-none hover:text-beet-text-primary transition-colors list-none [&::-webkit-details-marker]:hidden inline-flex items-center gap-1.5 font-medium",
+                            "Source notes & details"
+                        }
+                        div { class: "mt-2 space-y-1.5 pl-0.5 text-beet-text-secondary",
+                            for line in extra_lines {
+                                p { class: "leading-[1.45]", "{line}" }
+                            }
+                            if let Some((text, url)) = meta.link {
+                                a {
+                                    class: "inline-block font-medium text-beet-leaf-text hover:text-beet-text-primary underline decoration-dotted underline-offset-4 transition-colors",
+                                    href: "{url}",
+                                    target: "_blank",
+                                    rel: "noopener noreferrer",
+                                    "{text}"
+                                }
+                            }
+                        }
+                    }
                 }
             }
+
             if confirming() {
-                div { class: "flex flex-wrap items-center gap-2 pt-1",
+                div { class: "flex flex-wrap items-center gap-2.5 pt-1",
                     button {
                         r#type: "button",
                         disabled: saving(),
@@ -138,20 +201,21 @@ fn BackendSwitchRow(
                     button {
                         r#type: "button",
                         disabled: saving(),
-                        class: SECONDARY_BUTTON_CLASS,
+                        class: FORM_SECONDARY_BUTTON_CLASS,
                         onclick: move |_| confirming.set(false),
                         "Cancel"
                     }
                 }
             }
             if !error().is_empty() {
-                p { class: "text-[13px] text-beet-crimson-text", "{error}" }
+                p { class: "text-[12.5px] text-beet-crimson-text", "{error}" }
             }
             if on() {
                 {status_line(health.as_ref())}
             }
             if let Some(form) = extra_settings(id) {
                 {form}
+            }
             }
         }
     }

@@ -13,13 +13,13 @@ use api::{
 use dioxus::prelude::*;
 
 use super::panel::{
-    ListRow, LoadError, Loading, Messages, Panel, SectionTitle, COMPACT_PRIMARY_BUTTON_CLASS,
-    LABEL_CLASS, PRIMARY_BUTTON_CLASS, REMOVE_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
+    BadgeTone, ListRow, LoadError, Loading, Messages, Panel, SecretInput, SectionTitle,
+    SettingBadge, SettingList, SettingRow, SettingsSection, COMPACT_PRIMARY_BUTTON_CLASS,
+    FORM_REMOVE_BUTTON_CLASS, FORM_SECONDARY_BUTTON_CLASS, LABEL_CLASS, PRIMARY_BUTTON_CLASS,
+    REMOVE_BUTTON_CLASS, SECONDARY_BUTTON_CLASS,
 };
 use crate::auth::{use_auth, Auth};
-use crate::{
-    friendly_error, submitted_text, Autofill, ConfirmModal, FieldKind, FieldLook, TextInput,
-};
+use crate::{friendly_error, submitted_text, ConfirmModal, FieldLook, TextInput};
 
 fn folder_label(label: &FolderLabel) -> String {
     format!("{}'s folder {}", label.owner, label.name)
@@ -309,17 +309,17 @@ pub fn FolderAdminPanel() -> Element {
                             TextInput {
                                 id: "approved-folder-root",
                                 aria_label: "Approved folder root path",
-                                look: FieldLook::Compact,
+                                look: FieldLook::Form,
                                 value: new_root(),
                                 oninput: move |v| new_root.set(v),
                                 placeholder: "/music",
                                 no_autocorrect: true,
-                                class: "tabular-nums-mono",
+                                class: "bg-beet-sunken text-[13px] tabular-nums-mono focus:bg-beet-surface",
                             }
                         }
                         button {
                             r#type: "button",
-                            class: COMPACT_PRIMARY_BUTTON_CLASS,
+                            class: PRIMARY_BUTTON_CLASS,
                             onclick: move |_| async move {
                                 let raw_root = new_root();
                                 let trimmed = raw_root.trim().to_string();
@@ -387,13 +387,6 @@ pub fn FolderAdminPanel() -> Element {
                         }
                     }
 
-                    // Dedicated Navidrome Admin Service Account
-                    NavidromeAdminServiceSection {
-                        on_saved: move |_| {
-                            warning_resource.restart();
-                        },
-                    }
-
                     // Navidrome Library Isolation
                     SectionTitle { title: "Navidrome Library Isolation" }
                     div { class: "space-y-3 mb-6",
@@ -458,7 +451,7 @@ pub fn FolderAdminPanel() -> Element {
                             div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle overflow-hidden",
                                 if !report.has_admin {
                                     p { class: "p-4 text-[13px] text-beet-gold",
-                                        "No Navidrome admin credentials are configured. Configure the Navidrome Admin Service Account above (or connect a Navidrome admin user) so Soulbeet can create and assign per-user libraries."
+                                        "No Navidrome admin credentials are configured. Configure the Navidrome Admin Service account in Settings > Connections & Backends (or connect a Navidrome admin user) so Soulbeet can create and assign per-user libraries."
                                     }
                                 } else if report.entries.is_empty() {
                                     p { class: "p-4 text-[13px] text-beet-text-tertiary",
@@ -541,28 +534,20 @@ pub fn FolderAdminPanel() -> Element {
                                     let any_busy = busy_path().is_some()
                                         || !running_paths.read().is_empty();
                                     let report_opt = legacy_reports.read().get(&group_path).cloned();
-                                    let (badge_cls, badge_text) = if group.was_shared {
-                                        (
-                                            "bg-beet-accent-surface border-beet-accent/35 text-beet-accent-text",
-                                            "Shared",
-                                        )
+                                    let (badge_tone, badge_text) = if group.was_shared {
+                                        (BadgeTone::Accent, "Shared")
                                     } else {
-                                        (
-                                            "bg-beet-surface-high border-beet-border-default text-beet-text-secondary",
-                                            "Extra",
-                                        )
+                                        (BadgeTone::Muted, "Extra")
                                     };
 
                                     rsx! {
                                         div {
                                             key: "legacy-{group.path}",
-                                            class: "p-4 rounded-[12px] bg-beet-surface border border-beet-border-subtle space-y-3",
+                                            class: "py-4 border-t border-beet-border-subtle first:border-t-0 space-y-3",
                                             div { class: "flex flex-wrap items-start justify-between gap-2",
                                                 div { class: "min-w-0 space-y-1",
                                                     div { class: "flex flex-wrap items-center gap-2",
-                                                        span { class: "px-2 py-0.5 rounded-full border text-[11px] font-semibold tabular-nums-mono {badge_cls}",
-                                                            "{badge_text}"
-                                                        }
+                                                        SettingBadge { label: badge_text, tone: badge_tone, mono: true }
                                                         span { class: "text-[12px] font-semibold text-beet-text-primary tabular-nums-mono break-all",
                                                             "{group.path}"
                                                         }
@@ -741,7 +726,7 @@ fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
     let border_cls = if report.failed_count > 0 {
         "border-beet-gold/35 bg-beet-gold-surface/50"
     } else if report.dry_run {
-        "border-beet-accent/30 bg-beet-accent-surface/40"
+        "border-beet-accent-solid/35 bg-beet-accent-surface/40"
     } else {
         "border-beet-leaf-solid/30 bg-beet-leaf-surface/40"
     };
@@ -786,6 +771,15 @@ fn LegacyMigrationReportCard(report: MigrateLegacyResponseDto) -> Element {
 const NAVIDROME_ADMIN_USER_FIELD: &str = "navidrome_admin_username";
 const NAVIDROME_ADMIN_PASS_FIELD: &str = "navidrome_admin_password";
 
+/// Standalone admin section for the dedicated Navidrome Admin Service Account,
+/// mounted under Settings > Connections & Backends.
+#[component]
+pub fn NavidromeAdminServicePanel() -> Element {
+    rsx! {
+        NavidromeAdminServiceSection { on_saved: move |_| {} }
+    }
+}
+
 /// Admin-only configuration for the dedicated Navidrome Admin Service Account.
 /// Lets household listeners stay non-admins in Navidrome while Soulbeet still runs
 /// library scans, per-user library sync, and multi-user deletion checks.
@@ -806,14 +800,20 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     let settings = match &*stored.read() {
         None => {
             return rsx! {
-                SectionTitle { title: "Navidrome Admin Service Account" }
-                Loading {}
+                SettingsSection { title: "Navidrome Admin Service",
+                    SettingList { SettingRow { Loading {} } }
+                }
             };
         }
         Some(Err(e)) => {
             return rsx! {
-                SectionTitle { title: "Navidrome Admin Service Account" }
-                LoadError { message: friendly_error(e), on_retry: move |_| stored.restart() }
+                SettingsSection { title: "Navidrome Admin Service",
+                    SettingList {
+                        SettingRow { stack: true,
+                            LoadError { message: friendly_error(e), on_retry: move |_| stored.restart() }
+                        }
+                    }
+                }
             };
         }
         Some(Ok(settings)) => settings.clone(),
@@ -828,7 +828,12 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
 
     let submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let username = submitted_text(&e, NAVIDROME_ADMIN_USER_FIELD).trim().to_string();
+        if *saving.peek() {
+            return;
+        }
+        let username = submitted_text(&e, NAVIDROME_ADMIN_USER_FIELD)
+            .trim()
+            .to_string();
         let password = submitted_text(&e, NAVIDROME_ADMIN_PASS_FIELD);
         let update = NavidromeAdminSettingsUpdate {
             username,
@@ -866,6 +871,9 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     };
 
     let clear_account = move |_| {
+        if *saving.peek() {
+            return;
+        }
         error.set(String::new());
         success.set(String::new());
         check_report.set(None);
@@ -889,6 +897,9 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
     };
 
     let run_check = move |_| {
+        if *checking.peek() {
+            return;
+        }
         error.set(String::new());
         success.set(String::new());
         checking.set(true);
@@ -904,86 +915,86 @@ fn NavidromeAdminServiceSection(on_saved: EventHandler<()>) -> Element {
         });
     };
 
+    let status_badge = if configured {
+        rsx! { SettingBadge { label: "Configured", tone: BadgeTone::Leaf, dot: true } }
+    } else {
+        rsx! { SettingBadge { label: "Optional", tone: BadgeTone::Muted } }
+    };
+
     rsx! {
-        SectionTitle { title: "Navidrome Admin Service Account" }
-        div { class: "space-y-3 mb-6",
-            p { class: "text-xs text-beet-text-secondary leading-relaxed",
-                "Optional dedicated Navidrome admin account used for scans, per-user library isolation, and safe deletion checks. Household listeners can remain non-admins in Navidrome so they only see their own libraries."
-            }
-            div { class: "text-xs text-beet-text-tertiary",
-                if configured {
-                    span { class: "inline-flex items-center gap-1.5 text-beet-leaf",
-                        "Configured: "
-                        span { class: "tabular-nums-mono font-medium text-beet-text-primary", "{settings.username}" }
-                    }
-                } else {
-                    span { "Not configured. Soulbeet falls back to any linked Navidrome admin user." }
-                }
-            }
-
+        SettingsSection {
+            title: "Navidrome Admin Service",
+            header_right: Some(status_badge),
             Messages { error: error(), success: success() }
+            SettingList {
+                SettingRow { stack: true,
+                    p { class: "text-[12.5px] text-beet-text-secondary leading-[1.45]",
+                        "Optional dedicated Navidrome admin account used for scans, per-user library isolation, and safe deletion checks. Household listeners can remain non-admins in Navidrome."
+                    }
 
-            for count in [saves()] {
-                form { key: "nd-admin-{count}", method: "post", class: "space-y-3", onsubmit: submit,
-                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-                        div {
-                            label { class: LABEL_CLASS, "Navidrome Admin Username" }
-                            TextInput {
-                                look: FieldLook::Compact,
-                                name: NAVIDROME_ADMIN_USER_FIELD,
-                                value: settings.username.clone(),
-                                placeholder: "navidrome-admin",
-                                aria_label: "Navidrome Admin Username",
-                                no_autocorrect: true,
+                    for count in [saves()] {
+                        form { key: "nd-admin-{count}", method: "post", class: "space-y-4", onsubmit: submit,
+                            div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3.5",
+                                div {
+                                    label { r#for: "navidrome-admin-username", class: LABEL_CLASS, "Navidrome Admin Username" }
+                                    TextInput {
+                                        id: "navidrome-admin-username",
+                                        name: NAVIDROME_ADMIN_USER_FIELD,
+                                        value: settings.username.clone(),
+                                        placeholder: "navidrome-admin",
+                                        aria_label: "Navidrome Admin Username",
+                                        no_autocorrect: true,
+                                        class: "bg-beet-sunken text-[13px] focus:bg-beet-surface",
+                                    }
+                                }
+                                div {
+                                    label { r#for: "navidrome-admin-password", class: LABEL_CLASS, "Navidrome Admin Password" }
+                                    SecretInput {
+                                        id: "navidrome-admin-password",
+                                        name: NAVIDROME_ADMIN_PASS_FIELD,
+                                        placeholder: password_hint,
+                                        aria_label: "Navidrome Admin Password",
+                                        autocomplete: "new-password",
+                                    }
+                                }
                             }
-                        }
-                        div {
-                            label { class: LABEL_CLASS, "Navidrome Admin Password" }
-                            TextInput {
-                                look: FieldLook::Compact,
-                                name: NAVIDROME_ADMIN_PASS_FIELD,
-                                placeholder: password_hint,
-                                aria_label: "Navidrome Admin Password",
-                                autofill: Autofill::NewPassword,
-                                kind: FieldKind::Password,
+                            div { class: "flex flex-wrap items-center gap-2.5",
+                                button {
+                                    r#type: "submit",
+                                    disabled: saving(),
+                                    class: PRIMARY_BUTTON_CLASS,
+                                    if saving() { "Saving..." } else { "Save Service Account" }
+                                }
+                                button {
+                                    r#type: "button",
+                                    disabled: checking() || !configured,
+                                    class: FORM_SECONDARY_BUTTON_CLASS,
+                                    onclick: run_check,
+                                    if checking() { "Testing..." } else { "Test Admin Account" }
+                                }
+                                if configured || !settings.username.is_empty() {
+                                    button {
+                                        r#type: "button",
+                                        disabled: saving(),
+                                        class: FORM_REMOVE_BUTTON_CLASS,
+                                        onclick: clear_account,
+                                        "Clear"
+                                    }
+                                }
                             }
                         }
                     }
-                    div { class: "flex flex-wrap items-center gap-2.5",
-                        button {
-                            r#type: "submit",
-                            disabled: saving(),
-                            class: PRIMARY_BUTTON_CLASS,
-                            if saving() { "Saving..." } else { "Save Service Account" }
-                        }
-                        button {
-                            r#type: "button",
-                            disabled: checking() || !configured,
-                            class: SECONDARY_BUTTON_CLASS,
-                            onclick: run_check,
-                            if checking() { "Testing..." } else { "Test Admin Account" }
-                        }
-                        if configured || !settings.username.is_empty() {
-                            button {
-                                r#type: "button",
-                                disabled: saving(),
-                                class: REMOVE_BUTTON_CLASS,
-                                onclick: clear_account,
-                                "Clear"
-                            }
-                        }
-                    }
-                }
-            }
 
-            if let Some(report) = check_report() {
-                if report.ok {
-                    div { class: "px-3.5 py-2.5 rounded-[10px] bg-beet-leaf-surface border border-beet-leaf/40 text-beet-leaf text-xs",
-                        "{report.message}"
-                    }
-                } else {
-                    div { class: "px-3.5 py-2.5 rounded-[10px] bg-beet-gold-surface border border-beet-gold/40 text-beet-gold text-xs",
-                        "{report.message}"
+                    if let Some(report) = check_report() {
+                        if report.ok {
+                            div { class: "px-3.5 py-2.5 rounded-[8px] bg-beet-leaf-surface border border-beet-leaf-solid/30 text-beet-leaf-text text-[12.5px]",
+                                "{report.message}"
+                            }
+                        } else {
+                            div { class: "px-3.5 py-2.5 rounded-[8px] bg-beet-gold-surface border border-beet-gold/30 text-beet-gold text-[12.5px]",
+                                "{report.message}"
+                            }
+                        }
                     }
                 }
             }

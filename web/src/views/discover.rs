@@ -17,6 +17,7 @@ use ui::{
 };
 
 use crate::auth::use_auth;
+use crate::views::{SettingsTab, SettingsTabRequest};
 use crate::web_player::{
     fetch_browser_coarse_coords, fetch_contextual_mixes_with_context, local_browser_hour,
     local_browser_weekday, use_studio,
@@ -196,6 +197,7 @@ pub fn DiscoverPage() -> Element {
     let player = use_player();
     let mut studio = use_studio();
     let nav = use_navigator();
+    let SettingsTabRequest(mut requested_tab) = use_context();
 
     let mut triage_layout = use_signal(|| TriageLayout::Deck);
     let mut deck_cursor = use_signal(|| 0usize);
@@ -567,19 +569,21 @@ pub fn DiscoverPage() -> Element {
 
                 // Inline setup prompt when Navidrome is not linked or Discovery is disabled
                 if nav_unlinked {
-                    div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-accent-surface border border-beet-accent/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
+                    div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-accent-surface border border-beet-accent-solid/30 px-3.5 py-2.5 text-[12px] text-beet-accent-text",
                         span { "Connect your Navidrome account to refresh Discovery playlists and sync your library." }
                         Link {
                             to: Route::SettingsPage {},
+                            onclick: move |_| requested_tab.set(Some(SettingsTab::Account)),
                             class: "font-semibold underline underline-offset-2 hover:brightness-110 shrink-0",
-                            "Open Settings"
+                            "Open Account Settings"
                         }
                     }
                 } else if discovery_disabled {
                     div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-beet-surface border border-beet-border-subtle px-3.5 py-2.5 text-[12px] text-beet-text-secondary",
-                        span { "Discovery generation is currently turned off in your library preferences." }
+                        span { "Discovery generation is currently turned off in your Discovery settings." }
                         Link {
                             to: Route::SettingsPage {},
+                            onclick: move |_| requested_tab.set(Some(SettingsTab::Discovery)),
                             class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
                             "Enable in Settings"
                         }

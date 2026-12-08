@@ -56,6 +56,43 @@ impl LossyFallback {
     }
 }
 
+/// Controls when lossy library tracks are automatically queued for background archival FLAC upgrades.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "server", derive(sqlx::Type))]
+#[cfg_attr(feature = "server", sqlx(rename_all = "snake_case"))]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivalUpgradeMode {
+    /// Never auto-queue background FLAC upgrades (manual trigger/retry still works).
+    Off,
+    /// Auto-queue lossless upgrades only when the user stars, keeps, or promotes a lossy track.
+    #[default]
+    KeptOnly,
+    /// Auto-queue lossless upgrades for every lossy track added to the user's library.
+    AllLossy,
+}
+
+impl ArchivalUpgradeMode {
+    pub const ALL: [ArchivalUpgradeMode; 3] = [
+        ArchivalUpgradeMode::Off,
+        ArchivalUpgradeMode::KeptOnly,
+        ArchivalUpgradeMode::AllLossy,
+    ];
+
+    /// The stored text of this choice.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ArchivalUpgradeMode::Off => "off",
+            ArchivalUpgradeMode::KeptOnly => "kept_only",
+            ArchivalUpgradeMode::AllLossy => "all_lossy",
+        }
+    }
+
+    /// The choice stored as `text`.
+    pub fn parse(text: &str) -> Option<ArchivalUpgradeMode> {
+        Self::ALL.into_iter().find(|c| c.as_str() == text)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "server", derive(sqlx::FromRow))]
 pub struct UserSettings {
@@ -78,6 +115,8 @@ pub struct UserSettings {
     pub discovery_last_generated_at: Option<String>,
     pub deezer_recommendations: bool,
     pub lossy_fallback: LossyFallback,
+    #[serde(default)]
+    pub archival_upgrade_mode: ArchivalUpgradeMode,
     pub external_rating_sync_enabled: bool,
     pub accept_shares: bool,
     #[serde(default = "default_endless_enabled")]
@@ -129,6 +168,7 @@ impl Default for UserSettings {
             discovery_last_generated_at: None,
             deezer_recommendations: false,
             lossy_fallback: LossyFallback::default(),
+            archival_upgrade_mode: ArchivalUpgradeMode::default(),
             external_rating_sync_enabled: false,
             accept_shares: false,
             endless_enabled: default_endless_enabled(),
@@ -172,6 +212,8 @@ pub struct UpdateUserSettings {
     pub deezer_recommendations: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lossy_fallback: Option<LossyFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archival_upgrade_mode: Option<ArchivalUpgradeMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_rating_sync_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +270,7 @@ impl UserSettings {
             discovery_last_generated_at: None,
             deezer_recommendations: false,
             lossy_fallback: LossyFallback::Ask,
+            archival_upgrade_mode: ArchivalUpgradeMode::KeptOnly,
             external_rating_sync_enabled: true,
             accept_shares: true,
             endless_enabled: true,
@@ -289,6 +332,7 @@ impl UserSettings {
             discovery_playlist_name,
             deezer_recommendations,
             lossy_fallback,
+            archival_upgrade_mode,
             external_rating_sync_enabled,
             accept_shares,
             endless_enabled,
@@ -609,6 +653,45 @@ mod tests {
         assert_eq!(
             serde_json::to_value(LossyFallback::Never).unwrap(),
             serde_json::json!("never")
+        );
+    }
+
+    #[tokio::test]
+    async fn archival_upgrade_mode_defaults_to_kept_only_and_enforces_check_constraint() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "alice").await;
+        let s = UserSettings::get_in(&db, "alice").await.unwrap();
+        assert_eq!(s.archival_upgrade_mode, ArchivalUpgradeMode::KeptOnly);
+        for choice in ArchivalUpgradeMode::ALL {
+            let s = UserSettings::upsert_in(
+                &db,
+                "alice",
+                UpdateUserSettings {
+                    archival_upgrade_mode: Some(choice),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(s.archival_upgrade_mode, choice);
+            assert_eq!(ArchivalUpgradeMode::parse(choice.as_str()), Some(choice));
+        }
+        let stored: String = sqlx::query_scalar(
+            "SELECT archival_upgrade_mode FROM user_settings WHERE user_id = 'alice'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(stored, "all_lossy");
+        assert!(
+            sqlx::query("UPDATE user_settings SET archival_upgrade_mode = 'invalid'")
+                .execute(&db)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            serde_json::to_value(ArchivalUpgradeMode::AllLossy).unwrap(),
+            serde_json::json!("all_lossy")
         );
     }
 

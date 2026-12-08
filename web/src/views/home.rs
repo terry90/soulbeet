@@ -155,8 +155,8 @@ pub(crate) fn compute_setup_checklist(
             state: ChecklistState::Ready,
             summary: "Connected for library streaming, ratings, and scans.".to_string(),
             detail: None,
-            cta_label: "Settings > Users",
-            target_tab: SettingsTab::Users,
+            cta_label: "Account & Apps",
+            target_tab: SettingsTab::Account,
         }
     } else if is_navidrome_unconfigured(health) {
         SetupChecklistItem {
@@ -166,7 +166,7 @@ pub(crate) fn compute_setup_checklist(
             summary: "Optional on local-only installs. Set NAVIDROME_URL to enable library streaming, ratings, and scans.".to_string(),
             detail: None,
             cta_label: "Open Connections",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::Connections,
         }
     } else if health.navidrome_failure.is_none()
         && health.importer.level == HealthLevel::Checking
@@ -178,13 +178,13 @@ pub(crate) fn compute_setup_checklist(
             state: ChecklistState::Checking,
             summary: "Checking Navidrome connection...".to_string(),
             detail: None,
-            cta_label: "Open Users",
-            target_tab: SettingsTab::Users,
+            cta_label: "Open Account",
+            target_tab: SettingsTab::Account,
         }
     } else {
         let summary = match navidrome_status {
             NavidromeStatus::NotLinked => {
-                "Link your Navidrome account in Settings > Users.".to_string()
+                "Link your Navidrome account in Settings > Account & Apps.".to_string()
             }
             NavidromeStatus::InvalidCredentials => {
                 "Create a matching user in Navidrome or re-link your password.".to_string()
@@ -209,8 +209,8 @@ pub(crate) fn compute_setup_checklist(
             state: ChecklistState::Attention,
             summary,
             detail: None,
-            cta_label: "Open Users",
-            target_tab: SettingsTab::Users,
+            cta_label: "Open Account",
+            target_tab: SettingsTab::Account,
         }
     };
 
@@ -233,7 +233,7 @@ pub(crate) fn compute_setup_checklist(
             summary: format!("Online: {names}"),
             detail: None,
             cta_label: "Open Connections",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::Connections,
         }
     } else if health.downloaders.is_empty()
         && health.downloader_failure.is_none()
@@ -246,7 +246,7 @@ pub(crate) fn compute_setup_checklist(
             summary: "Checking configured download sources...".to_string(),
             detail: None,
             cta_label: "Open Connections",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::Connections,
         }
     } else {
         let reason = health
@@ -265,7 +265,7 @@ pub(crate) fn compute_setup_checklist(
             summary: reason,
             detail: None,
             cta_label: "Configure Backends",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::Connections,
         }
     };
 
@@ -277,7 +277,7 @@ pub(crate) fn compute_setup_checklist(
             summary: "Ready to tag and organize imported music.".to_string(),
             detail: None,
             cta_label: "Inspect Beets",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::System,
         },
         HealthLevel::Checking => SetupChecklistItem {
             id: "beets",
@@ -286,7 +286,7 @@ pub(crate) fn compute_setup_checklist(
             summary: "Checking beets configuration...".to_string(),
             detail: None,
             cta_label: "Inspect Beets",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::System,
         },
         HealthLevel::Degraded => {
             let first = health.importer.issues.first();
@@ -301,7 +301,7 @@ pub(crate) fn compute_setup_checklist(
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
                 cta_label: "Inspect Beets",
-                target_tab: SettingsTab::Config,
+                target_tab: SettingsTab::System,
             }
         }
         HealthLevel::Broken => {
@@ -320,7 +320,7 @@ pub(crate) fn compute_setup_checklist(
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
                 cta_label: "Fix Beets",
-                target_tab: SettingsTab::Config,
+                target_tab: SettingsTab::System,
             }
         }
     };
@@ -333,7 +333,7 @@ pub(crate) fn compute_setup_checklist(
             summary: "Data directory and DOWNLOAD_PATH verified.".to_string(),
             detail: None,
             cta_label: "Inspect Storage",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::System,
         },
         HealthLevel::Checking => SetupChecklistItem {
             id: "storage",
@@ -342,7 +342,7 @@ pub(crate) fn compute_setup_checklist(
             summary: "Checking /data filesystem and DOWNLOAD_PATH...".to_string(),
             detail: None,
             cta_label: "Inspect Storage",
-            target_tab: SettingsTab::Config,
+            target_tab: SettingsTab::System,
         },
         HealthLevel::Degraded => {
             let first = health.storage.issues.first();
@@ -357,7 +357,7 @@ pub(crate) fn compute_setup_checklist(
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
                 cta_label: "Inspect Storage",
-                target_tab: SettingsTab::Config,
+                target_tab: SettingsTab::System,
             }
         }
         HealthLevel::Broken => {
@@ -376,7 +376,7 @@ pub(crate) fn compute_setup_checklist(
                     .map(|i| i.detail.clone())
                     .filter(|d| !d.is_empty()),
                 cta_label: "Fix Storage",
-                target_tab: SettingsTab::Config,
+                target_tab: SettingsTab::System,
             }
         }
     };

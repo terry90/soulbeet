@@ -3,7 +3,10 @@ use api::get_remote_access;
 use dioxus::prelude::*;
 
 use super::connected_apps::use_browser_origin;
-use super::panel::{utc_time, LoadError, Loading, Panel, SectionTitle};
+use super::panel::{
+    utc_time, BadgeTone, LoadError, Loading, SectionTitle, SettingBadge, SettingList,
+    SettingsSection,
+};
 use crate::auth::use_auth;
 use crate::friendly_error;
 
@@ -25,14 +28,37 @@ pub fn RemoteAccessPanel() -> Element {
         Some(auth.call(get_remote_access(origin)).await)
     });
 
+    let has_warnings = matches!(
+        &*access.read(),
+        Some(Some(Ok(a))) if a.base_problem.is_some() || !a.advice.is_empty()
+    );
+
     rsx! {
-        Panel { title: "Remote access",
-            match &*access.read() {
-                None | Some(None) => rsx! { Loading {} },
-                Some(Some(Err(e))) => rsx! {
-                    LoadError { message: friendly_error(e), on_retry: move |_| access.restart() }
-                },
-                Some(Some(Ok(a))) => rsx! { RemoteAccessView { access: a.clone() } },
+        SettingsSection {
+            title: "Remote Access & Proxy Diagnostics",
+            header_right: Some(if has_warnings {
+                rsx! { SettingBadge { label: "Check proxy", tone: BadgeTone::Gold, dot: true } }
+            } else {
+                rsx! { SettingBadge { label: "Diagnostics", tone: BadgeTone::Muted } }
+            }),
+            SettingList {
+                details { open: has_warnings, class: "group",
+                    summary { class: "list-none [&::-webkit-details-marker]:hidden cursor-pointer select-none px-4 sm:px-5 py-4 flex items-center justify-between gap-4 text-[13.5px] font-medium text-beet-text-secondary hover:text-beet-text-primary transition-colors",
+                        span { "Inspect derived proxy URL, forwarded headers, and recent MCP/OAuth requests" }
+                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
+                            "Toggle log"
+                        }
+                    }
+                    div { class: "px-4 sm:px-5 py-4 border-t border-beet-border-subtle",
+                        match &*access.read() {
+                            None | Some(None) => rsx! { Loading {} },
+                            Some(Some(Err(e))) => rsx! {
+                                LoadError { message: friendly_error(e), on_retry: move |_| access.restart() }
+                            },
+                            Some(Some(Ok(a))) => rsx! { RemoteAccessView { access: a.clone() } },
+                        }
+                    }
+                }
             }
         }
     }
@@ -66,7 +92,7 @@ fn RemoteAccessView(access: RemoteAccess) -> Element {
                 "No request has reached the connection paths since Soulbeet started."
             }
         } else {
-            div { class: "overflow-x-auto rounded-[12px] bg-beet-surface border border-beet-border-subtle",
+            div { class: "overflow-x-auto rounded-[8px] bg-beet-sunken/40 border border-beet-border-subtle",
                 table { class: "w-full text-[12px] tabular-nums-mono text-beet-text-secondary text-left",
                     thead { class: "text-[11px] font-semibold text-beet-text-tertiary bg-beet-sunken/40 border-b border-beet-border-subtle",
                         tr {

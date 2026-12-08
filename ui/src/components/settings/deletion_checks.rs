@@ -2,15 +2,25 @@ use api::{get_deletion_blocks, get_navidrome_music_path_problem, get_unreadable_
 use dioxus::prelude::*;
 use shared::navidrome::{BlockedDeletion, UnreadableListener};
 
-use super::panel::{LoadError, Loading, Panel, SectionTitle};
+use super::panel::{
+    BadgeTone, LoadError, Loading, SectionTitle, SettingBadge, SettingList, SettingRow,
+    SettingsSection,
+};
 use crate::auth::use_auth;
 use crate::friendly_error;
 
 /// What auto-delete kept and why; for admins also a NAVIDROME_MUSIC_PATH that is no folder and
 /// the accounts the deletion check cannot read.
+/// Stays completely quiet (hidden) when there are no active blocks, warnings, or unreadable accounts,
+/// unless auto-delete is currently enabled.
 #[component]
 pub fn DeletionChecksPanel() -> Element {
     let auth = use_auth();
+    let settings = try_use_context::<crate::Settings>();
+    let auto_delete_on = settings
+        .and_then(|s| s.get())
+        .is_some_and(|s| s.auto_delete_enabled);
+
     let music_path = use_resource(move || async move {
         if auth.is_admin() {
             auth.call(get_navidrome_music_path_problem())
@@ -30,23 +40,58 @@ pub fn DeletionChecksPanel() -> Element {
         }
     });
 
+    let mp = music_path.read().clone().flatten();
+    let kept_val = kept.read().clone();
+    let unreadable_val = unreadable.read().clone();
+
+    let has_warning = mp.is_some()
+        || matches!(&kept_val, Some(Ok(k)) if !k.is_empty())
+        || matches!(&kept_val, Some(Err(_)))
+        || matches!(&unreadable_val, Some(Ok(Some(l))) if !l.is_empty())
+        || matches!(&unreadable_val, Some(Err(_)));
+
+    if !auto_delete_on && !has_warning {
+        return rsx! {};
+    }
+
+    let badge = if has_warning {
+        rsx! { SettingBadge { label: "Attention", tone: BadgeTone::Gold, dot: true } }
+    } else {
+        rsx! { SettingBadge { label: "Clear", tone: BadgeTone::Leaf, dot: true } }
+    };
+
     rsx! {
-        Panel { title: "Deletion Checks",
-            MusicPathProblem { problem: music_path.read().clone().flatten() }
-            match &*kept.read() {
-                None => rsx! { Loading {} },
-                Some(Err(e)) => rsx! {
-                    LoadError { message: friendly_error(e), on_retry: move |_| kept.restart() }
-                },
-                Some(Ok(k)) => rsx! { KeptList { kept: k.clone() } },
-            }
-            match &*unreadable.read() {
-                None => rsx! {},
-                Some(Err(e)) => rsx! {
-                    LoadError { message: friendly_error(e), on_retry: move |_| unreadable.restart() }
-                },
-                Some(Ok(None)) => rsx! {},
-                Some(Ok(Some(l))) => rsx! { UnreadableList { listeners: l.clone() } },
+        SettingsSection {
+            title: "Deletion Checks",
+            header_right: Some(badge),
+            SettingList {
+                if let Some(problem) = mp {
+                    SettingRow { stack: true,
+                        MusicPathProblem { problem: Some(problem) }
+                    }
+                }
+                SettingRow { stack: true,
+                    match kept_val {
+                        None => rsx! { Loading {} },
+                        Some(Err(e)) => rsx! {
+                            LoadError { message: friendly_error(&e), on_retry: move |_| kept.restart() }
+                        },
+                        Some(Ok(k)) => rsx! { KeptList { kept: k } },
+                    }
+                }
+                match unreadable_val {
+                    None | Some(Ok(None)) => rsx! {},
+                    Some(Err(e)) => rsx! {
+                        SettingRow { stack: true,
+                            LoadError { message: friendly_error(&e), on_retry: move |_| unreadable.restart() }
+                        }
+                    },
+                    Some(Ok(Some(l))) => rsx! {
+                        SettingRow { stack: true,
+                            UnreadableList { listeners: l }
+                        }
+                    },
+                }
             }
         }
     }
@@ -70,11 +115,11 @@ fn KeptList(kept: Vec<BlockedDeletion>) -> Element {
     rsx! {
         SectionTitle { title: "Kept by auto-delete" }
         if kept.is_empty() {
-            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary mb-6",
+            p { class: "text-[13px] leading-[1.4] text-beet-text-secondary",
                 "Auto-delete is not keeping any track."
             }
         } else {
-            ul { class: "list-disc pl-6 space-y-2 text-[13px] leading-[1.4] text-beet-gold mb-6",
+            ul { class: "list-disc pl-6 space-y-2 text-[13px] leading-[1.4] text-beet-gold",
                 for row in kept {
                     li { "{row.title} - {row.artist}: {row.message}" }
                 }

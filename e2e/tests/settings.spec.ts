@@ -54,7 +54,7 @@ test('creates another user account', async ({ context, page }) => {
   await loginViaApi(context, admin);
   await page.reload();
   await openSettings(page);
-  await page.getByRole('tab', { name: 'Users', exact: true }).click();
+  await page.getByRole('tab', { name: 'Users & Libraries', exact: true }).click();
 
   const name = `made-in-ui-${Date.now()}`;
   await page.getByPlaceholder('Username', { exact: true }).fill(name);
@@ -66,23 +66,25 @@ test('creates another user account', async ({ context, page }) => {
 });
 
 test('a non-admin sees only their own account', async ({ page }) => {
-  await page.getByRole('tab', { name: 'Users', exact: true }).click();
+  await page.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
 
   await expect(page.getByText('Your Account')).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Users & Libraries', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Create User' })).toHaveCount(0);
 });
 
 test('a new password takes the current one', async ({ context, page }) => {
-  await page.getByRole('tab', { name: 'Users', exact: true }).click();
+  await page.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
 
   // A session left open is not enough to give the account a new password.
   const change = page.getByRole('button', { name: 'Change Password' });
-  await page.getByLabel('Current password').fill('not-the-password');
-  await page.getByLabel('New password').fill('a-new-password');
+  await page.getByLabel('Current password', { exact: true }).fill('not-the-password');
+  await page.getByLabel('New password', { exact: true }).fill('a-new-password');
+  await page.getByLabel('Confirm new password', { exact: true }).fill('a-new-password');
   await change.click();
   await expect(page.getByText('Wrong password.')).toBeVisible();
 
-  await page.getByLabel('Current password').fill(user.password);
+  await page.getByLabel('Current password', { exact: true }).fill(user.password);
   await change.click();
   await expect(page.getByText('Password updated')).toBeVisible();
   // This browser stays signed in, and the new password opens the account.

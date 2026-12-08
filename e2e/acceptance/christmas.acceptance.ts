@@ -560,8 +560,8 @@ test('the Christmas playlist is filled through every injected failure by followi
     // The switch, with its confirmation.
     await pageA.goto('/');
     await openSettings(pageA);
-    await pageA.getByRole('tab', { name: 'Users', exact: true }).click();
-    const allow = pageA.getByRole('checkbox', { name: 'Allow managing library files (delete, move, re-tag)' });
+    await pageA.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
+    const allow = pageA.getByRole('switch', { name: 'Allow managing library files (delete, move, re-tag)' });
     await allow.click();
     await expect(pageA.getByRole('button', { name: 'Allow managing files', exact: true })).toBeVisible();
     await confirmIn(
@@ -579,12 +579,12 @@ test('the Christmas playlist is filled through every injected failure by followi
       const adminPage = await adminContext.newPage();
       await loginViaUi(adminPage, { username: 'admin', password: mcpAdminPassword });
       await openSettings(adminPage);
-      await adminPage.getByRole('tab', { name: 'Users', exact: true }).click();
-      const aliceApp = adminPage.getByRole('listitem').filter({ hasText: `(${alice.username})` });
+      await adminPage.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
+      const aliceApp = adminPage.getByRole('region', { name: 'Connected Apps (MCP)' }).locator('div').filter({ hasText: `(${alice.username})` }).first();
       await expect(aliceApp).toContainText('127.0.0.1');
       await expect(aliceApp.getByRole('button', { name: 'Disconnect' })).toBeVisible();
       await expect(
-        adminPage.getByRole('checkbox', { name: 'Allow managing library files (delete, move, re-tag)' }),
+        adminPage.getByRole('switch', { name: 'Allow managing library files (delete, move, re-tag)' }),
       ).toHaveCount(0);
     } finally {
       await adminContext.close();
@@ -767,7 +767,7 @@ test('the Christmas playlist is filled through every injected failure by followi
   await test.step('disconnecting ends the connection', async () => {
     await pageA.goto('/');
     await openSettings(pageA);
-    await pageA.getByRole('tab', { name: 'Users', exact: true }).click();
+    await pageA.getByRole('tab', { name: 'Account & Apps', exact: true }).click();
     await pageA.getByRole('button', { name: 'Disconnect' }).click();
     await confirmIn(pageA, 'Disconnect 127.0.0.1? It will have to be connected again from the app.');
     // The SDK meets a 401 and cannot sign in without the page.

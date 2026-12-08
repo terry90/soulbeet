@@ -623,8 +623,10 @@ fn friendly_folder_name(path: &str) -> String {
 
 fn friendly_trigger_label(reason: &str) -> &str {
     match reason {
-        "kept" => "Kept",
-        "starred" => "Starred",
+        "keep" | "kept" => "Kept",
+        "star" | "starred" => "Starred",
+        "promote" | "promoted" => "Promoted",
+        "auto_upgrade" => "Auto-upgrade",
         "manual" => "Manual retry",
         other => other,
     }
@@ -2006,11 +2008,34 @@ pub fn ActivityPage() -> Element {
                                                                     let req = upgrade_req.clone();
                                                                     spawn(async move {
                                                                         match auth.call(api::trigger_archival_upgrade(req)).await {
-                                                                            Ok(_) => {
+                                                                            Ok(outcome) => {
                                                                                 if let Ok(list) = auth.call(api::list_archival_upgrades()).await {
                                                                                     studio.archival_upgrades.set(list);
                                                                                 }
-                                                                                studio.show_toast("Archival FLAC upgrade queued");
+                                                                                let msg = match outcome {
+                                                                                    shared::download::ArchivalUpgradeOutcome::Enqueued { .. } => {
+                                                                                        "Archival FLAC upgrade queued"
+                                                                                    }
+                                                                                    shared::download::ArchivalUpgradeOutcome::AlreadyScheduled { .. } => {
+                                                                                        "Upgrade is already queued or completed"
+                                                                                    }
+                                                                                    shared::download::ArchivalUpgradeOutcome::AlreadyLossless { .. } => {
+                                                                                        "Track is already lossless"
+                                                                                    }
+                                                                                    shared::download::ArchivalUpgradeOutcome::SkippedUnmatched => {
+                                                                                        "Track lacks a MusicBrainz ID for safe replacement"
+                                                                                    }
+                                                                                    shared::download::ArchivalUpgradeOutcome::SkippedNotKept => {
+                                                                                        "Keep this Discovery track before upgrading"
+                                                                                    }
+                                                                                    shared::download::ArchivalUpgradeOutcome::NotFastAcquired => {
+                                                                                        "Track is not eligible for archival upgrade"
+                                                                                    }
+                                                                                    shared::download::ArchivalUpgradeOutcome::Disabled => {
+                                                                                        "Automatic FLAC upgrades are turned off"
+                                                                                    }
+                                                                                };
+                                                                                studio.show_toast(msg);
                                                                             }
                                                                             Err(e) => {
                                                                                 studio.show_toast(format!("Retry failed: {}", friendly_error(&e)));

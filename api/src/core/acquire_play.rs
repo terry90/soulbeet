@@ -35,7 +35,7 @@ use crate::core::acquire::{
     backend_of, enqueue_and_watch, numbered, prepare_target, Acquisition, NewBatch,
     AUTO_SELECT_SCORE_THRESHOLD,
 };
-use crate::core::archival::record_fast_acquisition_in;
+use crate::core::archival::record_and_maybe_auto_upgrade_in;
 use crate::core::database_failure;
 use crate::core::folders;
 use crate::core::index::{NavidromeOf, ServerNavidrome};
@@ -1384,18 +1384,24 @@ async fn finalize_ready(
             if let Some((song_id, format, duration_s, recording_mbid, untagged)) =
                 tracks.into_iter().find_map(|t| match t.result {
                     Some(SlotResult::Imported {
+                        applied,
                         untagged,
                         listed: Some(songs),
                         ..
-                    }) => songs.into_iter().next().map(|song| {
-                        (
-                            Some(song.song_id),
-                            song.format,
-                            song.duration_s,
-                            song.recording_mbid,
-                            untagged,
-                        )
-                    }),
+                    }) => {
+                        let applied_mbid = applied
+                            .into_iter()
+                            .find_map(|a| a.recording_mbid.filter(|m| !m.trim().is_empty()));
+                        songs.into_iter().next().map(|song| {
+                            (
+                                Some(song.song_id),
+                                song.format,
+                                song.duration_s,
+                                applied_mbid.or(song.recording_mbid),
+                                untagged,
+                            )
+                        })
+                    }
                     _ => None,
                 })
             {
@@ -1461,8 +1467,9 @@ async fn finalize_ready(
     };
     let resolved_duration_s = listed_duration_s.or(relay.duration_s);
 
-    if let Err(f) = record_fast_acquisition_in(
+    if let Err(f) = record_and_maybe_auto_upgrade_in(
         db,
+        user_ctx,
         NewFastAcquisition {
             user_id: &user_ctx.user_id,
             folder_id: &folder.id,

@@ -37,14 +37,14 @@ function heading(page: Page, name: string): Locator {
   return page.getByRole('heading', { name, exact: true });
 }
 
-/** The switch next to the backend's name: the one switch of the line they share. */
+/** The switch next to the backend's name. */
 function backendSwitch(page: Page, name: string): Locator {
-  return heading(page, name).locator('xpath=..').getByRole('switch');
+  return page.getByRole('switch', { name: `Enable ${name}`, exact: true });
 }
 
 /** The backend's whole block: its name, switch, help lines and, while on, its status. */
 function backendBlock(page: Page, name: string): Locator {
-  return heading(page, name).locator('xpath=../..');
+  return page.getByRole('group', { name, exact: true });
 }
 
 async function openConnections(page: Page, name: string): Promise<void> {

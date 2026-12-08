@@ -485,7 +485,7 @@ pub(crate) async fn index_round(
         let navi = match navidrome.navidrome_of(&user).await {
             Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => {
                 for import in imports {
-                    end(ledger, runner, &user, import, Ending::Unlinked).await;
+                    end(db, ledger, runner, &user, import, Ending::Unlinked).await;
                 }
                 continue;
             }
@@ -540,7 +540,7 @@ pub(crate) async fn index_round(
             Err(failure) => {
                 for import in imports {
                     let held = import.wait.clone();
-                    give_up_after(ledger, runner, &user, import, held, &failure, now).await;
+                    give_up_after(db, ledger, runner, &user, import, held, &failure, now).await;
                 }
             }
         }
@@ -636,7 +636,7 @@ async fn advance(
             Err(e) => {
                 let failure = e.failure(Stage::Index, e.to_string());
                 let held = import.wait.clone();
-                give_up_after(ledger, runner, user, import, held, &failure, now).await;
+                give_up_after(db, ledger, runner, user, import, held, &failure, now).await;
                 return None;
             }
         }
@@ -644,7 +644,7 @@ async fn advance(
     match next_step(&wait, status, songs.is_some(), given_up(import.since, now)) {
         Step::Listed => {
             let listed = songs.iter().flatten().map(SongFacts::from).collect();
-            end(ledger, runner, user, import, Ending::Listed(listed)).await;
+            end(db, ledger, runner, user, import, Ending::Listed(listed)).await;
         }
         Step::Fail(f) => {
             let limit = scan_retry_limit(&f);
@@ -684,7 +684,7 @@ async fn advance(
                     });
                 }
             }
-            end(ledger, runner, user, import, Ending::Failed(f)).await;
+            end(db, ledger, runner, user, import, Ending::Failed(f)).await;
         }
         Step::StartScan(started) => {
             return Some(ScanAsk {
@@ -732,14 +732,17 @@ async fn start_scan(
             runner.scan_warned.extend(slots);
             let failure = e.failure(Stage::Index, e.to_string());
             for ask in asks {
-                give_up_after(ledger, runner, user, ask.import, ask.unasked, &failure, now).await;
+                give_up_after(db, ledger, runner, user, ask.import, ask.unasked, &failure, now)
+                    .await;
             }
         }
     }
 }
 
 /// Fails the import with `failure` once the wait gave up; until then it keeps `wait`.
+#[allow(clippy::too_many_arguments)]
 async fn give_up_after(
+    db: &SqlitePool,
     ledger: &Ledger,
     runner: &mut IndexRunner,
     user: &UserId,
@@ -750,7 +753,7 @@ async fn give_up_after(
 ) {
     if given_up(import.since, now) {
         let failed = Ending::Failed(failure.clone());
-        end(ledger, runner, user, import, failed).await;
+        end(db, ledger, runner, user, import, failed).await;
     } else {
         keep(ledger, runner, import, wait);
     }
@@ -787,6 +790,7 @@ enum Ending {
 /// Ends the import's slots as `ending` says; rows with an index set go to the user, others stay
 /// as stored.
 async fn end(
+    db: &SqlitePool,
     ledger: &Ledger,
     runner: &mut IndexRunner,
     user: &UserId,
@@ -829,7 +833,39 @@ async fn end(
         }
         Ending::Listed(songs) => {
             let sonic_ids: Vec<String> = songs.iter().map(|s| s.song_id.clone()).collect();
+            let untagged_paths: std::collections::HashSet<&std::path::Path> = import
+                .results
+                .iter()
+                .filter_map(|(_, r)| match r {
+                    SlotResult::Imported {
+                        applied,
+                        untagged: true,
+                        ..
+                    } => Some(applied.iter().map(|a| a.path.as_path())),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            let untagged_per_item: Vec<bool> = import
+                .wait
+                .items
+                .iter()
+                .map(|it| untagged_paths.contains(it.path.as_path()))
+                .collect();
+            let job_ids: Vec<String> = import.slots().into_iter().map(|s| s.job).collect();
             let rows = indexed(IndexState::Listed);
+            // Record fast_acquisitions and any AllLossy auto-upgrade BEFORE marking the ledger
+            // job Settled/Done so acquire_play::finalize_ready never races against this write.
+            crate::core::archival::record_indexed_import_in(
+                db,
+                user,
+                &import.wait.items,
+                &songs,
+                &rows,
+                &untagged_per_item,
+                &job_ids,
+            )
+            .await;
             let results = import
                 .results
                 .into_iter()
