@@ -2771,10 +2771,9 @@ mod tests {
                         match canonical {
                             "ping" => {
                                 counters.ping_hits.fetch_add(1, Ordering::SeqCst);
-                                if q.iter().any(|(k, v)| {
-                                    (k == "u" && v == "unauth401")
-                                        || (k == "t" && v == "unauth401")
-                                }) {
+                                if q.iter()
+                                    .any(|(k, v)| (k == "u" || k == "t") && v == "unauth401")
+                                {
                                     return (
                                         StatusCode::UNAUTHORIZED,
                                         [(CONTENT_TYPE, "text/plain")],
