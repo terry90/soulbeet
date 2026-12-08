@@ -7,6 +7,119 @@
   const POSITION_PUSH_THROTTLE_MS = 1500;
   const NEAR_END_PREEMPT_SECS = 0.35;
   const MIN_BOUNDARY_DURATION_SECS = 1.5;
+  const MAX_FALLBACK_TRACK_IDS = 256;
+
+  const UNSUPPORTED_SUFFIXES = new Set([
+    "wma",
+    "wv",
+    "ape",
+    "mpc",
+    "dsf",
+    "dff",
+    "tak",
+    "tta",
+    "shn",
+  ]);
+
+  const UNSUPPORTED_MIMES = new Set([
+    "audio/x-ms-wma",
+    "audio/x-wavpack",
+    "audio/x-ape",
+    "audio/x-musepack",
+    "audio/x-dsf",
+    "audio/x-dff",
+  ]);
+
+  const PROBES_MP3 = ["audio/mpeg"];
+  const PROBES_MP4 = ['audio/mp4; codecs="mp4a.40.2"', "audio/mp4", "audio/aac"];
+  const PROBES_ALAC = ['audio/mp4; codecs="alac"'];
+  const PROBES_FLAC = ["audio/flac", "audio/x-flac"];
+  const PROBES_WAV = ["audio/wav", "audio/x-wav"];
+  const PROBES_AIFF = ["audio/aiff", "audio/x-aiff"];
+  const PROBES_OGG = ['audio/ogg; codecs="vorbis"'];
+  const PROBES_OPUS = ['audio/ogg; codecs="opus"'];
+  const PROBES_WEBM = ['audio/webm; codecs="opus"', 'audio/webm; codecs="vorbis"'];
+
+  const SUFFIX_PROBES = {
+    mp3: PROBES_MP3,
+    m4a: PROBES_MP4,
+    mp4: PROBES_MP4,
+    m4b: PROBES_MP4,
+    aac: PROBES_MP4,
+    alac: PROBES_ALAC,
+    flac: PROBES_FLAC,
+    wav: PROBES_WAV,
+    aiff: PROBES_AIFF,
+    aif: PROBES_AIFF,
+    ogg: PROBES_OGG,
+    oga: PROBES_OGG,
+    opus: PROBES_OPUS,
+    webm: PROBES_WEBM,
+  };
+
+  const MIME_PROBES = {
+    "audio/mpeg": PROBES_MP3,
+    "audio/mp4": PROBES_MP4,
+    "audio/x-m4a": PROBES_MP4,
+    "audio/aac": PROBES_MP4,
+    "audio/alac": PROBES_ALAC,
+    "audio/x-alac": PROBES_ALAC,
+    "audio/flac": PROBES_FLAC,
+    "audio/x-flac": PROBES_FLAC,
+    "audio/wav": PROBES_WAV,
+    "audio/x-wav": PROBES_WAV,
+    "audio/wave": PROBES_WAV,
+    "audio/aiff": PROBES_AIFF,
+    "audio/x-aiff": PROBES_AIFF,
+    "audio/ogg": PROBES_OGG,
+    "audio/opus": PROBES_OPUS,
+    "audio/webm": PROBES_WEBM,
+  };
+
+  function isFormatNativelyPlayable(audioEl, suffix, contentType) {
+    const normSuffix =
+      typeof suffix === "string" ? suffix.trim().replace(/^\.+/, "").toLowerCase() : "";
+    const rawContentType = typeof contentType === "string" ? contentType.trim() : "";
+    const normMime = rawContentType
+      ? rawContentType.split(";")[0].trim().toLowerCase()
+      : "";
+
+    if (normSuffix && UNSUPPORTED_SUFFIXES.has(normSuffix)) {
+      return false;
+    }
+
+    // Prefer explicit suffix over generic contentType because Navidrome reports
+    // audio/ogg for both .ogg and .opus and application/octet-stream for .wv/.ape.
+    let probes = normSuffix ? SUFFIX_PROBES[normSuffix] : undefined;
+    if (!probes) {
+      if (normMime && UNSUPPORTED_MIMES.has(normMime)) {
+        return false;
+      }
+      if (!normSuffix && rawContentType.includes(";")) {
+        probes = [rawContentType];
+      } else {
+        probes = normMime ? MIME_PROBES[normMime] : undefined;
+      }
+    }
+
+    if (!probes) {
+      return true;
+    }
+
+    if (!audioEl || typeof audioEl.canPlayType !== "function") {
+      return true;
+    }
+
+    for (let i = 0; i < probes.length; i += 1) {
+      try {
+        const res = audioEl.canPlayType(probes[i]);
+        if (typeof res === "string" && res.length > 0) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
 
   function clamp(val, min, max) {
     if (!Number.isFinite(val)) return min;
@@ -53,6 +166,10 @@
     return Boolean(err && typeof err === "object" && err.name === "AbortError");
   }
 
+  function isNotSupportedError(err) {
+    return Boolean(err && typeof err === "object" && err.name === "NotSupportedError");
+  }
+
   function scheduleMicrotask(fn) {
     if (typeof queueMicrotask === "function") {
       queueMicrotask(fn);
@@ -67,6 +184,7 @@
 
     let destroyed = false;
     let internalGen = 0;
+    let mediaAttemptSeq = 0;
 
     // Active and pre-resolved next track state.
     let currentTrack = null;
@@ -75,6 +193,54 @@
     let remoteControlled = false;
     let pendingSeekSecs = null;
     let pendingAutoplayGen = null;
+    const fallbackTrackIds = new Set();
+
+    function rememberFallbackTrackId(trackId) {
+      if (!trackId) return;
+      if (!fallbackTrackIds.has(trackId)) {
+        fallbackTrackIds.add(trackId);
+        if (fallbackTrackIds.size > MAX_FALLBACK_TRACK_IDS) {
+          const oldest = fallbackTrackIds.values().next().value;
+          if (oldest !== undefined) {
+            fallbackTrackIds.delete(oldest);
+          }
+        }
+      }
+    }
+
+    function normalizeNextTrackSpec(spec) {
+      if (!spec) return null;
+      return {
+        trackId: spec.trackId || "",
+        url: spec.url || "",
+        fallbackUrl: typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "",
+        suffix: typeof spec.suffix === "string" ? spec.suffix : "",
+        contentType: typeof spec.contentType === "string" ? spec.contentType : "",
+        title: spec.title || "",
+        artist: spec.artist || "",
+        album: spec.album || "",
+        artwork: Array.isArray(spec.artwork) ? spec.artwork : ARTWORK_EMPTY,
+        duration: Number.isFinite(spec.duration) ? spec.duration : 0,
+        isDiscovery: Boolean(spec.isDiscovery),
+        rgLinear: Number.isFinite(spec.rgLinear) ? spec.rgLinear : 1.0,
+      };
+    }
+
+    function resolvePlaybackUrl(spec) {
+      const rawUrl = (spec && spec.url) || "";
+      const fallbackUrl =
+        spec && typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "";
+      const trackId = (spec && spec.trackId) || "";
+      if (
+        fallbackUrl &&
+        fallbackUrl !== rawUrl &&
+        (fallbackTrackIds.has(trackId) ||
+          !isFormatNativelyPlayable(audio, spec.suffix, spec.contentType))
+      ) {
+        return { activeUrl: fallbackUrl, usingFallback: true };
+      }
+      return { activeUrl: rawUrl, usingFallback: false };
+    }
 
     // Boundary and seek tracking (for iOS loop=true wrap detection).
     let hasPlayedCurrent = false;
@@ -303,7 +469,7 @@
       // Fallback volume whenever GainNode is uninitialized or unavailable.
       audio.volume = clamp(userVolume * currentRgLinear, 0.0, 1.0);
 
-      const url = currentTrack ? currentTrack.url : audio.src;
+      const url = currentTrack ? currentTrack.activeUrl : audio.src;
 
       // If an earlier non-gesture attempt left a pending suspended AudioContext,
       // re-trigger resume() on this genuine user gesture so it cannot wedge.
@@ -352,7 +518,7 @@
             } catch (_) {}
             return;
           }
-          const activeUrl = currentTrack ? currentTrack.url : audio.src;
+          const activeUrl = currentTrack ? currentTrack.activeUrl : audio.src;
           if (ctx.state !== "running" || !replayGainActive || !isSameOriginUrl(activeUrl)) {
             // Do not permanently bind <audio> to a suspended context or cross-origin URL.
             pendingAudioCtx = null;
@@ -668,19 +834,97 @@
     // PLAYBACK TRANSPORT & SYNCHRONOUS TRACK TRANSITIONS
     // =========================================================================
 
+    function tryFallbackTranscode(triggerGen, reason) {
+      if (
+        destroyed ||
+        remoteControlled ||
+        triggerGen !== internalGen ||
+        !currentTrack ||
+        !currentTrack.fallbackUrl ||
+        currentTrack.usingFallback ||
+        currentTrack.fallbackUrl === currentTrack.activeUrl
+      ) {
+        return false;
+      }
+
+      const shouldResumePlayback =
+        currentTrack.autoplay || hasPlayedCurrent || !audio.paused;
+
+      pauseScrobbleClock(0);
+      mediaAttemptSeq += 1;
+      currentTrack.usingFallback = true;
+      currentTrack.activeUrl = currentTrack.fallbackUrl;
+      rememberFallbackTrackId(currentTrack.trackId);
+
+      if (
+        pendingSeekSecs === null &&
+        Number.isFinite(audio.currentTime) &&
+        audio.currentTime > 0.5
+      ) {
+        pendingSeekSecs = audio.currentTime;
+      }
+
+      hasPlayedCurrent = false;
+      lastTimeSecs = pendingSeekSecs !== null ? pendingSeekSecs : 0;
+      lastTimeupdatePerfMs = perfNow();
+      bufferingActive = false;
+      ignoreWrapUntilSeeked = false;
+      syncLoopFlag();
+
+      if (typeof console !== "undefined" && console.warn) {
+        console.warn(
+          "[soulbeet-audio] falling back to MP3 transcode for track",
+          currentTrack.trackId,
+          "reason:",
+          reason
+        );
+      }
+
+      if (pendingAutoplayGen === internalGen) {
+        audio.preload = "auto";
+        audio.src = currentTrack.activeUrl;
+        audio.load();
+        applyGainToNodes(false);
+      } else if (shouldResumePlayback) {
+        audio.preload = "auto";
+        audio.src = currentTrack.activeUrl;
+        audio.load();
+        applyGainToNodes(false);
+        playWithRejectionTracking(internalGen);
+      } else {
+        audio.preload = "metadata";
+        audio.src = currentTrack.activeUrl;
+        audio.load();
+        applyGainToNodes(false);
+      }
+
+      return true;
+    }
+
     function playWithRejectionTracking(expectedGen) {
+      const attempt = mediaAttemptSeq;
       ensureAudioSession();
       resumeDesktopAudioContext();
       let promise;
       try {
         promise = audio.play();
       } catch (err) {
-        if (expectedGen === internalGen && !isAbortError(err)) {
+        if (
+          expectedGen === internalGen &&
+          attempt === mediaAttemptSeq &&
+          !isAbortError(err)
+        ) {
+          if (
+            isNotSupportedError(err) &&
+            tryFallbackTranscode(expectedGen, "play_not_supported_sync")
+          ) {
+            return;
+          }
           const trackId = currentTrack ? currentTrack.trackId : "";
           // Defer synchronous rejection by a microtask so Rust finishes storing
           // `load_gen = load_track(...)` before evaluating the event generation.
           scheduleMicrotask(() => {
-            if (destroyed || expectedGen !== internalGen) return;
+            if (destroyed || expectedGen !== internalGen || attempt !== mediaAttemptSeq) return;
             emit({
               type: "playRejected",
               gen: expectedGen,
@@ -697,7 +941,20 @@
         promise.then(
           () => {},
           (err) => {
-            if (destroyed || expectedGen !== internalGen || isAbortError(err)) return;
+            if (
+              destroyed ||
+              expectedGen !== internalGen ||
+              attempt !== mediaAttemptSeq ||
+              isAbortError(err)
+            ) {
+              return;
+            }
+            if (
+              isNotSupportedError(err) &&
+              tryFallbackTranscode(expectedGen, "play_not_supported")
+            ) {
+              return;
+            }
             emit({
               type: "playRejected",
               gen: expectedGen,
@@ -741,9 +998,26 @@
       pauseScrobbleClock(currentTrack ? currentTrack.duration : 0);
 
       internalGen += 1;
+      mediaAttemptSeq += 1;
       const myGen = internalGen;
 
-      currentTrack = incoming;
+      const resolved = resolvePlaybackUrl(incoming);
+      currentTrack = {
+        trackId: incoming.trackId || "",
+        url: incoming.url || "",
+        fallbackUrl: incoming.fallbackUrl || "",
+        suffix: incoming.suffix || "",
+        contentType: incoming.contentType || "",
+        activeUrl: resolved.activeUrl,
+        usingFallback: resolved.usingFallback,
+        autoplay: true,
+        title: incoming.title || "",
+        artist: incoming.artist || "",
+        album: incoming.album || "",
+        artwork: Array.isArray(incoming.artwork) ? incoming.artwork : ARTWORK_EMPTY,
+        duration: Number.isFinite(incoming.duration) ? incoming.duration : 0,
+        isDiscovery: Boolean(incoming.isDiscovery),
+      };
       nextTrack = null;
       pendingSeekSecs = null;
       pendingAutoplayGen = null;
@@ -763,7 +1037,7 @@
       // CRITICAL: Start the next track synchronously BEFORE calling back into WASM
       // so iOS CoreMedia receives src + load() + play() in the exact media turn.
       audio.preload = "auto";
-      audio.src = incoming.url;
+      audio.src = currentTrack.activeUrl;
       audio.load();
       applyGainToNodes(false);
       playWithRejectionTracking(myGen);
@@ -1053,11 +1327,18 @@
     function onError() {
       if (destroyed || !currentTrack || remoteControlled) return;
       if (!audio.getAttribute("src")) return;
+      if (!audio.error) return;
+      const code = audio.error.code || 0;
+      if (
+        (code === 3 || code === 4) &&
+        tryFallbackTranscode(internalGen, "media_error_" + code)
+      ) {
+        return;
+      }
       bufferingActive = false;
       pendingSeekSecs = null;
       pendingAutoplayGen = null;
       pauseScrobbleClock(0);
-      const code = audio.error ? audio.error.code : 0;
       pushMediaPlaybackState("none", false);
       emit({
         type: "error",
@@ -1164,17 +1445,29 @@
         return isIos;
       },
 
+      isFormatNativelyPlayable(suffix, contentType) {
+        return isFormatNativelyPlayable(audio, suffix, contentType);
+      },
+
       loadTrack(spec) {
         if (destroyed || !spec) return 0;
         mountAudioElement();
         pauseScrobbleClock(currentTrack ? currentTrack.duration : 0);
 
         internalGen += 1;
+        mediaAttemptSeq += 1;
         const myGen = internalGen;
 
+        const resolved = resolvePlaybackUrl(spec);
         currentTrack = {
           trackId: spec.trackId || "",
           url: spec.url || "",
+          fallbackUrl: typeof spec.fallbackUrl === "string" ? spec.fallbackUrl.trim() : "",
+          suffix: typeof spec.suffix === "string" ? spec.suffix : "",
+          contentType: typeof spec.contentType === "string" ? spec.contentType : "",
+          activeUrl: resolved.activeUrl,
+          usingFallback: resolved.usingFallback,
+          autoplay: Boolean(spec.autoplay),
           title: spec.title || "",
           artist: spec.artist || "",
           album: spec.album || "",
@@ -1182,7 +1475,7 @@
           duration: Number.isFinite(spec.duration) ? spec.duration : 0,
           isDiscovery: Boolean(spec.isDiscovery),
         };
-        nextTrack = spec.nextTrack || null;
+        nextTrack = normalizeNextTrackSpec(spec.nextTrack);
         if (typeof spec.repeatOne === "boolean") repeatOne = spec.repeatOne;
         if (typeof spec.remoteControlled === "boolean") remoteControlled = spec.remoteControlled;
         if (Number.isFinite(spec.volume)) userVolume = clamp(spec.volume, 0, 1);
@@ -1206,7 +1499,7 @@
         // Avoid eagerly streaming full FLAC/MP3 files on paused restored tabs.
         audio.preload =
           spec.autoplay || spec.deferAutoplayUntilMetadata ? "auto" : "metadata";
-        audio.src = currentTrack.url;
+        audio.src = currentTrack.activeUrl;
         audio.load();
         applyGainToNodes(Boolean(spec.allowGainGraph));
 
@@ -1225,19 +1518,7 @@
 
       setNextTrack(spec) {
         if (destroyed) return;
-        nextTrack = spec
-          ? {
-              trackId: spec.trackId || "",
-              url: spec.url || "",
-              title: spec.title || "",
-              artist: spec.artist || "",
-              album: spec.album || "",
-              artwork: Array.isArray(spec.artwork) ? spec.artwork : ARTWORK_EMPTY,
-              duration: Number.isFinite(spec.duration) ? spec.duration : 0,
-              isDiscovery: Boolean(spec.isDiscovery),
-              rgLinear: Number.isFinite(spec.rgLinear) ? spec.rgLinear : 1.0,
-            }
-          : null;
+        nextTrack = normalizeNextTrackSpec(spec);
         syncLoopFlag();
       },
 
@@ -1296,6 +1577,7 @@
       play(allowGainGraph) {
         if (destroyed || remoteControlled || !currentTrack) return internalGen;
         const allowGraph = allowGainGraph !== false;
+        currentTrack.autoplay = true;
         audio.preload = "auto";
         if (audio.readyState >= 1 && pendingSeekSecs !== null) {
           const target = pendingSeekSecs;
@@ -1315,6 +1597,9 @@
       pause() {
         if (destroyed) return;
         pendingAutoplayGen = null;
+        if (currentTrack) {
+          currentTrack.autoplay = false;
+        }
         pauseScrobbleClock(0);
         audio.pause();
         if (currentTrack && !remoteControlled) {
@@ -1332,6 +1617,7 @@
         if (destroyed) return internalGen;
         pauseScrobbleClock(0);
         internalGen += 1;
+        mediaAttemptSeq += 1;
         currentTrack = null;
         nextTrack = null;
         pendingSeekSecs = null;
@@ -1381,6 +1667,7 @@
           isIos,
           gainStage,
           scrobbleAccumSecs,
+          usingFallback: Boolean(currentTrack && currentTrack.usingFallback),
         };
       },
 
@@ -1450,5 +1737,10 @@
   window.__soulbeetAudio = {
     create: createAudioEngine,
     detectIosWebKit,
+    isFormatNativelyPlayable(suffix, contentType, audioEl) {
+      const el =
+        audioEl || (typeof document !== "undefined" ? document.createElement("audio") : null);
+      return isFormatNativelyPlayable(el, suffix, contentType);
+    },
   };
 })();

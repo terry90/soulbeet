@@ -121,6 +121,7 @@ pub(crate) async fn remove_claimed_with_mbid_in(
         crate::core::sonic::SONIC
             .remove_song_ids_in(db, &[song_id.to_string()])
             .await;
+        crate::navidrome_proxy::invalidate_transcode_song(song_id);
         crate::core::endless::record_recently_deleted_songs(
             &folder.user_id,
             &[song_id.to_string()],

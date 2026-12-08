@@ -1144,6 +1144,7 @@ async fn drop_pending_discovery(
         crate::core::sonic::SONIC
             .remove_song_ids_in(guard.db, &[song_id.to_string()])
             .await;
+        crate::navidrome_proxy::invalidate_transcode_song(song_id);
         crate::core::endless::record_recently_deleted_songs(&ctx.user_id, &[song_id.to_string()]);
     }
 

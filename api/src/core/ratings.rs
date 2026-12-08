@@ -950,6 +950,7 @@ pub(crate) async fn remove_disliked_pending_in(
                     crate::core::sonic::SONIC
                         .remove_song_ids_in(db, std::slice::from_ref(&song.id))
                         .await;
+                    crate::navidrome_proxy::invalidate_transcode_song(&song.id);
                     if let Some(uid) = folder_user_id.as_deref() {
                         crate::core::endless::record_recently_deleted_songs(
                             uid,
@@ -1093,6 +1094,7 @@ async fn auto_delete_songs_with_options(
                         crate::core::sonic::SONIC
                             .remove_song_ids_in(guard.db, std::slice::from_ref(&song.id))
                             .await;
+                        crate::navidrome_proxy::invalidate_transcode_song(&song.id);
                         crate::core::endless::record_recently_deleted_songs(
                             actor.as_str(),
                             std::slice::from_ref(&song.id),

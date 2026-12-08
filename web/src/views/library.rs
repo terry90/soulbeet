@@ -107,6 +107,8 @@ fn library_song_to_player_track(item: &LibrarySongItem) -> PlayerTrack {
         starred: item.starred,
         rating: item.user_rating.unwrap_or(0).min(5),
         codec_badge: format_library_codec_badge(item.suffix.as_deref(), item.bit_rate),
+        suffix: item.suffix.clone(),
+        content_type: None,
         is_offline_cached: false,
         reason_label: None,
         replay_gain: None,

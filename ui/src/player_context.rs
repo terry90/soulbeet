@@ -74,6 +74,8 @@ pub struct PlayerTrack {
     pub starred: bool,
     pub rating: u8,
     pub codec_badge: Option<String>,
+    pub suffix: Option<String>,
+    pub content_type: Option<String>,
     pub is_offline_cached: bool,
     pub reason_label: Option<String>,
     pub replay_gain: Option<ReplayGainInfo>,
