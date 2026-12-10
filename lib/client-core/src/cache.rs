@@ -203,7 +203,18 @@ impl CacheManager {
 
     pub async fn set_policy(&self, policy: CachePolicy) -> CoreResult<()> {
         let _guard = self.cache_lock.lock().await;
+        let unpin_drive = !policy.auto_pin_drive_mix;
         *self.policy.write().await = policy;
+        if unpin_drive {
+            let res = sqlx::query(
+                "DELETE FROM offline_pins WHERE target_kind = 'drive_mix' AND target_id = 'drive_mix'",
+            )
+            .execute(&self.pool)
+            .await?;
+            if res.rows_affected() > 0 {
+                self.recompute_pin_flags_locked().await?;
+            }
+        }
         self.sweep_orphaned_parts().await;
         self.enforce_budget_locked(None).await?;
         self.enforce_cover_art_budget_locked(None).await?;
@@ -786,6 +797,22 @@ impl CacheManager {
         let mut to_download = Vec::new();
         let mut seen = HashSet::new();
 
+        if policy.auto_pin_drive_mix {
+            for tid in self.pin(&PinTarget::DriveMix).await? {
+                if seen.insert(tid.clone()) {
+                    to_download.push((tid, "drive_mix".to_string()));
+                }
+            }
+        } else {
+            let has_drive_pin: i64 = sqlx::query_scalar(
+                "SELECT COUNT(1) FROM offline_pins WHERE target_kind = 'drive_mix' AND target_id = 'drive_mix'",
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            if has_drive_pin > 0 {
+                self.unpin(&PinTarget::DriveMix).await?;
+            }
+        }
         if policy.auto_pin_starred {
             for tid in self.pin(&PinTarget::Starred).await? {
                 if seen.insert(tid.clone()) {
@@ -1585,6 +1612,26 @@ impl CacheManager {
                 .bind(slug)
                 .fetch_all(&self.pool)
                 .await?
+            }
+            PinTarget::DriveMix => {
+                let playlist_tracks: Vec<String> = sqlx::query_scalar(
+                    r#"
+                    SELECT DISTINCT pt.track_id
+                    FROM playlists p
+                    INNER JOIN playlist_tracks pt ON pt.playlist_id = p.id
+                    WHERE p.offline_priority = 1
+                       OR TRIM(LOWER(COALESCE(p.slug, ''))) IN ('drive', 'drive_mix', 'drive-mix')
+                    "#,
+                )
+                .fetch_all(&self.pool)
+                .await?;
+                if playlist_tracks.is_empty() {
+                    crate::auto_browse::AutoBrowseEngine::new(self.pool.clone())
+                        .drive_mix_track_ids_for_pin()
+                        .await?
+                } else {
+                    playlist_tracks
+                }
             }
         };
         Ok(ids)

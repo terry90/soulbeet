@@ -292,6 +292,7 @@ class FormattingAndThemeTest {
             kind = "user",
             slug = null,
             changedAt = null,
+            offlinePriority = false,
             updatedAt = 0L,
         )
         val seasonalPl = userPl.copy(
@@ -1185,6 +1186,7 @@ class FormattingAndThemeTest {
             kind = "user",
             slug = null,
             changedAt = null,
+            offlinePriority = false,
             updatedAt = 0L,
         )
         val ownCaseInsensitive = base.copy(id = "pl-2", owner = "ALICE")

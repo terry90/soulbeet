@@ -619,6 +619,7 @@ class DiscoverPreparingAndTriageTest {
             kind = "discovery",
             slug = "balanced",
             changedAt = null,
+            offlinePriority = false,
             updatedAt = 0L,
         )
         val idleEmptySeasonalPlaylist = emptyRollingPlaylist.copy(

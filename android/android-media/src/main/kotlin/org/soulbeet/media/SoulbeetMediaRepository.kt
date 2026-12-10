@@ -108,6 +108,13 @@ class SoulbeetMediaRepository {
     private val _pendingDropTrackIds = MutableStateFlow<Set<String>>(emptySet())
     val pendingDropTrackIds: StateFlow<Set<String>> = _pendingDropTrackIds.asStateFlow()
 
+    private val _mixesSyncVersion = MutableStateFlow(0L)
+    val mixesSyncVersion: StateFlow<Long> = _mixesSyncVersion.asStateFlow()
+
+    fun notifyMixesSynced() {
+        _mixesSyncVersion.update { it + 1L }
+    }
+
     fun setPendingDropTrackIds(ids: Set<String>) {
         val clean = ids.asSequence()
             .map { it.trim() }

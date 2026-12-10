@@ -876,6 +876,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var mixesBoundaryTimerJob: Job? = null
     private var coreDomainSyncJob: Job? = null
     private var mixesDomainSyncJob: Job? = null
+    private var weatherMixesCoreSyncJob: Job? = null
     private var discoveryProgressPollJob: Job? = null
     private var lastHandledTerminalProgressKey: String? = null
     private var mixesBoundaryRetryAttempt: Int = 0
@@ -998,6 +999,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SoulbeetMediaRepository.shared.setReplayGainPreampDb(cfg.replayGainPreampDb)
                 val core = SoulbeetCoreProvider.getOrNull()
                 core?.setOfflineOnly(cfg.offlineOnly)
+                if (core != null && !cfg.liveWeatherLocationEnabled) {
+                    runCatching { core.setWeatherCoordinates(null, null) }
+                }
                 if (cfg.isConfigured && !cfg.offlineOnly) {
                     if (core != null && (
                             _uiState.value.connectState?.connected != true ||
@@ -1104,7 +1108,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             connectController.events.collect { event ->
                 when (event) {
-                    is ConnectControllerEvent.SyncCompleted -> refreshLibrarySnapshot()
+                    is ConnectControllerEvent.SyncCompleted -> {
+                        refreshLibrarySnapshot()
+                        mediaRepository.notifyMixesSynced()
+                    }
                     is ConnectControllerEvent.OutboxDrained -> refreshOutboxAndCacheStats()
                     is ConnectControllerEvent.TransferImported -> onTransferImportedDebounced(event.title)
                     is ConnectControllerEvent.RevisionsSync -> onRevisionsSync(event.serverEpoch, event.revisions)
@@ -1199,6 +1206,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (core != null) {
                     attachCoreListener(core)
+                    pushWeatherCoordinatesToCore(core, snapshotCfg)
                     refreshEndlessSettingsFromCore(core)
                     refreshLibrarySnapshot()
                     val activePb = _uiState.value.playback
@@ -1404,10 +1412,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val syncSucceeded = withContext(Dispatchers.IO) {
+                    pushWeatherCoordinatesToCore(core, savedConfig)
                     runCatching { core.syncNow(forceFull = false) }.isSuccess
                 }
                 _uiState.update { it.copy(isSyncing = false) }
                 if (syncSucceeded) {
+                    mediaRepository.notifyMixesSynced()
                     warmCoverArtInBackground(core)
                 }
                 refreshLibrarySnapshot()
@@ -1443,6 +1453,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnectSession() {
         val currentConfig = _uiState.value.config
         sessionGen.incrementAndGet()
+        SoulbeetCoreProvider.getOrNull()?.let { core ->
+            runCatching { core.setWeatherCoordinates(null, null) }
+        }
         viewModelScope.launch {
             offlineToggleJob?.cancel()
             offlineToggleJob = null
@@ -1484,6 +1497,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coreDomainSyncJob = null
             mixesDomainSyncJob?.cancel()
             mixesDomainSyncJob = null
+            weatherMixesCoreSyncJob?.cancel()
+            weatherMixesCoreSyncJob = null
             stopDiscoveryProgressPolling()
             lastHandledTerminalProgressKey = null
             mixesBoundaryRetryAttempt = 0
@@ -1665,6 +1680,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             coreDomainSyncJob = null
             mixesDomainSyncJob?.cancel()
             mixesDomainSyncJob = null
+            weatherMixesCoreSyncJob?.cancel()
+            weatherMixesCoreSyncJob = null
             stopDiscoveryProgressPolling()
             mixesBoundaryRetryAttempt = 0
             contextualMixesGen.incrementAndGet()
@@ -2375,14 +2392,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val curHour = LocalTime.now().hour
         val curWeekday = SoulbeetApiClient.currentIsoWeekday()
         val curDateKey = java.time.LocalDate.now().toString()
-        val mixesExpired = mixesValidUntilUnixMs?.let { nowMs >= it } == true
+        val inMemoryValidUntil = mixesValidUntilUnixMs
         val clockRolled = (mixesLastLocalHour != null && mixesLastLocalHour != curHour) ||
             (mixesLastLocalWeekday != null && mixesLastLocalWeekday != curWeekday) ||
             (mixesLastDateKey != null && mixesLastDateKey != curDateKey)
-        if (mixesExpired || clockRolled) {
+        if (inMemoryValidUntil != null) {
+            val mixesExpired = nowMs >= inMemoryValidUntil
+            if (mixesExpired || clockRolled) {
+                scheduleMixesDomainRefresh(alsoSyncCore = true)
+            } else {
+                scheduleMixesBoundaryTimer(inMemoryValidUntil)
+            }
+            return
+        }
+        if (clockRolled) {
             scheduleMixesDomainRefresh(alsoSyncCore = true)
-        } else {
-            scheduleMixesBoundaryTimer(mixesValidUntilUnixMs)
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        viewModelScope.launch {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val persistedValidUntil = withContext(Dispatchers.IO) {
+                runCatching { core.getMixesValidUntilUnixMs() }.getOrNull()
+            }
+            if (sessionGen.get() != mySessionGen) return@launch
+            val latestCfg = _uiState.value.config
+            if (!latestCfg.isConfigured || latestCfg.offlineOnly) return@launch
+            if (mixesValidUntilUnixMs == null && persistedValidUntil != null) {
+                mixesValidUntilUnixMs = persistedValidUntil
+            }
+            val effectiveValidUntil = mixesValidUntilUnixMs ?: persistedValidUntil
+            if (effectiveValidUntil != null && System.currentTimeMillis() >= effectiveValidUntil) {
+                scheduleMixesDomainRefresh(alsoSyncCore = true)
+            } else {
+                scheduleMixesBoundaryTimer(effectiveValidUntil)
+            }
         }
     }
 
@@ -2507,6 +2551,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val core = SoulbeetCoreProvider.getOrNull()
                 if (core != null) {
+                    pushWeatherCoordinatesToCore(core, cfg)
                     withContext(Dispatchers.IO) {
                         runCatching {
                             core.drainOutbox()
@@ -2534,6 +2579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _uiState.update { it.copy(isSyncing = true) }
+            pushWeatherCoordinatesToCore(core, _uiState.value.config)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     core.drainOutbox()
@@ -4182,6 +4228,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 liveWeatherLocationEnabled = enabled,
             )
         }
+        if (!enabled) {
+            SoulbeetCoreProvider.getOrNull()?.let { core ->
+                runCatching { core.setWeatherCoordinates(null, null) }
+            }
+        }
         if (wasEnabled != enabled) {
             showNotice(
                 if (enabled) {
@@ -4193,6 +4244,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if ((wasEnabled != enabled || enabled) && updatedCfg.isConfigured && !updatedCfg.offlineOnly) {
             refreshRemoteDiscoveryData(updatedCfg)
+        }
+        if (wasEnabled != enabled && updatedCfg.isConfigured && !updatedCfg.offlineOnly) {
+            forceSyncCoreContextualMixesForAuto()
         }
         viewModelScope.launch {
             prefsStore.setLiveWeatherLocationEnabled(enabled)
@@ -4251,6 +4305,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showNotice("Taste & Weather settings saved")
                     val latestCfg = _uiState.value.config
                     refreshRemoteDiscoveryData(latestCfg)
+                    if (latestCfg.isConfigured && !latestCfg.offlineOnly) {
+                        forceSyncCoreContextualMixesForAuto()
+                    }
                 },
                 onFailure = { err ->
                     if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
@@ -4771,8 +4828,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (!songId.isNullOrBlank()) {
                                 playAcquiredSongById(songId, match.title)
                             } else {
+                                val core = SoulbeetCoreProvider.getOrNull()
+                                pushWeatherCoordinatesToCore(core, _uiState.value.config)
                                 withContext(Dispatchers.IO) {
-                                    runCatching { SoulbeetCoreProvider.getOrNull()?.syncNow(forceFull = false) }
+                                    runCatching { core?.syncNow(forceFull = false) }
                                 }
                                 refreshLibrarySnapshot()
                                 showNotice("\"${match.title}\" imported into library")
@@ -4804,6 +4863,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val core = SoulbeetCoreProvider.getOrNull()
         val track = withContext(Dispatchers.IO) {
             core?.getTrack(songId) ?: run {
+                pushWeatherCoordinatesToCore(core, _uiState.value.config)
                 runCatching { core?.syncNow(forceFull = false) }
                 core?.getTrack(songId)
             }
@@ -5820,6 +5880,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun syncAndRefreshPlaylists(reloadContainerPlaylistId: String? = null) {
         val core = SoulbeetCoreProvider.getOrNull()
         if (core != null && !core.isOfflineOnly()) {
+            pushWeatherCoordinatesToCore(core, _uiState.value.config)
             withContext(Dispatchers.IO) {
                 runCatching { core.syncNow(forceFull = false) }
             }
@@ -6521,6 +6582,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!cfg.isConfigured || cfg.offlineOnly) return@launch
             val activeCore = SoulbeetCoreProvider.getOrNull() ?: return@launch
             if (activeCore.isOfflineOnly()) return@launch
+            pushWeatherCoordinatesToCore(activeCore, cfg)
             withContext(Dispatchers.IO) {
                 runCatching { activeCore.syncNow(forceFull = false) }
             }
@@ -6822,6 +6884,92 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun pushWeatherCoordinatesToCore(
+        core: CoreClient?,
+        cfg: PersistedAppConfig = _uiState.value.config,
+    ) {
+        val activeCore = core ?: return
+        if (!cfg.isConfigured || !cfg.liveWeatherLocationEnabled) {
+            runCatching { activeCore.setWeatherCoordinates(null, null) }
+            return
+        }
+        if (!CoarseLocationProvider.hasCoarseLocationPermission(appContext)) {
+            runCatching { activeCore.setWeatherCoordinates(null, null) }
+            return
+        }
+        val mySessionGen = sessionGen.get()
+        val cached = withContext(Dispatchers.IO) {
+            runCatching { CoarseLocationProvider.getCachedCoarseCoordinates(appContext) }.getOrNull()
+        }
+        val latestCfg = _uiState.value.config
+        if (sessionGen.get() != mySessionGen || !latestCfg.isConfigured) {
+            return
+        }
+        if (!latestCfg.liveWeatherLocationEnabled ||
+            !CoarseLocationProvider.hasCoarseLocationPermission(appContext)
+        ) {
+            runCatching { activeCore.setWeatherCoordinates(null, null) }
+            return
+        }
+        runCatching {
+            activeCore.setWeatherCoordinates(cached?.lat, cached?.lon)
+        }
+    }
+
+    private fun forceSyncCoreContextualMixesForAuto(
+        explicitCoords: Pair<Double, Double>? = null,
+    ) {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured || cfg.offlineOnly) return
+        val mySessionGen = sessionGen.get()
+        weatherMixesCoreSyncJob?.cancel()
+        weatherMixesCoreSyncJob = viewModelScope.launch {
+            val core = SoulbeetCoreProvider.getOrNull() ?: return@launch
+            val currentCfg = _uiState.value.config
+            if (sessionGen.get() != mySessionGen ||
+                !currentCfg.isConfigured ||
+                currentCfg.offlineOnly ||
+                core.isOfflineOnly()
+            ) {
+                return@launch
+            }
+            if (explicitCoords != null) {
+                if (currentCfg.liveWeatherLocationEnabled &&
+                    CoarseLocationProvider.hasCoarseLocationPermission(appContext)
+                ) {
+                    runCatching { core.setWeatherCoordinates(explicitCoords.first, explicitCoords.second) }
+                } else {
+                    runCatching { core.setWeatherCoordinates(null, null) }
+                }
+            } else {
+                pushWeatherCoordinatesToCore(core, currentCfg)
+            }
+            val postCoordsCfg = _uiState.value.config
+            if (sessionGen.get() != mySessionGen ||
+                !postCoordsCfg.isConfigured ||
+                postCoordsCfg.offlineOnly ||
+                core.isOfflineOnly()
+            ) {
+                return@launch
+            }
+            val refreshed = withContext(Dispatchers.IO) {
+                try {
+                    core.syncContextualMixesIfStale(force = true)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            if (refreshed &&
+                sessionGen.get() == mySessionGen &&
+                _uiState.value.config.isConfigured
+            ) {
+                mediaRepository.notifyMixesSynced()
+            }
+        }
+    }
+
     private fun refreshRemoteDiscoveryData(
         cfg: PersistedAppConfig = _uiState.value.config,
     ) {
@@ -6867,16 +7015,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             liveWeatherLocationEnabled = false,
                         )
                     }
+                    SoulbeetCoreProvider.getOrNull()?.let { core ->
+                        runCatching { core.setWeatherCoordinates(null, null) }
+                    }
                     null
                 } else {
-                    locationPermissionOk = true
-                    withContext(Dispatchers.IO) {
+                    val coords = withContext(Dispatchers.IO) {
                         runCatching {
                             CoarseLocationProvider.getCachedCoarseCoordinates(appContext)
                         }.getOrNull()
                     }
+                    val latestCfg = _uiState.value.config
+                    if (sessionGen.get() != mySessionGen || !latestCfg.isConfigured) {
+                        return@launch
+                    }
+                    if (latestCfg.liveWeatherLocationEnabled &&
+                        CoarseLocationProvider.hasCoarseLocationPermission(appContext)
+                    ) {
+                        locationPermissionOk = true
+                        SoulbeetCoreProvider.getOrNull()?.let { core ->
+                            runCatching { core.setWeatherCoordinates(coords?.lat, coords?.lon) }
+                        }
+                        coords
+                    } else {
+                        SoulbeetCoreProvider.getOrNull()?.let { core ->
+                            runCatching { core.setWeatherCoordinates(null, null) }
+                        }
+                        null
+                    }
                 }
             } else {
+                SoulbeetCoreProvider.getOrNull()?.let { core ->
+                    runCatching { core.setWeatherCoordinates(null, null) }
+                }
                 null
             }
 
@@ -7018,18 +7189,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
 
+                    val latestCfg = _uiState.value.config
+                    if (!latestCfg.isConfigured || latestCfg.offlineOnly) {
+                        return@launch
+                    }
+                    if (!latestCfg.liveWeatherLocationEnabled ||
+                        !CoarseLocationProvider.hasCoarseLocationPermission(appContext)
+                    ) {
+                        SoulbeetCoreProvider.getOrNull()?.let { core ->
+                            runCatching { core.setWeatherCoordinates(null, null) }
+                        }
+                        return@launch
+                    }
+
+                    SoulbeetCoreProvider.getOrNull()?.let { core ->
+                        runCatching { core.setWeatherCoordinates(freshCoords.first, freshCoords.second) }
+                    }
+
                     val differsMeaningfully = cachedLoc == null ||
                         abs(freshCoords.first - cachedLoc.lat) > COARSE_LOCATION_DELTA_THRESHOLD ||
                         abs(freshCoords.second - cachedLoc.lon) > COARSE_LOCATION_DELTA_THRESHOLD
                     if (!differsMeaningfully) return@launch
 
-                    val latestCfg = _uiState.value.config
-                    if (!latestCfg.isConfigured ||
-                        latestCfg.offlineOnly ||
-                        !latestCfg.liveWeatherLocationEnabled
-                    ) {
-                        return@launch
-                    }
+                    forceSyncCoreContextualMixesForAuto(explicitCoords = freshCoords)
 
                     val freshHour = LocalTime.now().hour
                     val freshWeekday = SoulbeetApiClient.currentIsoWeekday()

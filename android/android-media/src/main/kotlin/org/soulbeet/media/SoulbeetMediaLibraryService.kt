@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -64,6 +65,7 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
@@ -159,6 +161,83 @@ internal class BoundedSearchCache(
 
     companion object {
         const val MAX_SEARCH_CACHE_ENTRIES: Int = 16
+    }
+}
+
+/**
+ * Single-flight, cooldown-guarded coordinator for background Android Auto contextual mix
+ * staleness refreshes. Never blocks `onGetChildren`; runs asynchronously and notifies the
+ * head unit only when SQLite mixes actually changed.
+ */
+internal class AutoMixesRefreshCoordinator(
+    private val minIntervalMs: Long = DEFAULT_COOLDOWN_MS,
+    private val clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val isOnline: () -> Boolean,
+    private val onNotifyChildrenChanged: suspend (parentId: String, itemCount: Int) -> Unit,
+) {
+    private val inFlight = AtomicBoolean(false)
+    private val lastAttemptMs = AtomicLong(Long.MIN_VALUE)
+
+    suspend fun maybeRefresh(
+        core: CoreClient,
+        offlineOnly: Boolean = false,
+    ): Boolean {
+        if (offlineOnly || core.isOfflineOnly() || !isOnline()) {
+            return false
+        }
+        val nowMs = clockMs()
+        val prevMs = lastAttemptMs.get()
+        if (prevMs != Long.MIN_VALUE && nowMs - prevMs < minIntervalMs) {
+            return false
+        }
+        if (!inFlight.compareAndSet(false, true)) {
+            return false
+        }
+        try {
+            val checkNowMs = clockMs()
+            val checkPrevMs = lastAttemptMs.get()
+            if (checkPrevMs != Long.MIN_VALUE && checkNowMs - checkPrevMs < minIntervalMs) {
+                return false
+            }
+            lastAttemptMs.set(checkNowMs)
+
+            val refreshed = try {
+                core.syncContextualMixesIfStale(force = false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                false
+            }
+            if (!refreshed) {
+                return false
+            }
+
+            val effectiveOffline = core.isOfflineOnly()
+            val forYouCount = try {
+                core.autoChildrenWithOffline(AutoBrowseTree.TAB_FOR_YOU, effectiveOffline).size
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return false
+            }
+            val playlistsCount = try {
+                core.autoChildrenWithOffline(AutoBrowseTree.TAB_PLAYLISTS, effectiveOffline).size
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return false
+            }
+
+            onNotifyChildrenChanged(AutoBrowseTree.TAB_FOR_YOU, forYouCount)
+            onNotifyChildrenChanged(AutoBrowseTree.TAB_PLAYLISTS, playlistsCount)
+            return true
+        } finally {
+            inFlight.set(false)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_COOLDOWN_MS: Long = 60_000L
     }
 }
 
@@ -1072,6 +1151,16 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var trackContextGeneration: Long = 0L
     private val activePrefetchParents = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val lastNotifyChangedByParentMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val autoMixesRefreshCoordinator: AutoMixesRefreshCoordinator by lazy {
+        AutoMixesRefreshCoordinator(
+            isOnline = { isDeviceOnline() },
+            onNotifyChildrenChanged = { parentId, itemCount ->
+                withContext(Dispatchers.Main.immediate) {
+                    mediaLibrarySession?.notifyChildrenChanged(parentId, itemCount, null)
+                }
+            },
+        )
+    }
 
     // Headless Endless session tracking & refill state (accessed on Main except AtomicLong).
     private val recentPlayedIds: ArrayDeque<String> = ArrayDeque()
@@ -1219,6 +1308,42 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     endlessIncludeDiscovery = includeDiscovery
                 }
         }
+
+        // Refresh Android Auto browse tabs when foreground phone sync updates mixes in SQLite.
+        serviceScope.launch {
+            repository.mixesSyncVersion
+                .drop(1)
+                .collect {
+                    notifyAutoMixTabsChanged()
+                }
+        }
+    }
+
+    private fun maybeRefreshStaleAutoMixes(core: CoreClient, offlineOnly: Boolean = false) {
+        if (offlineOnly || core.isOfflineOnly() || !isDeviceOnline()) return
+        serviceScope.launch(Dispatchers.IO) {
+            autoMixesRefreshCoordinator.maybeRefresh(core = core, offlineOnly = offlineOnly)
+        }
+    }
+
+    private suspend fun notifyAutoMixTabsChanged() {
+        if (mediaLibrarySession == null) return
+        val core = withContext(Dispatchers.IO) { coreOrNull() } ?: return
+        val offlineOnly = repository.playbackState.value.offlineOnly || core.isOfflineOnly()
+        val (forYouCount, playlistsCount) = try {
+            withContext(Dispatchers.IO) {
+                val fy = core.autoChildrenWithOffline(AutoBrowseTree.TAB_FOR_YOU, offlineOnly).size
+                val pl = core.autoChildrenWithOffline(AutoBrowseTree.TAB_PLAYLISTS, offlineOnly).size
+                fy to pl
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return
+        }
+        val activeSession = mediaLibrarySession ?: return
+        activeSession.notifyChildrenChanged(AutoBrowseTree.TAB_FOR_YOU, forYouCount, null)
+        activeSession.notifyChildrenChanged(AutoBrowseTree.TAB_PLAYLISTS, playlistsCount, null)
     }
 
     private fun updateReplayGainTarget(currentPlayer: ExoPlayer? = player) {
@@ -1320,6 +1445,16 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 secondaryLibraryAction = repository.playbackState.value.librarySecondaryAction,
             )
 
+            // Kick off a non-blocking, cooldown-guarded contextual mix staleness refresh
+            // when a head unit or controller attaches.
+            serviceScope.launch(Dispatchers.IO) {
+                val core = awaitCore() ?: return@launch
+                autoMixesRefreshCoordinator.maybeRefresh(
+                    core = core,
+                    offlineOnly = repository.playbackState.value.offlineOnly,
+                )
+            }
+
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(availableSessionCommands)
                 .setCustomLayout(customLayout)
@@ -1387,6 +1522,9 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 }
 
                 if (!offlineOnly) {
+                    if (parentId == AutoBrowseTree.TAB_FOR_YOU) {
+                        maybeRefreshStaleAutoMixes(core = core, offlineOnly = false)
+                    }
                     val coverArtIds = pageResult.items.mapNotNull {
                         it.mediaMetadata.extras?.getString(AutoBrowseTree.EXTRA_COVER_ART_ID)
                     }

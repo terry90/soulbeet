@@ -79,8 +79,18 @@ class AutoArtworkRendererTest {
             "late_summer_reset",
             "autumn",
             "halloween",
+            // Daily Mixes (9)
+            "taste_island_core_1",
+            "taste_island_core_2",
+            "taste_island_core_3",
+            "taste_island_core_4",
+            "taste_island_core_5",
+            "taste_island_core_6",
+            "taste_island_specialty_musical",
+            "taste_island_specialty_holiday",
+            "taste_island_specialty_kids",
         )
-        assertEquals("Expected exact 34 built-in mix sleeves", 34, builtInSlugs.size)
+        assertEquals("Expected exact 43 built-in mix sleeves", 43, builtInSlugs.size)
         assertEquals(builtInSlugs.toSet(), AutoArtworkRenderer.BUILT_IN_MIX_SLUGS)
 
         val autoSlugs = listOf(
@@ -348,6 +358,107 @@ class AutoArtworkRendererTest {
 
         val legacyBare = Uri.parse("content://$authority/tile/artist")
         assertEquals("artist", CoverArtContentProvider.parseTileKind(legacyBare))
+    }
+
+    @Test
+    fun dailyMixSleevesHaveDistinctNonFallbackPalettesAndCenteredArtwork() {
+        val dailyMixSlugs = listOf(
+            "taste_island_core_1",
+            "taste_island_core_2",
+            "taste_island_core_3",
+            "taste_island_core_4",
+            "taste_island_core_5",
+            "taste_island_core_6",
+            "taste_island_specialty_musical",
+            "taste_island_specialty_holiday",
+            "taste_island_specialty_kids",
+        )
+        val fallbackPalette = AutoArtworkRenderer.resolvePaletteForTests("unknown_custom_mix_xyz")
+        val fallbackFile = AutoArtworkRenderer.renderOrGetCachedSleeve(context, "unknown_custom_mix_xyz")!!
+        val fallbackHash = sha256Hex(fallbackFile.readBytes())
+
+        assertEquals(
+            "mix.taste_island.core_1 should normalize to taste_island_core_1",
+            "taste_island_core_1",
+            AutoArtworkRenderer.normalizeSlug("mix.taste_island.core_1"),
+        )
+
+        val palettes = dailyMixSlugs.map { slug ->
+            assertTrue("Slug '$slug' must be registered in BUILT_IN_MIX_SLUGS", slug in AutoArtworkRenderer.BUILT_IN_MIX_SLUGS)
+            val palette = AutoArtworkRenderer.resolvePaletteForTests(slug)
+            assertNotEquals("Slug '$slug' must not map to generic fallback palette", fallbackPalette, palette)
+            assertNotEquals("Slug '$slug' must not use generic curated_mix fallback motif", "curated_mix", palette.motif)
+            slug to palette
+        }.toMap()
+
+        assertEquals(
+            "All 9 Daily Mix sleeves must have distinct palettes",
+            dailyMixSlugs.size,
+            palettes.values.toSet().size,
+        )
+
+        for (i in 1..6) {
+            val slug = "taste_island_core_$i"
+            assertEquals("0$i", palettes.getValue(slug).watermark)
+            assertEquals("daily_mix_core", palettes.getValue(slug).motif)
+        }
+        assertEquals("daily_mix_musical", palettes.getValue("taste_island_specialty_musical").motif)
+        assertEquals("daily_mix_holiday", palettes.getValue("taste_island_specialty_holiday").motif)
+        assertEquals("daily_mix_kids", palettes.getValue("taste_island_specialty_kids").motif)
+
+        val hashes = dailyMixSlugs.associateWith { slug ->
+            val file = AutoArtworkRenderer.renderOrGetCachedSleeve(context, slug)!!
+            val hash = sha256Hex(file.readBytes())
+            assertNotEquals("Rendered PNG for '$slug' must differ from generic fallback", fallbackHash, hash)
+            hash
+        }
+        assertEquals(
+            "All 9 Daily Mix sleeves must render visually distinct PNGs",
+            dailyMixSlugs.size,
+            hashes.values.toSet().size,
+        )
+
+        // Verify optical centering and clean safe-zone margins on all 9 Daily Mix sleeves
+        val center = 256.0
+        val maxOffsetPx = 28.0
+        for (slug in dailyMixSlugs) {
+            val full = AutoArtworkRenderer.renderSleeveBitmapForTests(slug)!!
+            val backdrop = AutoArtworkRenderer.renderBackdropOnlyBitmapForTests(slug)!!
+            try {
+                var sumWeight = 0.0
+                var sumX = 0.0
+                var sumY = 0.0
+                var y = 0
+                while (y < 512) {
+                    var x = 0
+                    while (x < 512) {
+                        val delta = rgbDelta(full.getPixel(x, y), backdrop.getPixel(x, y))
+                        if (delta >= 12) {
+                            val weight = delta.toDouble()
+                            sumWeight += weight
+                            sumX += x * weight
+                            sumY += y * weight
+                        }
+                        x += 2
+                    }
+                    y += 2
+                }
+                assertTrue("Expected visible foreground ink for '$slug'", sumWeight > 10_000.0)
+                val cx = sumX / sumWeight
+                val cy = sumY / sumWeight
+                assertTrue(
+                    "Daily Mix '$slug' horizontal center ($cx) deviated too far from 256",
+                    abs(cx - center) <= maxOffsetPx,
+                )
+                assertTrue(
+                    "Daily Mix '$slug' vertical center ($cy) deviated too far from 256",
+                    abs(cy - center) <= maxOffsetPx,
+                )
+            } finally {
+                full.recycle()
+                backdrop.recycle()
+            }
+        }
     }
 
     private fun rgbDelta(c1: Int, c2: Int): Int {

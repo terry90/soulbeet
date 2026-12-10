@@ -956,6 +956,8 @@ class ShareViewModelTest {
         override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
         override fun setTransferListener(listener: TransferEventListener) = Unit
         override suspend fun getMixesValidUntilUnixMs(): Long? = null
+        override fun setWeatherCoordinates(lat: Double?, lon: Double?) = Unit
+        override suspend fun syncContextualMixesIfStale(force: Boolean): Boolean = false
         override suspend fun shutdown() = Unit
         override suspend fun syncNow(forceFull: Boolean): FfiSyncReport = throw UnsupportedOperationException()
         override suspend fun transferSnapshot(): FfiTransferSnapshot = FfiTransferSnapshot(

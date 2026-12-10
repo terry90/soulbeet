@@ -152,6 +152,12 @@ pub struct CachePolicy {
     pub auto_pin_starred: bool,
     pub auto_pin_weekly_radar: bool,
     pub auto_pin_active_seasonal: bool,
+    #[serde(default = "default_true")]
+    pub auto_pin_drive_mix: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for CachePolicy {
@@ -164,6 +170,7 @@ impl Default for CachePolicy {
             auto_pin_starred: true,
             auto_pin_weekly_radar: true,
             auto_pin_active_seasonal: true,
+            auto_pin_drive_mix: true,
         }
     }
 }
@@ -266,6 +273,8 @@ pub struct LocalPlaylist {
     pub kind: String,
     pub slug: Option<String>,
     pub changed_at: Option<String>,
+    #[serde(default)]
+    pub offline_priority: bool,
     pub updated_at: i64,
 }
 
@@ -351,6 +360,7 @@ pub enum PinTarget {
     Starred,
     WeeklyRadar,
     SeasonalPack(String),
+    DriveMix,
 }
 
 impl PinTarget {
@@ -363,6 +373,7 @@ impl PinTarget {
             Self::Starred => ("starred", "starred".to_string()),
             Self::WeeklyRadar => ("weekly_radar", "weekly_radar".to_string()),
             Self::SeasonalPack(slug) => ("seasonal_pack", slug.clone()),
+            Self::DriveMix => ("drive_mix", "drive_mix".to_string()),
         }
     }
 
@@ -375,6 +386,7 @@ impl PinTarget {
             "starred" => Some(Self::Starred),
             "weekly_radar" => Some(Self::WeeklyRadar),
             "seasonal_pack" => Some(Self::SeasonalPack(id.to_string())),
+            "drive_mix" => Some(Self::DriveMix),
             _ => None,
         }
     }

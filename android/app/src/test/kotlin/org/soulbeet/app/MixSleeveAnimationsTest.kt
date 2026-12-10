@@ -162,6 +162,7 @@ class MixSleeveAnimationsTest {
             kind = "discovery",
             slug = "weekly_radar",
             changedAt = null,
+            offlinePriority = false,
             updatedAt = 0L,
         )
 
