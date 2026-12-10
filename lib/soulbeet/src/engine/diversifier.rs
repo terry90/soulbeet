@@ -34,7 +34,9 @@ pub fn diversify(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let popularity_penalized = penalise_popular(&mut pool, config.popularity_penalty_strength);
+    let obscurity_scale = (0.5 + profile.obscurity_score.clamp(0.0, 1.0)).clamp(0.5, 1.5);
+    let effective_penalty = (config.popularity_penalty_strength * obscurity_scale).clamp(0.0, 1.0);
+    let popularity_penalized = penalise_popular(&mut pool, effective_penalty);
 
     // Re-sort after popularity penalty
     pool.sort_by(|a, b| {
@@ -629,5 +631,36 @@ mod tests {
             .filter(|c| c.signals.iter().any(|s| s.contains("tag_explore")))
             .count();
         assert_eq!(explore_capped, 1);
+    }
+
+    #[test]
+    fn obscurity_score_scales_popularity_penalty_monotonically() {
+        let config = ProfileConfig::from_profile(DiscoveryProfile::Balanced);
+        // Balanced popularity_penalty_strength = 0.6:
+        // obscurity = 0.0 -> scale 0.5 -> effective 0.30 -> top track keeps 0.70
+        // obscurity = 0.5 -> scale 1.0 -> effective 0.60 -> top track keeps 0.40
+        // obscurity = 1.0 -> scale 1.5 -> effective 0.90 -> top track keeps 0.10
+        let run_for_obscurity = |obscurity_score: f64| -> f64 {
+            let mut set = CandidateSet::new();
+            for c in counted(10) {
+                set.insert(c);
+            }
+            let profile = UserMusicProfile {
+                obscurity_score,
+                ..Default::default()
+            };
+            let (got, summary) = diversify(set, &profile, &config, 10);
+            assert_eq!(summary.popularity_penalized, 1);
+            score_of(&got, 10)
+        };
+
+        let s_default = run_for_obscurity(UserMusicProfile::default().obscurity_score);
+        let s_mid = run_for_obscurity(0.5);
+        let s_deep = run_for_obscurity(1.0);
+
+        assert!((s_default - 0.70).abs() < 1e-9, "got {s_default}");
+        assert!((s_mid - 0.40).abs() < 1e-9, "got {s_mid}");
+        assert!((s_deep - 0.10).abs() < 1e-9, "got {s_deep}");
+        assert!(s_default > s_mid && s_mid > s_deep);
     }
 }
