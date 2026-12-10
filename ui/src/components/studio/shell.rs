@@ -867,6 +867,7 @@ mod tests {
             preparation_phase: None,
             preparation_current: None,
             preparation_total: None,
+            taste_island: None,
         }
     }
 

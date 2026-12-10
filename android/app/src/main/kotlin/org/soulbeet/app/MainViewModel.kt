@@ -219,6 +219,13 @@ data class MixDetailUi(
     val error: String? = null,
 )
 
+data class InlineMixPreviewUi(
+    val slug: String,
+    val tracks: List<FfiTrack> = emptyList(),
+    val isLoading: Boolean = true,
+    val error: String? = null,
+)
+
 data class RemoteAlbumDetailUi(
     val album: FfiOnlineAlbumMatch,
     val tracks: List<FfiOnlineTrackMatch> = emptyList(),
@@ -443,6 +450,8 @@ data class AppUiState(
     // Home & Discover
     val quickResume: List<QuickResumeItem> = emptyList(),
     val contextualMixes: List<ContextualMixUi> = emptyList(),
+    val lastDiscoveryUpdatedMs: Long? = null,
+    val isRefreshingDiscovery: Boolean = false,
     val cultureProfile: UserCultureProfileUi? = null,
     val steeringInFlight: Boolean = false,
     val triageDeck: List<TriageCardItem> = emptyList(),
@@ -507,6 +516,9 @@ data class AppUiState(
     val passwordChangeInFlight: Boolean = false,
     val passwordChangeError: String? = null,
     val showCultureEditor: Boolean = false,
+    val showAllMomentsSheet: Boolean = false,
+    val showTimeCapsulesSheet: Boolean = false,
+    val inlineMixPreview: InlineMixPreviewUi? = null,
     val selectedContainer: ContainerDetailUi? = null,
     val selectedMixDetail: MixDetailUi? = null,
     val addToPlaylistTrack: FfiTrack? = null,
@@ -858,6 +870,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val downloadAlbumGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var bannerClearJob: Job? = null
     private var discoveryMetaJob: Job? = null
+    private var discoverRefreshJob: Job? = null
+    private val discoverRefreshGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var freshLocationMixesJob: Job? = null
     private var mixesBoundaryTimerJob: Job? = null
     private var coreDomainSyncJob: Job? = null
@@ -880,6 +894,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastDiscoveryConfigKey: DiscoveryConfigKey? = null
     private var mixDetailJob: Job? = null
     private val mixDetailGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var inlinePreviewJob: Job? = null
+    private val inlinePreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var containerDetailJob: Job? = null
     private var albumGuardPreviewJob: Job? = null
     private val albumGuardPreviewGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1457,6 +1473,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             librarySnapshotGen.incrementAndGet()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
+            discoverRefreshJob?.cancel()
+            discoverRefreshJob = null
+            discoverRefreshGen.incrementAndGet()
             freshLocationMixesJob?.cancel()
             freshLocationMixesJob = null
             mixesBoundaryTimerJob?.cancel()
@@ -1517,6 +1536,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     optimisticRemoteMuted = null,
                     isConnectingConnectWs = false,
                     isConnectingTransfersWs = false,
+                    isRefreshingDiscovery = false,
                     pinningTargets = emptyMap(),
                     unpinningTargets = emptySet(),
                 )
@@ -1634,6 +1654,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             downloadAlbumGen.incrementAndGet()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
+            discoverRefreshJob?.cancel()
+            discoverRefreshJob = null
+            discoverRefreshGen.incrementAndGet()
             freshLocationMixesJob?.cancel()
             freshLocationMixesJob = null
             mixesBoundaryTimerJob?.cancel()
@@ -1671,6 +1694,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                 hasLoadedDiscoveryMeta = if (next) true else state.hasLoadedDiscoveryMeta,
                 hasLoadedCultureProfile = if (next) true else state.hasLoadedCultureProfile,
+                isRefreshingDiscovery = if (next) false else state.isRefreshingDiscovery,
                 steeringInFlight = if (next) false else state.steeringInFlight,
                 connectState = if (next) null else state.connectState,
                 controlledDeviceId = if (next) null else state.controlledDeviceId,
@@ -2438,6 +2462,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowCultureEditor(show: Boolean) {
         _uiState.update { it.copy(showCultureEditor = show) }
+        if (show && _uiState.value.cultureProfile == null && !_uiState.value.config.offlineOnly) {
+            retryCultureProfile()
+        }
+    }
+
+    fun setShowAllMomentsSheet(show: Boolean) {
+        if (!show) {
+            clearInlineMixPreview()
+        }
+        _uiState.update {
+            it.copy(
+                showAllMomentsSheet = show,
+                showTimeCapsulesSheet = if (show) false else it.showTimeCapsulesSheet,
+            )
+        }
+    }
+
+    fun setShowTimeCapsulesSheet(show: Boolean) {
+        if (!show) {
+            clearInlineMixPreview()
+        }
+        _uiState.update {
+            it.copy(
+                showTimeCapsulesSheet = show,
+                showAllMomentsSheet = if (show) false else it.showAllMomentsSheet,
+            )
+        }
+    }
+
+    fun refreshDiscoverNow() {
+        val cfg = _uiState.value.config
+        if (!cfg.isConfigured) return
+        if (cfg.offlineOnly) {
+            showNotice("Disable Offline Only to refresh Discover")
+            return
+        }
+        discoverRefreshJob?.cancel()
+        val gen = discoverRefreshGen.incrementAndGet()
+        _uiState.update { it.copy(isRefreshingDiscovery = true) }
+        refreshRemoteDiscoveryData()
+        val metaJob = discoveryMetaJob
+        discoverRefreshJob = viewModelScope.launch {
+            try {
+                val core = SoulbeetCoreProvider.getOrNull()
+                if (core != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            core.drainOutbox()
+                            core.syncNow(forceFull = false)
+                        }
+                    }
+                    if (discoverRefreshGen.get() == gen) {
+                        refreshLibrarySnapshot()
+                    }
+                }
+                metaJob?.join()
+            } finally {
+                if (discoverRefreshGen.get() == gen) {
+                    _uiState.update { it.copy(isRefreshingDiscovery = false) }
+                }
+            }
+        }
     }
 
     fun triggerManualSync(forceFull: Boolean = false) {
@@ -3022,6 +3108,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedMixDetail = null) }
     }
 
+    fun loadInlineMixPreview(mix: ContextualMixUi) {
+        val current = _uiState.value.inlineMixPreview
+        if (current != null && current.slug == mix.slug && !current.isLoading && current.error == null) {
+            return
+        }
+        inlinePreviewJob?.cancel()
+        val gen = inlinePreviewGen.incrementAndGet()
+        _uiState.update {
+            it.copy(
+                inlineMixPreview = InlineMixPreviewUi(
+                    slug = mix.slug,
+                    tracks = emptyList(),
+                    isLoading = true,
+                    error = null,
+                ),
+            )
+        }
+        inlinePreviewJob = viewModelScope.launch {
+            val resolved = resolveMixTracks(mix)
+            if (inlinePreviewGen.get() != gen) return@launch
+            resolved.fold(
+                onSuccess = { tracks ->
+                    _uiState.update { state ->
+                        val cur = state.inlineMixPreview ?: return@update state
+                        if (cur.slug != mix.slug) return@update state
+                        state.copy(
+                            inlineMixPreview = cur.copy(
+                                tracks = tracks,
+                                isLoading = false,
+                                error = null,
+                            ),
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        val cur = state.inlineMixPreview ?: return@update state
+                        if (cur.slug != mix.slug) return@update state
+                        state.copy(
+                            inlineMixPreview = cur.copy(
+                                isLoading = false,
+                                error = err.localizedMessage ?: "Failed to load ${mix.title}",
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun clearInlineMixPreview() {
+        inlinePreviewJob?.cancel()
+        inlinePreviewGen.incrementAndGet()
+        _uiState.update { it.copy(inlineMixPreview = null) }
+    }
+
+    fun playMixTrackAt(mix: ContextualMixUi, tracks: List<FfiTrack>, startIndex: Int) {
+        if (tracks.isEmpty()) {
+            playContextualMix(mix)
+            return
+        }
+        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        playQueue(
+            tracks = tracks,
+            startIndex = safeIdx,
+            sourceLabel = mix.title,
+            origin = PlaybackOrigin.Mix(
+                slug = mix.slug,
+                playlistId = mix.navidromePlaylistId,
+            ),
+        )
+    }
+
     fun playMixShuffled(mix: ContextualMixUi, tracks: List<FfiTrack>) {
         if (tracks.isEmpty()) {
             playContextualMix(mix)
@@ -3362,118 +3521,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun starAndKeepDiscoveryTrack(trackId: String, discoveryTrackId: String? = null, title: String = "Track") {
-        val guardKeys = listOfNotNull(trackId, discoveryTrackId)
-            .filter { it.isNotBlank() }
-            .distinct()
-        if (guardKeys.isEmpty() || guardKeys.any { it in inFlightTriageIds }) return
-        inFlightTriageIds.addAll(guardKeys)
-
-        val hasTrackId = trackId.isNotBlank()
-        val hasDiscoveryId = !discoveryTrackId.isNullOrBlank()
-        val prevStateSnapshot = _uiState.value
-        val prevDeck = prevStateSnapshot.triageDeck
-        val prevRemoteTrackDetails = prevStateSnapshot.remoteTrackDetails
-        val prevRemoteDiscoveryInfo = prevStateSnapshot.remoteDiscoveryInfo
-        val prevRemoteQueueTracks = prevStateSnapshot.remoteQueueTracks
-        val prevPlaybackCtx = if (hasTrackId && prevStateSnapshot.playback.currentTrackId == trackId) {
-            prevStateSnapshot.playback.toTrackActionContext()
-        } else {
-            null
-        }
-
-        // Synchronous 0ms optimistic UI update before launching IO work.
-        hiddenTriageIds.update { it + guardKeys }
-        _uiState.update { state ->
-            val remoteUpdated = if (hasTrackId) {
-                applyOptimisticStarToRemoteState(state, trackId, starred = true)
-            } else {
-                state
-            }
-            remoteUpdated.copy(
-                inFlightTriageIds = remoteUpdated.inFlightTriageIds + guardKeys,
-                triageDeck = remoteUpdated.triageDeck.filterNot {
-                    (hasDiscoveryId && it.discovery.id == discoveryTrackId) ||
-                        (hasTrackId && it.discovery.songId == trackId)
-                },
-                playback = if (hasTrackId && remoteUpdated.playback.currentTrackId == trackId) {
-                    remoteUpdated.playback.copy(isPendingDiscovery = false, isStarred = true)
-                } else {
-                    remoteUpdated.playback
-                },
-            )
-        }
-        prevPlaybackCtx?.let { ctx ->
-            SoulbeetMediaRepository.shared.updateTrackContext(
-                ctx.copy(isStarred = true, isPendingDiscovery = false),
-            )
-        }
-
-        viewModelScope.launch {
-            try {
-                val core = SoulbeetCoreProvider.getOrNull()
-                    ?: throw IllegalStateException("Core client is not initialized")
-                withContext(Dispatchers.IO) {
-                    core.enqueueMutation(
-                        FfiOutboxMutation.Star(
-                            songId = trackId,
-                            discoveryTrackId = discoveryTrackId,
-                        ),
-                    )
-                    SoulbeetWorkScheduler.enqueueImmediateOutboxDrain(appContext)
-                }
-                if (hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
-                    _uiState.value.playback.toTrackActionContext()?.let { ctx ->
-                        SoulbeetMediaRepository.shared.updateTrackContext(
-                            ctx.copy(isStarred = true, isPendingDiscovery = false),
-                        )
-                    }
-                }
-                refreshLibrarySnapshot()
-                hiddenTriageIds.update { it - guardKeys.toSet() }
-                showNotice("Starred & kept \"$title\"")
-            } catch (e: Exception) {
-                hiddenTriageIds.update { it - guardKeys.toSet() }
-                _uiState.update { state ->
-                    state.copy(
-                        triageDeck = prevDeck,
-                        playback = if (prevPlaybackCtx != null && hasTrackId && state.playback.currentTrackId == trackId) {
-                            state.playback.copy(
-                                isPendingDiscovery = prevPlaybackCtx.isPendingDiscovery,
-                                isStarred = prevPlaybackCtx.isStarred,
-                            )
-                        } else {
-                            state.playback
-                        },
-                        remoteTrackDetails = if (hasTrackId && state.remoteTrackDetails?.id == trackId) {
-                            prevRemoteTrackDetails
-                        } else {
-                            state.remoteTrackDetails
-                        },
-                        remoteDiscoveryInfo = if (hasTrackId && prevRemoteDiscoveryInfo?.songId == trackId) {
-                            prevRemoteDiscoveryInfo
-                        } else {
-                            state.remoteDiscoveryInfo
-                        },
-                        remoteQueueTracks = if (hasTrackId && prevRemoteQueueTracks.any { it.id == trackId }) {
-                            prevRemoteQueueTracks
-                        } else {
-                            state.remoteQueueTracks
-                        },
-                    )
-                }
-                if (prevPlaybackCtx != null && hasTrackId && _uiState.value.playback.currentTrackId == trackId) {
-                    SoulbeetMediaRepository.shared.updateTrackContext(prevPlaybackCtx)
-                }
-                refreshLibrarySnapshot()
-                showNotice("Failed to star & keep \"$title\": ${e.localizedMessage ?: "error"}", isError = true)
-            } finally {
-                inFlightTriageIds.removeAll(guardKeys.toSet())
-                _uiState.update { it.copy(inFlightTriageIds = it.inFlightTriageIds - guardKeys.toSet()) }
-            }
-        }
-    }
-
     fun dropDiscoveryTrackWithUndo(
         trackId: String,
         title: String,
@@ -3668,7 +3715,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     soleOwner = false,
                     otherListeners = emptyList(),
                     ownPlaylists = emptyList(),
-                    blockReason = "Offline mode active — confirming will unstar and rate 1★ to hide from your mixes without deleting files.",
+                    blockReason = "Offline mode active: confirming will unstar and rate 1★ to hide from your mixes without deleting files.",
                     offlineFallback = true,
                 )
             } else {
@@ -3683,7 +3730,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         soleOwner = false,
                         otherListeners = emptyList(),
                         ownPlaylists = emptyList(),
-                        blockReason = "Could not verify household listeners right now — confirming will unstar and hide from your mixes safely.",
+                        blockReason = "Could not verify household listeners right now. Confirming will unstar and hide from your mixes safely.",
                         offlineFallback = true,
                     )
                 }
@@ -4163,7 +4210,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val cfg = _uiState.value.config
         if (cfg.offlineOnly || !cfg.isConfigured) {
-            showNotice("Connect online to edit Taste DNA")
+            showNotice("Connect online to edit Taste & Weather")
             return
         }
         val mySessionGen = sessionGen.get()
@@ -4201,7 +4248,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
                         return@fold
                     }
-                    showNotice("Updated Taste DNA")
+                    showNotice("Taste & Weather settings saved")
                     val latestCfg = _uiState.value.config
                     refreshRemoteDiscoveryData(latestCfg)
                 },
@@ -4209,7 +4256,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (sessionGen.get() != mySessionGen || !_uiState.value.config.isConfigured) {
                         return@fold
                     }
-                    showNotice(err.localizedMessage ?: "Failed to update Taste DNA", isError = true)
+                    showNotice(err.localizedMessage ?: "Failed to update Taste & Weather", isError = true)
                 },
             )
         }
@@ -6914,6 +6961,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 state.copy(
                     contextualMixes = nextMixes,
+                    lastDiscoveryUpdatedMs = if (applyMixes && filteredMixes != null) {
+                        System.currentTimeMillis()
+                    } else {
+                        state.lastDiscoveryUpdatedMs
+                    },
                     selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                     hasLoadedDiscoveryMeta = if (applyMixes) true else state.hasLoadedDiscoveryMeta,
                     cultureProfile = nextProfile,
@@ -7017,6 +7069,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         state.copy(
                             contextualMixes = nextMixes,
+                            lastDiscoveryUpdatedMs = System.currentTimeMillis(),
                             selectedMixDetail = syncSelectedMixDetail(state.selectedMixDetail, nextMixes),
                             hasLoadedDiscoveryMeta = true,
                         )

@@ -19,10 +19,11 @@ pub use command_palette::{
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
 pub use i18n::{
-    discovery_days_remaining, format_candidate_reason, format_mix_subtitle, format_mix_title,
-    format_mix_window_badge, percent_encode_param, subsonic_cover_art_url, subsonic_rest_url,
-    subsonic_stream_url, subsonic_stream_url_transcode, web_cover_art_url,
-    AUTOPLAY_BLOCKED_RESUME_LABEL, AUTOPLAY_BLOCKED_RESUME_TOOLTIP, DISCOVERY_PREVIEW_BADGE_LABEL,
+    discovery_days_remaining, format_candidate_reason, format_daily_mix_tags, format_decade_label,
+    format_mix_subtitle, format_mix_title, format_mix_window_badge, format_rolling_profile_label,
+    percent_encode_param, subsonic_cover_art_url, subsonic_rest_url, subsonic_stream_url,
+    subsonic_stream_url_transcode, web_cover_art_url, AUTOPLAY_BLOCKED_RESUME_LABEL,
+    AUTOPLAY_BLOCKED_RESUME_TOOLTIP, DISCOVERY_PREVIEW_BADGE_LABEL,
     DISCOVERY_PREVIEW_BADGE_TOOLTIP,
 };
 pub use lyrics::{

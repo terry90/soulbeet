@@ -1,17 +1,16 @@
-//! Studio Home view: Quick-Resume grid, active Seasonal Hero with live steering,
-//! inline Discovery Triage strip, Contextual & Rolling Mixes shelf, and Jump Back In.
+//! Studio Home view: Quick-Resume grid, compact Right Now (max 3 active moments),
+//! 1-line Discovery Triage banner, Core Daily Mixes preview row, and Starred Favorites.
 
 use dioxus::prelude::*;
-use shared::recommendation::{ContextualMixKind, CultureSteering};
 use shared::system::{HealthLevel, NavidromeStatus, SystemHealth};
 use ui::{
-    format_mix_subtitle, format_mix_title, format_mix_window_badge, normalize_mix_slug,
-    resolve_playlist_mix_sleeve_slug, use_player, use_system_health, ArtFallbackKind, CoverImage,
-    IconArrowRight, IconCheck, IconCompass, IconLibrary, IconPlay, IconShieldAlert, IconSparkles,
-    IconX, LibraryImportModal, MixSleeveShelves, PlaylistArtwork, PlaylistCategory,
-    SeasonalHeroCard, TrackRow, TrackRowState,
+    normalize_mix_slug, partition_discover_mixes, resolve_playlist_mix_sleeve_slug, use_player,
+    use_system_health, ArtFallbackKind, CoverImage, IconArrowRight, IconCheck, IconCompass,
+    IconLibrary, IconPlay, IconShieldAlert, IconSparkles, IconX, LibraryImportModal,
+    PlaylistArtwork, PlaylistCategory, TrackRow, TrackRowState,
 };
 
+use super::discover_cards::{DailyMixCard, MomentSleeveCard, SeasonalSpotlightStrip};
 use crate::auth::use_auth;
 use crate::navidrome_web::{fetch_album_tracks, fetch_playlist_tracks};
 use crate::views::{SettingsTab, SettingsTabRequest};
@@ -650,24 +649,7 @@ pub fn HomePage() -> Element {
         let progress = studio.discovery_progress.read();
         ui::overlay_mix_preparation(&raw_mixes, progress.as_ref())
     };
-    let seasonal = mixes
-        .iter()
-        .find(|m| m.kind == ContextualMixKind::Seasonal && (m.track_count > 0 || m.is_preparing()))
-        .cloned();
-    let hero_slug = seasonal.as_ref().map(|h| h.slug.as_str());
-    let moment_and_rolling: Vec<_> = mixes
-        .iter()
-        .filter(|m| {
-            Some(m.slug.as_str()) != hero_slug && m.kind != ContextualMixKind::Seasonal
-        })
-        .cloned()
-        .collect();
-
-    let culture = studio.culture_profile.read().clone();
-    let local_code = culture
-        .effective_country()
-        .unwrap_or("LOCAL")
-        .to_ascii_uppercase();
+    let groups = partition_discover_mixes(&mixes);
 
     let visible_triage = studio.visible_triage_tracks();
 
@@ -943,121 +925,88 @@ pub fn HomePage() -> Element {
                 }
             }
 
-            // 2. Active Seasonal Hero Card (with live Culture Ratio Steering)
-            if let Some(pack) = seasonal {
+            // 2. Compact 1-Line Discovery Triage Banner (only when pending tracks exist)
+            if !visible_triage.is_empty() {
                 {
-                    let slug_play = pack.slug.clone();
-                    let slug_open = pack.slug.clone();
-                    let slug_steer = pack.slug.clone();
-                    let local_ratio = pack
-                        .local_pct
-                        .map(|p| f32::from(p) / 100.0)
-                        .unwrap_or(culture.local_culture_ratio);
-                    let pack_country = pack
-                        .country_code
-                        .clone()
-                        .unwrap_or_else(|| local_code.clone());
-                    let hero_is_active = active_mix_slug
-                        .as_deref()
-                        .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&pack.slug));
+                    let count = visible_triage.len();
+                    let noun = if count == 1 { "track" } else { "tracks" };
                     rsx! {
-                        SeasonalHeroCard {
-                            title: format_mix_title(&pack),
-                            subtitle: format_mix_subtitle(&pack),
-                            window_badge: format_mix_window_badge(&pack),
-                            mix_slug: Some(pack.slug.clone()),
-                            track_count: pack.track_count,
-                            local_ratio,
-                            local_label: pack_country,
-                            steering: pack.steering.unwrap_or(CultureSteering::Balanced),
-                            exclude_from_core_taste: pack.exclude_from_core_taste,
-                            is_active: hero_is_active,
-                            preparing_label: pack.preparation_status_label(),
-                            preparing_active: pack.is_actively_preparing(),
-                            preparing_queued: pack.is_queued(),
-                            on_play: move |_| studio.play_contextual_mix(auth, player, slug_play.clone()),
-                            on_open: move |_| {
-                                nav.push(Route::MixDetailPage { slug: slug_open.clone() });
-                            },
-                            on_steer: move |next| studio.steer_seasonal_mix(auth, slug_steer.clone(), next),
+                        section {
+                            aria_label: "Pending discovery tracks",
+                            class: "rounded-[12px] bg-beet-surface-low border border-beet-accent/25 px-3.5 sm:px-4 py-2.5 flex items-center justify-between gap-3 min-w-0",
+                            div { class: "flex items-center gap-2.5 min-w-0 flex-1",
+                                span { class: "w-7 h-7 rounded-full bg-beet-accent-surface text-beet-accent-text flex items-center justify-center shrink-0",
+                                    IconSparkles { size: 14 }
+                                }
+                                p { class: "text-[13px] font-medium text-beet-text-primary truncate",
+                                    span { class: "tabular-nums-mono font-semibold text-beet-accent-text", "{count} " }
+                                    "fresh discovery {noun} ready to review"
+                                }
+                            }
+                            Link {
+                                to: Route::DiscoverPage {},
+                                class: "inline-flex items-center gap-1 min-h-[44px] sm:min-h-[36px] px-3 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-[12px] font-semibold text-beet-accent-text hover:brightness-110 transition-[filter] shrink-0",
+                                span { "Review" }
+                                IconArrowRight { size: 13 }
+                            }
                         }
                     }
                 }
             }
 
-            // 3. Inline Pending Discovery Triage Callout & Strip
-            if !visible_triage.is_empty() {
-                section { class: "rounded-[12px] bg-beet-surface-low border border-beet-border-subtle p-4 sm:p-5 space-y-3",
-                    div { class: "flex flex-wrap items-center justify-between gap-2",
-                        div { class: "flex items-center gap-2",
-                            IconSparkles { size: 16, class: "text-beet-accent-text".to_string() }
-                            h2 { class: "text-[17px] font-semibold text-beet-text-primary",
-                                "Discovery Triage"
+            // 3. Compact Right Now (slim Seasonal Spotlight + max 3 active Moments)
+            if groups.seasonal.is_some() || !groups.primary_moments.is_empty() {
+                {
+                    let moments_grid_desktop = match groups.primary_moments.len() {
+                        1 => "md:grid-cols-1 md:max-w-[360px]",
+                        2 => "md:grid-cols-2",
+                        _ => "md:grid-cols-3",
+                    };
+                    let active_norm = active_mix_slug.as_deref().map(normalize_mix_slug);
+                    let is_active_slug = |slug: &str| {
+                        active_norm
+                            .as_deref()
+                            .is_some_and(|a| a == normalize_mix_slug(slug))
+                    };
+                    rsx! {
+                        section { class: "space-y-3.5 min-w-0",
+                            div { class: "flex items-center justify-between gap-2",
+                                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                    "Right Now"
+                                }
+                                Link {
+                                    to: Route::DiscoverPage {},
+                                    class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary shrink-0",
+                                    span { "Explore Discover" }
+                                    IconArrowRight { size: 13 }
+                                }
                             }
-                            span { class: "px-2 py-0.5 rounded-full bg-beet-accent-surface border border-beet-accent/30 text-beet-accent-text tabular-nums-mono text-[11px] font-semibold",
-                                "{visible_triage.len()} PENDING"
-                            }
-                        }
-                        Link {
-                            to: Route::DiscoverPage {},
-                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-accent-text hover:underline",
-                            span { "Open Triage Deck" }
-                            IconArrowRight { size: 13 }
-                        }
-                    }
 
-                    div { class: "space-y-1", role: "list", aria_label: "Pending discovery tracks",
-                        for dt in visible_triage.iter().take(4) {
-                            {
-                                let track = studio.track_from_discovery(dt);
-                                let is_playing = !track.id.is_empty() && player.is_track_playing(&track.id);
-                                let triage_for_row = visible_triage.clone();
-                                let t_play = track.clone();
-                                let t_next = track.clone();
-                                let t_queue = track.clone();
-                                let t_pl = track.clone();
-                                let t_keep = track.clone();
-                                let t_drop = track.clone();
-                                let t_rate = track.clone();
-                                let t_inspect = track.clone();
-                                rsx! {
-                                    TrackRow {
-                                        key: "home-triage-{dt.id}",
-                                        title: track.title.clone(),
-                                        artist: track.artist.clone(),
-                                        album: track.album.clone(),
-                                        cover_art_url: track.cover_art_url.clone(),
-                                        is_playing,
-                                        state: TrackRowState::PendingDiscovery {
-                                            days_remaining: track.days_remaining,
-                                            reason_label: track.reason_label.clone(),
-                                            rating: track.rating,
-                                        },
-                                        on_play: move |_| {
-                                            studio.play_or_toggle_triage(
-                                                player,
-                                                &triage_for_row,
-                                                &t_play,
-                                                false,
-                                            )
-                                        },
-                                        on_play_next: move |_| {
-                                            player.enqueue_next(t_next.clone());
-                                            studio.show_toast(format!("Playing \"{}\" next", t_next.title));
-                                        },
-                                        on_add_to_queue: move |_| {
-                                            player.enqueue_last(t_queue.clone());
-                                            studio.show_toast(format!("Added \"{}\" to queue", t_queue.title));
-                                        },
-                                        on_add_to_playlist: move |_| {
-                                            studio.open_add_to_playlist(t_pl.title.clone(), vec![t_pl.id.clone()]);
-                                        },
-                                        on_artist_click: move |artist| studio.navigate_to_artist(nav, artist),
-                                        on_album_click: move |album| studio.navigate_to_album(nav, album),
-                                        on_keep: move |_| studio.keep_track(auth, player, t_keep.clone()),
-                                        on_drop: move |_| studio.drop_track(auth, player, t_drop.clone()),
-                                        on_rate: move |r| studio.rate_track(auth, player, t_rate.clone(), r),
-                                        on_inspect: move |_| studio.inspect_track(auth, t_inspect.clone()),
+                            if let Some(ref pack) = groups.seasonal {
+                                SeasonalSpotlightStrip {
+                                    pack: pack.clone(),
+                                    is_active: is_active_slug(&pack.slug),
+                                    on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
+                                    on_open: move |slug| {
+                                        nav.push(Route::MixDetailPage { slug });
+                                    },
+                                }
+                            }
+
+                            if !groups.primary_moments.is_empty() {
+                                div { class: "flex md:grid {moments_grid_desktop} gap-3 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar -mx-1 px-1 pb-1 md:mx-0 md:px-0 md:pb-0",
+                                    for (idx, mix) in groups.primary_moments.iter().enumerate() {
+                                        MomentSleeveCard {
+                                            key: "home-rn-{idx}-{mix.slug}",
+                                            mix: mix.clone(),
+                                            id_prefix: format!("home-rn-{idx}"),
+                                            is_active: is_active_slug(&mix.slug),
+                                            class: "shrink-0 w-[264px] sm:w-[280px] md:w-auto snap-start".to_string(),
+                                            on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
+                                            on_open: move |slug| {
+                                                nav.push(Route::MixDetailPage { slug });
+                                            },
+                                        }
                                     }
                                 }
                             }
@@ -1066,25 +1015,50 @@ pub fn HomePage() -> Element {
                 }
             }
 
-            // 4. Contextual & Rolling Mixes Split-Shelf (Right Now wide + From Your Collection square)
-            if !moment_and_rolling.is_empty() {
-                MixSleeveShelves {
-                    mixes: moment_and_rolling,
-                    id_prefix: "home".to_string(),
-                    show_owned_pct: true,
-                    active_mix_slug: active_mix_slug.clone(),
-                    header_action: Some(rsx! {
-                        Link {
-                            to: Route::DiscoverPage {},
-                            class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary",
-                            span { "Explore Discover" }
-                            IconArrowRight { size: 13 }
+            // 4. Compact Daily Mixes Preview Row (Core daily mixes only, silently omitted when empty)
+            if !groups.core_daily_mixes.is_empty() {
+                {
+                    let daily_grid_desktop = match groups.core_daily_mixes.len() {
+                        1 => "md:grid-cols-1 md:max-w-[340px]",
+                        2 => "md:grid-cols-2",
+                        _ => "md:grid-cols-3",
+                    };
+                    let active_norm = active_mix_slug.as_deref().map(normalize_mix_slug);
+                    let is_active_slug = |slug: &str| {
+                        active_norm
+                            .as_deref()
+                            .is_some_and(|a| a == normalize_mix_slug(slug))
+                    };
+                    rsx! {
+                        section { class: "space-y-3.5 min-w-0",
+                            div { class: "flex items-center justify-between gap-2",
+                                h2 { class: "text-[18px] font-semibold tracking-[-0.015em] text-beet-text-primary",
+                                    "Daily Mixes"
+                                }
+                                Link {
+                                    to: Route::DiscoverPage {},
+                                    class: "inline-flex items-center gap-1 text-[12px] font-medium text-beet-text-tertiary hover:text-beet-text-primary shrink-0",
+                                    span { "See all" }
+                                    IconArrowRight { size: 13 }
+                                }
+                            }
+                            div { class: "flex md:grid {daily_grid_desktop} gap-3 overflow-x-auto md:overflow-visible snap-x snap-mandatory no-scrollbar -mx-1 px-1 pb-1 md:mx-0 md:px-0 md:pb-0",
+                                for (idx, mix) in groups.core_daily_mixes.iter().enumerate() {
+                                    DailyMixCard {
+                                        key: "home-dm-{idx}-{mix.slug}",
+                                        mix: mix.clone(),
+                                        id_prefix: format!("home-dm-{idx}"),
+                                        is_active: is_active_slug(&mix.slug),
+                                        class: "shrink-0 w-[236px] md:w-auto snap-start".to_string(),
+                                        on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
+                                        on_open: move |slug| {
+                                            nav.push(Route::MixDetailPage { slug });
+                                        },
+                                    }
+                                }
+                            }
                         }
-                    }),
-                    on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
-                    on_open: move |slug| {
-                        nav.push(Route::MixDetailPage { slug });
-                    },
+                    }
                 }
             }
 

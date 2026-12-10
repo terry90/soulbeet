@@ -8741,6 +8741,7 @@ async fn discovery_sync_falls_back_from_pending_404_to_triage_and_fetches_contex
                     preparation_phase: Some(ProfilePhase::Downloading),
                     preparation_current: Some(3),
                     preparation_total: Some(15),
+                    taste_island: None,
                 }])
             }),
         )
@@ -8835,6 +8836,417 @@ async fn discovery_sync_falls_back_from_pending_404_to_triage_and_fetches_contex
     core.set_offline_only(true);
     let offline_err = core.fetch_contextual_mixes().await.unwrap_err();
     assert!(matches!(offline_err, CoreError::Offline(_)));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn sync_preserves_server_triage_order_and_caches_more_than_12_mixes_with_taste_islands() {
+    use shared::recommendation::{
+        ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary, ContextualMixTrack,
+        TasteIslandMeta, TasteIslandSpecialty,
+    };
+
+    let base_holder: Arc<tokio::sync::Mutex<String>> = Arc::new(tokio::sync::Mutex::new(String::new()));
+    let base_for_bootstrap = Arc::clone(&base_holder);
+
+    // Build 15 contextual mixes: 10 regular moments, 4 Taste Islands (indices 10..14, past old
+    // `.take(12)` cap), and 1 rolling mix.
+    let mut mixes: Vec<ContextualMixSummary> = Vec::new();
+    for i in 0..10 {
+        let slug = if i == 0 {
+            "drive".to_string()
+        } else {
+            format!("moment_{i}")
+        };
+        mixes.push(ContextualMixSummary {
+            slug: slug.clone(),
+            kind: ContextualMixKind::Moment,
+            i18n_key: format!("mix.moment.{slug}"),
+            custom_name: None,
+            custom_description: None,
+            built_in: true,
+            country_code: None,
+            local_pct: None,
+            owned_pct: 100,
+            offline_priority: i == 0,
+            exclude_from_core_taste: false,
+            steering: None,
+            active_from: None,
+            active_until: None,
+            expires_at: None,
+            navidrome_playlist_id: None,
+            weather_badge: None,
+            track_count: 2,
+            target_tracks: 25,
+            valid_until_unix_ms: None,
+            preparation_state: None,
+            preparation_phase: None,
+            preparation_current: None,
+            preparation_total: None,
+            taste_island: None,
+        });
+    }
+    for ord in 1..=3u8 {
+        mixes.push(ContextualMixSummary {
+            slug: format!("taste_island_core_{ord}"),
+            kind: ContextualMixKind::Moment,
+            i18n_key: "mix.taste_island.core".to_string(),
+            custom_name: None,
+            custom_description: None,
+            built_in: true,
+            country_code: None,
+            local_pct: None,
+            owned_pct: 100,
+            offline_priority: false,
+            exclude_from_core_taste: false,
+            steering: None,
+            active_from: None,
+            active_until: None,
+            expires_at: None,
+            navidrome_playlist_id: None,
+            weather_badge: None,
+            track_count: 2,
+            target_tracks: 25,
+            valid_until_unix_ms: None,
+            preparation_state: None,
+            preparation_phase: None,
+            preparation_current: None,
+            preparation_total: None,
+            taste_island: Some(TasteIslandMeta {
+                island_index: ord,
+                specialty: None,
+                anchor_artists: vec![format!("Anchor {ord}A"), format!("Anchor {ord}B")],
+                top_tags: vec!["Indie Rock".into(), "Dream Pop".into()],
+                pool_size: 40 + u32::from(ord),
+                avg_bpm: Some(115),
+                avg_energy_pct: Some(64),
+            }),
+        });
+    }
+    mixes.push(ContextualMixSummary {
+        slug: "taste_island_specialty_musical".to_string(),
+        kind: ContextualMixKind::Moment,
+        i18n_key: "mix.taste_island.specialty.musical".to_string(),
+        custom_name: None,
+        custom_description: None,
+        built_in: true,
+        country_code: None,
+        local_pct: None,
+        owned_pct: 100,
+        offline_priority: false,
+        exclude_from_core_taste: true,
+        steering: None,
+        active_from: None,
+        active_until: None,
+        expires_at: None,
+        navidrome_playlist_id: None,
+        weather_badge: None,
+        track_count: 2,
+        target_tracks: 25,
+        valid_until_unix_ms: None,
+        preparation_state: None,
+        preparation_phase: None,
+        preparation_current: None,
+        preparation_total: None,
+        taste_island: Some(TasteIslandMeta {
+            island_index: 0,
+            specialty: Some(TasteIslandSpecialty::Musical),
+            anchor_artists: vec!["Original Broadway Cast".into()],
+            top_tags: vec!["Musical".into(), "Showtunes".into()],
+            pool_size: 18,
+            avg_bpm: Some(106),
+            avg_energy_pct: Some(58),
+        }),
+    });
+    mixes.push(ContextualMixSummary {
+        slug: "balanced".to_string(),
+        kind: ContextualMixKind::Rolling,
+        i18n_key: "mix.rolling.balanced".to_string(),
+        custom_name: None,
+        custom_description: None,
+        built_in: true,
+        country_code: None,
+        local_pct: None,
+        owned_pct: 0,
+        offline_priority: false,
+        exclude_from_core_taste: false,
+        steering: None,
+        active_from: None,
+        active_until: None,
+        expires_at: None,
+        navidrome_playlist_id: None,
+        weather_badge: None,
+        track_count: 4,
+        target_tracks: 15,
+        valid_until_unix_ms: None,
+        preparation_state: None,
+        preparation_phase: None,
+        preparation_current: None,
+        preparation_total: None,
+        taste_island: None,
+    });
+
+    let mixes_for_list = mixes.clone();
+    let mixes_for_playlist = mixes.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/client/bootstrap",
+            get(move || {
+                let base_for_bootstrap = Arc::clone(&base_for_bootstrap);
+                async move {
+                    let base = base_for_bootstrap.lock().await.clone();
+                    Json(json!({
+                        "user_id": "u-ti",
+                        "username": "alice",
+                        "role": "member",
+                        "navidrome_url": base,
+                        "navidrome_username": "alice",
+                        "navidrome_subsonic_salt": "salt",
+                        "navidrome_subsonic_token": "tok",
+                        "navidrome_linked": true,
+                        "discovery_enabled": true
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/triage",
+            get(|| async {
+                // Server returns tracks in a specific reranked order independent of created_at.
+                Json(json!([
+                    {
+                        "id": "dt-rank-1",
+                        "song_id": "song-t1",
+                        "artist": "First Artist",
+                        "title": "Top Pick",
+                        "album": "Single",
+                        "path": "/music/alice/Discovery/Balanced/1.flac",
+                        "profile": "Balanced",
+                        "status": "pending",
+                        "created_at": "2026-06-10 00:00:00",
+                        "exclude_from_core_taste": false
+                    },
+                    {
+                        "id": "dt-rank-2",
+                        "song_id": "song-t2",
+                        "artist": "Second Artist",
+                        "title": "Second Pick",
+                        "album": "Single",
+                        "path": "/music/alice/Discovery/Balanced/2.flac",
+                        "profile": "Balanced",
+                        "status": "pending",
+                        "created_at": "2026-06-15 00:00:00",
+                        "exclude_from_core_taste": false
+                    },
+                    {
+                        "id": "dt-rank-3",
+                        "song_id": "song-t3",
+                        "artist": "Third Artist",
+                        "title": "Third Pick",
+                        "album": "Single",
+                        "path": "/music/alice/Discovery/Balanced/3.flac",
+                        "profile": "Balanced",
+                        "status": "pending",
+                        "created_at": "2026-06-12 00:00:00",
+                        "exclude_from_core_taste": false
+                    },
+                    {
+                        "id": "dt-rank-4",
+                        "song_id": "song-t4",
+                        "artist": "Fourth Artist",
+                        "title": "Fourth Pick",
+                        "album": "Single",
+                        "path": "/music/alice/Discovery/Balanced/4.flac",
+                        "profile": "Balanced",
+                        "status": "pending",
+                        "created_at": "2026-06-14 00:00:00",
+                        "exclude_from_core_taste": false
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/api/discovery/contextual-mixes",
+            get(move || {
+                let mixes = mixes_for_list.clone();
+                async move { Json(mixes) }
+            }),
+        )
+        .route(
+            "/api/discovery/contextual-mixes/playlist",
+            get(move |axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>| {
+                let mixes = mixes_for_playlist.clone();
+                async move {
+                    let slug = params.get("slug").cloned().unwrap_or_default();
+                    let summary = mixes
+                        .into_iter()
+                        .find(|m| m.slug == slug)
+                        .expect("requested known mix slug");
+                    Json(ContextualMixPlaylist {
+                        summary,
+                        tracks: vec![
+                            ContextualMixTrack {
+                                song_id: format!("song-{slug}-1"),
+                                discovery_track_id: None,
+                                artist: "Band A".into(),
+                                title: format!("{slug} Track 1"),
+                                album: Some("Album A".into()),
+                                duration_s: Some(200),
+                                owned: true,
+                                rating: Some(5),
+                                starred: true,
+                                reason: None,
+                                culture_bucket: None,
+                                suffix: Some("flac".into()),
+                                content_type: Some("audio/flac".into()),
+                            },
+                            ContextualMixTrack {
+                                song_id: format!("song-{slug}-2"),
+                                discovery_track_id: None,
+                                artist: "Band B".into(),
+                                title: format!("{slug} Track 2"),
+                                album: Some("Album B".into()),
+                                duration_s: Some(210),
+                                owned: true,
+                                rating: Some(4),
+                                starred: false,
+                                reason: None,
+                                culture_bucket: None,
+                                suffix: Some("flac".into()),
+                                content_type: Some("audio/flac".into()),
+                            },
+                        ],
+                        prefetch_candidates: Vec::new(),
+                    })
+                }
+            }),
+        )
+        .route(
+            "/rest/getArtists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "artists": { "index": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getAlbumList2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "albumList2": { "album": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getPlaylists",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "playlists": { "playlist": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getStarred2",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "starred2": {}
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/getGenres",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "genres": { "genre": [] }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/rest/search3",
+            get(|| async {
+                Json(json!({
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "searchResult3": {}
+                    }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    *base_holder.lock().await = base_url.clone();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    core.sync_now(true).await.unwrap();
+
+    // 1. Server reranked triage order is preserved verbatim via descending updated_at.
+    let triage = core.list_triage_queue_only(true).await.unwrap();
+    let triage_ids: Vec<&str> = triage.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        triage_ids,
+        vec!["dt-rank-1", "dt-rank-2", "dt-rank-3", "dt-rank-4"]
+    );
+
+    // 2. More than 12 mixes (including Taste Islands at indices 12 and 13) are materialized in SQLite.
+    let playlists = core.list_playlists().await.unwrap();
+    let by_id: std::collections::HashMap<&str, &client_core::models::LocalPlaylist> =
+        playlists.iter().map(|p| (p.id.as_str(), p)).collect();
+    assert_eq!(
+        playlists.iter().filter(|p| p.id.starts_with("mix:")).count(),
+        14,
+        "all 10 moments + 4 taste islands (> 12) must sync into local SQLite playlists"
+    );
+    assert_eq!(by_id["mix:taste_island_core_1"].name, "Daily Mix 1");
+    assert_eq!(by_id["mix:taste_island_core_3"].name, "Daily Mix 3");
+    assert_eq!(
+        by_id["mix:taste_island_specialty_musical"].name,
+        "Musicals & Showtunes"
+    );
+
+    // 3. fetch_contextual_mixes preserves full TasteIslandMeta fields.
+    let fetched = core.fetch_contextual_mixes().await.unwrap();
+    assert_eq!(fetched.len(), 15);
+    let musical = fetched
+        .iter()
+        .find(|m| m.slug == "taste_island_specialty_musical")
+        .unwrap();
+    let meta = musical.taste_island.as_ref().unwrap();
+    assert_eq!(meta.island_index, 0);
+    assert_eq!(meta.specialty, Some(TasteIslandSpecialty::Musical));
+    assert_eq!(meta.anchor_artists, vec!["Original Broadway Cast"]);
+    assert_eq!(meta.top_tags, vec!["Musical", "Showtunes"]);
+    assert_eq!(meta.pool_size, 18);
 
     server.abort();
 }

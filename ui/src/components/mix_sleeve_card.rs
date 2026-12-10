@@ -134,37 +134,228 @@ pub(crate) fn next_svg_instance_id() -> u64 {
     NEXT_SVG_INSTANCE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Split-shelf destination for curated mix cards on Discover.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MixShelfBucket {
-    /// Live weather, time-of-day, day-of-week, Drive Mix, secondary seasonal, and custom mixes.
-    RightNow,
-    /// Smart library rules (Forgotten Gems, Fresh Arrivals), decade capsules, and rolling mixes.
-    Collection,
+/// Minimum library track count required for a decade sleeve to appear inside Time Capsules.
+pub const MIN_DECADE_CAPSULE_TRACKS: u32 = 10;
+
+/// Returns `true` when `slug` identifies a decade time-capsule mix (e.g. `decade_80s`, `decade_2000s`).
+pub fn is_decade_slug(slug: &str) -> bool {
+    normalize_slug(slug).starts_with("decade_")
 }
 
-/// Classifies a contextual mix into either the `RightNow` wide shelf or the `Collection`
-/// square sleeve shelf.
-pub fn classify_mix_shelf(summary: &ContextualMixSummary) -> MixShelfBucket {
-    if summary.kind == ContextualMixKind::Rolling {
-        return MixShelfBucket::Collection;
+/// Returns `true` when `slug` identifies a vault smart-library mix (`forgotten_gems` or `fresh_arrivals`).
+pub fn is_vault_slug(slug: &str) -> bool {
+    matches!(
+        normalize_slug(slug).as_str(),
+        "forgotten_gems" | "fresh_arrivals"
+    )
+}
+
+/// Returns `true` when `slug` identifies a weather-reactive moment mix.
+pub fn is_weather_moment_slug(slug: &str) -> bool {
+    matches!(
+        normalize_slug(slug).as_str(),
+        "rainy_day" | "snow_day" | "storm_night" | "sunny_day"
+    )
+}
+
+fn is_time_of_day_moment_slug(slug: &str) -> bool {
+    matches!(
+        normalize_slug(slug).as_str(),
+        "morning"
+            | "focus"
+            | "evening_unwind"
+            | "dinner_groove"
+            | "late_night"
+            | "friday_night"
+            | "sunday_morning"
+    )
+}
+
+fn decade_sort_year(slug: &str) -> u16 {
+    let norm = normalize_slug(slug);
+    let suffix = norm.strip_prefix("decade_").unwrap_or("");
+    match suffix {
+        "50s" | "1950s" => 1950,
+        "60s" | "1960s" => 1960,
+        "70s" | "1970s" => 1970,
+        "80s" | "1980s" => 1980,
+        "90s" | "1990s" => 1990,
+        "00s" | "2000s" => 2000,
+        "10s" | "2010s" => 2010,
+        "20s" | "2020s" => 2020,
+        other => other
+            .trim_end_matches('s')
+            .parse::<u16>()
+            .unwrap_or(9999),
     }
-    match normalize_slug(&summary.slug).as_str() {
-        "forgotten_gems" | "fresh_arrivals" | "decade_80s" | "decade_90s" | "decade_2000s" => {
-            MixShelfBucket::Collection
+}
+
+fn rolling_sort_rank(slug: &str) -> u8 {
+    match normalize_slug(slug).as_str() {
+        "balanced" | "weekly_radar" => 0,
+        "conservative" | "comfort" => 1,
+        "adventurous" | "deep_cuts" => 2,
+        _ => 3,
+    }
+}
+
+/// Selects up to `limit` primary active Moment mixes in priority order:
+/// 1. Drive Mix (or offline-priority moment)
+/// 2. Active Weather mix (if present)
+/// 3. Primary Time-of-Day / Day-of-Week mix
+/// 4. Backfill remaining slots from other active moments in their original order.
+pub fn select_primary_moments(
+    moments: &[ContextualMixSummary],
+    limit: usize,
+) -> Vec<ContextualMixSummary> {
+    if limit == 0 || moments.is_empty() {
+        return Vec::new();
+    }
+    let mut picked: Vec<ContextualMixSummary> = Vec::with_capacity(limit.min(moments.len()));
+    let push_if_new = |out: &mut Vec<ContextualMixSummary>, candidate: &ContextualMixSummary| {
+        if out.len() < limit && !out.iter().any(|m| m.slug == candidate.slug) {
+            out.push(candidate.clone());
         }
-        _ => MixShelfBucket::RightNow,
+    };
+
+    if let Some(drive) = moments
+        .iter()
+        .find(|m| normalize_slug(&m.slug) == "drive" || m.offline_priority)
+    {
+        push_if_new(&mut picked, drive);
     }
+    if let Some(weather) = moments
+        .iter()
+        .find(|m| is_weather_moment_slug(&m.slug) || m.weather_badge.is_some())
+    {
+        push_if_new(&mut picked, weather);
+    }
+    if let Some(tod) = moments
+        .iter()
+        .find(|m| is_time_of_day_moment_slug(&m.slug))
+    {
+        push_if_new(&mut picked, tod);
+    }
+    for m in moments {
+        if picked.len() >= limit {
+            break;
+        }
+        push_if_new(&mut picked, m);
+    }
+    picked
+}
+
+/// Partitioned mix collections driving the uncluttered Discover & Home layouts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DiscoverMixGroups {
+    pub seasonal: Option<ContextualMixSummary>,
+    pub primary_moments: Vec<ContextualMixSummary>,
+    pub all_moments: Vec<ContextualMixSummary>,
+    pub core_daily_mixes: Vec<ContextualMixSummary>,
+    pub specialty_daily_mixes: Vec<ContextualMixSummary>,
+    pub rolling_mixes: Vec<ContextualMixSummary>,
+    pub forgotten_gems: Option<ContextualMixSummary>,
+    pub fresh_arrivals: Option<ContextualMixSummary>,
+    pub qualifying_decades: Vec<ContextualMixSummary>,
+}
+
+/// Partitions active contextual mixes into the 3 calm Discover zones:
+/// Right Now (seasonal + prioritized moments), Your Sound (core/specialty daily mixes + rolling),
+/// and From Your Vault (Forgotten Gems, Fresh Arrivals, and qualifying decade capsules).
+pub fn partition_discover_mixes(mixes: &[ContextualMixSummary]) -> DiscoverMixGroups {
+    let mut groups = DiscoverMixGroups::default();
+    let mut raw_moments: Vec<ContextualMixSummary> = Vec::new();
+
+    for mix in mixes {
+        if mix.kind == ContextualMixKind::Seasonal {
+            if groups.seasonal.is_none() && (mix.track_count > 0 || mix.is_preparing()) {
+                groups.seasonal = Some(mix.clone());
+            }
+            continue;
+        }
+        if mix.kind == ContextualMixKind::Rolling {
+            groups.rolling_mixes.push(mix.clone());
+            continue;
+        }
+        if mix.is_taste_island() {
+            let is_specialty = mix
+                .taste_island
+                .as_ref()
+                .and_then(|meta| meta.specialty)
+                .is_some()
+                || normalize_slug(&mix.slug).starts_with("taste_island_specialty_");
+            if is_specialty {
+                groups.specialty_daily_mixes.push(mix.clone());
+            } else {
+                groups.core_daily_mixes.push(mix.clone());
+            }
+            continue;
+        }
+        let norm = normalize_slug(&mix.slug);
+        match norm.as_str() {
+            "forgotten_gems" => {
+                if groups.forgotten_gems.is_none() {
+                    groups.forgotten_gems = Some(mix.clone());
+                }
+            }
+            "fresh_arrivals" => {
+                if groups.fresh_arrivals.is_none() {
+                    groups.fresh_arrivals = Some(mix.clone());
+                }
+            }
+            _ if is_decade_slug(&norm) => {
+                if mix.track_count >= MIN_DECADE_CAPSULE_TRACKS {
+                    groups.qualifying_decades.push(mix.clone());
+                }
+            }
+            _ => {
+                raw_moments.push(mix.clone());
+            }
+        }
+    }
+
+    groups.primary_moments = select_primary_moments(&raw_moments, 3);
+    groups.all_moments = groups.primary_moments.clone();
+    for m in raw_moments {
+        if !groups.all_moments.iter().any(|existing| existing.slug == m.slug) {
+            groups.all_moments.push(m);
+        }
+    }
+
+    groups.core_daily_mixes.sort_by_key(|m| {
+        m.taste_island
+            .as_ref()
+            .map(|meta| meta.island_index)
+            .unwrap_or(u8::MAX)
+    });
+    groups
+        .rolling_mixes
+        .sort_by_key(|m| rolling_sort_rank(&m.slug));
+    groups
+        .qualifying_decades
+        .sort_by_key(|m| decade_sort_year(&m.slug));
+
+    groups
 }
 
 /// Compact pill tag displayed in the top-left of a mix sleeve card.
 ///
 /// Intentionally never renders temperature readouts or weather telemetry.
 pub fn format_mix_sleeve_tag(summary: &ContextualMixSummary) -> &'static str {
+    if summary.is_taste_island() {
+        let is_specialty = summary
+            .taste_island
+            .as_ref()
+            .and_then(|meta| meta.specialty)
+            .is_some()
+            || normalize_slug(&summary.slug).starts_with("taste_island_specialty_");
+        return if is_specialty { "SPECIALTY" } else { "DAILY MIX" };
+    }
     match normalize_slug(&summary.slug).as_str() {
         "decade_80s" => "1980S",
         "decade_90s" => "1990S",
         "decade_2000s" => "2000S",
+        "time_capsules" => "TIME CAPSULES",
         "forgotten_gems" => "VAULT",
         "fresh_arrivals" => "NEW",
         "friday_night" => "WEEKEND",
@@ -459,6 +650,15 @@ pub fn resolve_playlist_mix_sleeve_slug(
         "late summer reset" => Some("late_summer_reset"),
         "autumn" | "autumn mix" | "autumn acoustics" => Some("autumn"),
         "halloween" | "halloween mix" => Some("halloween"),
+        "daily mix 1" => Some("taste_island_core_1"),
+        "daily mix 2" => Some("taste_island_core_2"),
+        "daily mix 3" => Some("taste_island_core_3"),
+        "daily mix 4" => Some("taste_island_core_4"),
+        "daily mix 5" => Some("taste_island_core_5"),
+        "daily mix 6" => Some("taste_island_core_6"),
+        "musicals & showtunes" => Some("taste_island_specialty_musical"),
+        "holiday & christmas" => Some("taste_island_specialty_holiday"),
+        "kids & family" => Some("taste_island_specialty_kids"),
         _ => None,
     };
 
@@ -695,6 +895,68 @@ pub fn mix_sleeve_theme(slug: &str) -> MixSleeveTheme {
             border: "rgba(249, 115, 22, 0.28)",
             pill_bg: "rgba(249, 115, 22, 0.15)",
             pill_fg: "#fb923c",
+        },
+
+        // --- Adaptive Daily Mixes & Specialty Worlds ---
+        "taste_island_core_1" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #3b124a 0%, #241038 56%, #130824 100%)",
+            border: "rgba(244, 114, 244, 0.30)",
+            pill_bg: "rgba(244, 114, 244, 0.15)",
+            pill_fg: "#f472f4",
+        },
+        "taste_island_core_2" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #0f2f34 0%, #161c38 56%, #110924 100%)",
+            border: "rgba(51, 255, 176, 0.28)",
+            pill_bg: "rgba(0, 255, 157, 0.14)",
+            pill_fg: "#33ffb0",
+        },
+        "taste_island_core_3" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #3b1e16 0%, #271232 56%, #130822 100%)",
+            border: "rgba(255, 209, 102, 0.30)",
+            pill_bg: "rgba(255, 209, 102, 0.15)",
+            pill_fg: "#ffd166",
+        },
+        "taste_island_core_4" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #132844 0%, #1b143b 56%, #110824 100%)",
+            border: "rgba(96, 165, 250, 0.30)",
+            pill_bg: "rgba(96, 165, 250, 0.15)",
+            pill_fg: "#93c5fd",
+        },
+        "taste_island_core_5" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #2a124a 0%, #1d143c 56%, #120824 100%)",
+            border: "rgba(192, 132, 252, 0.30)",
+            pill_bg: "rgba(192, 132, 252, 0.15)",
+            pill_fg: "#d8b4fe",
+        },
+        "taste_island_core_6" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #3b1228 0%, #241034 56%, #130822 100%)",
+            border: "rgba(251, 113, 133, 0.30)",
+            pill_bg: "rgba(251, 113, 133, 0.15)",
+            pill_fg: "#fda4af",
+        },
+        "taste_island_specialty_musical" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #3f1329 0%, #2a1036 54%, #180b24 100%)",
+            border: "rgba(255, 209, 102, 0.32)",
+            pill_bg: "rgba(255, 209, 102, 0.16)",
+            pill_fg: "#ffd166",
+        },
+        "taste_island_specialty_holiday" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #163029 0%, #2a1428 56%, #140920 100%)",
+            border: "rgba(255, 209, 102, 0.30)",
+            pill_bg: "rgba(255, 209, 102, 0.15)",
+            pill_fg: "#ffd166",
+        },
+        "taste_island_specialty_kids" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #11303d 0%, #1e1c42 56%, #130a24 100%)",
+            border: "rgba(56, 189, 248, 0.30)",
+            pill_bg: "rgba(56, 189, 248, 0.15)",
+            pill_fg: "#7dd3fc",
+        },
+        "time_capsules" => MixSleeveTheme {
+            background: "linear-gradient(135deg, #2a1242 0%, #3a174c 48%, #1a2140 100%)",
+            border: "rgba(244, 114, 244, 0.28)",
+            pill_bg: "rgba(244, 114, 244, 0.15)",
+            pill_fg: "#f472f4",
         },
 
         // --- Custom / fallback Midnight Studio radial wash ---
@@ -2601,6 +2863,96 @@ pub fn render_mix_sleeve_art_for_layout(
             }
         }
 
+        // --- Adaptive Daily Mixes & Specialty Worlds (warm dual-radial + vinyl ripple) ---
+        s if s.starts_with("taste_island_") => {
+            let (c1, c2, c3, base, cx1, cy1, cx2, cy2) = match s {
+                "taste_island_core_1" => ("#f472f4", "#a855f7", "#ffd166", "#1a0a2e", 24, 28, 78, 74),
+                "taste_island_core_2" => ("#00e58d", "#38bdf8", "#a78bfa", "#0c1b29", 74, 26, 26, 76),
+                "taste_island_core_3" => ("#fb923c", "#ffd166", "#f472f4", "#241122", 28, 72, 76, 28),
+                "taste_island_core_4" => ("#60a5fa", "#34d399", "#c084fc", "#0e1730", 72, 30, 28, 70),
+                "taste_island_core_5" => ("#c084fc", "#f472b6", "#38bdf8", "#1c0d34", 30, 32, 74, 72),
+                "taste_island_core_6" => ("#fb7185", "#f59e0b", "#c084fc", "#260d24", 72, 70, 26, 26),
+                "taste_island_specialty_musical" => ("#ffd166", "#fb7185", "#c084fc", "#270d26", 76, 28, 24, 72),
+                "taste_island_specialty_holiday" => ("#ffd166", "#34d399", "#fb7185", "#152324", 74, 30, 26, 72),
+                "taste_island_specialty_kids" => ("#38bdf8", "#33ffb0", "#ffd166", "#0e2232", 28, 30, 76, 70),
+                _ => ("#f472f4", "#00e58d", "#ffd166", "#190c2e", 26, 30, 76, 72),
+            };
+            let rg_a = format!("ms-{p}-dm-a");
+            let rg_b = format!("ms-{p}-dm-b");
+            let url_a = format!("url(#{rg_a})");
+            let url_b = format!("url(#{rg_b})");
+            let vb = if is_square { "40 0 200 200" } else { "0 0 280 124" };
+            let par = "xMidYMid slice";
+            let rx1 = if is_square { 140 } else { (cx1 * 25) / 10 };
+            let ry1 = if is_square { 100 } else { (cy1 * 115) / 100 };
+            let rx2 = if is_square { 110 } else { (cx2 * 27) / 10 };
+            let ry2 = if is_square { 124 } else { (cy2 * 11) / 10 };
+            rsx! {
+                svg {
+                    view_box: "{vb}",
+                    preserve_aspect_ratio: "{par}",
+                    class: "w-full h-full",
+                    "aria-hidden": "true",
+                    defs {
+                        radialGradient { id: "{rg_a}", cx: "{cx1}%", cy: "{cy1}%", r: "64%",
+                            stop { offset: "0%", stop_color: "{c1}", stop_opacity: "0.70" }
+                            stop { offset: "52%", stop_color: "{c2}", stop_opacity: "0.34" }
+                            stop { offset: "100%", stop_color: "{base}", stop_opacity: "0" }
+                        }
+                        radialGradient { id: "{rg_b}", cx: "{cx2}%", cy: "{cy2}%", r: "58%",
+                            stop { offset: "0%", stop_color: "{c3}", stop_opacity: "0.52" }
+                            stop { offset: "100%", stop_color: "{base}", stop_opacity: "0" }
+                        }
+                    }
+                    rect { width: "280", height: "200", fill: "{base}" }
+                    rect { width: "280", height: "200", fill: "{url_a}" }
+                    rect { width: "280", height: "200", fill: "{url_b}" }
+                    circle { cx: "{rx1}", cy: "{ry1}", r: "34", fill: "none", stroke: "rgba(255,255,255,0.18)", stroke_width: "1" }
+                    circle { cx: "{rx1}", cy: "{ry1}", r: "52", fill: "none", stroke: "rgba(255,255,255,0.10)", stroke_width: "1" }
+                    circle { cx: "{rx1}", cy: "{ry1}", r: "70", fill: "none", stroke: "rgba(255,255,255,0.05)", stroke_width: "1" }
+                    circle { cx: "{rx2}", cy: "{ry2}", r: "28", fill: "none", stroke: "rgba(255,255,255,0.13)", stroke_width: "1" }
+                }
+            }
+        }
+
+        // --- Time Capsules Hub (layered vinyl archive stack) ---
+        "time_capsules" => {
+            let rg = format!("ms-{p}-cap-rg");
+            let rg_url = format!("url(#{rg})");
+            let bg_cx = if is_square { "50%" } else { "76%" };
+            let bg_cy = if is_square { "50%" } else { "44%" };
+            let motif_vb = if is_square { "60 0 180 180" } else { "0 0 280 160" };
+            rsx! {
+                svg {
+                    view_box: "0 0 400 200",
+                    preserve_aspect_ratio: "none",
+                    class: "absolute inset-0 w-full h-full",
+                    "aria-hidden": "true",
+                    defs {
+                        radialGradient { id: "{rg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
+                            stop { offset: "0%", stop_color: "#f472f4", stop_opacity: "0.24" }
+                            stop { offset: "52%", stop_color: "#ffd166", stop_opacity: "0.10" }
+                            stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
+                        }
+                    }
+                    rect { width: "400", height: "200", fill: "{rg_url}" }
+                }
+                svg {
+                    view_box: "{motif_vb}",
+                    preserve_aspect_ratio: "{motif_par}",
+                    class: "absolute inset-0 w-full h-full",
+                    "aria-hidden": "true",
+                    g { opacity: "0.52",
+                        rect { x: "162", y: "18", width: "74", height: "74", rx: "10", fill: "rgba(244,114,244,0.16)", stroke: "rgba(244,114,244,0.34)", stroke_width: "1", transform: "rotate(10 199 55)" }
+                        rect { x: "178", y: "28", width: "74", height: "74", rx: "10", fill: "rgba(0,229,141,0.14)", stroke: "rgba(51,255,176,0.34)", stroke_width: "1", transform: "rotate(4 215 65)" }
+                        rect { x: "194", y: "38", width: "74", height: "74", rx: "10", fill: "rgba(255,209,102,0.16)", stroke: "rgba(255,209,102,0.36)", stroke_width: "1", transform: "rotate(-3 231 75)" }
+                        circle { cx: "231", cy: "75", r: "14", fill: "none", stroke: "rgba(255,255,255,0.28)", stroke_width: "1" }
+                        circle { cx: "231", cy: "75", r: "4", fill: "rgba(255,209,102,0.45)" }
+                    }
+                }
+            }
+        }
+
         // --- Default fallback: Midnight Studio acoustic pulse & 4-point spark ---
         _ => {
             let def = format!("ms-{p}-def-rg");
@@ -2661,6 +3013,19 @@ pub fn render_mix_sleeve_stage(
     is_active: bool,
     enable_hover: bool,
 ) -> Element {
+    let normalized = normalize_mix_slug(slug);
+    if normalized.starts_with("taste_island_") || normalized == "time_capsules" {
+        return rsx! {
+            div {
+                class: "mix-sleeve-stage absolute inset-0 pointer-events-none",
+                "aria-hidden": "true",
+                div {
+                    class: "mix-sleeve-svg absolute inset-0",
+                    {render_mix_sleeve_art_for_layout(slug, id_prefix, layout)}
+                }
+            }
+        };
+    }
     let canonical = canonical_mix_sleeve_slug(slug);
     let layout_attr = match layout {
         MixSleeveLayout::Wide => "wide",
@@ -2914,125 +3279,6 @@ pub fn MixSleeveCard(
     }
 }
 
-/// Split-shelf layout separating live moment mixes ("Right Now", wide 2-col) from
-/// smart library, decade, and rolling sleeves ("From Your Collection", square).
-#[component]
-pub fn MixSleeveShelves(
-    mixes: Vec<ContextualMixSummary>,
-    #[props(default = "disc".to_string())] id_prefix: String,
-    #[props(default)] show_owned_pct: bool,
-    #[props(default)] active_mix_slug: Option<String>,
-    #[props(default)] header_action: Option<Element>,
-    on_play: EventHandler<String>,
-    #[props(default)] on_open: Option<EventHandler<String>>,
-) -> Element {
-    let mut right_now = Vec::new();
-    let mut collection = Vec::new();
-
-    for mix in mixes {
-        match classify_mix_shelf(&mix) {
-            MixShelfBucket::RightNow => right_now.push(mix),
-            MixShelfBucket::Collection => collection.push(mix),
-        }
-    }
-
-    if right_now.is_empty() && collection.is_empty() {
-        return rsx! {};
-    }
-
-    let active_norm = active_mix_slug.as_deref().map(normalize_mix_slug);
-    let action_on_right_now = !right_now.is_empty();
-    let mut right_now_action = None;
-    let mut collection_action = None;
-    if action_on_right_now {
-        right_now_action = header_action;
-    } else {
-        collection_action = header_action;
-    }
-
-    rsx! {
-        div { class: "space-y-7",
-            if !right_now.is_empty() {
-                section { class: "space-y-3.5",
-                    div { class: "flex flex-wrap items-baseline justify-between gap-2",
-                        div { class: "flex flex-wrap items-baseline gap-2.5",
-                            h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                "Right Now"
-                            }
-                            span { class: "tabular-nums-mono text-[11px] uppercase tracking-[0.06em] text-beet-text-tertiary",
-                                "LIVE WEATHER & TIME OF DAY"
-                            }
-                        }
-                        if let Some(action) = right_now_action {
-                            {action}
-                        }
-                    }
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                        for (idx, mix) in right_now.into_iter().enumerate() {
-                            {
-                                let is_active = active_norm
-                                    .as_deref()
-                                    .is_some_and(|a| a == normalize_mix_slug(&mix.slug));
-                                rsx! {
-                                    MixSleeveCard {
-                                        key: "{id_prefix}-rn-{idx}-{mix.slug}",
-                                        mix,
-                                        layout: MixSleeveLayout::Wide,
-                                        id_prefix: format!("{id_prefix}-rn-{idx}"),
-                                        show_owned_pct,
-                                        is_active,
-                                        on_play,
-                                        on_open,
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !collection.is_empty() {
-                section { class: "space-y-3.5",
-                    div { class: "flex flex-wrap items-baseline justify-between gap-2",
-                        div { class: "flex flex-wrap items-baseline gap-2.5",
-                            h2 { class: "text-[17px] font-semibold tracking-[-0.015em] text-beet-text-primary",
-                                "From Your Collection"
-                            }
-                            span { class: "tabular-nums-mono text-[11px] uppercase tracking-[0.06em] text-beet-text-tertiary",
-                                "SMART LIBRARY & DECADE SLEEVES"
-                            }
-                        }
-                        if let Some(action) = collection_action {
-                            {action}
-                        }
-                    }
-                    div { class: "grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-3 sm:gap-3.5",
-                        for (idx, mix) in collection.into_iter().enumerate() {
-                            {
-                                let is_active = active_norm
-                                    .as_deref()
-                                    .is_some_and(|a| a == normalize_mix_slug(&mix.slug));
-                                rsx! {
-                                    MixSleeveCard {
-                                        key: "{id_prefix}-col-{idx}-{mix.slug}",
-                                        mix,
-                                        layout: MixSleeveLayout::Square,
-                                        id_prefix: format!("{id_prefix}-col-{idx}"),
-                                        show_owned_pct: false,
-                                        is_active,
-                                        on_play,
-                                        on_open,
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3069,6 +3315,7 @@ mod tests {
             preparation_phase: None,
             preparation_current: None,
             preparation_total: None,
+            taste_island: None,
         }
     }
 
@@ -3085,69 +3332,6 @@ mod tests {
             }
         }
         ids
-    }
-
-    #[test]
-    fn classifies_right_now_vs_collection_shelves() {
-        for slug in [
-            "rainy_day",
-            "snow_day",
-            "storm_night",
-            "sunny_day",
-            "morning",
-            "focus",
-            "evening_unwind",
-            "dinner_groove",
-            "late_night",
-            "friday_night",
-            "sunday_morning",
-            "drive",
-            "custom_vibe",
-        ] {
-            let s = make_summary(slug, ContextualMixKind::Moment, slug == "drive");
-            assert_eq!(
-                classify_mix_shelf(&s),
-                MixShelfBucket::RightNow,
-                "slug={slug}"
-            );
-        }
-
-        let secondary_seasonal = make_summary("cozy_winter", ContextualMixKind::Seasonal, false);
-        assert_eq!(
-            classify_mix_shelf(&secondary_seasonal),
-            MixShelfBucket::RightNow
-        );
-
-        for slug in [
-            "forgotten_gems",
-            "fresh_arrivals",
-            "decade_80s",
-            "decade_90s",
-            "decade_2000s",
-        ] {
-            let s = make_summary(slug, ContextualMixKind::Moment, false);
-            assert_eq!(
-                classify_mix_shelf(&s),
-                MixShelfBucket::Collection,
-                "slug={slug}"
-            );
-        }
-
-        for slug in [
-            "conservative",
-            "balanced",
-            "adventurous",
-            "comfort",
-            "weekly_radar",
-            "deep_cuts",
-        ] {
-            let s = make_summary(slug, ContextualMixKind::Rolling, false);
-            assert_eq!(
-                classify_mix_shelf(&s),
-                MixShelfBucket::Collection,
-                "rolling slug={slug}"
-            );
-        }
     }
 
     #[test]
@@ -3264,10 +3448,16 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             |mixes: Vec<ContextualMixSummary>| {
                 rsx! {
-                    MixSleeveShelves {
-                        mixes,
-                        id_prefix: "test".to_string(),
-                        on_play: |_| {},
+                    div {
+                        for (idx, mix) in mixes.into_iter().enumerate() {
+                            MixSleeveCard {
+                                key: "test-{idx}-{mix.slug}",
+                                mix,
+                                layout: MixSleeveLayout::Wide,
+                                id_prefix: format!("test-{idx}"),
+                                on_play: |_| {},
+                            }
+                        }
                     }
                 }
             },
@@ -3276,8 +3466,6 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);
 
-        assert!(html.contains("Right Now"));
-        assert!(html.contains("From Your Collection"));
         assert!(html.contains("80s"));
         assert!(html.contains("90s"));
         assert!(html.contains("00s"));
@@ -3619,12 +3807,24 @@ mod tests {
 
         let mut dom = VirtualDom::new_with_props(
             |mixes: Vec<ContextualMixSummary>| {
+                let active_norm = normalize_mix_slug("weekly_radar");
                 rsx! {
-                    MixSleeveShelves {
-                        mixes,
-                        id_prefix: "anim".to_string(),
-                        active_mix_slug: Some("weekly_radar".to_string()),
-                        on_play: |_| {},
+                    div {
+                        for (idx, mix) in mixes.into_iter().enumerate() {
+                            {
+                                let is_active = normalize_mix_slug(&mix.slug) == active_norm;
+                                rsx! {
+                                    MixSleeveCard {
+                                        key: "anim-{idx}-{mix.slug}",
+                                        mix,
+                                        layout: MixSleeveLayout::Wide,
+                                        id_prefix: format!("anim-{idx}"),
+                                        is_active,
+                                        on_play: |_| {},
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -3649,6 +3849,31 @@ mod tests {
             1,
             "inactive mix card should set data-mix-active=false: {html}"
         );
+    }
+
+    #[test]
+    fn mix_sleeve_stage_omits_canvas_for_taste_islands_and_time_capsules() {
+        for slug in [
+            "taste_island_core_1",
+            "taste_island_specialty_musical",
+            "time_capsules",
+        ] {
+            let slug_owned = slug.to_string();
+            let mut dom = VirtualDom::new_with_props(
+                |s: String| {
+                    render_mix_sleeve_stage(&s, "stage-test", MixSleeveLayout::Wide, true, true)
+                },
+                slug_owned,
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains("mix-sleeve-stage"), "slug={slug}: {html}");
+            assert!(html.contains("<svg"), "slug={slug}: {html}");
+            assert!(
+                !html.contains("mix-sleeve-canvas"),
+                "slug={slug} must not mount generic curated_mix canvas overlay: {html}"
+            );
+        }
     }
 
     #[test]
@@ -3849,5 +4074,169 @@ mod tests {
             !html_pending.contains("animate-pulse"),
             "Idle pending card must not pulse: {html_pending}"
         );
+    }
+
+    #[test]
+    fn partitions_discover_mixes_with_priority_moments_daily_mixes_and_decade_threshold() {
+        use shared::recommendation::{TasteIslandMeta, TasteIslandSpecialty};
+
+        let mut seasonal = make_summary("winter_holiday", ContextualMixKind::Seasonal, false);
+        seasonal.track_count = 20;
+
+        let morning = make_summary("morning", ContextualMixKind::Moment, false);
+        let focus = make_summary("focus", ContextualMixKind::Moment, false);
+        let rainy = make_summary("rainy_day", ContextualMixKind::Moment, false);
+        let friday = make_summary("friday_night", ContextualMixKind::Moment, false);
+        let drive = make_summary("drive", ContextualMixKind::Moment, true);
+
+        let mut dm2 = make_summary("taste_island_core_2", ContextualMixKind::Moment, false);
+        dm2.taste_island = Some(TasteIslandMeta {
+            island_index: 2,
+            specialty: None,
+            anchor_artists: vec!["Bon Iver".into()],
+            top_tags: vec!["Folk".into()],
+            pool_size: 120,
+            avg_bpm: None,
+            avg_energy_pct: None,
+        });
+        let mut dm1 = make_summary("taste_island_core_1", ContextualMixKind::Moment, false);
+        dm1.taste_island = Some(TasteIslandMeta {
+            island_index: 1,
+            specialty: None,
+            anchor_artists: vec!["Kishi Bashi".into()],
+            top_tags: vec!["Indie".into()],
+            pool_size: 100,
+            avg_bpm: None,
+            avg_energy_pct: None,
+        });
+        let mut spec = make_summary(
+            "taste_island_specialty_musical",
+            ContextualMixKind::Moment,
+            false,
+        );
+        spec.taste_island = Some(TasteIslandMeta {
+            island_index: 0,
+            specialty: Some(TasteIslandSpecialty::Musical),
+            anchor_artists: vec!["Lin-Manuel Miranda".into()],
+            top_tags: vec!["Musical".into()],
+            pool_size: 50,
+            avg_bpm: None,
+            avg_energy_pct: None,
+        });
+
+        let fg = make_summary("forgotten_gems", ContextualMixKind::Moment, false);
+        let fa = make_summary("fresh_arrivals", ContextualMixKind::Moment, false);
+        let mut d80 = make_summary("decade_80s", ContextualMixKind::Moment, false);
+        d80.track_count = 9; // below threshold -> must be omitted!
+        let mut d2000 = make_summary("decade_2000s", ContextualMixKind::Moment, false);
+        d2000.track_count = 47;
+        let mut d90 = make_summary("decade_90s", ContextualMixKind::Moment, false);
+        d90.track_count = 22;
+
+        let adv = make_summary("adventurous", ContextualMixKind::Rolling, false);
+        let cons = make_summary("conservative", ContextualMixKind::Rolling, false);
+        let bal = make_summary("balanced", ContextualMixKind::Rolling, false);
+
+        let all = vec![
+            seasonal, morning, focus, rainy, friday, drive, dm2, dm1, spec, fg, fa, d80, d2000,
+            d90, adv, cons, bal,
+        ];
+        let groups = partition_discover_mixes(&all);
+
+        assert_eq!(
+            groups.seasonal.as_ref().map(|m| m.slug.as_str()),
+            Some("winter_holiday")
+        );
+        // Max 3 primary moments: Drive -> Rainy -> Morning
+        let primary_slugs: Vec<&str> = groups
+            .primary_moments
+            .iter()
+            .map(|m| m.slug.as_str())
+            .collect();
+        assert_eq!(primary_slugs, vec!["drive", "rainy_day", "morning"]);
+        assert_eq!(groups.all_moments.len(), 5);
+        assert_eq!(
+            groups
+                .core_daily_mixes
+                .iter()
+                .map(|m| m.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["taste_island_core_1", "taste_island_core_2"]
+        );
+        assert_eq!(
+            groups
+                .specialty_daily_mixes
+                .iter()
+                .map(|m| m.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["taste_island_specialty_musical"]
+        );
+        // Rolling canonical order: Fresh Picks (balanced), Comfort Zone (conservative), Deep Cuts (adventurous)
+        assert_eq!(
+            groups
+                .rolling_mixes
+                .iter()
+                .map(|m| m.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["balanced", "conservative", "adventurous"]
+        );
+        // Decades filtered by >= 10 tracks and ordered chronologically (90s before 2000s)
+        assert_eq!(
+            groups
+                .qualifying_decades
+                .iter()
+                .map(|m| m.slug.as_str())
+                .collect::<Vec<_>>(),
+            vec!["decade_90s", "decade_2000s"]
+        );
+        assert!(groups.forgotten_gems.is_some());
+        assert!(groups.fresh_arrivals.is_some());
+    }
+
+    #[test]
+    fn daily_mix_and_time_capsules_sleeves_emit_distinct_themes_and_unique_svg_ids() {
+        let slugs = [
+            "taste_island_core_1",
+            "taste_island_core_2",
+            "taste_island_core_3",
+            "taste_island_core_4",
+            "taste_island_core_5",
+            "taste_island_core_6",
+            "taste_island_specialty_musical",
+            "taste_island_specialty_holiday",
+            "taste_island_specialty_kids",
+            "time_capsules",
+        ];
+        assert_ne!(
+            mix_sleeve_theme("taste_island_core_1"),
+            mix_sleeve_theme("taste_island_core_2")
+        );
+        assert_ne!(
+            mix_sleeve_theme("taste_island_specialty_musical"),
+            mix_sleeve_theme("taste_island_specialty_kids")
+        );
+
+        let mut dom = VirtualDom::new_with_props(
+            |items: Vec<String>| {
+                rsx! {
+                    div {
+                        for (idx, s) in items.iter().enumerate() {
+                            div {
+                                key: "{idx}",
+                                {render_mix_sleeve_art_for_layout(s, &format!("dm-{idx}"), MixSleeveLayout::Wide)}
+                                {render_mix_sleeve_art_for_layout(s, &format!("dmsq-{idx}"), MixSleeveLayout::Square)}
+                            }
+                        }
+                    }
+                }
+            },
+            slugs.iter().map(|s| (*s).to_string()).collect(),
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let ids = extract_html_ids(&html);
+        let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        assert!(!ids.is_empty());
+        assert_eq!(ids.len(), unique.len(), "duplicate SVG IDs: {ids:?}");
     }
 }

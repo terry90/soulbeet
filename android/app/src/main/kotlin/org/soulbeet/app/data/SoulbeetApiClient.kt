@@ -49,6 +49,14 @@ enum class CultureSteeringOption(val wireValue: String, val shortLabel: String) 
     }
 }
 
+data class TasteIslandMetaUi(
+    val islandIndex: Int,
+    val specialty: String? = null,
+    val anchorArtists: List<String> = emptyList(),
+    val topTags: List<String> = emptyList(),
+    val poolSize: Int = 0,
+)
+
 data class ContextualMixUi(
     val slug: String,
     val kind: String,
@@ -72,7 +80,17 @@ data class ContextualMixUi(
     val preparationPhase: String? = null,
     val preparationCurrent: Int? = null,
     val preparationTotal: Int? = null,
+    val tasteIsland: TasteIslandMetaUi? = null,
 ) {
+    val isTasteIsland: Boolean
+        get() = tasteIsland != null || slug.startsWith("taste_island_", ignoreCase = true)
+
+    val isSpecialtyTasteIsland: Boolean
+        get() = isTasteIsland && (
+            !tasteIsland?.specialty.isNullOrBlank() ||
+                slug.startsWith("taste_island_specialty_", ignoreCase = true)
+            )
+
     val isPreparing: Boolean
         get() = preparationState != null
 
@@ -141,7 +159,8 @@ data class ContextualMixUi(
             preparationState == other.preparationState &&
             preparationPhase == other.preparationPhase &&
             preparationCurrent == other.preparationCurrent &&
-            preparationTotal == other.preparationTotal
+            preparationTotal == other.preparationTotal &&
+            tasteIsland == other.tasteIsland
 }
 
 data class ProfileProgressUi(
@@ -687,7 +706,7 @@ class SoulbeetApiClient(
                 socket.cancel()
             }
         }
-    } ?: AcquireWsEvent.Failed("Acquisition timed out — check Activity on server")
+    } ?: AcquireWsEvent.Failed("Acquisition timed out. Check Activity on server")
 
     suspend fun fetchContextualMixes(
         config: PersistedAppConfig,
@@ -1093,7 +1112,8 @@ class SoulbeetApiClient(
         val customDesc = obj.optNonNullString("custom_description")
         val country = obj.optNonNullString("country_code")
         val localPct = if (obj.has("local_pct") && !obj.isNull("local_pct")) obj.optInt("local_pct") else null
-        val (fallbackTitle, fallbackSub) = defaultMixCopy(slug, i18nKey)
+        val tasteIsland = parseTasteIslandMeta(obj.optJSONObject("taste_island"))
+        val (fallbackTitle, fallbackSub) = defaultMixCopy(slug, i18nKey, tasteIsland)
         return ContextualMixUi(
             slug = slug,
             kind = obj.optNonNullString("kind") ?: "rolling",
@@ -1129,6 +1149,38 @@ class SoulbeetApiClient(
             } else {
                 null
             },
+            tasteIsland = tasteIsland,
+        )
+    }
+
+    internal fun parseTasteIslandMeta(obj: JSONObject?): TasteIslandMetaUi? {
+        if (obj == null) return null
+        val anchorArtists = buildList {
+            val arr = obj.optJSONArray("anchor_artists")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
+        }
+        val topTags = buildList {
+            val arr = obj.optJSONArray("top_tags")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
+        }
+        return TasteIslandMetaUi(
+            islandIndex = obj.optInt("island_index", 0).coerceAtLeast(0),
+            specialty = obj.optNonNullString("specialty"),
+            anchorArtists = anchorArtists,
+            topTags = topTags,
+            poolSize = obj.optInt("pool_size", 0).coerceAtLeast(0),
         )
     }
 
@@ -1363,9 +1415,23 @@ class SoulbeetApiClient(
         internal fun currentIsoWeekday(): Int =
             calendarDayOfWeekToIso(Calendar.getInstance().get(Calendar.DAY_OF_WEEK))
 
-        internal fun defaultMixCopy(slug: String, i18nKey: String): Pair<String, String> {
+        internal fun defaultMixCopy(
+            slug: String,
+            i18nKey: String,
+            tasteIsland: TasteIslandMetaUi? = null,
+        ): Pair<String, String> {
+            val anchorLine = tasteIsland?.anchorArtists
+                ?.takeIf { it.isNotEmpty() }
+                ?.joinToString(", ")
+
             fun lookup(raw: String): Pair<String, String>? =
                 when (raw.trim().lowercase(Locale.ROOT)) {
+                    "mix.taste_island.specialty.musical", "taste_island_specialty_musical" ->
+                        "Musicals & Showtunes" to (anchorLine ?: "Showtunes and stage favorites from your library.")
+                    "mix.taste_island.specialty.holiday", "taste_island_specialty_holiday" ->
+                        "Holiday & Christmas" to (anchorLine ?: "Festive favorites from your library.")
+                    "mix.taste_island.specialty.kids", "taste_island_specialty_kids" ->
+                        "Kids & Family" to (anchorLine ?: "Family favorites from your library.")
                     "mix.seasonal.winter_holiday", "winter_holiday", "noel", "christmas" ->
                         "Christmas Mix" to "Christmas favorites and festive classics, blended to your taste."
                     "mix.seasonal.new_years_eve", "new_years_eve", "nye" ->
@@ -1436,6 +1502,15 @@ class SoulbeetApiClient(
                 }
 
             val trimmedKey = i18nKey.trim()
+            val normalizedSlug = slug.trim().lowercase(Locale.ROOT)
+            if (trimmedKey.equals("mix.taste_island.core", ignoreCase = true) ||
+                normalizedSlug.startsWith("taste_island_core_")
+            ) {
+                val ordinal = tasteIsland?.islandIndex?.takeIf { it > 0 }
+                    ?: normalizedSlug.removePrefix("taste_island_core_").toIntOrNull()?.takeIf { it > 0 }
+                    ?: 1
+                return "Daily Mix $ordinal" to (anchorLine ?: "Picked from your library.")
+            }
             if (trimmedKey.isNotEmpty()) {
                 lookup(trimmedKey)?.let { return it }
             }

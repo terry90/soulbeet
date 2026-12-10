@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -40,20 +41,20 @@ import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.QuickResumeItem
 import org.soulbeet.app.data.ContextualMixUi
-import org.soulbeet.app.data.CultureSteeringOption
+import org.soulbeet.app.data.partitionDiscoverMixes
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
-import org.soulbeet.app.ui.components.MixShelfBucket
+import org.soulbeet.app.ui.components.DailyMixSleeveCard
+import org.soulbeet.app.ui.components.MixSleeveCard
+import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.OfflineDot
 import org.soulbeet.app.ui.components.PlaylistArtwork
-import org.soulbeet.app.ui.components.SeasonalHeroCard
+import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
-import org.soulbeet.app.ui.components.classifyMixShelf
 import org.soulbeet.app.ui.components.isActiveMixSlug
-import org.soulbeet.app.ui.components.mixSleeveShelves
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.core.FfiPinTarget
 import org.soulbeet.core.FfiPlaylist
@@ -69,8 +70,6 @@ fun HomeScreen(
     onOpenMix: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
     onOpenTriage: () -> Unit,
-    onSteerMix: (slug: String, option: CultureSteeringOption) -> Unit,
-    onTogglePin: (target: FfiPinTarget, label: String) -> Unit,
     onOpenPlaylist: (FfiPlaylist) -> Unit,
     onPlayTrack: (FfiTrack) -> Unit,
     onStarTrack: (FfiTrack) -> Unit,
@@ -81,8 +80,8 @@ fun HomeScreen(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val (rightNowMixes, collectionMixes) = remember(state.rollingAndMomentMixes) {
-        state.rollingAndMomentMixes.partition { classifyMixShelf(it) == MixShelfBucket.RIGHT_NOW }
+    val sections = remember(state.contextualMixes) {
+        partitionDiscoverMixes(state.contextualMixes)
     }
 
     PullToRefreshBox(
@@ -90,250 +89,320 @@ fun HomeScreen(
         onRefresh = onTriggerSync,
         modifier = modifier.fillMaxSize(),
     ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        // 1. Quick-Resume 2x3 Compact Grid
-        if (state.quickResume.isNotEmpty()) {
-            item(key = "quick_resume") {
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Jump Back In",
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                    )
-                    val rows = state.quickResume.chunked(2)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rows.forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                pair.forEach { item ->
-                                    val isQuickTileActive = item.isPlaylist && (
-                                        item.id == state.activePlayingPlaylistId ||
-                                            isActiveMixSlug(
-                                                state.activePlayingMixSlug,
-                                                resolvePlaylistSleeveSlug(item.title, item.playlistSlug, item.playlistKind),
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            // 1. Jump Back In 2x3 Compact Grid
+            if (state.quickResume.isNotEmpty()) {
+                item(key = "quick_resume") {
+                    Column(
+                        modifier = Modifier.animateItem(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Jump Back In",
+                            style = type.titleMd,
+                            color = colors.textPrimary,
+                        )
+                        val rows = state.quickResume.chunked(2)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rows.forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    pair.forEach { item ->
+                                        val isQuickTileActive = item.isPlaylist && (
+                                            item.id == state.activePlayingPlaylistId ||
+                                                isActiveMixSlug(
+                                                    state.activePlayingMixSlug,
+                                                    resolvePlaylistSleeveSlug(
+                                                        item.title,
+                                                        item.playlistSlug,
+                                                        item.playlistKind,
+                                                    ),
+                                                )
                                             )
+                                        QuickResumeTile(
+                                            item = item,
+                                            artAuthority = artAuthority,
+                                            isActive = isQuickTileActive,
+                                            onClick = { onPlayContainer(item.containerMediaId, item.title) },
+                                            modifier = Modifier.weight(1f),
                                         )
-                                    QuickResumeTile(
-                                        item = item,
-                                        artAuthority = artAuthority,
-                                        isActive = isQuickTileActive,
-                                        onClick = { onPlayContainer(item.containerMediaId, item.title) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // 2. Seasonal / Contextual Hero Card
-        state.seasonalHeroMix?.let { hero ->
-            item(key = "seasonal_hero_${hero.slug}") {
-                val pinTarget = if (hero.navidromePlaylistId != null) {
-                    FfiPinTarget.Playlist(hero.navidromePlaylistId)
-                } else {
-                    FfiPinTarget.SeasonalPack(hero.slug)
+            // 2. Slim Seasonal Spotlight Strip (only when seasonal mix exists)
+            sections.seasonalHero?.let { hero ->
+                item(key = "seasonal_hero_${hero.slug}") {
+                    SlimSeasonalHeroStrip(
+                        mix = hero,
+                        isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
+                        onOpenDetail = { onOpenMix(hero) },
+                        onPlay = { onPlayMix(hero) },
+                        modifier = Modifier.animateItem(),
+                    )
                 }
-                val isPinned = state.pinnedTargets.any { it.target == pinTarget }
-                SeasonalHeroCard(
-                    mix = hero,
-                    isPinned = isPinned,
-                    downloadProgress = state.pinningTargets[pinTarget],
-                    steeringInFlight = state.steeringInFlight,
-                    isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
-                    onOpenDetail = { onOpenMix(hero) },
-                    onPlay = { onPlayMix(hero) },
-                    onTogglePin = { onTogglePin(pinTarget, hero.title) },
-                    onSteer = { option -> onSteerMix(hero.slug, option) },
-                    modifier = Modifier.animateItem(),
-                )
             }
-        }
 
-        // 3. Pending Discovery Triage Banner
-        if (state.pendingDiscoveryCount > 0) {
-            item(key = "triage_banner") {
-                Surface(
-                    onClick = onOpenTriage,
-                    color = colors.accentSurface,
-                    shape = SoulbeetShapes.md,
-                    border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .animateItem()
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp),
-                ) {
-                    Row(
+            // 3. Compact 1-Line Pending Discovery Triage Banner (when pending > 0)
+            if (state.pendingDiscoveryCount > 0) {
+                item(key = "triage_banner") {
+                    val trackWord = if (state.pendingDiscoveryCount == 1) "track" else "tracks"
+                    Surface(
+                        onClick = onOpenTriage,
+                        color = colors.accentSurface,
+                        shape = SoulbeetShapes.md,
+                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.35f)),
                         modifier = Modifier
+                            .animateItem()
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .heightIn(min = 52.dp),
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AutoAwesome,
                                 contentDescription = null,
                                 tint = colors.accentText,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                             )
-                            Column {
-                                Text(
-                                    text = "${state.pendingDiscoveryCount} discovery tracks awaiting verdict",
-                                    style = type.body,
-                                    color = colors.textPrimary,
-                                )
-                                Text(
-                                    text = "Swipe Keep or Drop in Fast Triage",
-                                    style = type.bodySm,
-                                    color = colors.accentText,
-                                )
-                            }
+                            Text(
+                                text = "${state.pendingDiscoveryCount} fresh discovery $trackWord to review",
+                                style = type.bodySm,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Open Discover",
+                                tint = colors.accentText,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Open Triage",
-                            tint = colors.accentText,
-                        )
                     }
                 }
             }
-        }
 
-        // 4. Split-Shelf Curated Mixes ("Right Now" wide sleeves + "From Your Collection" square sleeves)
-        // state.rollingAndMomentMixes already excludes state.seasonalHeroMix and empty seasonal packs.
-        mixSleeveShelves(
-            rightNowMixes = rightNowMixes,
-            collectionMixes = collectionMixes,
-            keyPrefix = "home",
-            activeMixSlug = state.activePlayingMixSlug,
-            onOpenMix = onOpenMix,
-            onPlayMix = onPlayMix,
-        )
-
-        // 5. Your Playlists Shelf (focused on user playlists; falls back to remaining mixes once discovery metadata is resolved)
-        val allowMixFallback = state.hasLoadedDiscoveryMeta || state.config.offlineOnly
-        val homeShelfPlaylists = state.userPlaylists.ifEmpty {
-            if (allowMixFallback) state.homeFallbackMixPlaylists else emptyList()
-        }
-        if (homeShelfPlaylists.isNotEmpty()) {
-            val isMixFallback = state.userPlaylists.isEmpty()
-            item(key = "playlists_shelf") {
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = if (isMixFallback) "Discovery & Mixes" else "Your Playlists",
-                        style = type.titleMd,
-                        color = colors.textPrimary,
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            // 4. Compact Right Now (max 3 active non-island, non-vault moments)
+            if (sections.topRightNowMoments.isNotEmpty()) {
+                item(key = "home_right_now") {
+                    Column(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(homeShelfPlaylists.take(12), key = { it.id }) { pl ->
-                            val pinned = state.pinnedTargets.any { it.target == FfiPinTarget.Playlist(pl.id) }
-                            val isSmartMix = pl.kind != "user" || pl.isSmart
-                            Surface(
-                                onClick = { onOpenPlaylist(pl) },
-                                color = colors.surface,
-                                shape = SoulbeetShapes.md,
-                                border = BorderStroke(1.dp, colors.borderSubtle),
-                                modifier = Modifier.width(148.dp),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Right Now",
+                                style = type.titleMd,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "LIVE MOMENTS",
+                                style = type.monoXs,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            itemsIndexed(
+                                sections.topRightNowMoments,
+                                key = { idx, mix -> "home_rn_${idx}_${mix.slug}" },
+                            ) { _, mix ->
+                                MixSleeveCard(
+                                    mix = mix,
+                                    layout = MixSleeveLayout.WIDE,
+                                    isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                    onOpenDetail = { onOpenMix(mix) },
+                                    onPlayClick = { onPlayMix(mix) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Compact Daily Mixes Preview Row (Core daily mixes only, silently omitted when empty)
+            if (sections.coreDailyMixes.isNotEmpty()) {
+                item(key = "home_daily_mixes") {
+                    Column(
+                        modifier = Modifier
+                            .animateItem()
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Daily Mixes",
+                                style = type.titleMd,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "YOUR SOUND",
+                                style = type.monoXs,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            itemsIndexed(
+                                sections.coreDailyMixes,
+                                key = { idx, mix -> "home_dm_${idx}_${mix.slug}" },
+                            ) { _, mix ->
+                                DailyMixSleeveCard(
+                                    mix = mix,
+                                    isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                    onOpenDetail = { onOpenMix(mix) },
+                                    onPlayClick = { onPlayMix(mix) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Your Playlists Shelf (focused on user playlists; falls back to remaining mixes once discovery metadata is resolved)
+            val allowMixFallback = state.hasLoadedDiscoveryMeta || state.config.offlineOnly
+            val homeShelfPlaylists = state.userPlaylists.ifEmpty {
+                if (allowMixFallback) state.homeFallbackMixPlaylists else emptyList()
+            }
+            if (homeShelfPlaylists.isNotEmpty()) {
+                val isMixFallback = state.userPlaylists.isEmpty()
+                item(key = "playlists_shelf") {
+                    Column(
+                        modifier = Modifier.animateItem(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = if (isMixFallback) "Discovery & Mixes" else "Your Playlists",
+                            style = type.titleMd,
+                            color = colors.textPrimary,
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(homeShelfPlaylists.take(12), key = { it.id }) { pl ->
+                                val pinned = state.pinnedTargets.any { it.target == FfiPinTarget.Playlist(pl.id) }
+                                val isSmartMix = pl.kind != "user" || pl.isSmart
+                                Surface(
+                                    onClick = { onOpenPlaylist(pl) },
+                                    color = colors.surface,
+                                    shape = SoulbeetShapes.md,
+                                    border = BorderStroke(1.dp, colors.borderSubtle),
+                                    modifier = Modifier.width(148.dp),
                                 ) {
-                                    val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
-                                        isActiveMixSlug(
-                                            state.activePlayingMixSlug,
-                                            resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val isPlaylistActive = pl.id == state.activePlayingPlaylistId ||
+                                            isActiveMixSlug(
+                                                state.activePlayingMixSlug,
+                                                resolvePlaylistSleeveSlug(pl.name, pl.slug, pl.kind),
+                                            )
+                                        PlaylistArtwork(
+                                            name = pl.name,
+                                            coverArtId = pl.coverArtId,
+                                            artAuthority = artAuthority,
+                                            size = 128.dp,
+                                            slug = pl.slug,
+                                            kind = pl.kind,
+                                            shape = SoulbeetShapes.sm,
+                                            isActive = isPlaylistActive,
                                         )
-                                    PlaylistArtwork(
-                                        name = pl.name,
-                                        coverArtId = pl.coverArtId,
-                                        artAuthority = artAuthority,
-                                        size = 128.dp,
-                                        slug = pl.slug,
-                                        kind = pl.kind,
-                                        shape = SoulbeetShapes.sm,
-                                        isActive = isPlaylistActive,
-                                    )
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = pl.name,
-                                                style = type.body,
-                                                color = colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (pinned) OfflineDot()
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = "${pl.songCount} tracks",
-                                                style = type.monoSm,
-                                                color = colors.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            if (isSmartMix) {
-                                                val (tagLabel, tagIcon, tagColor) = when (pl.kind) {
-                                                    "seasonal" -> Triple("SEASONAL", Icons.Filled.CalendarMonth, colors.gold)
-                                                    "moment" -> Triple("MOMENT", Icons.Filled.Schedule, colors.leafText)
-                                                    "discovery" -> Triple("ROLLING", Icons.Filled.AutoAwesome, colors.accentText)
-                                                    else -> Triple("SMART", Icons.Filled.AutoAwesome, colors.accentText)
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = tagIcon,
-                                                        contentDescription = null,
-                                                        tint = tagColor,
-                                                        modifier = Modifier.size(11.dp),
-                                                    )
-                                                    Text(
-                                                        text = tagLabel,
-                                                        style = type.monoXs,
-                                                        color = tagColor,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                    )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = pl.name,
+                                                    style = type.body,
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (pinned) OfflineDot()
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "${pl.songCount} tracks",
+                                                    style = type.monoSm,
+                                                    color = colors.textMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (isSmartMix) {
+                                                    val (tagLabel, tagIcon, tagColor) = when (pl.kind) {
+                                                        "seasonal" -> Triple("SEASONAL", Icons.Filled.CalendarMonth, colors.gold)
+                                                        "moment" -> Triple("MOMENT", Icons.Filled.Schedule, colors.leafText)
+                                                        "discovery" -> Triple("ROLLING", Icons.Filled.AutoAwesome, colors.accentText)
+                                                        else -> Triple("SMART", Icons.Filled.AutoAwesome, colors.accentText)
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = tagIcon,
+                                                            contentDescription = null,
+                                                            tint = tagColor,
+                                                            modifier = Modifier.size(11.dp),
+                                                        )
+                                                        Text(
+                                                            text = tagLabel,
+                                                            style = type.monoXs,
+                                                            color = tagColor,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -344,136 +413,136 @@ fun HomeScreen(
                     }
                 }
             }
-        }
 
-        // 5. Recent & Starred Tracks
-        if (state.recentTracks.isNotEmpty()) {
-            item(key = "recent_header") {
-                Text(
-                    text = "Quick Play",
-                    style = type.titleMd,
-                    color = colors.textPrimary,
-                    modifier = Modifier.animateItem(),
-                )
-            }
-            items(state.recentTracks, key = { "recent_${it.id}" }) { track ->
-                val isCached = state.offlineTrackIds.contains(track.id)
-                TrackRow(
-                    title = track.title,
-                    artist = track.artistName,
-                    durationSecs = track.durationSecs,
-                    coverArtId = track.coverArtId,
-                    artAuthority = artAuthority,
-                    isPlaying = state.playback.currentTrackId == track.id,
-                    isOfflineCached = isCached,
-                    isUnavailableOffline = state.config.offlineOnly && !isCached,
-                    isPendingDiscovery = track.isDiscovery,
-                    isStarred = track.starred,
-                    userRating = track.userRating.toInt(),
-                    onClick = { onPlayTrack(track) },
-                    onStarClick = { onStarTrack(track) },
-                    onAddToPlaylistClick = { onAddToPlaylist(track) },
-                    onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
-                    modifier = Modifier.animateItem(),
-                )
-            }
-        }
-
-        // Loading / syncing / empty state when there are no items yet
-        val hasNoHomeContent = state.quickResume.isEmpty() &&
-            state.seasonalHeroMix == null &&
-            state.pendingDiscoveryCount == 0 &&
-            state.rollingAndMomentMixes.isEmpty() &&
-            homeShelfPlaylists.isEmpty() &&
-            state.recentTracks.isEmpty()
-        if (hasNoHomeContent) {
-            val canShowEmptyStudio = state.hasLoadedLibrarySnapshot &&
-                !state.isCompletingInitialSync &&
-                !state.isSyncing
-            if (!canShowEmptyStudio) {
-                item(key = "home_loading") {
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.lg,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
+            // 7. Recent & Starred Tracks
+            if (state.recentTracks.isNotEmpty()) {
+                item(key = "recent_header") {
+                    Text(
+                        text = "Quick Play",
+                        style = type.titleMd,
+                        color = colors.textPrimary,
                         modifier = Modifier.animateItem(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                    )
+                }
+                items(state.recentTracks, key = { "recent_${it.id}" }) { track ->
+                    val isCached = state.offlineTrackIds.contains(track.id)
+                    TrackRow(
+                        title = track.title,
+                        artist = track.artistName,
+                        durationSecs = track.durationSecs,
+                        coverArtId = track.coverArtId,
+                        artAuthority = artAuthority,
+                        isPlaying = state.playback.currentTrackId == track.id,
+                        isOfflineCached = isCached,
+                        isUnavailableOffline = state.config.offlineOnly && !isCached,
+                        isPendingDiscovery = track.isDiscovery,
+                        isStarred = track.starred,
+                        userRating = track.userRating.toInt(),
+                        onClick = { onPlayTrack(track) },
+                        onStarClick = { onStarTrack(track) },
+                        onAddToPlaylistClick = { onAddToPlaylist(track) },
+                        onShareClick = if (!track.isDiscovery) ({ onShareTrack(track) }) else null,
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
+
+            // Loading / syncing / empty state when there are no items yet
+            val hasNoHomeContent = state.quickResume.isEmpty() &&
+                sections.seasonalHero == null &&
+                state.pendingDiscoveryCount == 0 &&
+                sections.topRightNowMoments.isEmpty() &&
+                sections.coreDailyMixes.isEmpty() &&
+                homeShelfPlaylists.isEmpty() &&
+                state.recentTracks.isEmpty()
+            if (hasNoHomeContent) {
+                val canShowEmptyStudio = state.hasLoadedLibrarySnapshot &&
+                    !state.isCompletingInitialSync &&
+                    !state.isSyncing
+                if (!canShowEmptyStudio) {
+                    item(key = "home_loading") {
+                        Surface(
+                            color = colors.surface,
+                            shape = SoulbeetShapes.lg,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                            modifier = Modifier.animateItem(),
                         ) {
-                            CircularProgressIndicator(
-                                color = colors.leafSolid,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(24.dp),
-                            )
-                            Text(
-                                text = if (state.isCompletingInitialSync || state.isSyncing) {
-                                    "Syncing your library..."
-                                } else {
-                                    "Loading your studio..."
-                                },
-                                style = type.titleMd,
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = "Populating Jump Back In, mixes, and offline playlists.",
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.leafSolid,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                                Text(
+                                    text = if (state.isCompletingInitialSync || state.isSyncing) {
+                                        "Syncing your library..."
+                                    } else {
+                                        "Loading your studio..."
+                                    },
+                                    style = type.titleMd,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = "Populating Jump Back In, mixes, and offline playlists.",
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                )
+                            }
                         }
                     }
-                }
-            } else {
-                item(key = "home_empty") {
-                    Surface(
-                        color = colors.surface,
-                        shape = SoulbeetShapes.lg,
-                        border = BorderStroke(1.dp, colors.borderSubtle),
-                        modifier = Modifier.animateItem(),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                } else {
+                    item(key = "home_empty") {
+                        Surface(
+                            color = colors.surface,
+                            shape = SoulbeetShapes.lg,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                            modifier = Modifier.animateItem(),
                         ) {
-                            Text(
-                                text = "Your studio is ready",
-                                style = type.titleMd,
-                                color = colors.textPrimary,
-                            )
-                            Text(
-                                text = "Sync your Navidrome library to populate Jump Back In, Discovery Triage, and offline playlists.",
-                                style = type.bodySm,
-                                color = colors.textSecondary,
-                            )
-                            TextButton(
-                                onClick = onTriggerSync,
-                                modifier = Modifier.heightIn(min = 48.dp),
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    tint = colors.leafText,
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Sync Library Now",
-                                    style = type.body,
-                                    color = colors.leafText,
+                                    text = "Your studio is ready",
+                                    style = type.titleMd,
+                                    color = colors.textPrimary,
                                 )
+                                Text(
+                                    text = "Sync your Navidrome library to populate Jump Back In, Discovery, and offline playlists.",
+                                    style = type.bodySm,
+                                    color = colors.textSecondary,
+                                )
+                                TextButton(
+                                    onClick = onTriggerSync,
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        tint = colors.leafText,
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Sync Library Now",
+                                        style = type.body,
+                                        color = colors.leafText,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
     }
 }
 

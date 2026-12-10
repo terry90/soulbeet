@@ -17,8 +17,7 @@ use shared::endless::{EndlessFeel, EndlessTrack, QueueItemOrigin};
 use shared::events::{CurationPatch, DomainRevisions, StateDomain};
 use shared::navidrome::{DiscoveryProgress, DiscoveryTrack};
 use shared::recommendation::{
-    ContextualMixSummary, ContextualMixTrack, CultureSteering, SeedRadioRequest,
-    SteerSeasonalPackRequest, UserCultureProfile,
+    ContextualMixSummary, ContextualMixTrack, SeedRadioRequest, UserCultureProfile,
 };
 use shared::replaygain::ReplayGainInfo;
 use ui::{
@@ -1320,29 +1319,6 @@ impl WebStudioContext {
                 }
                 Err(e) => {
                     studio.show_toast(format!("Could not load mix: {}", friendly_error(&e)));
-                }
-            }
-        });
-    }
-
-    pub fn steer_seasonal_mix(&mut self, auth: Auth, slug: String, steering: CultureSteering) {
-        let mut studio = *self;
-        spawn(async move {
-            match auth
-                .call(api::steer_seasonal_pack(SteerSeasonalPackRequest {
-                    slug: slug.clone(),
-                    steering,
-                }))
-                .await
-            {
-                Ok(updated) => {
-                    let mut mixes = studio.contextual_mixes.write();
-                    if let Some(slot) = mixes.iter_mut().find(|m| m.slug == slug) {
-                        *slot = updated;
-                    }
-                }
-                Err(e) => {
-                    studio.show_toast(format!("Steering failed: {}", friendly_error(&e)));
                 }
             }
         });

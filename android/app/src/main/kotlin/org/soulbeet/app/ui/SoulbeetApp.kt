@@ -80,6 +80,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.ContainerKind
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
+import org.soulbeet.app.data.friendlyDiscoveryProfileLabel
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -217,6 +218,8 @@ private fun MainStudioShell(
         state.showConnectSheet ||
         state.showQueueSheet ||
         state.showNowPlayingSheet ||
+        state.showAllMomentsSheet ||
+        state.showTimeCapsulesSheet ||
         state.showCultureEditor
 
     BackHandler(enabled = hasOpenOverlay) {
@@ -237,6 +240,8 @@ private fun MainStudioShell(
             state.showQueueSheet -> viewModel.setShowQueueSheet(false)
             state.showLyricsPanel && state.showNowPlayingSheet -> viewModel.setShowLyricsPanel(false)
             state.showNowPlayingSheet -> viewModel.setShowNowPlayingSheet(false)
+            state.showAllMomentsSheet -> viewModel.setShowAllMomentsSheet(false)
+            state.showTimeCapsulesSheet -> viewModel.setShowTimeCapsulesSheet(false)
             state.showCultureEditor -> viewModel.setShowCultureEditor(false)
         }
     }
@@ -370,8 +375,6 @@ private fun MainStudioShell(
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
                     onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
-                    onSteerMix = viewModel::steerSeasonalPack,
-                    onTogglePin = viewModel::togglePin,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
                     onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = "Quick Play") },
                     onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
@@ -386,16 +389,11 @@ private fun MainStudioShell(
                     bottomContentPadding = contentPadding,
                     onOpenMix = viewModel::openMixDetail,
                     onPlayMix = viewModel::playContextualMix,
-                    onTogglePin = viewModel::togglePin,
-                    onSteerMix = viewModel::steerSeasonalPack,
+                    onRefreshDiscover = viewModel::refreshDiscoverNow,
                     onPreviewTriageCard = viewModel::playTriageFrom,
                     onKeepTriageCard = { card ->
                         val songId = card.discovery.songId ?: return@DiscoverScreen
                         viewModel.keepDiscoveryTrack(songId, card.discovery.id, card.discovery.title)
-                    },
-                    onStarKeepTriageCard = { card ->
-                        val songId = card.discovery.songId ?: return@DiscoverScreen
-                        viewModel.starAndKeepDiscoveryTrack(songId, card.discovery.id, card.discovery.title)
                     },
                     onDropTriageCard = { card ->
                         val songId = card.discovery.songId ?: return@DiscoverScreen
@@ -404,13 +402,23 @@ private fun MainStudioShell(
                             title = card.discovery.title,
                             artist = card.discovery.artist,
                             discoveryTrackId = card.discovery.id,
-                            sourceLabel = card.discovery.mixSlug ?: "Discovery",
+                            sourceLabel = friendlyDiscoveryProfileLabel(card.discovery.profileSlug, card.discovery.mixSlug),
                         )
                     },
                     onOpenCultureEditor = { viewModel.setShowCultureEditor(true) },
                     onDismissCultureEditor = { viewModel.setShowCultureEditor(false) },
                     onSaveCultureProfile = viewModel::updateCultureProfile,
                     onRetryCultureProfile = viewModel::retryCultureProfile,
+                    onOpenAllMoments = { viewModel.setShowAllMomentsSheet(true) },
+                    onDismissAllMoments = { viewModel.setShowAllMomentsSheet(false) },
+                    onOpenTimeCapsules = { viewModel.setShowTimeCapsulesSheet(true) },
+                    onDismissTimeCapsules = { viewModel.setShowTimeCapsulesSheet(false) },
+                    onLoadInlineMixPreview = viewModel::loadInlineMixPreview,
+                    onPlayMixTrackAt = viewModel::playMixTrackAt,
+                    onStarTrack = { track -> viewModel.toggleStarTrack(track.id, track.starred) },
+                    onAddToPlaylist = viewModel::openAddToPlaylist,
+                    onShareTrack = viewModel::openShareTrack,
+                    onDismissNotice = viewModel::dismissNotice,
                     liveWeatherLocationEnabled = state.liveWeatherLocationEnabled,
                     onToggleLiveWeatherLocation = viewModel::setLiveWeatherLocationEnabled,
                     onShowMessage = viewModel::showMessage,

@@ -2,6 +2,7 @@ mod activity;
 mod dashboard;
 mod detail_views;
 mod discover;
+mod discover_cards;
 mod home;
 mod library;
 mod login;

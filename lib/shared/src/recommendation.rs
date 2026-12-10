@@ -2056,17 +2056,47 @@ pub fn canonical_mix_title(
             "mix.rolling.adventurous" | "mix.rolling.deep_cuts" | "adventurous" | "deep_cuts" => {
                 Some("Deep Cuts")
             }
+            "mix.taste_island.specialty.musical" | "taste_island_specialty_musical" => {
+                Some("Musicals & Showtunes")
+            }
+            "mix.taste_island.specialty.holiday" | "taste_island_specialty_holiday" => {
+                Some("Holiday & Christmas")
+            }
+            "mix.taste_island.specialty.kids" | "taste_island_specialty_kids" => {
+                Some("Kids & Family")
+            }
             _ => None,
         }
+    };
+
+    let parse_core_island = |raw: &str| -> Option<String> {
+        let lower = raw.trim().to_ascii_lowercase();
+        let suffix = lower
+            .strip_prefix("taste_island_core_")
+            .or_else(|| lower.strip_prefix("mix.taste_island.core."))?;
+        let ordinal: u8 = suffix.parse().ok()?;
+        (ordinal >= 1).then(|| format!("Daily Mix {ordinal}"))
     };
 
     if let Some(key) = i18n_key.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(title) = lookup(key) {
             return title.to_string();
         }
+        if let Some(title) = parse_core_island(key) {
+            return title;
+        }
     }
     if let Some(title) = lookup(slug) {
         return title.to_string();
+    }
+    if let Some(title) = parse_core_island(slug) {
+        return title;
+    }
+    if i18n_key
+        .map(str::trim)
+        .is_some_and(|k| k.eq_ignore_ascii_case("mix.taste_island.core"))
+    {
+        return "Daily Mix".to_string();
     }
 
     let fallback = i18n_key
@@ -2102,6 +2132,38 @@ pub fn humanize_mix_slug(slug: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Specialty-world classification for dedicated Taste Island mixes isolated from core daily mixes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TasteIslandSpecialty {
+    Musical,
+    Holiday,
+    Kids,
+}
+
+/// Metadata describing an adaptive Taste Island mix attached to [`ContextualMixSummary`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TasteIslandMeta {
+    /// 1-based ordinal for core islands (`1..=6`), or `0` for specialty islands.
+    pub island_index: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specialty: Option<TasteIslandSpecialty>,
+    #[serde(default)]
+    pub anchor_artists: Vec<String>,
+    #[serde(default)]
+    pub top_tags: Vec<String>,
+    pub pool_size: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_bpm: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_energy_pct: Option<u8>,
+}
+
+/// Returns `true` when `slug` identifies an adaptive Taste Island mix.
+pub fn is_taste_island_slug(slug: &str) -> bool {
+    slug.starts_with("taste_island_")
 }
 
 /// Pure structured i18n mix card returned by `GET /api/discovery/contextual-mixes`.
@@ -2158,6 +2220,9 @@ pub struct ContextualMixSummary {
     /// Total items in the active generation phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparation_total: Option<u32>,
+    /// Optional Taste Island metadata when this mix represents an adaptive daily mix or specialty world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taste_island: Option<TasteIslandMeta>,
 }
 
 /// Live preparation status for a Discover / Seasonal mix whose tracks are queued or filling.
@@ -2171,6 +2236,10 @@ pub enum MixPreparationState {
 }
 
 impl ContextualMixSummary {
+    pub fn is_taste_island(&self) -> bool {
+        self.taste_island.is_some() || is_taste_island_slug(&self.slug)
+    }
+
     pub fn is_preparing(&self) -> bool {
         self.preparation_state.is_some()
     }
@@ -2263,6 +2332,7 @@ impl ContextualMixSummary {
             && self.preparation_phase == other.preparation_phase
             && self.preparation_current == other.preparation_current
             && self.preparation_total == other.preparation_total
+            && self.taste_island == other.taste_island
     }
 }
 
@@ -2911,5 +2981,73 @@ mod tests {
         let json = serde_json::to_string(&enriched).unwrap();
         let roundtrip: ContextualMixTrack = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, enriched);
+    }
+
+    #[test]
+    fn taste_island_titles_helpers_and_backwards_compatible_serde() {
+        assert_eq!(
+            canonical_mix_title(
+                "taste_island_specialty_musical",
+                Some("mix.taste_island.specialty.musical"),
+                None,
+            ),
+            "Musicals & Showtunes"
+        );
+        assert_eq!(
+            canonical_mix_title("taste_island_specialty_holiday", None, None),
+            "Holiday & Christmas"
+        );
+        assert_eq!(
+            canonical_mix_title(
+                "taste_island_specialty_kids",
+                Some("mix.taste_island.specialty.kids"),
+                None,
+            ),
+            "Kids & Family"
+        );
+        assert_eq!(
+            canonical_mix_title("taste_island_core_1", Some("mix.taste_island.core"), None),
+            "Daily Mix 1"
+        );
+        assert_eq!(
+            canonical_mix_title("taste_island_core_6", None, None),
+            "Daily Mix 6"
+        );
+        assert!(is_taste_island_slug("taste_island_core_1"));
+        assert!(is_taste_island_slug("taste_island_specialty_kids"));
+        assert!(!is_taste_island_slug("drive"));
+
+        let legacy = r#"{
+            "slug": "drive",
+            "kind": "moment",
+            "i18n_key": "mix.moment.drive",
+            "owned_pct": 80,
+            "exclude_from_core_taste": false,
+            "track_count": 25,
+            "target_tracks": 25
+        }"#;
+        let decoded: ContextualMixSummary = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.taste_island, None);
+        assert!(!decoded.is_taste_island());
+
+        let mut island = decoded.clone();
+        island.slug = "taste_island_core_1".into();
+        island.i18n_key = "mix.taste_island.core".into();
+        island.taste_island = Some(TasteIslandMeta {
+            island_index: 1,
+            specialty: None,
+            anchor_artists: vec!["Portishead".into(), "Massive Attack".into()],
+            top_tags: vec!["Trip Hop".into(), "Downtempo".into()],
+            pool_size: 94,
+            avg_bpm: Some(92),
+            avg_energy_pct: Some(46),
+        });
+        assert!(island.is_taste_island());
+        assert!(!decoded.same_display_content(&island));
+
+        let json = serde_json::to_string(&island).unwrap();
+        let roundtrip: ContextualMixSummary = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, island);
+        assert!(roundtrip.same_display_content(&island));
     }
 }

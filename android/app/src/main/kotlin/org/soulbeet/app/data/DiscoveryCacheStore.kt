@@ -195,6 +195,21 @@ class DiscoveryCacheStore(private val cacheFile: File) {
             null
         }
         put("preparation_state", persistedPrepState ?: JSONObject.NULL)
+        val ti = mix.tasteIsland
+        if (ti != null) {
+            put(
+                "taste_island",
+                JSONObject().apply {
+                    put("island_index", ti.islandIndex)
+                    put("specialty", ti.specialty ?: JSONObject.NULL)
+                    put("anchor_artists", JSONArray(ti.anchorArtists))
+                    put("top_tags", JSONArray(ti.topTags))
+                    put("pool_size", ti.poolSize)
+                },
+            )
+        } else {
+            put("taste_island", JSONObject.NULL)
+        }
     }
 
     private fun deserializeMix(obj: JSONObject): ContextualMixUi? {
@@ -234,6 +249,38 @@ class DiscoveryCacheStore(private val cacheFile: File) {
             preparationPhase = null,
             preparationCurrent = null,
             preparationTotal = null,
+            tasteIsland = deserializeTasteIsland(obj.optJSONObject("taste_island")),
+        )
+    }
+
+    private fun deserializeTasteIsland(obj: JSONObject?): TasteIslandMetaUi? {
+        if (obj == null) return null
+        val anchorArtists = buildList {
+            val arr = obj.optJSONArray("anchor_artists")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
+        }
+        val topTags = buildList {
+            val arr = obj.optJSONArray("top_tags")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }
+        }
+        return TasteIslandMetaUi(
+            islandIndex = obj.optInt("island_index", 0).coerceAtLeast(0),
+            specialty = obj.optStringOrNull("specialty")?.trim()?.takeIf { it.isNotEmpty() },
+            anchorArtists = anchorArtists,
+            topTags = topTags,
+            poolSize = obj.optInt("pool_size", 0).coerceAtLeast(0),
         )
     }
 
