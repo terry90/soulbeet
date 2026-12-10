@@ -25,9 +25,7 @@ import org.soulbeet.app.theme.BeetCanvas
 import org.soulbeet.app.theme.BeetCanvasOled
 import org.soulbeet.app.theme.soulbeetPaletteFor
 import org.soulbeet.app.ui.components.MixMotif
-import org.soulbeet.app.ui.components.MixShelfBucket
 import org.soulbeet.app.ui.components.ViewBoxScaleMode
-import org.soulbeet.app.ui.components.classifyMixShelf
 import org.soulbeet.app.ui.components.extractCleanFallbackInitial
 import org.soulbeet.app.ui.components.formatMixSleeveMeta
 import org.soulbeet.app.ui.components.formatMixSleeveTag
@@ -649,47 +647,6 @@ class FormattingAndThemeTest {
     )
 
     @Test
-    fun classifyMixShelfPartitionsRightNowVsCollectionAccurately() {
-        val rightNowCases = listOf(
-            sampleMix("rainy_day", kind = "moment"),
-            sampleMix("snow_day", kind = "moment"),
-            sampleMix("storm_night", kind = "moment"),
-            sampleMix("sunny_day", kind = "moment"),
-            sampleMix("morning", kind = "moment"),
-            sampleMix("focus", kind = "moment"),
-            sampleMix("evening_unwind", kind = "moment"),
-            sampleMix("dinner_groove", kind = "moment"),
-            sampleMix("late_night", kind = "moment"),
-            sampleMix("friday_night", kind = "moment"),
-            sampleMix("sunday_morning", kind = "moment"),
-            sampleMix("drive", kind = "moment", offlinePriority = true),
-            sampleMix("autumn", kind = "seasonal"),
-            sampleMix("custom_coding", kind = "custom"),
-        )
-        for (mix in rightNowCases) {
-            assertEquals("Expected RIGHT_NOW for ${mix.slug}", MixShelfBucket.RIGHT_NOW, classifyMixShelf(mix))
-        }
-
-        val collectionCases = listOf(
-            sampleMix("forgotten_gems", kind = "moment"),
-            sampleMix("fresh_arrivals", kind = "moment"),
-            sampleMix("decade_80s", kind = "moment"),
-            sampleMix("decade_90s", kind = "moment"),
-            sampleMix("decade_2000s", kind = "moment"),
-            sampleMix("conservative", kind = "rolling"),
-            sampleMix("comfort", kind = "rolling"),
-            sampleMix("balanced", kind = "rolling"),
-            sampleMix("weekly_radar", kind = "rolling"),
-            sampleMix("adventurous", kind = "rolling"),
-            sampleMix("deep_cuts", kind = "rolling"),
-            sampleMix("custom_rolling", kind = "ROLLING"),
-        )
-        for (mix in collectionCases) {
-            assertEquals("Expected COLLECTION for ${mix.slug}", MixShelfBucket.COLLECTION, classifyMixShelf(mix))
-        }
-    }
-
-    @Test
     fun formatMixSleeveTagCoversAllCategoriesWithoutWeatherTelemetry() {
         assertEquals("1980S", formatMixSleeveTag(sampleMix("decade_80s")))
         assertEquals("1990S", formatMixSleeveTag(sampleMix("decade_90s")))
@@ -789,28 +746,6 @@ class FormattingAndThemeTest {
             assertEquals("winter_holiday", normalizeMixSlug("MIX.SEASONAL.WINTER_HOLIDAY"))
             assertEquals("balanced", normalizeMixSlug("mix.rolling.BALANCED"))
             assertEquals("friday_night", normalizeMixSlug("FRIDAY_NIGHT"))
-
-            // classifyMixShelf under Turkish locale (uppercase 'I' in slugs and kind)
-            assertEquals(
-                MixShelfBucket.COLLECTION,
-                classifyMixShelf(sampleMix("mix.moment.forgotten_gems", kind = "MOMENT")),
-            )
-            assertEquals(
-                MixShelfBucket.COLLECTION,
-                classifyMixShelf(sampleMix("MIX.MOMENT.FRESH_ARRIVALS", kind = "MOMENT")),
-            )
-            assertEquals(
-                MixShelfBucket.COLLECTION,
-                classifyMixShelf(sampleMix("mix.rolling.WEEKLY_RADAR", kind = "ROLLING")),
-            )
-            assertEquals(
-                MixShelfBucket.RIGHT_NOW,
-                classifyMixShelf(sampleMix("FRIDAY_NIGHT", kind = "MOMENT")),
-            )
-            assertEquals(
-                MixShelfBucket.RIGHT_NOW,
-                classifyMixShelf(sampleMix("WINTER_HOLIDAY", kind = "SEASONAL")),
-            )
 
             // formatMixSleeveTag under Turkish locale
             assertEquals("VAULT", formatMixSleeveTag(sampleMix("mix.moment.forgotten_gems")))

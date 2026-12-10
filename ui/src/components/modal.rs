@@ -19,6 +19,9 @@ pub struct Props {
     /// Actions kept below the scrolling body, always in view.
     #[props(default)]
     pub footer: Option<Element>,
+    /// Optional Tailwind max-width override for wider modal panels (defaults to `max-w-lg`).
+    #[props(default)]
+    pub max_width_class: Option<String>,
 }
 
 /// Builds the open-modal JS snippet: opens the native `<dialog>`, saves the return focus
@@ -94,14 +97,17 @@ pub fn Modal(props: Props) -> Element {
 
           // Content
           div {
-            class: "bg-beet-surface-low border border-beet-border-subtle max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl max-w-lg w-full",
+            class: format!(
+                "bg-beet-surface-low border border-beet-border-subtle max-h-[min(85dvh,100%)] overflow-hidden flex flex-col rounded-[16px] shadow-2xl {} w-full",
+                props.max_width_class.as_deref().unwrap_or("max-w-lg")
+            ),
             onclick: move |event| event.stop_propagation(),
             // Header Container
             div { class: "flex items-center justify-between px-5 py-4 border-b border-beet-border-subtle bg-beet-sunken/40",
               div { id: "{id}-title", class: "flex-1 min-w-0", {props.header} }
               button {
                 r#type: "button",
-                class: "min-w-[36px] min-h-[36px] w-[36px] h-[36px] shrink-0 rounded-[8px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors ml-3 cursor-pointer",
+                class: "min-w-[44px] min-h-[44px] sm:min-w-[36px] sm:min-h-[36px] w-[44px] h-[44px] sm:w-[36px] sm:h-[36px] shrink-0 rounded-[8px] flex items-center justify-center text-beet-text-tertiary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors ml-3 cursor-pointer",
                 aria_label: "Close",
                 onclick: move |_| props.on_close.call(()),
                 IconX { size: 18 }

@@ -1136,7 +1136,7 @@ impl SyncEngine {
         {
             let mut tx = self.pool.begin().await?;
 
-            for item in items {
+            for (idx, item) in items.into_iter().enumerate() {
                 synced_ids.insert(item.id.clone());
                 let reason_json = item
                     .reason
@@ -1174,7 +1174,7 @@ impl SyncEngine {
                         expires_at: item.expires_at,
                         reason_json,
                         exclude_from_core_taste: item.exclude_from_core_taste,
-                        updated_at: now,
+                        updated_at: now.saturating_sub(idx as i64),
                     },
                     false,
                 )
@@ -1951,7 +1951,7 @@ impl SyncEngine {
             .collect();
         let mut protected_track_ids: HashSet<String> = HashSet::new();
 
-        for mix in mixes.into_iter().take(12) {
+        for mix in mixes.into_iter().take(24) {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
@@ -1969,7 +1969,7 @@ impl SyncEngine {
                 .unwrap_or_else(|| {
                     shared::recommendation::canonical_mix_title(
                         &mix.slug,
-                        mix.country_code.as_deref(),
+                        Some(&mix.i18n_key),
                         None,
                     )
                 });
@@ -2328,32 +2328,36 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
 }
 
 fn is_moment_slug(slug: &str) -> bool {
-    matches!(
-        slug,
-        "drive"
-            | "drive-mix"
-            | "drive_mix"
-            | "morning"
-            | "morning-boost"
-            | "morning_boost"
-            | "focus"
-            | "focus-flow"
-            | "focus_flow"
-            | "late_night"
-            | "late-night"
-            | "evening_unwind"
-            | "evening-unwind"
-            | "friday_night"
-            | "friday-night"
-            | "sunday_morning"
-            | "sunday-morning"
-            | "dinner_groove"
-            | "dinner-groove"
-            | "rainy_day"
-            | "snow_day"
-            | "storm_night"
-            | "sunny_day"
-    )
+    slug.starts_with("taste_island_")
+        || slug.starts_with("decade_")
+        || matches!(
+            slug,
+            "drive"
+                | "drive-mix"
+                | "drive_mix"
+                | "morning"
+                | "morning-boost"
+                | "morning_boost"
+                | "focus"
+                | "focus-flow"
+                | "focus_flow"
+                | "late_night"
+                | "late-night"
+                | "evening_unwind"
+                | "evening-unwind"
+                | "friday_night"
+                | "friday-night"
+                | "sunday_morning"
+                | "sunday-morning"
+                | "dinner_groove"
+                | "dinner-groove"
+                | "rainy_day"
+                | "snow_day"
+                | "storm_night"
+                | "sunny_day"
+                | "forgotten_gems"
+                | "fresh_arrivals"
+        )
 }
 
 fn infer_discovery_slug(lower_name: &str) -> Option<String> {
@@ -2759,5 +2763,43 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn classify_playlist_classifies_daily_mixes_and_vault_mixes_as_moment() {
+        use super::classify_playlist;
+
+        assert_eq!(
+            classify_playlist("Daily Mix 1", Some("soulbeet:contextual:taste_island_core_1")),
+            ("moment".into(), Some("taste_island_core_1".into()), true)
+        );
+        assert_eq!(
+            classify_playlist(
+                "Musicals & Stage",
+                Some("soulbeet:contextual:taste_island_specialty_musical")
+            ),
+            (
+                "moment".into(),
+                Some("taste_island_specialty_musical".into()),
+                true
+            )
+        );
+        assert_eq!(
+            classify_playlist("Forgotten Gems", Some("soulbeet:contextual:forgotten_gems")),
+            ("moment".into(), Some("forgotten_gems".into()), true)
+        );
+        assert_eq!(
+            classify_playlist("Fresh Arrivals", Some("soulbeet:contextual:fresh_arrivals")),
+            ("moment".into(), Some("fresh_arrivals".into()), true)
+        );
+        assert_eq!(
+            classify_playlist("90s Time Capsule", Some("soulbeet:contextual:decade_1990s")),
+            ("moment".into(), Some("decade_1990s".into()), true)
+        );
+        // Seasonal contextual playlists remain classified as seasonal.
+        assert_eq!(
+            classify_playlist("Cozy Winter", Some("soulbeet:contextual:cozy_winter")),
+            ("seasonal".into(), Some("cozy_winter".into()), true)
+        );
     }
 }

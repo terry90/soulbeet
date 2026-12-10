@@ -6,6 +6,7 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,9 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,9 +46,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -68,11 +65,6 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.theme.SpaceGroteskFamily
-
-enum class MixShelfBucket {
-    RIGHT_NOW,
-    COLLECTION,
-}
 
 enum class MixSleeveLayout {
     WIDE,
@@ -141,14 +133,6 @@ data class MixSleeveSpec(
     val watermarkColor: Color = Color.Transparent,
 )
 
-private val COLLECTION_SLUGS = setOf(
-    "forgotten_gems",
-    "fresh_arrivals",
-    "decade_80s",
-    "decade_90s",
-    "decade_2000s",
-)
-
 internal fun normalizeMixSlug(slug: String): String {
     val lowered = slug.trim().lowercase(Locale.ROOT)
     val stripped = when {
@@ -173,20 +157,12 @@ internal fun isActiveMixSlug(activeMixSlug: String?, targetSlug: String?): Boole
     return motifA != MixMotif.FALLBACK && motifA == mixSleeveSpecFor(b).motif
 }
 
-internal fun classifyMixShelf(mix: ContextualMixUi): MixShelfBucket {
-    val slug = normalizeMixSlug(mix.slug)
-    val kind = mix.kind.trim().lowercase(Locale.ROOT)
-    return if (slug in COLLECTION_SLUGS || kind == "rolling") {
-        MixShelfBucket.COLLECTION
-    } else {
-        MixShelfBucket.RIGHT_NOW
-    }
-}
-
 internal fun formatMixSleeveTag(mix: ContextualMixUi): String {
     val slug = normalizeMixSlug(mix.slug)
     val kind = mix.kind.trim().lowercase(Locale.ROOT)
     return when {
+        mix.isSpecialtyTasteIsland -> "SPECIALTY"
+        mix.isTasteIsland -> "DAILY MIX"
         slug == "decade_80s" -> "1980S"
         slug == "decade_90s" -> "1990S"
         slug == "decade_2000s" -> "2000S"
@@ -577,6 +553,106 @@ internal fun mixSleeveSpecFor(slug: String): MixSleeveSpec = when (normalizeMixS
         pillForeground = Color(0xFFFB923C),
     )
 
+    // --- Daily Mixes (Core 1..6 + Specialty Musicals / Holiday / Kids) ---
+    "taste_island_core_1" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF391254),
+        gradientMid = Color(0xFF21103C),
+        gradientEnd = Color(0xFF120822),
+        gradientMidStop = 0.54f,
+        borderColor = Color(0x47F472F4),
+        pillBackground = Color(0x26FF00FF),
+        pillForeground = Color(0xFFF472F4),
+    )
+
+    "taste_island_core_2" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF0E3331),
+        gradientMid = Color(0xFF151936),
+        gradientEnd = Color(0xFF100820),
+        gradientMidStop = 0.56f,
+        borderColor = Color(0x4233FFB0),
+        pillBackground = Color(0x2400FF9D),
+        pillForeground = Color(0xFF33FFB0),
+    )
+
+    "taste_island_core_3" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF3D2114),
+        gradientMid = Color(0xFF261230),
+        gradientEnd = Color(0xFF130820),
+        gradientMidStop = 0.56f,
+        borderColor = Color(0x47FFD166),
+        pillBackground = Color(0x24FFD166),
+        pillForeground = Color(0xFFFFD166),
+    )
+
+    "taste_island_core_4" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF112945),
+        gradientMid = Color(0xFF18143A),
+        gradientEnd = Color(0xFF100822),
+        gradientMidStop = 0.55f,
+        borderColor = Color(0x457DD3FC),
+        pillBackground = Color(0x2438BDF8),
+        pillForeground = Color(0xFF7DD3FC),
+    )
+
+    "taste_island_core_5" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF3D132B),
+        gradientMid = Color(0xFF230F32),
+        gradientEnd = Color(0xFF120820),
+        gradientMidStop = 0.55f,
+        borderColor = Color(0x47FF668C),
+        pillBackground = Color(0x26FF668C),
+        pillForeground = Color(0xFFFF85A3),
+    )
+
+    "taste_island_core_6" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF26174A),
+        gradientMid = Color(0xFF19123B),
+        gradientEnd = Color(0xFF100822),
+        gradientMidStop = 0.55f,
+        borderColor = Color(0x47C084FC),
+        pillBackground = Color(0x24C084FC),
+        pillForeground = Color(0xFFD8B4FE),
+    )
+
+    "taste_island_specialty_musical" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF421226),
+        gradientMid = Color(0xFF291130),
+        gradientEnd = Color(0xFF140820),
+        gradientMidStop = 0.56f,
+        borderColor = Color(0x4DFBBF24),
+        pillBackground = Color(0x26FBBF24),
+        pillForeground = Color(0xFFFDE047),
+    )
+
+    "taste_island_specialty_holiday" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF143428),
+        gradientMid = Color(0xFF24162E),
+        gradientEnd = Color(0xFF130920),
+        gradientMidStop = 0.55f,
+        borderColor = Color(0x47FFD166),
+        pillBackground = Color(0x24FFD166),
+        pillForeground = Color(0xFFFFD166),
+    )
+
+    "taste_island_specialty_kids" -> MixSleeveSpec(
+        motif = MixMotif.FALLBACK,
+        gradientStart = Color(0xFF142D42),
+        gradientMid = Color(0xFF1E193E),
+        gradientEnd = Color(0xFF130922),
+        gradientMidStop = 0.55f,
+        borderColor = Color(0x476EE7B7),
+        pillBackground = Color(0x2434D399),
+        pillForeground = Color(0xFF6EE7B7),
+    )
+
     // --- Fallback (Midnight Studio violet-accent wash) ---
     else -> MixSleeveSpec(
         motif = MixMotif.FALLBACK,
@@ -824,8 +900,6 @@ fun MixSleeveCard(
             .width(172.dp)
             .height(188.dp)
     }
-    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
-
     val borderStroke = if (isActive) {
         BorderStroke(1.5.dp, spec.pillForeground.copy(alpha = 0.72f))
     } else {
@@ -837,17 +911,7 @@ fun MixSleeveCard(
         shape = cardShape,
         color = spec.gradientEnd,
         border = borderStroke,
-        modifier = modifier
-            .then(sizeModifier)
-            .clearAndSetSemantics {
-                role = Role.Button
-                val statusPart = if (preparingLabel != null) {
-                    "$preparingLabel, "
-                } else {
-                    ""
-                }
-                contentDescription = "${mix.title}, $tag, $statusPart${mix.subtitle}, ${mix.trackCount} $trackWord. Open mix details."
-            },
+        modifier = modifier.then(sizeModifier),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             MixSleeveBackdrop(
@@ -869,7 +933,7 @@ fun MixSleeveCard(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp),
+                            .padding(start = 16.dp, top = 10.dp, end = 10.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
@@ -911,52 +975,69 @@ fun MixSleeveCard(
                                 }
                             }
                             if (isPreparingEmpty) {
-                                Surface(
-                                    onClick = onOpenDetail,
-                                    shape = CircleShape,
-                                    color = Color(0xCC1E0A33),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isActivelyPreparing || isQueued) {
-                                            colors.accentText.copy(alpha = 0.5f)
-                                        } else {
-                                            colors.borderDefault
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = onOpenDetail)
+                                        .semantics {
+                                            contentDescription = compactPillLabel ?: "Pending"
                                         },
-                                    ),
-                                    modifier = Modifier.size(36.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (isActivelyPreparing) {
-                                            CircularProgressIndicator(
-                                                color = colors.accentText,
-                                                trackColor = colors.surfaceHighest,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Schedule,
-                                                contentDescription = compactPillLabel ?: "Pending",
-                                                tint = if (isQueued) colors.accentText else colors.textMuted,
-                                                modifier = Modifier.size(18.dp),
-                                            )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xCC1E0A33),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isActivelyPreparing || isQueued) {
+                                                colors.accentText.copy(alpha = 0.5f)
+                                            } else {
+                                                colors.borderDefault
+                                            },
+                                        ),
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (isActivelyPreparing) {
+                                                CircularProgressIndicator(
+                                                    color = colors.accentText,
+                                                    trackColor = colors.surfaceHighest,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = if (isQueued) colors.accentText else colors.textMuted,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             } else {
-                                Surface(
-                                    onClick = onPlayClick,
-                                    shape = CircleShape,
-                                    color = colors.leafSolid,
-                                    modifier = Modifier.size(36.dp),
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = onPlayClick),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PlayArrow,
-                                            contentDescription = "Play ${mix.title}",
-                                            tint = colors.leafInk,
-                                            modifier = Modifier.size(20.dp),
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.leafSolid,
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PlayArrow,
+                                                contentDescription = "Play ${mix.title}",
+                                                tint = colors.leafInk,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -997,7 +1078,7 @@ fun MixSleeveCard(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(14.dp),
+                            .padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 14.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
@@ -1027,52 +1108,69 @@ fun MixSleeveCard(
                                 }
                             }
                             if (isPreparingEmpty) {
-                                Surface(
-                                    onClick = onOpenDetail,
-                                    shape = CircleShape,
-                                    color = Color(0xCC1E0A33),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isActivelyPreparing || isQueued) {
-                                            colors.accentText.copy(alpha = 0.5f)
-                                        } else {
-                                            colors.borderDefault
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = onOpenDetail)
+                                        .semantics {
+                                            contentDescription = compactPillLabel ?: "Pending"
                                         },
-                                    ),
-                                    modifier = Modifier.size(32.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        if (isActivelyPreparing) {
-                                            CircularProgressIndicator(
-                                                color = colors.accentText,
-                                                trackColor = colors.surfaceHighest,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Schedule,
-                                                contentDescription = compactPillLabel ?: "Pending",
-                                                tint = if (isQueued) colors.accentText else colors.textMuted,
-                                                modifier = Modifier.size(16.dp),
-                                            )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xCC1E0A33),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isActivelyPreparing || isQueued) {
+                                                colors.accentText.copy(alpha = 0.5f)
+                                            } else {
+                                                colors.borderDefault
+                                            },
+                                        ),
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (isActivelyPreparing) {
+                                                CircularProgressIndicator(
+                                                    color = colors.accentText,
+                                                    trackColor = colors.surfaceHighest,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Schedule,
+                                                    contentDescription = null,
+                                                    tint = if (isQueued) colors.accentText else colors.textMuted,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             } else {
-                                Surface(
-                                    onClick = onPlayClick,
-                                    shape = CircleShape,
-                                    color = colors.leafSolid,
-                                    modifier = Modifier.size(32.dp),
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = onPlayClick),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PlayArrow,
-                                            contentDescription = "Play ${mix.title}",
-                                            tint = colors.leafInk,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = colors.leafSolid,
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PlayArrow,
+                                                contentDescription = "Play ${mix.title}",
+                                                tint = colors.leafInk,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1183,92 +1281,157 @@ internal fun formatMixSleeveMeta(mix: ContextualMixUi, compact: Boolean): String
 }
 
 @Composable
-fun MixSleeveShelf(
-    title: String,
-    eyebrow: String,
-    mixes: List<ContextualMixUi>,
-    layout: MixSleeveLayout,
-    onOpenMix: (ContextualMixUi) -> Unit,
-    onPlayMix: (ContextualMixUi) -> Unit,
+fun DailyMixSleeveCard(
+    mix: ContextualMixUi,
+    onOpenDetail: () -> Unit,
+    onPlayClick: () -> Unit,
     modifier: Modifier = Modifier,
-    activeMixSlug: String? = null,
+    isActive: Boolean = false,
 ) {
-    if (mixes.isEmpty()) return
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                style = type.titleMd,
-                color = colors.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = eyebrow,
-                style = type.monoXs,
-                color = colors.textMuted,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            itemsIndexed(mixes, key = { idx, mix -> "${idx}_${mix.slug}" }) { _, mix ->
-                MixSleeveCard(
-                    mix = mix,
-                    layout = layout,
-                    isActive = isActiveMixSlug(activeMixSlug, mix.slug),
-                    onOpenDetail = { onOpenMix(mix) },
-                    onPlayClick = { onPlayMix(mix) },
-                )
-            }
-        }
+    val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
+    val tag = remember(mix.slug, mix.kind, mix.tasteIsland) { formatMixSleeveTag(mix) }
+    val artistsSubtitle = remember(mix.tasteIsland, mix.subtitle) {
+        mix.tasteIsland?.anchorArtists
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString(", ")
+            ?: mix.subtitle
     }
-}
+    val genresLine = remember(mix.tasteIsland) {
+        mix.tasteIsland?.topTags
+            ?.take(2)
+            ?.joinToString(" · ")
+            .orEmpty()
+    }
+    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
+    val borderStroke = if (isActive) {
+        BorderStroke(1.5.dp, spec.pillForeground.copy(alpha = 0.78f))
+    } else {
+        BorderStroke(1.dp, spec.borderColor)
+    }
 
-fun LazyListScope.mixSleeveShelves(
-    rightNowMixes: List<ContextualMixUi>,
-    collectionMixes: List<ContextualMixUi>,
-    keyPrefix: String,
-    onOpenMix: (ContextualMixUi) -> Unit,
-    onPlayMix: (ContextualMixUi) -> Unit,
-    activeMixSlug: String? = null,
-) {
-    if (rightNowMixes.isNotEmpty()) {
-        item(key = "${keyPrefix}_right_now_mixes") {
-            MixSleeveShelf(
-                title = "Right Now",
-                eyebrow = "LIVE WEATHER & TIME",
-                mixes = rightNowMixes,
-                layout = MixSleeveLayout.WIDE,
-                activeMixSlug = activeMixSlug,
-                onOpenMix = onOpenMix,
-                onPlayMix = onPlayMix,
-                modifier = Modifier.animateItem(),
-            )
-        }
-    }
-    if (collectionMixes.isNotEmpty()) {
-        item(key = "${keyPrefix}_collection_mixes") {
-            MixSleeveShelf(
-                title = "From Your Collection",
-                eyebrow = "LIBRARY & DECADES",
-                mixes = collectionMixes,
-                layout = MixSleeveLayout.SQUARE,
-                activeMixSlug = activeMixSlug,
-                onOpenMix = onOpenMix,
-                onPlayMix = onPlayMix,
-                modifier = Modifier.animateItem(),
-            )
+    Surface(
+        onClick = onOpenDetail,
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surface,
+        border = borderStroke,
+        modifier = modifier.width(216.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Artwork top band
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp),
+            ) {
+                MixSleeveBackdrop(
+                    slug = mix.slug,
+                    layout = MixSleeveLayout.WIDE,
+                    isActive = isActive,
+                    modifier = Modifier.matchParentSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color(0x1F0B0414),
+                                    0.55f to Color(0x470B0414),
+                                    1.0f to Color(0xBD0B0414),
+                                ),
+                            ),
+                        ),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 12.dp, top = 6.dp, end = 6.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MixSleeveTagPill(
+                            text = tag,
+                            background = spec.pillBackground,
+                            foreground = spec.pillForeground,
+                            border = spec.borderColor,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onPlayClick),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.leafSolid,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = "Play ${mix.title}",
+                                        tint = colors.leafInk,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = mix.title,
+                        style = type.titleMd.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Metadata lower band
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = artistsSubtitle,
+                    style = type.bodySm.copy(lineHeight = 16.sp),
+                    color = colors.textSecondary,
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = genresLine.ifBlank { "Your library" },
+                        style = type.monoXs.copy(fontSize = 10.sp),
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${mix.trackCount} $trackWord",
+                        style = type.monoXs.copy(fontSize = 10.sp),
+                        color = colors.textMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }

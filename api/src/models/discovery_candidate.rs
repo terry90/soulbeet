@@ -172,3 +172,39 @@ impl DiscoveryCandidateRow {
         Ok(())
     }
 }
+
+/// Normalizes `(artist, title, profile)` identically for `discovery_candidates` and
+/// `discovery_tracks` score lookups.
+#[cfg(feature = "server")]
+pub fn score_lookup_key(artist: &str, title: &str, profile: &str) -> (String, String, String) {
+    let (artist_key, title_key) = shared::recommendation::canonical_track_parts(artist, title);
+    (artist_key, title_key, profile.trim().to_ascii_lowercase())
+}
+
+/// Returns the latest (and highest-scoring on ties) finite candidate score per normalized
+/// `(artist, title, profile)` for `user_id`.
+#[cfg(feature = "server")]
+pub async fn scores_for_user_in(
+    db: &sqlx::SqlitePool,
+    user_id: &str,
+) -> Result<std::collections::HashMap<(String, String, String), f64>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, String, f64)>(
+        "SELECT artist, track, profile, score
+         FROM discovery_candidates
+         WHERE user_id = ?
+         ORDER BY created_at DESC, score DESC",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut scores = std::collections::HashMap::with_capacity(rows.len());
+    for (artist, track, profile, score) in rows {
+        if !score.is_finite() {
+            continue;
+        }
+        let key = score_lookup_key(&artist, &track, &profile);
+        scores.entry(key).or_insert(score);
+    }
+    Ok(scores)
+}

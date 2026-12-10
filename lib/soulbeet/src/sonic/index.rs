@@ -278,6 +278,13 @@ impl SonicSemanticMeta {
         0.0
     }
 
+    pub fn discogs_top(&self) -> impl Iterator<Item = (u16, f32)> + '_ {
+        let len = usize::from(self.discogs_len).min(MAX_DISCOGS_TOP);
+        self.discogs_top[..len]
+            .iter()
+            .map(|&(idx, prob)| (idx, decode_prob(prob)))
+    }
+
     pub(crate) fn has_moodtheme(&self) -> bool {
         self.moodtheme_len > 0
     }

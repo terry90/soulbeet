@@ -1050,7 +1050,7 @@ fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-fn deterministic_gumbel(user_id: &str, slug: &str, date_key: &str, item_id: &str) -> f64 {
+pub(crate) fn deterministic_gumbel(user_id: &str, slug: &str, date_key: &str, item_id: &str) -> f64 {
     let mut h = FNV_OFFSET_BASIS;
     fnv_mix(&mut h, user_id.as_bytes());
     fnv_mix(&mut h, slug.as_bytes());
@@ -1063,7 +1063,12 @@ fn deterministic_gumbel(user_id: &str, slug: &str, date_key: &str, item_id: &str
     -(-u.ln()).ln()
 }
 
-fn compute_affinity(rating: u8, starred: bool, play_count: u64, shape: &LibraryShapeProfile) -> f64 {
+pub(crate) fn compute_affinity(
+    rating: u8,
+    starred: bool,
+    play_count: u64,
+    shape: &LibraryShapeProfile,
+) -> f64 {
     let r_score = if rating == 5 {
         (0.50 + 0.36 * shape.c_infl + shape.delta_5).clamp(0.0, 1.0)
     } else if rating == 4 && starred {
@@ -1216,7 +1221,17 @@ fn mean_and_std(values: &[f64]) -> (f64, f64) {
     (mean, var.sqrt())
 }
 
-fn adaptive_artist_cap(artist_counts: &HashMap<&str, usize>, target: usize) -> usize {
+pub(crate) fn pool_half_life_days(pool_size: usize, target: usize) -> f64 {
+    let ratio = (pool_size as f64) / (target.max(1) as f64);
+    ((24.0 * (1.0 + ratio).ln()).clamp(12.0, 336.0) / 24.0).max(1e-3)
+}
+
+pub(crate) fn pool_tau(pool_size: usize, target: usize) -> f64 {
+    let ratio = (pool_size as f64) / (target.max(1) as f64);
+    (0.07 + 0.015 * (1.0 + ratio).ln()).clamp(0.06, 0.18)
+}
+
+pub(crate) fn adaptive_artist_cap(artist_counts: &HashMap<&str, usize>, target: usize) -> usize {
     if target == 0 || artist_counts.is_empty() {
         return 2;
     }
@@ -1237,7 +1252,7 @@ fn adaptive_artist_cap(artist_counts: &HashMap<&str, usize>, target: usize) -> u
 /// Computes the exact average pairwise dot product `||mean(v)||^2` over indexed shortlist vectors
 /// in `O(m * d)` time so anisotropic embedding spaces do not unfairly penalize indexed tracks
 /// relative to unindexed tracks during MMR diversity selection.
-fn shortlist_cosine_baseline(snap: &SonicSnapshot, sonic_indices: &[Option<usize>]) -> f64 {
+pub(crate) fn shortlist_cosine_baseline(snap: &SonicSnapshot, sonic_indices: &[Option<usize>]) -> f64 {
     let dim = snap.dim();
     if dim == 0 {
         return 0.0;
@@ -1262,12 +1277,12 @@ fn shortlist_cosine_baseline(snap: &SonicSnapshot, sonic_indices: &[Option<usize
 }
 
 #[derive(Clone, Copy)]
-struct SeqNode<'a> {
-    artist_key: &'a str,
-    ep: f64,
-    bpm: Option<f32>,
-    camelot: Option<CamelotKey>,
-    sonic_idx: Option<usize>,
+pub(crate) struct SeqNode<'a> {
+    pub(crate) artist_key: &'a str,
+    pub(crate) ep: f64,
+    pub(crate) bpm: Option<f32>,
+    pub(crate) camelot: Option<CamelotKey>,
+    pub(crate) sonic_idx: Option<usize>,
 }
 
 fn transition_cost(a: &SeqNode<'_>, b: &SeqNode<'_>, sonic: Option<&SonicSnapshot>) -> f64 {
@@ -1306,9 +1321,9 @@ fn sequence_cost(order: &[usize], ep: &[f64], target_ep: &[f64], trans: &[Vec<f6
     cost
 }
 
-fn sequence_owned_two_opt(
+pub(crate) fn sequence_owned_two_opt(
     nodes: &[SeqNode<'_>],
-    profile: &MomentAudioProfile,
+    target_ep: &[f64],
     sonic: Option<&SonicSnapshot>,
 ) -> Vec<usize> {
     let n = nodes.len();
@@ -1317,7 +1332,15 @@ fn sequence_owned_two_opt(
     }
 
     let ep: Vec<f64> = nodes.iter().map(|node| node.ep).collect();
-    let target_ep: Vec<f64> = (0..n).map(|pos| profile.arc_target(pos, n)).collect();
+    let owned_targets: Vec<f64>;
+    let target_ep = if target_ep.len() == n {
+        target_ep
+    } else {
+        owned_targets = (0..n)
+            .map(|pos| target_ep.get(pos).copied().unwrap_or(0.5))
+            .collect();
+        &owned_targets
+    };
     let mut trans = vec![vec![0.0f64; n]; n];
     for i in 0..n {
         for j in (i + 1)..n {
@@ -1356,13 +1379,13 @@ fn sequence_owned_two_opt(
     }
 
     // Bounded deterministic 2-opt refinement (<= 10 sweeps).
-    let mut best_cost = sequence_cost(&order, &ep, &target_ep, &trans);
+    let mut best_cost = sequence_cost(&order, &ep, target_ep, &trans);
     for _ in 0..TWO_OPT_MAX_SWEEPS {
         let mut improved = false;
         for i in 0..n {
             for j in (i + 1)..n {
                 order[i..=j].reverse();
-                let cand_cost = sequence_cost(&order, &ep, &target_ep, &trans);
+                let cand_cost = sequence_cost(&order, &ep, target_ep, &trans);
                 if cand_cost + 1e-9 < best_cost {
                     best_cost = cand_cost;
                     improved = true;
@@ -1511,11 +1534,9 @@ pub fn build_moment_mix(
     }
 
     let pool_size = kept.len();
-    let k_denom = owned_target.max(1) as f64;
-    let ratio = (pool_size as f64) / k_denom;
-    let half_life_h = (24.0 * (1.0 + ratio).ln()).clamp(12.0, 336.0);
-    let h_days = (half_life_h / 24.0).max(1e-3);
-    let tau = (0.07 + 0.015 * (1.0 + ratio).ln()).clamp(0.06, 0.18);
+    let h_days = pool_half_life_days(pool_size, owned_target);
+    let half_life_h = h_days * 24.0;
+    let tau = pool_tau(pool_size, owned_target);
 
     // Stage 2 & Stage 3 (non-Sonic base score B(i) + Sonic metadata lookup).
     let tag_mult = (shape.genre_coverage / 0.75).clamp(0.25, 1.0);
@@ -2067,7 +2088,10 @@ pub fn build_moment_mix(
         })
         .collect();
 
-    let owned_order = sequence_owned_two_opt(&owned_nodes, &profile, snap);
+    let target_ep: Vec<f64> = (0..owned_nodes.len())
+        .map(|pos| profile.arc_target(pos, owned_nodes.len()))
+        .collect();
+    let owned_order = sequence_owned_two_opt(&owned_nodes, &target_ep, snap);
 
     enum SpliceSlot<'a> {
         Owned {
@@ -2956,14 +2980,14 @@ mod tests {
                 sonic_idx: None,
             },
         ];
-        let order1 = sequence_owned_two_opt(&nodes, &profile, None);
-        let order2 = sequence_owned_two_opt(&nodes, &profile, None);
-        assert_eq!(order1, order2);
-
-        let ep: Vec<f64> = nodes.iter().map(|n| n.ep).collect();
         let target_ep: Vec<f64> = (0..nodes.len())
             .map(|p| profile.arc_target(p, nodes.len()))
             .collect();
+        let order1 = sequence_owned_two_opt(&nodes, &target_ep, None);
+        let order2 = sequence_owned_two_opt(&nodes, &target_ep, None);
+        assert_eq!(order1, order2);
+
+        let ep: Vec<f64> = nodes.iter().map(|n| n.ep).collect();
         let mut trans = vec![vec![0.0; nodes.len()]; nodes.len()];
         for i in 0..nodes.len() {
             for j in (i + 1)..nodes.len() {

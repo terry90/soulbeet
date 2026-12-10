@@ -12,12 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -105,7 +102,6 @@ import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.data.AlbumDeleteGuardPreviewUi
 import org.soulbeet.app.data.ContextualMixUi
-import org.soulbeet.app.data.CultureSteeringOption
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.data.PendingDropAction
@@ -291,7 +287,9 @@ internal fun resolvePlaylistSleeveSlug(
     val trimmedSlug = slug?.trim()?.takeIf { it.isNotEmpty() }
     if (trimmedSlug != null) {
         val normalized = normalizeMixSlug(trimmedSlug)
-        if (mixSleeveSpecFor(normalized).motif != MixMotif.FALLBACK) {
+        if (mixSleeveSpecFor(normalized).motif != MixMotif.FALLBACK ||
+            normalized.startsWith("taste_island_")
+        ) {
             return normalized
         }
     }
@@ -301,6 +299,15 @@ internal fun resolvePlaylistSleeveSlug(
     val kindLower = kind?.trim()?.lowercase(Locale.ROOT)
 
     return when {
+        lowerName == "daily mix 1" -> "taste_island_core_1"
+        lowerName == "daily mix 2" -> "taste_island_core_2"
+        lowerName == "daily mix 3" -> "taste_island_core_3"
+        lowerName == "daily mix 4" -> "taste_island_core_4"
+        lowerName == "daily mix 5" -> "taste_island_core_5"
+        lowerName == "daily mix 6" -> "taste_island_core_6"
+        lowerName == "musicals & showtunes" -> "taste_island_specialty_musical"
+        lowerName == "holiday & christmas" -> "taste_island_specialty_holiday"
+        lowerName == "kids & family" -> "taste_island_specialty_kids"
         lowerName.contains("fresh picks") || lowerName.contains("weekly radar") || lowerName == "radar" -> "weekly_radar"
         lowerName.contains("fresh arrivals") -> "fresh_arrivals"
         lowerName.contains("comfort zone") || lowerName == "comfort" -> "comfort"
@@ -1414,37 +1421,22 @@ fun SheetNoticeBanner(
 }
 
 /**
- * Seasonal / Contextual Hero Card with adaptive OLED-aware scrim, live Culture Ratio Steering chips,
- * primary Play CTA, and offline download toggle.
+ * Compact Seasonal Spotlight hero strip. Culture Steering and Offline Download live inside
+ * Mix Detail so the main feed remains uncluttered.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SeasonalHeroCard(
+fun SlimSeasonalHeroStrip(
     mix: ContextualMixUi,
-    isPinned: Boolean,
-    steeringInFlight: Boolean,
     onPlay: () -> Unit,
-    onTogglePin: () -> Unit,
-    onSteer: (CultureSteeringOption) -> Unit,
+    onOpenDetail: () -> Unit,
     modifier: Modifier = Modifier,
-    downloadProgress: PinDownloadProgress? = null,
-    onOpenDetail: (() -> Unit)? = null,
-    artworkUrl: String? = null,
     isActive: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    val context = LocalContext.current
-    val country = mix.countryCode ?: "LOCAL"
-    val localPct = mix.localPct
-    val intlPct = localPct?.let { (100 - it).coerceIn(0, 100) }
-
     val sleeveSpec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val cleanArtworkUrl = remember(artworkUrl) { artworkUrl?.trim()?.takeIf { it.isNotEmpty() } }
-    var photoLoaded by remember(cleanArtworkUrl) { mutableStateOf(false) }
-    val hasPhotoArt = cleanArtworkUrl != null && photoLoaded
-    val scrimSpec = remember(hasPhotoArt, colors.isOled) {
-        seasonalHeroScrimSpec(hasPhotoArt = hasPhotoArt, isOled = colors.isOled)
+    val scrimSpec = remember(colors.isOled) {
+        seasonalHeroScrimSpec(hasPhotoArt = false, isOled = colors.isOled)
     }
     val horizontalScrim = remember(scrimSpec, colors.canvas) {
         Brush.horizontalGradient(
@@ -1453,291 +1445,140 @@ fun SeasonalHeroCard(
             }.toTypedArray(),
         )
     }
-    val verticalScrim = remember(scrimSpec, colors.canvas) {
-        scrimSpec.verticalStops?.let { stops ->
-            Brush.verticalGradient(
-                colorStops = stops.map { (pos, alpha) ->
-                    pos to if (alpha <= 0f) Color.Transparent else colors.canvas.copy(alpha = alpha)
-                }.toTypedArray(),
-            )
-        }
+    val canPlayHero = !(mix.isPreparing && mix.trackCount == 0)
+    val trackWord = if (mix.trackCount == 1) "track" else "tracks"
+    val compactSub = if (!canPlayHero) {
+        mix.preparationStatusLabel() ?: "Preparing seasonal spotlight"
+    } else {
+        "${mix.trackCount} $trackWord · ${mix.steering.shortLabel} blend · Tap to steer"
     }
 
-    val heroBorder = when {
-        hasPhotoArt -> BorderStroke(1.dp, colors.borderDefault)
-        isActive -> BorderStroke(1.5.dp, sleeveSpec.pillForeground.copy(alpha = 0.72f))
-        else -> BorderStroke(1.dp, sleeveSpec.borderColor)
+    val heroBorder = if (isActive) {
+        BorderStroke(1.5.dp, sleeveSpec.pillForeground.copy(alpha = 0.78f))
+    } else {
+        BorderStroke(1.dp, sleeveSpec.borderColor)
     }
 
     Surface(
-        onClick = { onOpenDetail?.invoke() },
-        enabled = onOpenDetail != null,
-        modifier = modifier.fillMaxWidth(),
+        onClick = onOpenDetail,
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 92.dp),
         color = colors.surface,
         shape = SoulbeetShapes.lg,
         border = heroBorder,
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            if (cleanArtworkUrl != null) {
-                SubcomposeAsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(cleanArtworkUrl)
-                        .crossfade(true)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    onLoading = { photoLoaded = false },
-                    onSuccess = { photoLoaded = true },
-                    onError = { photoLoaded = false },
-                    loading = {
-                        MixSleeveBackdrop(
-                            slug = mix.slug,
-                            layout = MixSleeveLayout.WIDE,
-                            isActive = isActive,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                    },
-                    error = {
-                        MixSleeveBackdrop(
-                            slug = mix.slug,
-                            layout = MixSleeveLayout.WIDE,
-                            isActive = isActive,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                    },
-                    modifier = Modifier.matchParentSize(),
-                )
-            } else {
-                MixSleeveBackdrop(
-                    slug = mix.slug,
-                    layout = MixSleeveLayout.WIDE,
-                    isActive = isActive,
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
+            MixSleeveBackdrop(
+                slug = mix.slug,
+                layout = MixSleeveLayout.WIDE,
+                isActive = isActive,
+                modifier = Modifier.matchParentSize(),
+            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(horizontalScrim)
-                    .then(
-                        if (verticalScrim != null) {
-                            Modifier.background(verticalScrim)
-                        } else {
-                            Modifier
-                        },
-                    ),
+                    .background(horizontalScrim),
             )
-            Column(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Surface(
-                        color = colors.accentSurface,
-                        shape = SoulbeetShapes.full,
-                        modifier = Modifier.align(Alignment.CenterVertically),
-                    ) {
-                        Text(
-                            text = if (mix.kind == "seasonal") "SEASONAL PACK" else "CONTEXTUAL MIX",
-                            style = type.monoXs,
-                            color = colors.accentText,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (mix.isPreparing) {
-                        PreparingStatusChip(
-                            label = mix.preparationStatusLabel() ?: "Preparing",
-                            isActive = mix.isActivelyPreparing,
-                            isQueued = mix.isQueued,
-                            compact = false,
-                            containerColor = Color(0xCC1E0A33),
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        )
-                    }
-                    if (localPct != null && intlPct != null) {
-                        Surface(
-                            color = colors.surfaceHigh,
-                            shape = SoulbeetShapes.full,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        ) {
-                            Text(
-                                text = "$localPct% $country · $intlPct% INTL",
-                                style = type.monoXs,
-                                color = colors.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = mix.title,
-                        style = type.titleLg,
-                        color = colors.textPrimary,
-                    )
-                    Text(
-                        text = mix.subtitle,
-                        style = type.bodySm,
-                        color = colors.textSecondary,
-                    )
-                }
-
-                if (mix.kind == "seasonal" || localPct != null) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        CultureSteeringOption.entries.forEach { option ->
-                            val selected = mix.steering == option
-                            val label = when (option) {
-                                CultureSteeringOption.MORE_LOCAL -> "More $country"
-                                CultureSteeringOption.BALANCED -> "Balanced"
-                                CultureSteeringOption.MORE_INTERNATIONAL -> "More Intl"
-                            }
-                            Surface(
-                                onClick = { onSteer(option) },
-                                enabled = !steeringInFlight,
-                                color = if (selected) colors.accentSurface else colors.surfaceHigh,
-                                shape = SoulbeetShapes.full,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) colors.accentText.copy(alpha = 0.5f) else colors.borderSubtle,
-                                ),
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = type.monoXs,
-                                        color = if (selected) colors.accentText else colors.textSecondary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val canPlayHero = !(mix.isPreparing && mix.trackCount == 0)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Button(
-                        onClick = onPlay,
-                        enabled = canPlayHero,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.leafSolid,
-                            contentColor = colors.leafInk,
-                            disabledContainerColor = colors.surfaceHigh,
-                            disabledContentColor = colors.textSecondary,
-                        ),
-                        shape = SoulbeetShapes.full,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        if (!canPlayHero) {
-                            when {
-                                mix.isActivelyPreparing -> {
-                                    CircularProgressIndicator(
-                                        color = colors.accentText,
-                                        trackColor = colors.surfaceHighest,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Preparing...",
-                                        style = type.body,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                mix.isQueued -> {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = colors.accentText,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Queued",
-                                        style = type.body,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                else -> {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = colors.textMuted,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Awaiting Fill",
-                                        style = type.body,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = colors.goldSurface,
+                            shape = SoulbeetShapes.full,
+                            border = BorderStroke(1.dp, colors.gold.copy(alpha = 0.35f)),
+                        ) {
                             Text(
-                                text = "Play Mix",
-                                style = type.body,
+                                text = "SEASONAL SPOTLIGHT",
+                                style = type.monoXs.copy(fontSize = 10.sp, lineHeight = 12.sp),
+                                color = colors.gold,
                                 maxLines = 1,
                                 softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                        if (mix.isPreparing) {
+                            PreparingStatusChip(
+                                label = mix.compactPreparationPillLabel() ?: "Preparing",
+                                isActive = mix.isActivelyPreparing,
+                                isQueued = mix.isQueued,
+                                compact = true,
+                                containerColor = Color(0xCC1E0A33),
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                         }
                     }
 
-                    OfflineDownloadActionButton(
-                        isPinned = isPinned,
-                        downloadProgress = downloadProgress,
-                        onClick = onTogglePin,
-                        enabled = canPlayHero || isPinned || downloadProgress != null,
-                        downloadedLabel = "Offline",
-                        idleLabel = "Download",
+                    Text(
+                        text = mix.title,
+                        style = type.titleMd,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = compactSub,
+                        style = type.bodySm,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                if (mix.excludeFromCoreTaste) {
-                    Text(
-                        text = "Excluded from core taste profile until you tap Keep",
-                        style = type.monoXs,
-                        color = colors.textMuted,
-                    )
+                if (canPlayHero) {
+                    Surface(
+                        onClick = onPlay,
+                        shape = CircleShape,
+                        color = colors.leafSolid,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Play ${mix.title}",
+                                tint = colors.leafInk,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = onOpenDetail,
+                        shape = CircleShape,
+                        color = Color(0xCC1E0A33),
+                        border = BorderStroke(1.dp, colors.accentText.copy(alpha = 0.45f)),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (mix.isActivelyPreparing) {
+                                CircularProgressIndicator(
+                                    color = colors.accentText,
+                                    trackColor = colors.surfaceHighest,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = compactSub,
+                                    tint = if (mix.isQueued) colors.accentText else colors.textMuted,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

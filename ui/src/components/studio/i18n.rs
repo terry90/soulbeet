@@ -4,7 +4,7 @@
 use shared::client::NavidromeSessionInfo;
 use shared::recommendation::{
     canonical_mix_title, humanize_mix_slug, CandidateReason, ContextualMixKind,
-    ContextualMixSummary,
+    ContextualMixSummary, TasteIslandSpecialty,
 };
 
 /// Label for the subtle Discovery Preview pill shown on the player bar while previewing
@@ -44,7 +44,54 @@ pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
         return custom.to_string();
     }
 
+    if let Some(meta) = summary.taste_island.as_ref() {
+        let artists: Vec<&str> = meta
+            .anchor_artists
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .take(3)
+            .collect();
+        if !artists.is_empty() {
+            return artists.join(" · ");
+        }
+        let tags: Vec<&str> = meta
+            .top_tags
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .take(3)
+            .collect();
+        if !tags.is_empty() {
+            return tags.join(" · ");
+        }
+        return match meta.specialty {
+            Some(TasteIslandSpecialty::Musical) => {
+                "Stage favorites, soundtracks, and showtunes from your library.".to_string()
+            }
+            Some(TasteIslandSpecialty::Holiday) => {
+                "Festive classics and holiday favorites from your collection.".to_string()
+            }
+            Some(TasteIslandSpecialty::Kids) => {
+                "Family favorites and sing-along picks from your library.".to_string()
+            }
+            None => "A personal mix drawn from favorites in your library.".to_string(),
+        };
+    }
+
     match summary.i18n_key.as_str() {
+        "mix.taste_island.specialty.musical" => {
+            "Stage favorites, soundtracks, and showtunes from your library.".to_string()
+        }
+        "mix.taste_island.specialty.holiday" => {
+            "Festive classics and holiday favorites from your collection.".to_string()
+        }
+        "mix.taste_island.specialty.kids" => {
+            "Family favorites and sing-along picks from your library.".to_string()
+        }
+        key if key.starts_with("mix.taste_island.core") => {
+            "A personal mix drawn from favorites in your library.".to_string()
+        }
         "mix.seasonal.winter_holiday" => {
             "Christmas favorites and festive classics, blended to your taste.".to_string()
         }
@@ -162,10 +209,74 @@ pub fn format_mix_subtitle(summary: &ContextualMixSummary) -> String {
     }
 }
 
+/// Formats up to 3 clean genre/mood tags for a Daily Mix card footer.
+pub fn format_daily_mix_tags(summary: &ContextualMixSummary) -> Option<String> {
+    let meta = summary.taste_island.as_ref()?;
+    let tags: Vec<&str> = meta
+        .top_tags
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .take(3)
+        .collect();
+    if tags.is_empty() {
+        None
+    } else {
+        Some(tags.join(" · "))
+    }
+}
+
+/// Maps a decade mix slug (e.g. `"decade_80s"`, `"decade_2000s"`) to a clean era label (`"1980s"`, `"2000s"`).
+pub fn format_decade_label(slug: &str) -> Option<String> {
+    let lower = slug.trim().to_ascii_lowercase().replace('-', "_");
+    let rest = lower
+        .strip_prefix("mix.moment.")
+        .or_else(|| lower.strip_prefix("ctx_"))
+        .unwrap_or(&lower);
+    let suffix = rest.strip_prefix("decade_")?;
+    match suffix {
+        "50s" | "1950s" => Some("1950s".to_string()),
+        "60s" | "1960s" => Some("1960s".to_string()),
+        "70s" | "1970s" => Some("1970s".to_string()),
+        "80s" | "1980s" => Some("1980s".to_string()),
+        "90s" | "1990s" => Some("1990s".to_string()),
+        "00s" | "2000s" => Some("2000s".to_string()),
+        "10s" | "2010s" => Some("2010s".to_string()),
+        "20s" | "2020s" => Some("2020s".to_string()),
+        other if other.ends_with('s') && other.len() == 5 && other[..4].chars().all(|c| c.is_ascii_digit()) => {
+            Some(other.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Maps a rolling discovery profile name to warm listener-facing copy.
+pub fn format_rolling_profile_label(profile: &str) -> &'static str {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "conservative" | "comfort" | "comfort zone" => "Comfort Zone",
+        "balanced" | "weekly_radar" | "fresh picks" => "Fresh Picks",
+        "adventurous" | "deep_cuts" | "deep cuts" => "Deep Cuts",
+        _ => "Discovery",
+    }
+}
+
 /// Formats the compact schedule/window badge shown atop [`crate::SeasonalHeroCard`]
 /// and curated mix cards. Weather-reactive mixes intentionally omit raw temperature
 /// or forecast readouts so their appearance feels ambient rather than like a weather widget.
 pub fn format_mix_window_badge(summary: &ContextualMixSummary) -> Option<String> {
+    if summary.is_taste_island() {
+        let is_specialty = summary
+            .taste_island
+            .as_ref()
+            .and_then(|m| m.specialty)
+            .is_some()
+            || summary.slug.starts_with("taste_island_specialty_");
+        return Some(if is_specialty {
+            "SPECIALTY".to_string()
+        } else {
+            "DAILY MIX".to_string()
+        });
+    }
     match (&summary.active_from, &summary.active_until) {
         (Some(from), Some(until)) => {
             let from_lbl = format_short_iso_date(from);
@@ -417,6 +528,7 @@ mod tests {
             preparation_phase: None,
             preparation_current: None,
             preparation_total: None,
+            taste_island: None,
         }
     }
 
@@ -767,5 +879,81 @@ mod tests {
         let encoded_fmt = subsonic_stream_url_transcode(&info, "song-9", "mp3 / hi", 192);
         assert!(encoded_fmt.ends_with("&format=mp3%20%2F%20hi&maxBitRate=192"));
         assert!(!encoded_fmt.contains("estimateContentLength"));
+    }
+
+    #[test]
+    fn formats_daily_mix_subtitles_without_technical_metrics() {
+        use shared::recommendation::TasteIslandMeta;
+
+        let mut core = sample_summary(
+            "taste_island_core_1",
+            ContextualMixKind::Moment,
+            "mix.taste_island.core",
+            None,
+        );
+        core.active_from = None;
+        core.active_until = None;
+        core.taste_island = Some(TasteIslandMeta {
+            island_index: 1,
+            specialty: None,
+            anchor_artists: vec![
+                "Kishi Bashi".into(),
+                "Hermanos Gutiérrez".into(),
+                "Serj Tankian".into(),
+                "Bon Iver".into(),
+            ],
+            top_tags: vec!["Rock".into(), "Pop".into(), "Indie Folk".into()],
+            pool_size: 181,
+            avg_bpm: Some(112),
+            avg_energy_pct: Some(74),
+        });
+        assert_eq!(format_mix_title(&core), "Daily Mix 1");
+        let sub = format_mix_subtitle(&core);
+        assert_eq!(sub, "Kishi Bashi · Hermanos Gutiérrez · Serj Tankian");
+        assert!(!sub.contains("112"));
+        assert!(!sub.contains("BPM"));
+        assert!(!sub.contains("74"));
+        assert_eq!(
+            format_daily_mix_tags(&core).as_deref(),
+            Some("Rock · Pop · Indie Folk")
+        );
+        assert_eq!(format_mix_window_badge(&core).as_deref(), Some("DAILY MIX"));
+
+        let mut musical = sample_summary(
+            "taste_island_specialty_musical",
+            ContextualMixKind::Moment,
+            "mix.taste_island.specialty.musical",
+            None,
+        );
+        musical.active_from = None;
+        musical.active_until = None;
+        musical.taste_island = Some(TasteIslandMeta {
+            island_index: 0,
+            specialty: Some(TasteIslandSpecialty::Musical),
+            anchor_artists: vec![],
+            top_tags: vec![],
+            pool_size: 40,
+            avg_bpm: Some(104),
+            avg_energy_pct: Some(65),
+        });
+        assert_eq!(format_mix_title(&musical), "Musicals & Showtunes");
+        assert_eq!(
+            format_mix_subtitle(&musical),
+            "Stage favorites, soundtracks, and showtunes from your library."
+        );
+        assert_eq!(
+            format_mix_window_badge(&musical).as_deref(),
+            Some("SPECIALTY")
+        );
+        assert_eq!(format_decade_label("decade_80s").as_deref(), Some("1980s"));
+        assert_eq!(format_decade_label("decade_90s").as_deref(), Some("1990s"));
+        assert_eq!(
+            format_decade_label("decade_2000s").as_deref(),
+            Some("2000s")
+        );
+        assert_eq!(format_decade_label("drive"), None);
+        assert_eq!(format_rolling_profile_label("Balanced"), "Fresh Picks");
+        assert_eq!(format_rolling_profile_label("Conservative"), "Comfort Zone");
+        assert_eq!(format_rolling_profile_label("Adventurous"), "Deep Cuts");
     }
 }
