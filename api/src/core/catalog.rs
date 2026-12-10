@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use shared::replaygain::ReplayGainInfo;
 use shared::recommendation::{discovery_name, CandidateSet};
+use soulbeet::engine::content_class::{
+    score_catalog_domains_with_album_propagation, DomainScores, DomainTrackRef,
+};
+use soulbeet::engine::moment_mix::{LibraryShapeProfile, ShapeTrackInput};
 use soulbeet::navidrome::models::{NativeBrowseSong, SubsonicNamedGenre, SubsonicSong};
 use soulbeet::navidrome::NavidromeClient;
 use soulbeet::NavidromeError;
@@ -61,22 +65,55 @@ static RECENTLY_CLEARED_SONG_IDS: LazyLock<RwLock<UserSongTimestamps<DateTime<Ut
 pub(crate) struct UserCatalog {
     pub songs: Arc<Vec<CatalogSong>>,
     pub subsonic: Arc<Vec<SubsonicSong>>,
+    pub domains: Arc<Vec<DomainScores>>,
+    pub shape: Arc<LibraryShapeProfile>,
     pub by_id: HashMap<String, usize>,
     pub generation: u64,
     fetched_at: Instant,
 }
 
 impl UserCatalog {
-    fn from_songs(songs: Vec<CatalogSong>, generation: u64, fetched_at: Instant) -> Self {
+    pub(crate) fn from_songs(songs: Vec<CatalogSong>, generation: u64, fetched_at: Instant) -> Self {
         let mut by_id = HashMap::with_capacity(songs.len());
         let mut subsonic = Vec::with_capacity(songs.len());
+        let mut domain_refs = Vec::with_capacity(songs.len());
         for (idx, song) in songs.iter().enumerate() {
             by_id.insert(song.id.clone(), idx);
             subsonic.push(song.to_subsonic_song());
+            domain_refs.push(DomainTrackRef {
+                title: &song.title,
+                artist: &song.artist,
+                album: &song.album,
+                album_id: song.album_id.as_deref(),
+                genres: &song.genres,
+                moods: &song.moods,
+                groupings: &song.groupings,
+                path: &song.path,
+                pack_slug: None,
+            });
         }
+        let domains = score_catalog_domains_with_album_propagation(&domain_refs);
+        let shape_inputs: Vec<ShapeTrackInput> = songs
+            .iter()
+            .zip(domains.iter())
+            .filter(|(song, _)| !crate::core::recommend::is_discovery_path(&song.path))
+            .map(|(song, &d)| ShapeTrackInput {
+                rating: song.rating,
+                starred: song.starred,
+                play_count: song.play_count,
+                play_date: song.play_date,
+                created_at: song.created_at,
+                has_genres: !song.genres.is_empty(),
+                domains: d,
+            })
+            .collect();
+        let shape = LibraryShapeProfile::from_tracks(&shape_inputs);
+
         Self {
             songs: Arc::new(songs),
             subsonic: Arc::new(subsonic),
+            domains: Arc::new(domains),
+            shape: Arc::new(shape),
             by_id,
             generation,
             fetched_at,
@@ -752,5 +789,32 @@ mod tests {
         );
 
         invalidate_user_catalog_cache(&uid);
+    }
+
+    #[test]
+    fn user_catalog_fg_d_min_at_is_independent_of_wall_clock_construction_time() {
+        let custom_now: DateTime<Utc> = "2020-03-01T12:00:00Z".parse().unwrap();
+        let songs: Vec<CatalogSong> = [10i64, 30, 50, 70, 90]
+            .into_iter()
+            .enumerate()
+            .map(|(i, days)| {
+                let played = (custom_now - chrono::Duration::days(days)).to_rfc3339();
+                let sub: SubsonicSong = serde_json::from_value(serde_json::json!({
+                    "id": format!("s-{i}"),
+                    "title": format!("Track {i}"),
+                    "artist": format!("Artist {i}"),
+                    "album": "Album",
+                    "albumId": format!("alb-{i}"),
+                    "playCount": 4,
+                    "played": played,
+                }))
+                .unwrap();
+                CatalogSong::from_subsonic(sub)
+            })
+            .collect();
+        // Built at wall-clock Utc::now() years after custom_now, yet fg_d_min_at(custom_now)
+        // must compute the exact 75th percentile (70 days) against custom_now.
+        let catalog = UserCatalog::from_songs(songs, 1, Instant::now());
+        assert_eq!(catalog.shape.fg_d_min_at(custom_now), 70);
     }
 }

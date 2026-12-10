@@ -58,19 +58,18 @@ pub struct LibraryShapeProfile {
     pub t_play: f64,
     pub alpha_r: f64,
     pub plays_sorted: Vec<u64>,
+    pub play_dates: Vec<DateTime<Utc>>,
     pub play_p50_pos: f64,
     pub play_p95_all: f64,
-    pub dp_p75_days: f64,
     pub fg_p_min: u32,
-    pub fg_d_min: u32,
     pub bulk_import_day: Option<i64>,
     pub genre_coverage: f64,
     pub domain_counts: DomainCounts,
 }
 
 impl LibraryShapeProfile {
-    /// Builds a calibrated shape profile from all owned tracks at timestamp `now`.
-    pub fn from_tracks(tracks: &[ShapeTrackInput], now: DateTime<Utc>) -> Self {
+    /// Builds a calibrated shape profile from all owned tracks without baking wall-clock time.
+    pub fn from_tracks(tracks: &[ShapeTrackInput]) -> Self {
         let total_tracks = tracks.len();
         if total_tracks == 0 {
             return Self {
@@ -86,11 +85,10 @@ impl LibraryShapeProfile {
                 t_play: 0.0,
                 alpha_r: 0.25,
                 plays_sorted: Vec::new(),
+                play_dates: Vec::new(),
                 play_p50_pos: 0.0,
                 play_p95_all: 0.0,
-                dp_p75_days: 120.0,
                 fg_p_min: 2,
-                fg_d_min: 120,
                 bulk_import_day: None,
                 genre_coverage: 0.0,
                 domain_counts: DomainCounts::default(),
@@ -110,7 +108,7 @@ impl LibraryShapeProfile {
 
         let mut plays_sorted = Vec::with_capacity(total_tracks);
         let mut pos_plays = Vec::new();
-        let mut play_ages_days = Vec::new();
+        let mut play_dates = Vec::new();
         let mut import_day_counts: HashMap<i64, usize> = HashMap::new();
 
         for t in tracks {
@@ -137,8 +135,7 @@ impl LibraryShapeProfile {
             }
 
             if let Some(dt) = t.play_date {
-                let age_days = ((now - dt).num_seconds().max(0) as f64) / 86_400.0;
-                play_ages_days.push(age_days);
+                play_dates.push(dt);
             }
 
             if let Some(created) = t.created_at {
@@ -169,7 +166,7 @@ impl LibraryShapeProfile {
 
         plays_sorted.sort_unstable();
         pos_plays.sort_unstable();
-        play_ages_days.sort_by(f64::total_cmp);
+        play_dates.sort_unstable();
 
         let n_r = n_signaled as f64;
         let d_r = n_r / n_f;
@@ -207,14 +204,7 @@ impl LibraryShapeProfile {
             percentile_sorted_u64(&pos_plays, 0.50)
         };
         let play_p95_all = percentile_sorted_u64(&plays_sorted, 0.95);
-        let dp_p75_days = if play_ages_days.is_empty() {
-            120.0
-        } else {
-            percentile_sorted_f64(&play_ages_days, 0.75)
-        };
-
         let fg_p_min = (0.60 * play_p50_pos).round().max(2.0) as u32;
-        let fg_d_min = (dp_p75_days.round() as u32).clamp(30, 180);
 
         let bulk_threshold = 40usize.max((0.25 * n_f) as usize);
         let bulk_import_day = import_day_counts
@@ -237,15 +227,41 @@ impl LibraryShapeProfile {
             t_play,
             alpha_r,
             plays_sorted,
+            play_dates,
             play_p50_pos,
             play_p95_all,
-            dp_p75_days,
             fg_p_min,
-            fg_d_min,
             bulk_import_day,
             genre_coverage,
             domain_counts,
         }
+    }
+
+    /// Adaptive `not_played_days` threshold for Forgotten Gems evaluated at `now`.
+    ///
+    /// Computes the 75th percentile of `(now - play_date)` in days clamped to `[30, 180]`,
+    /// defaulting to `120` when the library has no recorded play dates.
+    pub fn fg_d_min_at(&self, now: DateTime<Utc>) -> u32 {
+        let n = self.play_dates.len();
+        if n == 0 {
+            return 120;
+        }
+        // `play_dates` is sorted ascending, so clamped ages `(now - dt).max(0)` are sorted
+        // descending; reversing yields ascending ages in O(1) without allocating or re-sorting.
+        let age_days_at = |asc_idx: usize| -> f64 {
+            let dt = self.play_dates[n - 1 - asc_idx];
+            ((now - dt).num_seconds().max(0) as f64) / 86_400.0
+        };
+        let dp_p75_days = if n == 1 {
+            age_days_at(0)
+        } else {
+            let pos = 0.75 * ((n - 1) as f64);
+            let lo = pos.floor() as usize;
+            let hi = pos.ceil() as usize;
+            let frac = pos - (lo as f64);
+            age_days_at(lo) * (1.0 - frac) + age_days_at(hi) * frac
+        };
+        (dp_p75_days.round() as u32).clamp(30, 180)
     }
 
     /// Mid-rank empirical percentile of `play_count` across the owned library in `[0.0, 1.0]`.
@@ -1164,7 +1180,11 @@ pub fn build_moment_mix(
         })
         .collect();
 
-    let owned_ratio = f64::from(req.owned_ratio).clamp(0.0, 1.0);
+    let owned_ratio = if req.owned_ratio.is_finite() {
+        f64::from(req.owned_ratio).clamp(0.0, 1.0)
+    } else {
+        0.75
+    };
     let desired_fresh_raw = if owned.is_empty() {
         req.target_tracks
     } else if eligible_fresh_preview.is_empty() {
@@ -1313,11 +1333,7 @@ pub fn build_moment_mix(
         for &pos in &indexed_positions {
             let item = &items[pos];
             let t = &owned[item.track_index];
-            if t.domains.kids < 0.55
-                && t.domains.musical < 0.55
-                && t.domains.holiday < 0.55
-                && item.tag_hit
-            {
+            if item.dm >= 0.50 && item.tag_hit {
                 let sidx = item.sonic_idx.unwrap();
                 relaxed_anchors.push((t.song_id, sidx));
                 if let Some(ep) = item.ep_cal {
@@ -1484,7 +1500,10 @@ pub fn build_moment_mix(
     for item in items {
         let t = &owned[item.track_index];
         let mut work_key = canonical_work_key(t.artist, t.title);
-        if work_key.is_empty() || work_key == ":" {
+        if work_key
+            .split_once(':')
+            .is_none_or(|(_, title)| title.is_empty())
+        {
             work_key = t.song_id.to_string();
         }
         if seen_works.insert(work_key.clone()) {
@@ -1543,6 +1562,7 @@ pub fn build_moment_mix(
         }
 
         let lambda = profile.mmr_lambda;
+        let mut enforce_album_cap = true;
         while selected_shortlist_indices.len() < owned_target {
             let last = *selected_shortlist_indices.last().unwrap();
             let last_track = &owned[shortlist[last].0.track_index];
@@ -1602,55 +1622,68 @@ pub fn build_moment_mix(
                 0.0
             };
 
-            let mut best_idx: Option<usize> = None;
-            let mut best_mmr = f64::NEG_INFINITY;
-            for i in 0..p_len {
-                if picked[i] || eliminated[i] {
-                    continue;
-                }
-                let t = &owned[shortlist[i].0.track_index];
-                if selected_artist_counts
-                    .get(t.artist_key)
-                    .copied()
-                    .unwrap_or(0)
-                    >= artist_cap
-                {
-                    continue;
-                }
-                if let Some(ref alb) = shortlist[i].2 {
-                    if album_counts
-                        .get(&(t.artist_key, alb.clone()))
+            let pick_best = |apply_album_cap: bool| -> Option<usize> {
+                let mut best_idx: Option<usize> = None;
+                let mut best_mmr = f64::NEG_INFINITY;
+                for i in 0..p_len {
+                    if picked[i] || eliminated[i] {
+                        continue;
+                    }
+                    let t = &owned[shortlist[i].0.track_index];
+                    if selected_artist_counts
+                        .get(t.artist_key)
                         .copied()
                         .unwrap_or(0)
-                        >= MAX_PER_ALBUM
+                        >= artist_cap
                     {
                         continue;
                     }
-                }
-                let eff_sim = if shortlist[i].0.sonic_idx.is_some() {
-                    max_sim[i]
-                } else {
-                    max_sim[i].max(imputed_unindexed_sim)
-                };
-                let mmr = lambda * rel[i] - (1.0 - lambda) * eff_sim;
-                let better = match best_idx {
-                    None => true,
-                    Some(prev) => {
-                        let cmp = mmr
-                            .total_cmp(&best_mmr)
-                            .then_with(|| shortlist[i].0.g_key.total_cmp(&shortlist[prev].0.g_key))
-                            .then_with(|| {
-                                owned[shortlist[prev].0.track_index]
-                                    .song_id
-                                    .cmp(t.song_id)
-                            });
-                        cmp.is_gt()
+                    if apply_album_cap {
+                        if let Some(ref alb) = shortlist[i].2 {
+                            if album_counts
+                                .get(&(t.artist_key, alb.clone()))
+                                .copied()
+                                .unwrap_or(0)
+                                >= MAX_PER_ALBUM
+                            {
+                                continue;
+                            }
+                        }
                     }
-                };
-                if better {
-                    best_idx = Some(i);
-                    best_mmr = mmr;
+                    let eff_sim = if shortlist[i].0.sonic_idx.is_some() {
+                        max_sim[i]
+                    } else {
+                        max_sim[i].max(imputed_unindexed_sim)
+                    };
+                    let mmr = lambda * rel[i] - (1.0 - lambda) * eff_sim;
+                    let better = match best_idx {
+                        None => true,
+                        Some(prev) => {
+                            let cmp = mmr
+                                .total_cmp(&best_mmr)
+                                .then_with(|| {
+                                    shortlist[i].0.g_key.total_cmp(&shortlist[prev].0.g_key)
+                                })
+                                .then_with(|| {
+                                    owned[shortlist[prev].0.track_index]
+                                        .song_id
+                                        .cmp(t.song_id)
+                                });
+                            cmp.is_gt()
+                        }
+                    };
+                    if better {
+                        best_idx = Some(i);
+                        best_mmr = mmr;
+                    }
                 }
+                best_idx
+            };
+
+            let mut best_idx = pick_best(enforce_album_cap);
+            if best_idx.is_none() && enforce_album_cap && pool_size >= 10 {
+                enforce_album_cap = false;
+                best_idx = pick_best(false);
             }
 
             let Some(chosen) = best_idx else {
@@ -1764,7 +1797,10 @@ pub fn build_moment_mix(
         for (pos, dm) in eligible_fresh_preview {
             let f = &pending_fresh[pos];
             let mut work_key = canonical_work_key(f.artist, f.title);
-            if work_key.is_empty() || work_key == ":" {
+            if work_key
+                .split_once(':')
+                .is_none_or(|(_, title)| title.is_empty())
+            {
                 work_key = format!("fresh:{}", f.index);
             }
             if selected_work_keys.contains(&work_key) {
@@ -2075,7 +2111,7 @@ mod tests {
     ) -> MomentMixOutput {
         let now = test_now();
         let shapes: Vec<ShapeTrackInput> = tracks.iter().map(OwnedTrackStorage::as_shape).collect();
-        let shape = LibraryShapeProfile::from_tracks(&shapes, now);
+        let shape = LibraryShapeProfile::from_tracks(&shapes);
         let moment_tracks: Vec<MomentTrack<'_>> =
             tracks.iter().map(OwnedTrackStorage::as_moment).collect();
         let req = MomentMixRequest {
@@ -2121,7 +2157,7 @@ mod tests {
             .collect();
         selective[0].rating = 5;
         let sel_shapes: Vec<ShapeTrackInput> = selective.iter().map(OwnedTrackStorage::as_shape).collect();
-        let sel_shape = LibraryShapeProfile::from_tracks(&sel_shapes, now);
+        let sel_shape = LibraryShapeProfile::from_tracks(&sel_shapes);
         assert!(sel_shape.t_rating < 0.25);
         assert!(sel_shape.c_infl >= 0.99);
         let out_sel = run_mix(&selective, "drive", &drive_tags, "2026-06-15", None);
@@ -2165,6 +2201,7 @@ mod tests {
                 title: &t.title,
                 artist: &t.artist,
                 album: &t.album,
+                album_id: None,
                 genres: &t.genres,
                 moods: &t.moods,
                 groupings: &t.groupings,
@@ -2274,7 +2311,7 @@ mod tests {
             })
             .collect();
         let shapes_50k: Vec<ShapeTrackInput> = mega_50k.iter().map(OwnedTrackStorage::as_shape).collect();
-        let shape_50k = LibraryShapeProfile::from_tracks(&shapes_50k, now);
+        let shape_50k = LibraryShapeProfile::from_tracks(&shapes_50k);
         let moment_50k: Vec<MomentTrack<'_>> = mega_50k.iter().map(OwnedTrackStorage::as_moment).collect();
         let req_50k = MomentMixRequest {
             user_id: "archivist",
@@ -2371,7 +2408,7 @@ mod tests {
             / (indexed_ids.len() as f64);
 
         let shapes: Vec<ShapeTrackInput> = tracks.iter().map(OwnedTrackStorage::as_shape).collect();
-        let shape = LibraryShapeProfile::from_tracks(&shapes, now);
+        let shape = LibraryShapeProfile::from_tracks(&shapes);
         let moment_tracks: Vec<MomentTrack<'_>> =
             tracks.iter().map(OwnedTrackStorage::as_moment).collect();
         let theme_tags = vec!["electronic".to_string()];
@@ -2440,7 +2477,7 @@ mod tests {
         }
 
         let shapes: Vec<ShapeTrackInput> = tracks.iter().map(OwnedTrackStorage::as_shape).collect();
-        let shape = LibraryShapeProfile::from_tracks(&shapes, now);
+        let shape = LibraryShapeProfile::from_tracks(&shapes);
         let moment_tracks: Vec<MomentTrack<'_>> =
             tracks.iter().map(OwnedTrackStorage::as_moment).collect();
 
@@ -2589,5 +2626,210 @@ mod tests {
             sequence_cost(&order1, &ep, &target_ep, &trans)
                 <= sequence_cost(&naive_order, &ep, &target_ep, &trans) + 1e-9
         );
+    }
+
+    #[test]
+    fn fg_d_min_at_evaluates_against_explicit_now_without_wall_clock_drift() {
+        let empty = LibraryShapeProfile::from_tracks(&[]);
+        assert_eq!(empty.fg_d_min_at(test_now()), 120);
+
+        let custom_now: DateTime<Utc> = "2020-01-15T00:00:00Z".parse().unwrap();
+        // Play ages relative to custom_now: 20, 40, 60, 80, 100 days -> p75 = 80 days.
+        let inputs: Vec<ShapeTrackInput> = [20i64, 40, 60, 80, 100]
+            .into_iter()
+            .map(|days| ShapeTrackInput {
+                rating: 0,
+                starred: false,
+                play_count: 3,
+                play_date: Some(custom_now - Duration::days(days)),
+                created_at: None,
+                has_genres: true,
+                domains: DomainScores::default(),
+            })
+            .collect();
+        let shape = LibraryShapeProfile::from_tracks(&inputs);
+        assert_eq!(shape.fg_d_min_at(custom_now), 80);
+
+        // Evaluating 40 days later shifts every age by +40 days -> p75 = 120 days.
+        assert_eq!(shape.fg_d_min_at(custom_now + Duration::days(40)), 120);
+        // Far in the future clamps at 180; 60 days earlier (p75 = 20d) clamps at 30.
+        assert_eq!(shape.fg_d_min_at(custom_now + Duration::days(500)), 180);
+        assert_eq!(shape.fg_d_min_at(custom_now - Duration::days(60)), 30);
+    }
+
+    #[test]
+    fn sonic_prototype_anchors_respect_domain_intent_and_exclude_spoken() {
+        let dim = 4usize;
+
+        // 1. Custom Holiday mix builds Sonic prototypes from holiday tracks matching theme tags.
+        let mut holiday_tracks: Vec<OwnedTrackStorage> = (0..12)
+            .map(|i| {
+                let mut t = make_track(i, i, i, Some(if i < 6 { "Holiday" } else { "Jazz" }));
+                if i < 6 {
+                    t.domains.holiday = 0.90;
+                }
+                t
+            })
+            .collect();
+        let mut h_idx = SonicIndex::new(dim);
+        let mut h_ids = HashSet::new();
+        for (i, t) in holiday_tracks.iter().enumerate() {
+            let emb = if i < 6 {
+                vec![1.0, 0.0, 0.0, 0.0]
+            } else {
+                vec![0.0, 1.0, 0.0, 0.0]
+            };
+            h_idx.upsert(SonicTrackEntry {
+                song_id: t.song_id.clone(),
+                bpm: Some(110.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.55),
+                embedding: emb,
+            });
+            h_ids.insert(t.song_id.clone());
+        }
+        let h_snap = h_idx.snapshot_for_songs(&h_ids);
+        let h_tags = vec!["holiday".to_string()];
+        let h_out = run_mix(&holiday_tracks, "winter_holiday", &h_tags, "2026-12-20", Some(&h_snap));
+        let any_proto = h_out.entries.iter().any(|e| {
+            matches!(
+                e,
+                SelectedMomentEntry::Owned { breakdown, .. } if breakdown.sonic_proto.is_some()
+            )
+        });
+        assert!(any_proto, "custom holiday mix must build Sonic prototypes from holiday anchors");
+
+        // 2. Normal mix must NOT use spoken-word tracks as Sonic prototype anchors.
+        for (i, t) in holiday_tracks.iter_mut().enumerate() {
+            t.domains = DomainScores::default();
+            if i < 4 {
+                t.domains.spoken = 0.90;
+                t.genres = vec!["Electronic".to_string()];
+            } else {
+                t.genres = vec!["Jazz".to_string()];
+            }
+        }
+        let drive_tags = vec!["electronic".to_string()];
+        let drive_out = run_mix(&holiday_tracks, "drive", &drive_tags, "2026-06-15", Some(&h_snap));
+        let spoken_proto = drive_out.entries.iter().any(|e| {
+            matches!(
+                e,
+                SelectedMomentEntry::Owned { breakdown, .. } if breakdown.sonic_proto.is_some()
+            )
+        });
+        assert!(
+            !spoken_proto,
+            "spoken-word tracks must never seed Sonic prototypes in a normal mix"
+        );
+    }
+
+    #[test]
+    fn few_album_cold_start_library_relaxes_album_cap_to_fill_target() {
+        // 5 artists x 1 album x 12 tracks = 60 tracks total, target = 25.
+        // Without second-pass album-cap relaxation, MAX_PER_ALBUM=2 would starve this to 10 tracks.
+        let tracks: Vec<OwnedTrackStorage> = (0..60)
+            .map(|i| {
+                let artist_idx = i / 12;
+                make_track(i, artist_idx, artist_idx, Some("Indie Rock"))
+            })
+            .collect();
+        let tags = vec!["indie rock".to_string()];
+        let out = run_mix(&tracks, "drive", &tags, "2026-06-15", None);
+        assert_eq!(out.entries.len(), 25);
+        assert_eq!(out.artist_cap, 5);
+    }
+
+    #[test]
+    fn empty_or_punctuation_titles_do_not_collapse_and_nan_owned_ratio_defaults() {
+        let now = test_now();
+        let mut tracks = [
+            make_track(0, 1, 1, Some("Indie Rock")),
+            make_track(1, 1, 2, Some("Indie Rock")),
+            make_track(2, 2, 3, Some("Indie Rock")),
+            make_track(3, 3, 4, Some("Indie Rock")),
+        ];
+        // Two distinct tracks by the same artist with punctuation-only titles ("artist:").
+        tracks[0].title = "???".into();
+        tracks[1].title = "---".into();
+
+        let shapes: Vec<ShapeTrackInput> = tracks.iter().map(OwnedTrackStorage::as_shape).collect();
+        let shape = LibraryShapeProfile::from_tracks(&shapes);
+        let moment_tracks: Vec<MomentTrack<'_>> =
+            tracks.iter().map(OwnedTrackStorage::as_moment).collect();
+
+        let fresh_genres = vec!["Indie Rock".to_string()];
+        let pending = [
+            PendingFreshInput {
+                index: 0,
+                song_id: Some("f-0"),
+                artist: "Fresh Act",
+                artist_key: "fresh act",
+                title: "!!!",
+                genres: &fresh_genres,
+                moods: &[],
+                groupings: &[],
+                rg_track_gain: None,
+                bpm: None,
+                camelot_key: None,
+                domains: DomainScores::default(),
+            },
+            PendingFreshInput {
+                index: 1,
+                song_id: Some("f-1"),
+                artist: "Fresh Act",
+                artist_key: "fresh act",
+                title: "...",
+                genres: &fresh_genres,
+                moods: &[],
+                groupings: &[],
+                rg_track_gain: None,
+                bpm: None,
+                camelot_key: None,
+                domains: DomainScores::default(),
+            },
+        ];
+
+        // Non-finite owned_ratio must fall back to 0.75 (3 owned + 1 fresh for target=4,
+        // or 4 owned + 2 fresh for target=8).
+        let req_nan = MomentMixRequest {
+            user_id: "alice",
+            slug: "drive",
+            date_key: "2026-06-15",
+            theme_tags: &fresh_genres,
+            target_tracks: 8,
+            owned_ratio: f32::NAN,
+            now,
+        };
+        let req_default = MomentMixRequest {
+            owned_ratio: 0.75,
+            ..req_nan
+        };
+        let out_nan = build_moment_mix(&req_nan, &moment_tracks, &pending, &shape, None);
+        let out_default = build_moment_mix(&req_default, &moment_tracks, &pending, &shape, None);
+        assert_eq!(out_nan.entries, out_default.entries);
+
+        // Both punctuation-only owned tracks (0 and 1) and both punctuation-only fresh tracks
+        // (0 and 1) must survive without collapsing onto "artist:".
+        let owned_ids: HashSet<usize> = out_nan
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                SelectedMomentEntry::Owned { track_index, .. } => Some(*track_index),
+                SelectedMomentEntry::Fresh { .. } => None,
+            })
+            .collect();
+        assert!(owned_ids.contains(&0));
+        assert!(owned_ids.contains(&1));
+
+        let fresh_ids: HashSet<usize> = out_nan
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                SelectedMomentEntry::Fresh { pending_index, .. } => Some(*pending_index),
+                SelectedMomentEntry::Owned { .. } => None,
+            })
+            .collect();
+        assert!(fresh_ids.contains(&0));
+        assert!(fresh_ids.contains(&1));
     }
 }

@@ -152,6 +152,12 @@ impl SonicManager {
         &self.index
     }
 
+    /// Monotonic export epoch incremented when embeddings are hydrated, evicted, reset, or
+    /// analyzed in batches. Used by mix-plan caches to invalidate stale Sonic-backed plans.
+    pub(crate) fn export_epoch(&self) -> u64 {
+        self.export_epoch.load(Ordering::SeqCst)
+    }
+
     /// Current status snapshot for the admin/client Sonic status endpoint.
     pub fn status(&self) -> SonicIndexStatus {
         let available = self.is_available();

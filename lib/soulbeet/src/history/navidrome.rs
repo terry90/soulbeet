@@ -106,6 +106,7 @@ fn score_library_domains(songs: &[NativeSong]) -> (Vec<DomainScores>, DomainCoun
             title: &song.title,
             artist: &song.artist,
             album: &song.album,
+            album_id: (!song.album_id.is_empty()).then_some(song.album_id.as_str()),
             genres: song.tag_values("genre"),
             moods: song.moods(),
             groupings: song.tag_values("grouping"),
@@ -204,10 +205,16 @@ impl NavidromeHistory {
 
     fn collect_cold_start_seeds(&self, mut indices: Vec<usize>) -> Vec<(&NativeSong, u64)> {
         indices.retain(|&idx| self.domain_multiplier(idx) > 0.0);
-        // Prefer core tracks over specialty tracks while preserving original order on ties.
+        // Prefer core tracks over specialty tracks, then higher-rated / starred / recently
+        // favoured tracks before applying the per-artist cold-start cap.
         indices.sort_by(|&a, &b| {
+            let sa = &self.songs[a];
+            let sb = &self.songs[b];
             self.domain_multiplier(b)
                 .total_cmp(&self.domain_multiplier(a))
+                .then_with(|| sb.rating.cmp(&sa.rating))
+                .then_with(|| sb.starred.cmp(&sa.starred))
+                .then_with(|| favoured_at(sb).cmp(&favoured_at(sa)))
                 .then_with(|| a.cmp(&b))
         });
 
@@ -370,11 +377,27 @@ impl ListeningHistory for NavidromeHistory {
     }
 
     async fn listens(&self, count: usize) -> Result<Vec<Listen>, HistoryError> {
+        let total = self.songs.len();
+        let kids_escape = self
+            .domain_counts
+            .has_specialist_escape(total, self.domain_counts.kids);
         let mut played: Vec<(&NativeSong, DateTime<Utc>)> = self
             .songs
             .iter()
-            .filter(|s| s.play_count > 0 && !disliked(s))
-            .filter_map(|s| Some((s, s.play_date?)))
+            .enumerate()
+            .filter(|(idx, s)| {
+                if s.play_count == 0 || disliked(s) {
+                    return false;
+                }
+                if self.domain_multiplier(*idx) == 0.0 {
+                    return false;
+                }
+                if self.domain_scores[*idx].kids >= 0.55 && !kids_escape {
+                    return false;
+                }
+                true
+            })
+            .filter_map(|(_, s)| Some((s, s.play_date?)))
             .collect();
         played.sort_by_key(|p| std::cmp::Reverse(p.1));
         Ok(played
@@ -1336,5 +1359,131 @@ mod tests {
             .map(|a| (a.artist.name.as_str(), a.plays))
             .collect();
         assert_eq!(got, [("Huge Album Artist", 3), ("Small Act", 1)]);
+    }
+
+    #[tokio::test]
+    async fn cold_start_seeds_keep_five_star_starred_tracks_ahead_of_earlier_four_star_tracks() {
+        let mut songs = Vec::new();
+        // 4 earlier-imported 4-star unstarred tracks by the same artist.
+        for i in 0..4 {
+            songs.push(song(
+                &format!("four-{i}"),
+                "Same Artist",
+                &format!("Four Star {i}"),
+                0,
+                None,
+                4,
+                false,
+            ));
+        }
+        // 3 later-imported 5-star starred tracks by the same artist.
+        for i in 0..3 {
+            songs.push(song(
+                &format!("five-{i}"),
+                "Same Artist",
+                &format!("Five Star {i}"),
+                0,
+                None,
+                5,
+                true,
+            ));
+        }
+        let h = history(songs);
+        let top = h.top_tracks(TimePeriod::AllTime, 10).await.unwrap();
+        let got = titles(&top);
+        assert_eq!(got, ["Five Star 0", "Five Star 1", "Five Star 2"]);
+    }
+
+    #[tokio::test]
+    async fn listens_exclude_specialty_domains_unless_specialist_escape_applies() {
+        let mut core = song(
+            "core-1",
+            "Static Harbor",
+            "Northern Line",
+            5,
+            Some("2026-11-18T18:00:00Z"),
+            0,
+            false,
+        );
+        core.album = "Harbor Lights".into();
+
+        let mut holiday = song(
+            "hol-1",
+            "Mariah",
+            "Silent Night",
+            10,
+            Some("2026-11-18T22:00:00Z"),
+            0,
+            false,
+        );
+        holiday.album = "White Christmas".into();
+
+        let mut spoken = song(
+            "spk-1",
+            "Standup Comic",
+            "Opening Monologue",
+            10,
+            Some("2026-11-18T21:00:00Z"),
+            0,
+            false,
+        );
+        spoken.album = "Comedy Special".into();
+
+        let mut kids = song(
+            "kids-1",
+            "La Fabrique à Comptines",
+            "Au clair de la lune",
+            10,
+            Some("2026-11-18T20:00:00Z"),
+            0,
+            false,
+        );
+        kids.album = "365 jours pour être sage".into();
+
+        let mut mixed = vec![core, holiday, spoken, kids];
+        for i in 0..8 {
+            mixed.push(song(
+                &format!("pad-{i}"),
+                &format!("Band {i}"),
+                &format!("Song {i}"),
+                0,
+                None,
+                0,
+                false,
+            ));
+        }
+        let h_mixed = history(mixed);
+        let mixed_listens = h_mixed.listens(10).await.unwrap();
+        let mixed_tracks: Vec<&str> = mixed_listens.iter().map(|l| l.track.as_str()).collect();
+        assert_eq!(mixed_tracks, ["Northern Line"]);
+
+        // When >= 45% of the library is kids, specialist escape retains kids listens.
+        let mut kids_specialist: Vec<NativeSong> = (0..5)
+            .map(|i| {
+                let mut s = song(
+                    &format!("k-{i}"),
+                    "La Fabrique à Comptines",
+                    &format!("Comptine {i}"),
+                    4,
+                    Some("2026-11-18T20:00:00Z"),
+                    0,
+                    false,
+                );
+                s.album = "365 jours pour être sage".into();
+                s
+            })
+            .collect();
+        kids_specialist.push(song(
+            "reg-1",
+            "Static Harbor",
+            "Northern Line",
+            2,
+            Some("2026-11-18T19:00:00Z"),
+            0,
+            false,
+        ));
+        let h_kids = history(kids_specialist);
+        let kids_listens = h_kids.listens(10).await.unwrap();
+        assert_eq!(kids_listens.len(), 6);
     }
 }

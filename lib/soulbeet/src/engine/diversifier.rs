@@ -34,8 +34,18 @@ pub fn diversify(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let obscurity_scale = (0.5 + profile.obscurity_score.clamp(0.0, 1.0)).clamp(0.5, 1.5);
-    let effective_penalty = (config.popularity_penalty_strength * obscurity_scale).clamp(0.0, 1.0);
+    let obscurity = if profile.obscurity_score.is_finite() {
+        profile.obscurity_score.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let penalty_strength = if config.popularity_penalty_strength.is_finite() {
+        config.popularity_penalty_strength
+    } else {
+        0.0
+    };
+    let obscurity_scale = (0.5 + obscurity).clamp(0.5, 1.5);
+    let effective_penalty = (penalty_strength * obscurity_scale).clamp(0.0, 1.0);
     let popularity_penalized = penalise_popular(&mut pool, effective_penalty);
 
     // Re-sort after popularity penalty
@@ -662,5 +672,37 @@ mod tests {
         assert!((s_mid - 0.40).abs() < 1e-9, "got {s_mid}");
         assert!((s_deep - 0.10).abs() < 1e-9, "got {s_deep}");
         assert!(s_default > s_mid && s_mid > s_deep);
+    }
+
+    #[test]
+    fn non_finite_obscurity_or_penalty_strength_never_slashes_scores() {
+        let config = ProfileConfig::from_profile(DiscoveryProfile::Balanced);
+        let run = |obscurity_score: f64, penalty_strength: f64| -> f64 {
+            let mut set = CandidateSet::new();
+            for c in counted(10) {
+                set.insert(c);
+            }
+            let profile = UserMusicProfile {
+                obscurity_score,
+                ..Default::default()
+            };
+            let mut cfg = config.clone();
+            cfg.popularity_penalty_strength = penalty_strength;
+            let (got, _) = diversify(set, &profile, &cfg, 10);
+            score_of(&got, 10)
+        };
+
+        let s_neutral = run(0.5, config.popularity_penalty_strength);
+        let s_nan_obscurity = run(f64::NAN, config.popularity_penalty_strength);
+        assert!(
+            (s_nan_obscurity - s_neutral).abs() < 1e-9,
+            "NaN obscurity_score must match neutral 0.5 ({s_neutral}), got {s_nan_obscurity}"
+        );
+
+        let s_nan_strength = run(0.5, f64::NAN);
+        assert!(
+            (s_nan_strength - 1.0).abs() < 1e-9,
+            "NaN popularity_penalty_strength must fall back to 0.0 (score 1.0), got {s_nan_strength}"
+        );
     }
 }

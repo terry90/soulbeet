@@ -46,6 +46,7 @@ pub struct DomainTrackRef<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub album: &'a str,
+    pub album_id: Option<&'a str>,
     pub genres: &'a [String],
     pub moods: &'a [String],
     pub groupings: &'a [String],
@@ -66,12 +67,13 @@ const KIDS_PHRASES: &[&[&str]] = &[
     &["mortelle", "adele"],
     &["petits", "enfants"],
     &["kinderlieder"],
-    &["kinder"],
     &["canciones", "infantiles"],
     &["musica", "infantil"],
     &["365", "jours", "pour", "etre", "sage"],
     &["la", "fabrique", "a", "comptines"],
 ];
+
+const KIDS_ALBUM_OR_TAG_PHRASES: &[&[&str]] = &[&["kinder"]];
 
 const MUSICAL_PHRASES: &[&[&str]] = &[
     &["disney"],
@@ -82,23 +84,26 @@ const MUSICAL_PHRASES: &[&[&str]] = &[
     &["show", "tunes"],
     &["cast", "recording"],
     &["comedie", "musicale"],
-    &["wicked"],
     &["greatest", "showman"],
-    &["frozen"],
     &["encanto"],
     &["moana"],
     &["aladdin"],
-    &["hamilton"],
     &["la", "la", "land"],
     &["beauty", "and", "the", "beast"],
     &["lion", "king"],
     &["little", "mermaid"],
-    &["tarzan"],
     &["mulan"],
     &["hercules"],
     &["tangled"],
     &["vaiana"],
     &["reine", "des", "neiges"],
+];
+
+const MUSICAL_ALBUM_OR_TAG_PHRASES: &[&[&str]] = &[
+    &["wicked"],
+    &["frozen"],
+    &["hamilton"],
+    &["tarzan"],
 ];
 
 const OST_PHRASES: &[&[&str]] = &[
@@ -167,7 +172,7 @@ const SPOKEN_PHRASES: &[&[&str]] = &[
 
 /// Diacritic-folds `text` via `shared::recommendation::without_marks`, lowercases it,
 /// and splits it into alphanumeric whole-word tokens.
-pub fn fold_tokens(text: &str) -> Vec<String> {
+fn fold_tokens(text: &str) -> Vec<String> {
     let folded = without_marks(text).to_lowercase();
     let mut tokens = Vec::new();
     let mut current = String::new();
@@ -250,12 +255,22 @@ pub fn score_track_domains(track: &DomainTrackRef<'_>) -> DomainScores {
             || any_slice_matches(&groupings, phrases)
     };
 
-    let kids = if matches_all_fields(KIDS_PHRASES) {
+    let matches_album_or_tags = |phrases: &[&[&str]]| -> bool {
+        tokens_match_any(&album, phrases)
+            || any_slice_matches(&genres, phrases)
+            || any_slice_matches(&groupings, phrases)
+    };
+
+    let kids = if matches_all_fields(KIDS_PHRASES)
+        || matches_album_or_tags(KIDS_ALBUM_OR_TAG_PHRASES)
+    {
         0.90
     } else {
         0.0
     };
-    let musical = if matches_all_fields(MUSICAL_PHRASES) {
+    let musical = if matches_all_fields(MUSICAL_PHRASES)
+        || matches_album_or_tags(MUSICAL_ALBUM_OR_TAG_PHRASES)
+    {
         0.90
     } else {
         0.0
@@ -320,12 +335,22 @@ pub fn score_track_domains(track: &DomainTrackRef<'_>) -> DomainScores {
 pub fn score_catalog_domains_with_album_propagation(
     tracks: &[DomainTrackRef<'_>],
 ) -> Vec<DomainScores> {
+    #[derive(Hash, PartialEq, Eq)]
+    enum AlbumGroupKey<'a> {
+        Id(&'a str),
+        ArtistAndName(String, String),
+    }
+
     let mut scores: Vec<DomainScores> = tracks.iter().map(score_track_domains).collect();
-    let mut by_album: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut by_album: HashMap<AlbumGroupKey<'_>, Vec<usize>> = HashMap::new();
 
     for (idx, track) in tracks.iter().enumerate() {
         if let Some(album_key) = canonical_album_name(track.album) {
-            by_album.entry(album_key).or_default().push(idx);
+            let group_key = match track.album_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => AlbumGroupKey::Id(id),
+                None => AlbumGroupKey::ArtistAndName(canonical_artist_key(track.artist), album_key),
+            };
+            by_album.entry(group_key).or_default().push(idx);
         }
     }
 
@@ -431,6 +456,7 @@ mod tests {
             title,
             artist,
             album,
+            album_id: None,
             genres,
             moods: &[],
             groupings,
@@ -645,5 +671,107 @@ mod tests {
             base,
             canonical_work_key("Pink Floyd", "Shine On You Crazy Diamond")
         );
+    }
+
+    #[test]
+    fn album_propagation_isolates_distinct_artists_and_shares_compilation_album_id() {
+        // Two different artists sharing the album title "Greatest Hits":
+        // kids artist (without album_id) must NOT contaminate rock artist (without album_id),
+        // and distinct album_ids must also remain isolated.
+        let mut kids_1 = track("Comptine 1", "Kids Band", "Greatest Hits", &[], &[]);
+        let mut kids_2 = track("Comptine 2", "Kids Band", "Greatest Hits", &[], &[]);
+        let mut kids_3 = track("Bonus Track", "Kids Band", "Greatest Hits", &[], &[]);
+        let mut rock_1 = track("Thunder", "Rock Band", "Greatest Hits", &[], &[]);
+        let mut rock_2 = track("Lightning", "Rock Band", "Greatest Hits", &[], &[]);
+
+        // Without album_id: grouped by (artist, canonical_album_name).
+        let scores_no_id = score_catalog_domains_with_album_propagation(&[
+            kids_1, kids_2, kids_3, rock_1, rock_2,
+        ]);
+        assert!(scores_no_id[0].kids >= 0.90);
+        assert!(scores_no_id[1].kids >= 0.90);
+        assert!(scores_no_id[2].kids >= 0.85, "same-artist track should lift");
+        assert_eq!(scores_no_id[3].kids, 0.0, "distinct artist must not be contaminated");
+        assert_eq!(scores_no_id[4].kids, 0.0, "distinct artist must not be contaminated");
+
+        // With distinct album_ids: still isolated.
+        kids_1.album_id = Some("alb-kids");
+        kids_2.album_id = Some("alb-kids");
+        kids_3.album_id = Some("alb-kids");
+        rock_1.album_id = Some("alb-rock");
+        rock_2.album_id = Some("alb-rock");
+        let scores_distinct_id = score_catalog_domains_with_album_propagation(&[
+            kids_1, kids_2, kids_3, rock_1, rock_2,
+        ]);
+        assert!(scores_distinct_id[2].kids >= 0.85);
+        assert_eq!(scores_distinct_id[3].kids, 0.0);
+        assert_eq!(scores_distinct_id[4].kids, 0.0);
+
+        // Multi-artist compilation sharing the same album_id DOES propagate across artists.
+        let mut comp_1 = track("Jingle Bells", "Artist One", "Holiday Compilation", &[], &[]);
+        comp_1.album_id = Some("alb-va-holiday");
+        let mut comp_2 = track("Silent Night", "Artist Two", "Holiday Compilation", &[], &[]);
+        comp_2.album_id = Some("alb-va-holiday");
+        let mut comp_3 = track("Winter Interlude", "Artist Three", "Holiday Compilation", &[], &[]);
+        comp_3.album_id = Some("alb-va-holiday");
+        let comp_scores =
+            score_catalog_domains_with_album_propagation(&[comp_1, comp_2, comp_3]);
+        assert!(comp_scores[0].holiday >= 0.90);
+        assert!(comp_scores[1].holiday >= 0.90);
+        assert!(
+            comp_scores[2].holiday >= 0.85,
+            "compilation track sharing album_id must receive album propagation"
+        );
+    }
+
+    #[test]
+    fn ambiguous_single_words_never_ban_mainstream_song_titles() {
+        // Mainstream tracks whose title/artist/path contains ambiguous words must score 0.0.
+        let mut madonna = track("Frozen", "Madonna", "Ray of Light", &[], &[]);
+        madonna.path = "Madonna/Ray of Light/Frozen.flac";
+        assert_eq!(score_track_domains(&madonna).musical, 0.0);
+
+        let mut isaak = track("Wicked Game", "Chris Isaak", "Heart Shaped World", &[], &[]);
+        isaak.path = "Chris Isaak/Wicked Game.flac";
+        assert_eq!(score_track_domains(&isaak).musical, 0.0);
+
+        let mut baltimora = track(
+            "Tarzan Boy",
+            "Baltimora",
+            "Living in the Background",
+            &[],
+            &[],
+        );
+        baltimora.path = "Baltimora/Tarzan Boy.flac";
+        assert_eq!(score_track_domains(&baltimora).musical, 0.0);
+
+        let mut de_rock = track(
+            "Kinder der Nacht",
+            "Subway to Sally",
+            "Engelskrieger",
+            &[],
+            &[],
+        );
+        de_rock.path = "Subway to Sally/Kinder der Nacht.flac";
+        assert_eq!(score_track_domains(&de_rock).kids, 0.0);
+
+        // Album title and genre tags still classify accurately.
+        let frozen_ost = track(
+            "Let It Go",
+            "Idina Menzel",
+            "Frozen (Original Motion Picture Soundtrack)",
+            &[],
+            &[],
+        );
+        assert!(frozen_ost.album.contains("Frozen"));
+        assert_eq!(score_track_domains(&frozen_ost).musical, 0.90);
+
+        let kinderlieder_genre = vec!["Kinderlieder".to_string()];
+        let de_kids_genre = track("Lied", "Sänger", "Album", &kinderlieder_genre, &[]);
+        assert_eq!(score_track_domains(&de_kids_genre).kids, 0.90);
+
+        let kinder_genre = vec!["Kinder".to_string()];
+        let de_kinder_tag = track("Lied", "Sänger", "Album", &kinder_genre, &[]);
+        assert_eq!(score_track_domains(&de_kinder_tag).kids, 0.90);
     }
 }
