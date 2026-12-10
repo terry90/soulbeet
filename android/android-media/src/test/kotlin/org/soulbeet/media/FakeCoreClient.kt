@@ -104,6 +104,12 @@ open class FakeCoreClient : CoreClient {
     var sonicAvailableFlag: Boolean = false
     var endlessNextHandler: (suspend (FfiEndlessRequest) -> FfiEndlessResponse)? = null
     var startRadioHandler: (suspend (String?, String?, UInt) -> List<FfiEndlessTrack>)? = null
+    var weatherCoordinates: Pair<Double?, Double?> = null to null
+    var setWeatherCoordinatesCalls: Int = 0
+    var syncContextualMixesIfStaleCalls: Int = 0
+    var syncContextualMixesIfStaleHandler: (suspend (Boolean) -> Boolean)? = null
+    val autoChildrenWithOfflineCalls: MutableList<Pair<String, Boolean>> = mutableListOf()
+    var autoChildrenWithOfflineHandler: (suspend (String, Boolean) -> List<FfiAutoBrowseNode>)? = null
 
     override fun autoRootTabs(): List<FfiAutoBrowseNode> = rootTabs
 
@@ -113,7 +119,11 @@ open class FakeCoreClient : CoreClient {
     override suspend fun autoChildrenWithOffline(
         parentId: String,
         offlineOnly: Boolean,
-    ): List<FfiAutoBrowseNode> = hydrateNodeCoverArtPaths(childrenByParent[parentId].orEmpty())
+    ): List<FfiAutoBrowseNode> {
+        autoChildrenWithOfflineCalls.add(parentId to offlineOnly)
+        autoChildrenWithOfflineHandler?.let { return it(parentId, offlineOnly) }
+        return hydrateNodeCoverArtPaths(childrenByParent[parentId].orEmpty())
+    }
 
     private fun hydrateNodeCoverArtPaths(nodes: List<FfiAutoBrowseNode>): List<FfiAutoBrowseNode> =
         nodes.map { node ->
@@ -372,6 +382,14 @@ open class FakeCoreClient : CoreClient {
     override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
     override fun setTransferListener(listener: TransferEventListener) = Unit
     override suspend fun getMixesValidUntilUnixMs(): Long? = null
+    override fun setWeatherCoordinates(lat: Double?, lon: Double?) {
+        setWeatherCoordinatesCalls++
+        weatherCoordinates = lat to lon
+    }
+    override suspend fun syncContextualMixesIfStale(force: Boolean): Boolean {
+        syncContextualMixesIfStaleCalls++
+        return syncContextualMixesIfStaleHandler?.invoke(force) ?: false
+    }
     override suspend fun shutdown() = Unit
     override suspend fun syncNow(forceFull: Boolean): FfiSyncReport =
         throw UnsupportedOperationException()

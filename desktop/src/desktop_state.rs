@@ -1328,15 +1328,24 @@ pub async fn load_desktop_playlists(core: &SoulbeetCore) -> Vec<DesktopPlaylist>
     .await
     .unwrap_or_default();
 
+    let drive_mix_pinned = pins.contains(&("drive_mix".to_string(), "drive_mix".to_string()));
     rows.into_iter()
         .map(|playlist| {
+            let is_drive_priority = playlist.offline_priority
+                || playlist.slug.as_deref().is_some_and(|slug| {
+                    matches!(
+                        slug.trim().to_ascii_lowercase().as_str(),
+                        "drive" | "drive_mix" | "drive-mix"
+                    )
+                });
             let is_pinned = pins.contains(&("playlist".to_string(), playlist.id.clone()))
                 || (playlist.kind == "discovery"
                     && pins.contains(&("weekly_radar".to_string(), "weekly_radar".to_string())))
                 || playlist.slug.as_ref().is_some_and(|slug| {
                     playlist.kind == "seasonal"
                         && pins.contains(&("seasonal_pack".to_string(), slug.clone()))
-                });
+                })
+                || (drive_mix_pinned && is_drive_priority);
             DesktopPlaylist {
                 playlist,
                 is_pinned,

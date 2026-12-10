@@ -250,6 +250,12 @@ impl SoulbeetCore {
         self.sync.fetch_bootstrap().await
     }
 
+    /// Sets or clears coarse weather coordinates (rounded to 0.1 degree) attached to
+    /// contextual mix requests.
+    pub fn set_weather_coordinates(&self, lat: Option<f64>, lon: Option<f64>) {
+        self.sync.set_weather_coordinates(lat, lon);
+    }
+
     /// Fetches live contextual mix summaries (including any active preparation status) from
     /// Soulbeet (`GET /api/discovery/contextual-mixes`). Refused if `offline_only == true`.
     pub async fn fetch_contextual_mixes(
@@ -261,6 +267,27 @@ impl SoulbeetCore {
             ));
         }
         self.sync.fetch_contextual_mixes().await
+    }
+
+    /// Refreshes contextual mixes when stale (based on `CURSOR_MIXES_VALID_UNTIL_MS`) or when
+    /// `force` is `true`. Returns `Ok(false)` immediately in `offline_only` mode or when fresh.
+    pub async fn sync_contextual_mixes_if_stale(&self, force: bool) -> CoreResult<bool> {
+        let never = AtomicBool::new(false);
+        self.sync_contextual_mixes_if_stale_cancellable(force, &never)
+            .await
+    }
+
+    pub async fn sync_contextual_mixes_if_stale_cancellable(
+        &self,
+        force: bool,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<bool> {
+        if self.is_offline_only() {
+            return Ok(false);
+        }
+        self.sync
+            .sync_contextual_mixes_if_stale_cancellable(force, cancelled)
+            .await
     }
 
     /// Runs sync against Soulbeet + Navidrome (refused if `offline_only == true`).

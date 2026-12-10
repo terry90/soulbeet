@@ -11,11 +11,11 @@ use tokio::sync::{Mutex as TokioMutex, RwLock};
 
 use crate::cache::CacheManager;
 use crate::db::{
-    clear_dropped_song_tombstones, clear_dropped_song_tombstones_tx, delete_tracks_local_tx,
-    get_cursor, has_any_sonic_meta, has_any_sonic_neighbors, is_song_locally_dropped_exec,
-    now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx, set_cursor,
-    upsert_album_exec, upsert_artist_exec, upsert_discovery_track_tx, upsert_playlist_exec,
-    upsert_track_exec,
+    clear_dropped_song_tombstones, clear_dropped_song_tombstones_tx, delete_cursor,
+    delete_tracks_local_tx, get_cursor, has_any_sonic_meta, has_any_sonic_neighbors,
+    is_song_locally_dropped_exec, now_unix, replace_playlist_tracks_tx, replace_sonic_neighbors_tx,
+    set_cursor, upsert_album_exec, upsert_artist_exec, upsert_discovery_track_tx,
+    upsert_playlist_authoritative_exec, upsert_playlist_exec, upsert_track_exec,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
@@ -57,6 +57,7 @@ pub struct SyncEngine {
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
     navidrome: Arc<RwLock<Option<NavidromeCredentials>>>,
+    weather_coords: Arc<std::sync::RwLock<Option<(f64, f64)>>>,
     cache: CacheManager,
     sync_lock: Arc<TokioMutex<()>>,
 }
@@ -76,9 +77,39 @@ impl SyncEngine {
             soulbeet_base_url: crate::normalize_base_url(soulbeet_base_url),
             soulbeet_auth,
             navidrome,
+            weather_coords: Arc::new(std::sync::RwLock::new(None)),
             cache,
             sync_lock: Arc::new(TokioMutex::new(())),
         }
+    }
+
+    /// Sets or clears coarse weather coordinates (rounded to 0.1 degree) attached to
+    /// `GET /api/discovery/contextual-mixes`. Rejects non-finite values, out-of-range values,
+    /// and `(0.0, 0.0)`.
+    pub fn set_weather_coordinates(&self, lat: Option<f64>, lon: Option<f64>) {
+        let validated = match (lat, lon) {
+            (Some(la), Some(lo))
+                if la.is_finite()
+                    && lo.is_finite()
+                    && (-90.0..=90.0).contains(&la)
+                    && (-180.0..=180.0).contains(&lo)
+                    && !(la == 0.0 && lo == 0.0) =>
+            {
+                let r_lat = ((la * 10.0).round() / 10.0) + 0.0;
+                let r_lon = ((lo * 10.0).round() / 10.0) + 0.0;
+                if r_lat == 0.0 && r_lon == 0.0 {
+                    None
+                } else {
+                    Some((r_lat, r_lon))
+                }
+            }
+            _ => None,
+        };
+        let mut guard = self
+            .weather_coords
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = validated;
     }
 
     /// Calls `GET /api/client/bootstrap` on Soulbeet to refresh scoped OpenSubsonic credentials
@@ -438,6 +469,8 @@ impl SyncEngine {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let inferred_offline_priority =
+                infer_playlist_offline_priority(pl.comment.as_deref(), slug.as_deref());
             upsert_playlist_exec(
                 &mut *tx,
                 &LocalPlaylist {
@@ -452,6 +485,7 @@ impl SyncEngine {
                     kind,
                     slug,
                     changed_at: pl.changed.clone(),
+                    offline_priority: inferred_offline_priority,
                     updated_at: now,
                 },
             )
@@ -677,7 +711,7 @@ impl SyncEngine {
         if !cancelled.load(Ordering::Relaxed) {
             if let Some(base) = self.soulbeet_base_url.as_deref() {
                 match self.sync_contextual_mixes(base, now, cancelled).await {
-                    Ok(ctx_track_ids) => {
+                    Ok((ctx_track_ids, _)) => {
                         if full_sync {
                             synced_track_ids.extend(ctx_track_ids);
                         }
@@ -1894,6 +1928,49 @@ impl SyncEngine {
             .unwrap_or_default())
     }
 
+    /// Lightweight contextual-mix refresh gated by `CURSOR_MIXES_VALID_UNTIL_MS`.
+    /// Returns `Ok(false)` immediately when fresh (unless `force` is `true`), or acquires
+    /// `sync_lock`, re-checks staleness, and runs `sync_contextual_mixes`.
+    pub async fn sync_contextual_mixes_if_stale(&self, force: bool) -> CoreResult<bool> {
+        let never = AtomicBool::new(false);
+        self.sync_contextual_mixes_if_stale_cancellable(force, &never)
+            .await
+    }
+
+    pub async fn sync_contextual_mixes_if_stale_cancellable(
+        &self,
+        force: bool,
+        cancelled: &AtomicBool,
+    ) -> CoreResult<bool> {
+        let Some(base) = self.soulbeet_base_url.as_deref() else {
+            return Ok(false);
+        };
+        if !force && self.contextual_mixes_are_fresh().await? {
+            return Ok(false);
+        }
+        let _sync_guard = self.sync_lock.lock().await;
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        // Re-check staleness after acquiring `sync_lock` to prevent thundering herd.
+        if !force && self.contextual_mixes_are_fresh().await? {
+            return Ok(false);
+        }
+        let (_, changed) = self
+            .sync_contextual_mixes(base, now_unix(), cancelled)
+            .await?;
+        Ok(changed)
+    }
+
+    async fn contextual_mixes_are_fresh(&self) -> CoreResult<bool> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let raw = get_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS).await?;
+        let Some(valid_until_ms) = raw.and_then(|s| s.trim().parse::<i64>().ok()) else {
+            return Ok(false);
+        };
+        Ok(now_ms < valid_until_ms)
+    }
+
     async fn fetch_contextual_mixes_from(
         &self,
         base: &str,
@@ -1901,11 +1978,19 @@ impl SyncEngine {
         let local_now = Local::now();
         let local_hour = local_now.hour();
         let local_weekday = local_now.weekday().number_from_monday();
+        let coords = *self
+            .weather_coords
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        let url = format!(
+        let mut url = format!(
             "{}/api/discovery/contextual-mixes?local_hour={local_hour}&local_weekday={local_weekday}",
             base.trim_end_matches('/')
         );
+        if let Some((lat, lon)) = coords {
+            use std::fmt::Write;
+            let _ = write!(&mut url, "&lat={lat:.1}&lon={lon:.1}");
+        }
         let mut req = self.http.get(&url);
         if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
             let (name, val) = auth.header_name_and_value();
@@ -1929,29 +2014,41 @@ impl SyncEngine {
     /// Syncs Soulbeet's active contextual mixes (including Drive Mix, seasonal packs, and moment
     /// mixes) into the local `playlists` mirror so Android Auto's "For You" tab has instant,
     /// zero-network access to Drive Mix and every active mix even when not materialized in Navidrome.
-    /// Returns the set of track IDs referenced by active synthetic `mix:*` playlists so full-sync
-    /// pruning preserves their cached rows and offline audio files.
+    /// Returns `(protected_track_ids, changed)` where `protected_track_ids` are referenced by active
+    /// synthetic `mix:*` playlists so full-sync pruning preserves their cached rows and offline files,
+    /// and `changed` is `true` only when local playlists, tracklists, or tracks actually changed.
     async fn sync_contextual_mixes(
         &self,
         base: &str,
         now: i64,
         cancelled: &AtomicBool,
-    ) -> CoreResult<HashSet<String>> {
+    ) -> CoreResult<(HashSet<String>, bool)> {
         let Some(mixes) = self.fetch_contextual_mixes_from(base).await? else {
-            return Ok(HashSet::new());
+            return Ok((HashSet::new(), false));
         };
         if let Some(valid_until) = mixes.iter().filter_map(|m| m.valid_until_unix_ms).min() {
             let _ = set_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS, &valid_until.to_string()).await;
+        } else {
+            let _ = delete_cursor(&self.pool, CURSOR_MIXES_VALID_UNTIL_MS).await;
         }
-        // Record ALL active synthetic IDs upfront (before capping or fetching /playlist) so
-        // transient network failures or pagination caps never delete cached offline `mix:*` rows.
+        let before_fingerprint = contextual_playlists_fingerprint(&self.pool).await?;
+        let mut tracks_changed = false;
+
+        // Record ALL active synthetic IDs and active priority Navidrome playlist IDs upfront
+        // (before capping or fetching /playlist) so transient network failures or pagination caps
+        // never delete cached offline `mix:*` rows or falsely reset active priority flags.
         let mut active_synthetic_ids: HashSet<String> = mixes
             .iter()
             .map(|m| format!("mix:{}", m.slug))
             .collect();
+        let active_priority_nav_ids: HashSet<String> = mixes
+            .iter()
+            .filter(|m| m.offline_priority)
+            .filter_map(|m| m.navidrome_playlist_id.clone())
+            .collect();
         let mut protected_track_ids: HashSet<String> = HashSet::new();
 
-        for mix in mixes.into_iter().take(24) {
+        for mix in mixes.into_iter().take(48) {
             if cancelled.load(Ordering::Relaxed) {
                 break;
             }
@@ -1977,13 +2074,14 @@ impl SyncEngine {
             let synthetic_id = format!("mix:{}", mix.slug);
 
             if let Some(ref nav_pl_id) = mix.navidrome_playlist_id {
-                // Enrich existing Navidrome playlist row with canonical kind, slug, and clean title.
+                // Enrich existing Navidrome playlist row with canonical kind, slug, offline priority, and clean title.
                 let res = sqlx::query(
-                    "UPDATE playlists SET name = ?, kind = ?, slug = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE playlists SET name = ?, kind = ?, slug = ?, offline_priority = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(&title)
                 .bind(kind_str)
                 .bind(&mix.slug)
+                .bind(mix.offline_priority)
                 .bind(now)
                 .bind(nav_pl_id)
                 .execute(&self.pool)
@@ -1998,8 +2096,10 @@ impl SyncEngine {
             // Ephemeral contextual mix (e.g. Drive Mix, Focus, Morning, Late Night, Weather):
             // materialize its tracklist once into synthetic playlist `mix:<slug>` so Android Auto
             // can browse and play it offline-first with zero network calls on tap.
-            let should_materialize =
-                mix.slug == "drive" || kind_str == "moment" || kind_str == "seasonal";
+            let should_materialize = mix.slug == "drive"
+                || mix.offline_priority
+                || kind_str == "moment"
+                || kind_str == "seasonal";
             if !should_materialize {
                 active_synthetic_ids.remove(&synthetic_id);
                 continue;
@@ -2068,8 +2168,8 @@ impl SyncEngine {
                             year: None,
                             genre: None,
                             bit_rate: None,
-                            suffix: None,
-                            content_type: None,
+                            suffix: mt.suffix.clone(),
+                            content_type: mt.content_type.clone(),
                             size_bytes: None,
                             cover_art_id: (!mt.song_id.trim().is_empty()).then(|| mt.song_id.clone()),
                             path: None,
@@ -2089,27 +2189,58 @@ impl SyncEngine {
                         false,
                     )
                     .await?;
-                } else if !mt.owned {
-                    sqlx::query(
-                        r#"
-                        UPDATE tracks
-                        SET is_discovery = 1, updated_at = ?
-                        WHERE id = ?
-                          AND starred = 0
-                          AND NOT EXISTS (
-                              SELECT 1 FROM mutation_outbox
-                              WHERE song_id = tracks.id AND dead_letter = 0
-                          )
-                          AND NOT EXISTS (
-                              SELECT 1 FROM discovery_tracks
-                              WHERE song_id = tracks.id AND LOWER(status) != 'pending'
-                          )
-                        "#,
-                    )
-                    .bind(now)
-                    .bind(&mt.song_id)
-                    .execute(&mut *tx)
-                    .await?;
+                    tracks_changed = true;
+                } else {
+                    if mt.suffix.is_some() || mt.content_type.is_some() {
+                        let res = sqlx::query(
+                            r#"
+                            UPDATE tracks
+                            SET suffix = COALESCE(NULLIF(TRIM(suffix), ''), ?),
+                                content_type = COALESCE(NULLIF(TRIM(content_type), ''), ?),
+                                updated_at = ?
+                            WHERE id = ?
+                              AND (
+                                  (suffix IS NULL OR TRIM(suffix) = '')
+                                  OR (content_type IS NULL OR TRIM(content_type) = '')
+                              )
+                            "#,
+                        )
+                        .bind(&mt.suffix)
+                        .bind(&mt.content_type)
+                        .bind(now)
+                        .bind(&mt.song_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        if res.rows_affected() > 0 {
+                            tracks_changed = true;
+                        }
+                    }
+                    if !mt.owned {
+                        let res = sqlx::query(
+                            r#"
+                            UPDATE tracks
+                            SET is_discovery = 1, updated_at = ?
+                            WHERE id = ?
+                              AND is_discovery = 0
+                              AND starred = 0
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM mutation_outbox
+                                  WHERE song_id = tracks.id AND dead_letter = 0
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM discovery_tracks
+                                  WHERE song_id = tracks.id AND LOWER(status) != 'pending'
+                              )
+                            "#,
+                        )
+                        .bind(now)
+                        .bind(&mt.song_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        if res.rows_affected() > 0 {
+                            tracks_changed = true;
+                        }
+                    }
                 }
                 protected_track_ids.insert(mt.song_id.clone());
                 track_ids.push(mt.song_id);
@@ -2120,7 +2251,7 @@ impl SyncEngine {
             } else {
                 Some(format!("soulbeet:contextual:{}", mix.slug))
             };
-            upsert_playlist_exec(
+            upsert_playlist_authoritative_exec(
                 &mut *tx,
                 &LocalPlaylist {
                     id: synthetic_id.clone(),
@@ -2134,6 +2265,7 @@ impl SyncEngine {
                     kind: kind_str.to_string(),
                     slug: Some(mix.slug),
                     changed_at: None,
+                    offline_priority: mix.offline_priority,
                     updated_at: now,
                 },
             )
@@ -2143,6 +2275,7 @@ impl SyncEngine {
         }
 
         // Prune stale synthetic `mix:*` rows no longer active (including offline_pins cleanup).
+        let mut pins_removed = false;
         if !cancelled.load(Ordering::Relaxed) {
             let existing_mix_ids: Vec<String> =
                 sqlx::query_scalar("SELECT id FROM playlists WHERE id LIKE 'mix:%'")
@@ -2153,7 +2286,6 @@ impl SyncEngine {
                 .filter(|id| !active_synthetic_ids.contains(id))
                 .collect();
             if !stale.is_empty() {
-                let mut pins_removed = false;
                 let mut tx = self.pool.begin().await?;
                 for id in stale {
                     sqlx::query("DELETE FROM playlist_tracks WHERE playlist_id = ?")
@@ -2175,9 +2307,46 @@ impl SyncEngine {
                         .await?;
                 }
                 tx.commit().await?;
-                if pins_removed {
-                    self.cache.reconcile_after_pin_removal().await?;
+            }
+
+            // Reset stale `offline_priority = 1` on deactivated Navidrome-backed playlists while
+            // preserving explicit Drive Mix slugs and comment-tagged priority playlists.
+            let candidate_stale_priority_ids: Vec<String> = sqlx::query_scalar(
+                r#"
+                SELECT id FROM playlists
+                WHERE offline_priority = 1
+                  AND id NOT LIKE 'mix:%'
+                  AND TRIM(LOWER(COALESCE(slug, ''))) NOT IN ('drive', 'drive_mix', 'drive-mix')
+                  AND LOWER(COALESCE(comment, '')) NOT LIKE '%offline_priority%'
+                "#,
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            let stale_priority_ids: Vec<String> = candidate_stale_priority_ids
+                .into_iter()
+                .filter(|id| !active_priority_nav_ids.contains(id))
+                .collect();
+            if !stale_priority_ids.is_empty() {
+                let mut tx = self.pool.begin().await?;
+                for id in stale_priority_ids {
+                    sqlx::query(
+                        "UPDATE playlists SET offline_priority = 0, updated_at = ? WHERE id = ?",
+                    )
+                    .bind(now)
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
                 }
+                tx.commit().await?;
+            }
+
+            let has_contextual_pins: i64 = sqlx::query_scalar(
+                "SELECT COUNT(1) FROM offline_pins WHERE target_kind IN ('drive_mix', 'weekly_radar', 'seasonal_pack', 'playlist')",
+            )
+            .fetch_one(&self.pool)
+            .await?;
+            if pins_removed || has_contextual_pins > 0 {
+                self.cache.reconcile_after_pin_removal().await?;
             }
         }
 
@@ -2189,8 +2358,52 @@ impl SyncEngine {
         .await?;
         protected_track_ids.extend(preserved_tracks);
 
-        Ok(protected_track_ids)
+        let after_fingerprint = contextual_playlists_fingerprint(&self.pool).await?;
+        let changed = tracks_changed || before_fingerprint != after_fingerprint;
+
+        Ok((protected_track_ids, changed))
     }
+}
+
+#[derive(Hash, sqlx::FromRow)]
+struct PlaylistFingerprintRow {
+    id: String,
+    name: String,
+    kind: String,
+    slug: Option<String>,
+    offline_priority: i64,
+    song_count: i64,
+    comment: Option<String>,
+}
+
+async fn contextual_playlists_fingerprint(pool: &SqlitePool) -> CoreResult<u64> {
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let playlists = sqlx::query_as::<_, PlaylistFingerprintRow>(
+        r#"
+        SELECT id, name, kind, slug, offline_priority, song_count, comment
+        FROM playlists
+        ORDER BY id ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+    playlists.hash(&mut hasher);
+
+    let mix_tracks: Vec<(String, i64, String)> = sqlx::query_as(
+        r#"
+        SELECT playlist_id, position, track_id
+        FROM playlist_tracks
+        WHERE playlist_id LIKE 'mix:%'
+        ORDER BY playlist_id ASC, position ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+    mix_tracks.hash(&mut hasher);
+
+    Ok(hasher.finish())
 }
 
 async fn clear_stale_discovery_path_tx(
@@ -2325,6 +2538,22 @@ fn song_to_local(song: SubsonicSong, now: i64) -> LocalTrack {
         rg_album_peak: rg.and_then(|r| r.album_peak),
         updated_at: now,
     }
+}
+
+fn infer_playlist_offline_priority(comment: Option<&str>, slug: Option<&str>) -> bool {
+    if comment
+        .map(|c| c.to_ascii_lowercase().contains("offline_priority"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    slug.map(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "drive" | "drive_mix" | "drive-mix"
+        )
+    })
+    .unwrap_or(false)
 }
 
 fn is_moment_slug(slug: &str) -> bool {

@@ -53,6 +53,7 @@ class OfflineSyncWorker(
             }
             if (runSync) {
                 core.syncNow(forceFull = forceFullSync)
+                SoulbeetMediaRepository.shared.notifyMixesSynced()
                 if (!core.isOfflineOnly()) {
                     try {
                         core.warmCoverArtCache(maxItems = 60u, size = 512u)

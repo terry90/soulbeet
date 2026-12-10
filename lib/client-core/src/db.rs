@@ -84,6 +84,14 @@ pub async fn set_cursor(pool: &SqlitePool, key: &str, value: &str) -> CoreResult
     Ok(())
 }
 
+pub async fn delete_cursor(pool: &SqlitePool, key: &str) -> CoreResult<()> {
+    sqlx::query("DELETE FROM sync_cursor WHERE key = ?")
+        .bind(key)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn upsert_artist_exec<'e, E>(executor: E, artist: &LocalArtist) -> CoreResult<()>
 where
     E: Executor<'e, Database = Sqlite>,
@@ -325,13 +333,36 @@ pub async fn upsert_playlist_exec<'e, E>(executor: E, playlist: &LocalPlaylist) 
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    sqlx::query(
+    upsert_playlist_exec_inner(executor, playlist, true).await
+}
+
+/// Upserts a playlist row writing `offline_priority` authoritatively (allowing `true` -> `false`
+/// transitions when Soulbeet disables offline priority for a contextual mix).
+pub async fn upsert_playlist_authoritative_exec<'e, E>(
+    executor: E,
+    playlist: &LocalPlaylist,
+) -> CoreResult<()>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    upsert_playlist_exec_inner(executor, playlist, false).await
+}
+
+async fn upsert_playlist_exec_inner<'e, E>(
+    executor: E,
+    playlist: &LocalPlaylist,
+    preserve_offline_priority: bool,
+) -> CoreResult<()>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let sql = if preserve_offline_priority {
         r#"
         INSERT INTO playlists (
             id, name, comment, owner, song_count, duration_secs,
-            cover_art_id, is_smart, kind, slug, changed_at, updated_at
+            cover_art_id, is_smart, kind, slug, changed_at, offline_priority, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             comment = excluded.comment,
@@ -343,23 +374,50 @@ where
             kind = excluded.kind,
             slug = COALESCE(excluded.slug, playlists.slug),
             changed_at = excluded.changed_at,
+            offline_priority = CASE
+                WHEN excluded.offline_priority != 0 THEN 1
+                ELSE playlists.offline_priority
+            END,
             updated_at = excluded.updated_at
-        "#,
-    )
-    .bind(&playlist.id)
-    .bind(&playlist.name)
-    .bind(&playlist.comment)
-    .bind(&playlist.owner)
-    .bind(playlist.song_count)
-    .bind(playlist.duration_secs)
-    .bind(&playlist.cover_art_id)
-    .bind(playlist.is_smart)
-    .bind(&playlist.kind)
-    .bind(&playlist.slug)
-    .bind(&playlist.changed_at)
-    .bind(playlist.updated_at)
-    .execute(executor)
-    .await?;
+        "#
+    } else {
+        r#"
+        INSERT INTO playlists (
+            id, name, comment, owner, song_count, duration_secs,
+            cover_art_id, is_smart, kind, slug, changed_at, offline_priority, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            comment = excluded.comment,
+            owner = excluded.owner,
+            song_count = excluded.song_count,
+            duration_secs = excluded.duration_secs,
+            cover_art_id = COALESCE(excluded.cover_art_id, playlists.cover_art_id),
+            is_smart = excluded.is_smart,
+            kind = excluded.kind,
+            slug = COALESCE(excluded.slug, playlists.slug),
+            changed_at = excluded.changed_at,
+            offline_priority = excluded.offline_priority,
+            updated_at = excluded.updated_at
+        "#
+    };
+    sqlx::query(sql)
+        .bind(&playlist.id)
+        .bind(&playlist.name)
+        .bind(&playlist.comment)
+        .bind(&playlist.owner)
+        .bind(playlist.song_count)
+        .bind(playlist.duration_secs)
+        .bind(&playlist.cover_art_id)
+        .bind(playlist.is_smart)
+        .bind(&playlist.kind)
+        .bind(&playlist.slug)
+        .bind(&playlist.changed_at)
+        .bind(playlist.offline_priority)
+        .bind(playlist.updated_at)
+        .execute(executor)
+        .await?;
     Ok(())
 }
 
@@ -1412,6 +1470,7 @@ pub async fn list_playlists(pool: &SqlitePool) -> CoreResult<Vec<LocalPlaylist>>
             p.kind,
             p.slug,
             p.changed_at,
+            p.offline_priority,
             p.updated_at
         FROM playlists p
         WHERE p.kind != 'seasonal'

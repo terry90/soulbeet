@@ -1554,6 +1554,7 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
             kind: "user".to_string(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -2193,6 +2194,7 @@ async fn android_auto_browse_bounds_az_buckets_voice_search_and_ignition_resumpt
                 kind,
                 slug,
                 changed_at: None,
+                offline_priority: false,
                 updated_at: now - i,
             },
         )
@@ -2755,6 +2757,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
             kind: "seasonal".to_string(),
             slug: Some("stale_holiday".to_string()),
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -2774,6 +2777,7 @@ async fn outbox_separates_keep_drop_star_from_ratings_and_hides_empty_seasonal_p
             kind: "seasonal".to_string(),
             slug: Some("active_seasonal".to_string()),
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -3576,6 +3580,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             kind: "discovery".into(),
             slug: Some("weekly_radar".into()),
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -3595,6 +3600,7 @@ async fn android_auto_drive_mix_groups_sleeves_starred_radio_and_placeholder_rej
             kind: "smart".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -3832,6 +3838,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             kind: "user".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now + 10,
         },
     )
@@ -3851,6 +3858,7 @@ async fn warm_cover_art_cache_prioritizes_buckets_skips_placeholders_and_cached_
             kind: "smart".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -4283,6 +4291,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
             kind: "smart".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now + 3,
         },
     )
@@ -4304,6 +4313,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
             kind: "smart".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now + 2,
         },
     )
@@ -4328,6 +4338,7 @@ async fn classify_playlist_and_playlist_nodes_sleeves_and_fallback_cover() {
             kind: "user".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now + 1,
         },
     )
@@ -4540,6 +4551,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
             kind: "user".into(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -4568,6 +4580,7 @@ async fn delete_playlist_local_removes_playlist_tracks_pins_and_rejects_syntheti
             kind: "moment".into(),
             slug: Some("friday_night".into()),
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -5757,6 +5770,7 @@ async fn discovery_tracks_hydrate_across_all_read_paths_and_suppress_outbox_scro
             kind: "user".to_string(),
             slug: None,
             changed_at: None,
+            offline_priority: false,
             updated_at: now,
         },
     )
@@ -9247,6 +9261,1412 @@ async fn sync_preserves_server_triage_order_and_caches_more_than_12_mixes_with_t
     assert_eq!(meta.anchor_artists, vec!["Original Broadway Cast"]);
     assert_eq!(meta.top_tags, vec!["Musical", "Showtunes"]);
     assert_eq!(meta.pool_size, 18);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn auto_pin_drive_mix_pins_rotates_evicts_and_releases_on_toggle_off() {
+    use client_core::db::{
+        replace_playlist_tracks, upsert_playlist, upsert_track,
+    };
+    use client_core::models::PinTarget;
+
+    let dir = TempDir::new().unwrap();
+    // Seed a tiny stub server that serves 1000-byte audio files for /rest/download and /rest/stream
+    let audio_handler = || async {
+        (
+            [(axum::http::header::CONTENT_TYPE, "audio/flac")],
+            vec![0x24u8; 1000],
+        )
+    };
+    let app = Router::new()
+        .route("/rest/download", get(audio_handler))
+        .route("/rest/stream", get(audio_handler));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut cfg = test_config(&dir, Some(base_url), 2500);
+    cfg.cache_policy.auto_pin_drive_mix = true;
+    cfg.cache_policy.auto_pin_starred = false;
+    cfg.cache_policy.auto_pin_weekly_radar = false;
+    cfg.cache_policy.auto_pin_active_seasonal = false;
+    cfg.cache_policy.wifi_only_auto_cache = false;
+
+    let core = SoulbeetCore::init(cfg).await.unwrap();
+    let now = 1_700_000_000i64;
+
+    // Seed 4 tracks: d1, d2 (Day 1 Drive Mix), d3, d4 (Day 2 Drive Mix)
+    for (idx, id) in ["d1", "d2", "d3", "d4"].into_iter().enumerate() {
+        upsert_track(
+            core.pool(),
+            &LocalTrack {
+                id: id.into(),
+                title: format!("Track {id}"),
+                artist_id: Some(format!("ar-{idx}")),
+                artist_name: format!("Artist {idx}"),
+                album_id: Some("al-drive".into()),
+                album_name: "Highway".into(),
+                track_number: Some(idx as i64 + 1),
+                disc_number: Some(1),
+                duration_secs: 200,
+                year: Some(2024),
+                genre: Some("Rock".into()),
+                bit_rate: Some(320),
+                suffix: Some("flac".into()),
+                content_type: Some("audio/flac".into()),
+                size_bytes: Some(1000),
+                cover_art_id: None,
+                path: None,
+                starred: false,
+                user_rating: 4,
+                play_count: 10 - idx as i64,
+                last_played_at: None,
+                musicbrainz_id: None,
+                is_discovery: false,
+                created_at: None,
+                rg_track_gain: Some(-7.5),
+                rg_album_gain: None,
+                rg_track_peak: None,
+                rg_album_peak: None,
+                updated_at: now,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    // Before any contextual mix playlist exists, PinTarget::DriveMix falls back to local drive_mix_track_ids.
+    let fallback_missing = core.pin(&PinTarget::DriveMix).await.unwrap();
+    assert_eq!(fallback_missing.len(), 4);
+    core.unpin(&PinTarget::DriveMix).await.unwrap();
+
+    // Day 1: sync Drive Mix playlist with d1 and d2 marked offline_priority = true.
+    upsert_playlist(
+        core.pool(),
+        &LocalPlaylist {
+            id: "mix:drive".into(),
+            name: "Drive Mix".into(),
+            comment: Some("soulbeet:contextual:drive offline_priority".into()),
+            owner: None,
+            song_count: 2,
+            duration_secs: 400,
+            cover_art_id: None,
+            is_smart: true,
+            kind: "moment".into(),
+            slug: Some("drive".into()),
+            changed_at: None,
+            offline_priority: true,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    replace_playlist_tracks(core.pool(), "mix:drive", &["d1".into(), "d2".into()])
+        .await
+        .unwrap();
+
+    // Run auto-cache rules -> Drive Mix pins and downloads d1 & d2 with pin_source = "drive_mix".
+    let downloaded = core
+        .run_auto_cache_rules(&AudioQualityProfile::LosslessFlac, true)
+        .await
+        .unwrap();
+    assert_eq!(downloaded.len(), 2);
+
+    let offline_day1 = core.list_offline_tracks().await.unwrap();
+    assert_eq!(offline_day1.len(), 2);
+    assert!(offline_day1.iter().all(|e| e.pinned && e.pin_source.as_deref() == Some("drive_mix")));
+
+    // Day 2: Drive Mix rotates to d3 and d4.
+    replace_playlist_tracks(core.pool(), "mix:drive", &["d3".into(), "d4".into()])
+        .await
+        .unwrap();
+
+    // Re-running auto-cache rules recomputes pins: d1 & d2 become unpinned and are evicted under the 2500-byte budget!
+    let downloaded_day2 = core
+        .run_auto_cache_rules(&AudioQualityProfile::LosslessFlac, true)
+        .await
+        .unwrap();
+    assert_eq!(downloaded_day2.len(), 2);
+
+    let offline_day2 = core.list_offline_tracks().await.unwrap();
+    let day2_ids: std::collections::HashSet<&str> =
+        offline_day2.iter().map(|e| e.track_id.as_str()).collect();
+    assert!(day2_ids.contains("d3") && day2_ids.contains("d4"));
+    assert!(
+        !day2_ids.contains("d1") && !day2_ids.contains("d2"),
+        "rotated-out day-1 tracks must be unpinned and LRU-evicted under tight budget, got {day2_ids:?}"
+    );
+    assert!(offline_day2.iter().all(|e| e.pinned));
+
+    // Toggle auto_pin_drive_mix = false -> releases DriveMix pin immediately and makes tracks evictable!
+    let mut policy = core.cache_policy().await;
+    policy.auto_pin_drive_mix = false;
+    policy.max_bytes = 500;
+    core.set_cache_policy(policy).await.unwrap();
+
+    let pins_after = core.list_pinned_targets().await.unwrap();
+    assert!(
+        !pins_after.iter().any(|p| p.target == PinTarget::DriveMix),
+        "DriveMix pin must be removed when auto_pin_drive_mix is toggled off"
+    );
+    let offline_after = core.list_offline_tracks().await.unwrap();
+    assert!(
+        offline_after.is_empty(),
+        "previously DriveMix-pinned tracks must be unpinned and evictable once auto_pin_drive_mix is disabled"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn offline_drive_mix_excludes_low_ratings_caps_artists_and_ranks_by_audio_profile() {
+    use client_core::auto_browse::AUTO_FOR_YOU_DRIVE_MIX;
+    use client_core::db::{replace_sonic_neighbors_tx, upsert_track};
+    use shared::endless::SonicNeighborsEntry;
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+        .await
+        .unwrap();
+    let now = 1_700_000_000i64;
+
+    let make_track = |id: &str, artist: &str, rating: i64, starred: bool, rg: Option<f32>| LocalTrack {
+        id: id.into(),
+        title: format!("Title {id}"),
+        artist_id: Some(format!("ar-{artist}")),
+        artist_name: artist.into(),
+        album_id: Some("al-1".into()),
+        album_name: "Album".into(),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_secs: 210,
+        year: Some(2023),
+        genre: None,
+        bit_rate: Some(320),
+        suffix: Some("flac".into()),
+        content_type: Some("audio/flac".into()),
+        size_bytes: Some(5_000_000),
+        cover_art_id: None,
+        path: None,
+        starred,
+        user_rating: rating,
+        play_count: 3,
+        last_played_at: None,
+        musicbrainz_id: None,
+        is_discovery: false,
+        created_at: None,
+        rg_track_gain: rg,
+        rg_album_gain: None,
+        rg_track_peak: None,
+        rg_album_peak: None,
+        updated_at: now,
+    };
+
+    // Seed 1-star and 2-star tracks (must be excluded), plus punchy vs quiet tracks at 0% sonic meta,
+    // plus 5 tracks by the same artist + 30 tracks by distinct artists to verify artist diversity cap.
+    upsert_track(core.pool(), &make_track("bad-1", "BadOne", 1, true, Some(-8.0)), false)
+        .await
+        .unwrap();
+    upsert_track(core.pool(), &make_track("bad-2", "BadTwo", 2, true, Some(-8.0)), false)
+        .await
+        .unwrap();
+    upsert_track(core.pool(), &make_track("punchy-rg", "Punchy", 4, false, Some(-8.5)), false)
+        .await
+        .unwrap();
+    upsert_track(core.pool(), &make_track("quiet-rg", "Quiet", 4, false, Some(-0.5)), false)
+        .await
+        .unwrap();
+    for i in 0..5 {
+        upsert_track(
+            core.pool(),
+            &make_track(&format!("repeat-{i}"), "Repeat Artist", 5, true, Some(-8.0)),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+    for i in 0..32 {
+        upsert_track(
+            core.pool(),
+            &make_track(&format!("other-{i}"), &format!("Artist {i}"), 4, false, Some(-7.0)),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    // Phase A: 0% track_sonic_meta (ReplayGain proxy)
+    let ids_a = core.auto_browse().drive_mix_track_ids(false).await.unwrap();
+    let browse_a = core
+        .auto_browse()
+        .children(AUTO_FOR_YOU_DRIVE_MIX, false)
+        .await
+        .unwrap();
+    let browse_ids_a: Vec<String> = browse_a
+        .iter()
+        .map(|n| n.id.trim_start_matches("track:").to_string())
+        .collect();
+    assert_eq!(ids_a, browse_ids_a, "Drive Mix must stay deterministic within the same UTC day");
+    assert_eq!(ids_a.len(), 30);
+    assert!(!ids_a.iter().any(|id| id == "bad-1" || id == "bad-2"));
+    let repeat_count = ids_a.iter().filter(|id| id.starts_with("repeat-")).count();
+    assert!(
+        repeat_count <= 2,
+        "artist diversity cap must limit Repeat Artist to <= 2 tracks, got {repeat_count}"
+    );
+    let punchy_pos = ids_a.iter().position(|id| id == "punchy-rg");
+    let quiet_pos = ids_a.iter().position(|id| id == "quiet-rg");
+    assert!(
+        punchy_pos.is_some() && (quiet_pos.is_none() || punchy_pos < quiet_pos),
+        "punchy rg_track_gain track must outrank very quiet track at 0% sonic meta"
+    );
+
+    // Phase B: 100% track_sonic_meta for driving vs sleepy comparison
+    upsert_track(core.pool(), &make_track("drive-hero", "Hero", 0, false, None), false)
+        .await
+        .unwrap();
+    upsert_track(core.pool(), &make_track("sleepy-star", "Sleepy", 5, true, None), false)
+        .await
+        .unwrap();
+    replace_sonic_neighbors_tx(
+        core.pool(),
+        &[
+            SonicNeighborsEntry {
+                song_id: "drive-hero".into(),
+                bpm: Some(122.0),
+                camelot_key: None,
+                energy: Some(0.78),
+                neighbors: vec![],
+            },
+            SonicNeighborsEntry {
+                song_id: "sleepy-star".into(),
+                bpm: Some(62.0),
+                camelot_key: None,
+                energy: Some(0.14),
+                neighbors: vec![],
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let ids_b = core.auto_browse().drive_mix_track_ids(false).await.unwrap();
+    let hero_pos = ids_b.iter().position(|id| id == "drive-hero");
+    let sleepy_pos = ids_b.iter().position(|id| id == "sleepy-star");
+    assert!(
+        hero_pos.is_some() && (sleepy_pos.is_none() || hero_pos < sleepy_pos),
+        "high-energy steady-tempo track must outrank sleepy track even when sleepy track is starred"
+    );
+}
+
+#[tokio::test]
+async fn offline_mood_radios_separate_tracks_via_sonic_meta_and_replaygain_with_artist_cap() {
+    use client_core::auto_browse::{
+        AUTO_RADIO_MOOD_CHILL, AUTO_RADIO_MOOD_LATE_NIGHT, AUTO_RADIO_MOOD_UPBEAT,
+    };
+    use client_core::db::{replace_sonic_neighbors_tx, upsert_track};
+    use shared::endless::SonicNeighborsEntry;
+
+    let now = 1_700_000_000i64;
+    let make_track = |id: &str, artist: &str, rating: i64, rg: Option<f32>| LocalTrack {
+        id: id.into(),
+        title: format!("Song {id}"),
+        artist_id: Some(format!("ar-{artist}")),
+        artist_name: artist.into(),
+        album_id: Some("al-mood".into()),
+        album_name: "Moods".into(),
+        track_number: Some(1),
+        disc_number: Some(1),
+        duration_secs: 200,
+        year: Some(2024),
+        genre: None, // Intentionally empty genre tags to prove acoustic scoring!
+        bit_rate: Some(320),
+        suffix: Some("flac".into()),
+        content_type: Some("audio/flac".into()),
+        size_bytes: Some(4_000_000),
+        cover_art_id: None,
+        path: None,
+        starred: false,
+        user_rating: rating,
+        play_count: 1,
+        last_played_at: None,
+        musicbrainz_id: None,
+        is_discovery: false,
+        created_at: None,
+        rg_track_gain: rg,
+        rg_album_gain: None,
+        rg_track_peak: None,
+        rg_album_peak: None,
+        updated_at: now,
+    };
+
+    // 1. 100% track_sonic_meta (no genre tags) + 2-star exclusion + artist diversity cap
+    {
+        let dir = TempDir::new().unwrap();
+        let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+            .await
+            .unwrap();
+
+        let mut sonic_entries = Vec::new();
+        // 55 upbeat tracks (10 from "SameArtist" + 45 distinct artists) + 1 two-star upbeat track
+        upsert_track(core.pool(), &make_track("up-2star", "BadUp", 2, None), false)
+            .await
+            .unwrap();
+        sonic_entries.push(SonicNeighborsEntry {
+            song_id: "up-2star".into(),
+            bpm: Some(132.0),
+            camelot_key: None,
+            energy: Some(0.90),
+            neighbors: vec![],
+        });
+        for i in 0..10 {
+            let id = format!("up-same-{i}");
+            upsert_track(core.pool(), &make_track(&id, "SameArtist", 5, None), false)
+                .await
+                .unwrap();
+            sonic_entries.push(SonicNeighborsEntry {
+                song_id: id,
+                bpm: Some(130.0),
+                camelot_key: None,
+                energy: Some(0.88),
+                neighbors: vec![],
+            });
+        }
+        for i in 0..48 {
+            let id = format!("up-dist-{i}");
+            upsert_track(core.pool(), &make_track(&id, &format!("UpArtist {i}"), 4, None), false)
+                .await
+                .unwrap();
+            sonic_entries.push(SonicNeighborsEntry {
+                song_id: id,
+                bpm: Some(126.0),
+                camelot_key: None,
+                energy: Some(0.82),
+                neighbors: vec![],
+            });
+        }
+        // 5 pure chill tracks (low energy, slow BPM)
+        for i in 0..5 {
+            let id = format!("ch-{i}");
+            upsert_track(core.pool(), &make_track(&id, &format!("ChillArtist {i}"), 4, None), false)
+                .await
+                .unwrap();
+            sonic_entries.push(SonicNeighborsEntry {
+                song_id: id,
+                bpm: Some(68.0),
+                camelot_key: None,
+                energy: Some(0.18),
+                neighbors: vec![],
+            });
+        }
+        // 5 late-night tracks (mid-low energy 0.42, steady 96 BPM)
+        for i in 0..5 {
+            let id = format!("ln-{i}");
+            upsert_track(core.pool(), &make_track(&id, &format!("NightArtist {i}"), 4, None), false)
+                .await
+                .unwrap();
+            sonic_entries.push(SonicNeighborsEntry {
+                song_id: id,
+                bpm: Some(96.0),
+                camelot_key: None,
+                energy: Some(0.42),
+                neighbors: vec![],
+            });
+        }
+        replace_sonic_neighbors_tx(core.pool(), &sonic_entries)
+            .await
+            .unwrap();
+
+        let upbeat = core
+            .auto_browse()
+            .children(AUTO_RADIO_MOOD_UPBEAT, false)
+            .await
+            .unwrap();
+        assert_eq!(upbeat.len(), 50);
+        assert!(upbeat.iter().all(|n| n.id.starts_with("track:up-")));
+        assert!(!upbeat.iter().any(|n| n.id == "track:up-2star"));
+        let same_cnt = upbeat
+            .iter()
+            .filter(|n| n.id.starts_with("track:up-same-"))
+            .count();
+        assert!(
+            same_cnt <= 2,
+            "artist diversity cap must limit SameArtist to <= 2 in mood radio, got {same_cnt}"
+        );
+
+        let chill = core
+            .auto_browse()
+            .children(AUTO_RADIO_MOOD_CHILL, false)
+            .await
+            .unwrap();
+        assert!(!chill.is_empty());
+        assert!(
+            chill.iter().all(|n| !n.id.starts_with("track:up-")),
+            "chill radio must never include high-energy upbeat tracks"
+        );
+
+        let late_night = core
+            .auto_browse()
+            .children(AUTO_RADIO_MOOD_LATE_NIGHT, false)
+            .await
+            .unwrap();
+        assert_eq!(late_night.len(), 5);
+        assert!(
+            late_night.iter().all(|n| n.id.starts_with("track:ln-")),
+            "late_night radio must select the late-night pocket tracks, got {:?}",
+            late_night.iter().map(|n| &n.id).collect::<Vec<_>>()
+        );
+    }
+
+    // 2. 0% track_sonic_meta, NO genre tags -> ReplayGain loudness proxy separates moods cleanly
+    {
+        let dir = TempDir::new().unwrap();
+        let core = SoulbeetCore::init(test_config(&dir, None, 10_000_000))
+            .await
+            .unwrap();
+
+        for i in 0..3 {
+            upsert_track(
+                core.pool(),
+                &make_track(&format!("rg-up-{i}"), &format!("Loud {i}"), 4, Some(-9.5)),
+                false,
+            )
+            .await
+            .unwrap();
+            upsert_track(
+                core.pool(),
+                &make_track(&format!("rg-ch-{i}"), &format!("Soft {i}"), 4, Some(-1.0)),
+                false,
+            )
+            .await
+            .unwrap();
+            upsert_track(
+                core.pool(),
+                &make_track(&format!("rg-ln-{i}"), &format!("Mid {i}"), 4, Some(-5.5)),
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        upsert_track(
+            core.pool(),
+            &make_track("rg-up-2star", "Disliked", 2, Some(-9.5)),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let up = core
+            .auto_browse()
+            .children(AUTO_RADIO_MOOD_UPBEAT, false)
+            .await
+            .unwrap();
+        assert_eq!(up.len(), 3);
+        assert!(up.iter().all(|n| n.id.starts_with("track:rg-up-")));
+        assert!(!up.iter().any(|n| n.id == "track:rg-up-2star"));
+
+        let ch = core
+            .auto_browse()
+            .children(AUTO_RADIO_MOOD_CHILL, false)
+            .await
+            .unwrap();
+        assert_eq!(ch.len(), 3);
+        assert!(ch.iter().all(|n| n.id.starts_with("track:rg-ch-")));
+
+        let ln = core
+            .auto_browse()
+            .children(AUTO_RADIO_MOOD_LATE_NIGHT, false)
+            .await
+            .unwrap();
+        assert_eq!(ln.len(), 3);
+        assert!(ln.iter().all(|n| n.id.starts_with("track:rg-ln-")));
+    }
+}
+
+#[tokio::test]
+async fn weather_coordinates_rounding_validation_and_valid_until_stale_gating() {
+    use shared::recommendation::{
+        ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary, ContextualMixTrack,
+    };
+
+    let captured_queries: Arc<tokio::sync::Mutex<Vec<HashMap<String, String>>>> =
+        Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let valid_until_mode: Arc<tokio::sync::Mutex<Option<i64>>> =
+        Arc::new(tokio::sync::Mutex::new(Some(
+            chrono::Utc::now().timestamp_millis() + 3_600_000,
+        )));
+    let offline_prio_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+
+    let q_clone = captured_queries.clone();
+    let vu_clone = valid_until_mode.clone();
+    let op_clone = offline_prio_flag.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/discovery/contextual-mixes",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let q = q_clone.clone();
+                let vu = vu_clone.clone();
+                let op = op_clone.clone();
+                async move {
+                    q.lock().await.push(params);
+                    let valid_until = *vu.lock().await;
+                    let offline_priority = op.load(Ordering::SeqCst);
+                    Json(vec![ContextualMixSummary {
+                        slug: "drive".into(),
+                        kind: ContextualMixKind::Moment,
+                        i18n_key: "mix.moment.drive".into(),
+                        custom_name: None,
+                        custom_description: None,
+                        built_in: true,
+                        country_code: None,
+                        local_pct: None,
+                        owned_pct: 100,
+                        offline_priority,
+                        exclude_from_core_taste: false,
+                        steering: None,
+                        active_from: None,
+                        active_until: None,
+                        expires_at: None,
+                        navidrome_playlist_id: None,
+                        weather_badge: None,
+                        track_count: 1,
+                        target_tracks: 25,
+                        valid_until_unix_ms: valid_until,
+                        preparation_state: None,
+                        preparation_phase: None,
+                        preparation_current: None,
+                        preparation_total: None,
+                        taste_island: None,
+                    }])
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/contextual-mixes/playlist",
+            get(move || {
+                let op = offline_prio_flag.clone();
+                async move {
+                    let offline_priority = op.load(Ordering::SeqCst);
+                    let summary = ContextualMixSummary {
+                        slug: "drive".into(),
+                        kind: ContextualMixKind::Moment,
+                        i18n_key: "mix.moment.drive".into(),
+                        custom_name: None,
+                        custom_description: None,
+                        built_in: true,
+                        country_code: None,
+                        local_pct: None,
+                        owned_pct: 100,
+                        offline_priority,
+                        exclude_from_core_taste: false,
+                        steering: None,
+                        active_from: None,
+                        active_until: None,
+                        expires_at: None,
+                        navidrome_playlist_id: None,
+                        weather_badge: None,
+                        track_count: 1,
+                        target_tracks: 25,
+                        valid_until_unix_ms: None,
+                        preparation_state: None,
+                        preparation_phase: None,
+                        preparation_current: None,
+                        preparation_total: None,
+                        taste_island: None,
+                    };
+                    Json(ContextualMixPlaylist {
+                        summary,
+                        tracks: vec![ContextualMixTrack {
+                            song_id: "trk-ctx-1".into(),
+                            discovery_track_id: None,
+                            artist: "Kavinsky".into(),
+                            title: "Nightcall".into(),
+                            album: Some("OutRun".into()),
+                            duration_s: Some(258),
+                            owned: true,
+                            rating: Some(5),
+                            starred: true,
+                            reason: None,
+                            culture_bucket: None,
+                            suffix: Some("flac".into()),
+                            content_type: Some("audio/flac".into()),
+                        }],
+                        prefetch_candidates: vec![],
+                    })
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+
+    // 1. Rejects (0.0, 0.0) and out-of-range coordinates (no lat/lon sent)
+    core.set_weather_coordinates(Some(0.0), Some(0.0));
+    core.fetch_contextual_mixes().await.unwrap();
+    {
+        let qs = captured_queries.lock().await;
+        assert!(!qs[0].contains_key("lat") && !qs[0].contains_key("lon"));
+    }
+
+    core.set_weather_coordinates(Some(95.0), Some(10.0));
+    core.fetch_contextual_mixes().await.unwrap();
+    {
+        let qs = captured_queries.lock().await;
+        assert!(!qs[1].contains_key("lat") && !qs[1].contains_key("lon"));
+    }
+
+    // 2. Rounds valid coordinates to 0.1 degree
+    core.set_weather_coordinates(Some(45.764), Some(4.8357));
+    core.fetch_contextual_mixes().await.unwrap();
+    {
+        let qs = captured_queries.lock().await;
+        assert_eq!(qs[2].get("lat").map(String::as_str), Some("45.8"));
+        assert_eq!(qs[2].get("lon").map(String::as_str), Some("4.8"));
+    }
+
+    // 3. Clearing via (None, None) stops sending lat/lon
+    core.set_weather_coordinates(None, None);
+    let count_before = captured_queries.lock().await.len();
+
+    // 4. First sync_contextual_mixes_if_stale(false) fetches because no cursor exists yet
+    assert!(core.sync_contextual_mixes_if_stale(false).await.unwrap());
+    assert_eq!(captured_queries.lock().await.len(), count_before + 1);
+    assert!(core.mixes_valid_until_unix_ms().await.unwrap().is_some());
+
+    // Synthetic mix track preserved suffix & content_type, and playlist stored offline_priority = true
+    let trk = core.get_track("trk-ctx-1").await.unwrap().unwrap();
+    assert_eq!(trk.suffix.as_deref(), Some("flac"));
+    assert_eq!(trk.content_type.as_deref(), Some("audio/flac"));
+    let pls = core.list_playlists().await.unwrap();
+    assert!(pls.iter().find(|p| p.id == "mix:drive").unwrap().offline_priority);
+
+    // 5. While CURSOR_MIXES_VALID_UNTIL_MS is in the future, sync_contextual_mixes_if_stale(false) skips!
+    assert!(!core.sync_contextual_mixes_if_stale(false).await.unwrap());
+    assert_eq!(captured_queries.lock().await.len(), count_before + 1);
+
+    // 6. force = true bypasses freshness check AND clearing valid_until_unix_ms clears the cursor.
+    // Because the playlist & tracks did not change, sync_contextual_mixes_if_stale returns false
+    // (avoiding redundant head-unit reloads on repeat refreshes when valid_until_unix_ms is None).
+    *valid_until_mode.lock().await = None;
+    assert!(!core.sync_contextual_mixes_if_stale(true).await.unwrap());
+    assert_eq!(captured_queries.lock().await.len(), count_before + 2);
+    assert!(
+        core.mixes_valid_until_unix_ms().await.unwrap().is_none(),
+        "when server returns mixes without valid_until_unix_ms, stale cursor must be deleted"
+    );
+
+    // Repeat non-forced refresh when cursor is None still fetches, but returns false when unchanged
+    assert!(!core.sync_contextual_mixes_if_stale(false).await.unwrap());
+    assert_eq!(captured_queries.lock().await.len(), count_before + 3);
+
+    // 7. offline_only mode returns Ok(false) immediately even with force = true
+    core.set_offline_only(true);
+    assert!(!core.sync_contextual_mixes_if_stale(true).await.unwrap());
+    assert_eq!(captured_queries.lock().await.len(), count_before + 3);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn synthetic_mix_backfills_suffix_and_for_you_balances_daily_mixes_without_starving_discover() {
+    use client_core::auto_browse::{
+        AUTO_FOR_YOU_LIMIT, AUTO_FOR_YOU_TRIAGE, AUTO_TAB_FOR_YOU, AUTO_TAB_LIBRARY,
+        AUTO_TAB_PLAYLISTS, AUTO_TAB_RADIO, GROUP_CONTINUE_LISTENING, GROUP_DAILY_MIXES,
+        GROUP_DISCOVER, GROUP_RIGHT_NOW,
+    };
+    use client_core::db::{
+        replace_playlist_tracks, upsert_album, upsert_discovery_track, upsert_playlist,
+        upsert_track,
+    };
+    use client_core::models::LocalDiscoveryTrack;
+    use shared::recommendation::{
+        ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary, ContextualMixTrack,
+    };
+
+    // Part A: Backfill NULL suffix & content_type on existing track via sync_contextual_mixes,
+    // and verify toggling offline_priority off actually clears playlists.offline_priority!
+    let offline_flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag_list = offline_flag.clone();
+    let flag_pl = offline_flag.clone();
+    let app = Router::new()
+        .route(
+            "/api/discovery/contextual-mixes",
+            get(move || {
+                let f = flag_list.clone();
+                async move {
+                    Json(vec![ContextualMixSummary {
+                        slug: "morning".into(),
+                        kind: ContextualMixKind::Moment,
+                        i18n_key: "mix.moment.morning".into(),
+                        custom_name: None,
+                        custom_description: None,
+                        built_in: true,
+                        country_code: None,
+                        local_pct: None,
+                        owned_pct: 100,
+                        offline_priority: f.load(Ordering::SeqCst),
+                        exclude_from_core_taste: false,
+                        steering: None,
+                        active_from: None,
+                        active_until: None,
+                        expires_at: None,
+                        navidrome_playlist_id: None,
+                        weather_badge: None,
+                        track_count: 1,
+                        target_tracks: 20,
+                        valid_until_unix_ms: None,
+                        preparation_state: None,
+                        preparation_phase: None,
+                        preparation_current: None,
+                        preparation_total: None,
+                        taste_island: None,
+                    }])
+                }
+            }),
+        )
+        .route(
+            "/api/discovery/contextual-mixes/playlist",
+            get(move || {
+                let f = flag_pl.clone();
+                async move {
+                    let summary = ContextualMixSummary {
+                        slug: "morning".into(),
+                        kind: ContextualMixKind::Moment,
+                        i18n_key: "mix.moment.morning".into(),
+                        custom_name: None,
+                        custom_description: None,
+                        built_in: true,
+                        country_code: None,
+                        local_pct: None,
+                        owned_pct: 100,
+                        offline_priority: f.load(Ordering::SeqCst),
+                        exclude_from_core_taste: false,
+                        steering: None,
+                        active_from: None,
+                        active_until: None,
+                        expires_at: None,
+                        navidrome_playlist_id: None,
+                        weather_badge: None,
+                        track_count: 1,
+                        target_tracks: 20,
+                        valid_until_unix_ms: None,
+                        preparation_state: None,
+                        preparation_phase: None,
+                        preparation_current: None,
+                        preparation_total: None,
+                        taste_island: None,
+                    };
+                    Json(ContextualMixPlaylist {
+                        summary,
+                        tracks: vec![ContextualMixTrack {
+                            song_id: "trk-existing-null".into(),
+                            discovery_track_id: None,
+                            artist: "Daft Punk".into(),
+                            title: "Voyager".into(),
+                            album: Some("Discovery".into()),
+                            duration_s: Some(227),
+                            owned: true,
+                            rating: Some(5),
+                            starred: true,
+                            reason: None,
+                            culture_bucket: None,
+                            suffix: Some("opus".into()),
+                            content_type: Some("audio/ogg".into()),
+                        }],
+                        prefetch_candidates: vec![],
+                    })
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    let now = 1_700_000_000i64;
+
+    // Seed existing track with NULL suffix & content_type
+    upsert_track(
+        core.pool(),
+        &LocalTrack {
+            id: "trk-existing-null".into(),
+            title: "Voyager".into(),
+            artist_id: Some("ar-dp".into()),
+            artist_name: "Daft Punk".into(),
+            album_id: Some("al-disc".into()),
+            album_name: "Discovery".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 227,
+            year: Some(2001),
+            genre: Some("Electronic".into()),
+            bit_rate: None,
+            suffix: None,
+            content_type: None,
+            size_bytes: None,
+            cover_art_id: None,
+            path: None,
+            starred: true,
+            user_rating: 5,
+            play_count: 5,
+            last_played_at: None,
+            musicbrainz_id: None,
+            is_discovery: false,
+            created_at: None,
+            rg_track_gain: None,
+            rg_album_gain: None,
+            rg_track_peak: None,
+            rg_album_peak: None,
+            updated_at: now,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+
+    core.sync_contextual_mixes_if_stale(true).await.unwrap();
+    let hydrated = core.get_track("trk-existing-null").await.unwrap().unwrap();
+    assert_eq!(hydrated.suffix.as_deref(), Some("opus"));
+    assert_eq!(hydrated.content_type.as_deref(), Some("audio/ogg"));
+    assert!(
+        core.list_playlists()
+            .await
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "mix:morning")
+            .unwrap()
+            .offline_priority
+    );
+
+    // Toggle offline_priority off in Soulbeet -> must clear locally!
+    offline_flag.store(false, Ordering::SeqCst);
+    core.sync_contextual_mixes_if_stale(true).await.unwrap();
+    assert!(
+        !core
+            .list_playlists()
+            .await
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "mix:morning")
+            .unwrap()
+            .offline_priority,
+        "disabling offline_priority on Soulbeet must clear local playlists.offline_priority"
+    );
+
+    // Part B: Seed 9 Daily Mixes (6 core + 3 specialty, some with slug = None to test name fallback),
+    // 2 Right Now mixes, 3 Discover playlists + Discovery Triage, and 4 recent albums.
+    for i in 1..=6 {
+        let id = format!("mix:taste_island_core_{i}");
+        upsert_playlist(
+            core.pool(),
+            &LocalPlaylist {
+                id: id.clone(),
+                name: format!("Daily Mix {i}"),
+                comment: None,
+                owner: None,
+                song_count: 1,
+                duration_secs: 200,
+                cover_art_id: None,
+                is_smart: true,
+                kind: "moment".into(),
+                // Test name fallback on Daily Mix 1..2 (slug = None) and explicit slug on 3..6
+                slug: if i <= 2 {
+                    None
+                } else {
+                    Some(format!("taste_island_core_{i}"))
+                },
+                changed_at: None,
+                offline_priority: false,
+                updated_at: now + i,
+            },
+        )
+        .await
+        .unwrap();
+        replace_playlist_tracks(core.pool(), &id, &["trk-existing-null".into()])
+            .await
+            .unwrap();
+    }
+    for (id, name) in [
+        ("pl-spec-holiday", "Holiday & Christmas"),
+        ("pl-spec-musical", "Musicals & Showtunes"),
+        ("pl-spec-kids", "Kids & Family"),
+    ] {
+        upsert_playlist(
+            core.pool(),
+            &LocalPlaylist {
+                id: id.into(),
+                name: name.into(),
+                comment: None,
+                owner: None,
+                song_count: 1,
+                duration_secs: 200,
+                cover_art_id: None,
+                is_smart: true,
+                kind: "moment".into(),
+                slug: None, // Forces name-based sleeve resolution ahead of seasonal christmas!
+                changed_at: None,
+                offline_priority: false,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+        replace_playlist_tracks(core.pool(), id, &["trk-existing-null".into()])
+            .await
+            .unwrap();
+    }
+    for (id, name, slug) in [
+        ("pl-radar", "Fresh Picks", "weekly_radar"),
+        ("pl-comfort", "Comfort Zone", "comfort"),
+        ("pl-deep", "Deep Cuts", "deep_cuts"),
+    ] {
+        upsert_playlist(
+            core.pool(),
+            &LocalPlaylist {
+                id: id.into(),
+                name: name.into(),
+                comment: None,
+                owner: None,
+                song_count: 10,
+                duration_secs: 2000,
+                cover_art_id: None,
+                is_smart: true,
+                kind: "discovery".into(),
+                slug: Some(slug.into()),
+                changed_at: None,
+                offline_priority: false,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    upsert_discovery_track(
+        core.pool(),
+        &LocalDiscoveryTrack {
+            id: "dt-for-you".into(),
+            song_id: Some("trk-existing-null".into()),
+            artist: "Daft Punk".into(),
+            title: "Voyager".into(),
+            album: Some("Discovery".into()),
+            folder_path: None,
+            profile_slug: Some("balanced".into()),
+            mix_slug: None,
+            status: "pending".into(),
+            created_at: None,
+            expires_at: None,
+            reason_json: None,
+            exclude_from_core_taste: false,
+            updated_at: now,
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    for i in 1..=4 {
+        upsert_album(
+            core.pool(),
+            &LocalAlbum {
+                id: format!("al-recent-{i}"),
+                name: format!("Recent Album {i}"),
+                artist_id: Some("ar-dp".into()),
+                artist_name: "Daft Punk".into(),
+                year: Some(2024),
+                genre: Some("Electronic".into()),
+                song_count: 10,
+                duration_secs: 2400,
+                cover_art_id: None,
+                starred: false,
+                created_at: Some(format!("2026-12-0{i}T00:00:00Z")),
+                updated_at: now + i,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let for_you = core
+        .auto_browse()
+        .children(AUTO_TAB_FOR_YOU, false)
+        .await
+        .unwrap();
+    assert_eq!(for_you.len(), AUTO_FOR_YOU_LIMIT);
+
+    // Check group ordering: Right Now -> Daily Mixes -> Discover -> Continue Listening
+    let groups: Vec<&str> = for_you
+        .iter()
+        .filter_map(|n| n.group_title.as_deref())
+        .collect();
+    let rn_last = groups.iter().rposition(|g| *g == GROUP_RIGHT_NOW).unwrap();
+    let dm_first = groups.iter().position(|g| *g == GROUP_DAILY_MIXES).unwrap();
+    let dm_last = groups.iter().rposition(|g| *g == GROUP_DAILY_MIXES).unwrap();
+    let disc_first = groups.iter().position(|g| *g == GROUP_DISCOVER).unwrap();
+    let disc_last = groups.iter().rposition(|g| *g == GROUP_DISCOVER).unwrap();
+    let cont_first = groups
+        .iter()
+        .position(|g| *g == GROUP_CONTINUE_LISTENING)
+        .unwrap();
+    assert!(rn_last < dm_first && dm_last < disc_first && disc_last < cont_first);
+
+    // Discover & Continue Listening are NOT starved by 9 Daily Mixes!
+    assert!(for_you.iter().any(|n| n.id == "playlist:pl-radar"));
+    assert!(for_you.iter().any(|n| n.id == AUTO_FOR_YOU_TRIAGE));
+    assert!(
+        for_you
+            .iter()
+            .filter(|n| n.group_title.as_deref() == Some(GROUP_CONTINUE_LISTENING))
+            .count()
+            >= 3
+    );
+
+    // Verify Daily Mix 1 name-fallback sleeve mapping
+    let dm1 = for_you
+        .iter()
+        .find(|n| n.id == "playlist:mix:taste_island_core_1")
+        .unwrap();
+    assert_eq!(dm1.sleeve_slug.as_deref(), Some("taste_island_core_1"));
+    assert_eq!(dm1.group_title.as_deref(), Some(GROUP_DAILY_MIXES));
+
+    // Verify Holiday & Christmas maps to taste_island_specialty_holiday (NOT winter_holiday) via for_you
+    let spec_dir = TempDir::new().unwrap();
+    let core_spec = SoulbeetCore::init(test_config(&spec_dir, None, 10_000_000))
+        .await
+        .unwrap();
+    upsert_playlist(
+        core_spec.pool(),
+        &LocalPlaylist {
+            id: "pl-hol".into(),
+            name: "Holiday & Christmas".into(),
+            comment: None,
+            owner: None,
+            song_count: 5,
+            duration_secs: 1000,
+            cover_art_id: None,
+            is_smart: true,
+            kind: "moment".into(),
+            slug: None,
+            changed_at: None,
+            offline_priority: false,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    upsert_playlist(
+        core_spec.pool(),
+        &LocalPlaylist {
+            id: "pl-mus".into(),
+            name: "Musicals & Showtunes".into(),
+            comment: None,
+            owner: None,
+            song_count: 5,
+            duration_secs: 1000,
+            cover_art_id: None,
+            is_smart: true,
+            kind: "moment".into(),
+            slug: None,
+            changed_at: None,
+            offline_priority: false,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    upsert_playlist(
+        core_spec.pool(),
+        &LocalPlaylist {
+            id: "pl-kids".into(),
+            name: "Kids & Family".into(),
+            comment: None,
+            owner: None,
+            song_count: 5,
+            duration_secs: 1000,
+            cover_art_id: None,
+            is_smart: true,
+            kind: "moment".into(),
+            slug: None,
+            changed_at: None,
+            offline_priority: false,
+            updated_at: now,
+        },
+    )
+    .await
+    .unwrap();
+    let spec_nodes = core_spec
+        .auto_browse()
+        .children(AUTO_TAB_FOR_YOU, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        spec_nodes
+            .iter()
+            .find(|n| n.id == "playlist:pl-hol")
+            .unwrap()
+            .sleeve_slug
+            .as_deref(),
+        Some("taste_island_specialty_holiday")
+    );
+    assert_eq!(
+        spec_nodes
+            .iter()
+            .find(|n| n.id == "playlist:pl-mus")
+            .unwrap()
+            .sleeve_slug
+            .as_deref(),
+        Some("taste_island_specialty_musical")
+    );
+    assert_eq!(
+        spec_nodes
+            .iter()
+            .find(|n| n.id == "playlist:pl-kids")
+            .unwrap()
+            .sleeve_slug
+            .as_deref(),
+        Some("taste_island_specialty_kids")
+    );
+
+    // Verify ZERO technical jargon in any Android Auto browse tab title/subtitle/group_title
+    let forbidden = ["sonic", "energy", "bpm", "replaygain", "embedding", "centroid"];
+    for tab in [
+        AUTO_TAB_FOR_YOU,
+        AUTO_TAB_PLAYLISTS,
+        AUTO_TAB_LIBRARY,
+        AUTO_TAB_RADIO,
+    ] {
+        let nodes = core.auto_browse().children(tab, false).await.unwrap();
+        for node in nodes {
+            for field in [
+                Some(node.title.as_str()),
+                node.subtitle.as_deref(),
+                node.group_title.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let lower = field.to_ascii_lowercase();
+                for word in forbidden {
+                    assert!(
+                        !lower.contains(word),
+                        "forbidden technical jargon '{word}' leaked in Android Auto UI string '{field}'"
+                    );
+                }
+            }
+        }
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn contextual_mixes_sync_resets_stale_navidrome_offline_priority_and_handles_48_cap_and_empty_noop() {
+    use client_core::db::upsert_playlist;
+    use shared::recommendation::{ContextualMixKind, ContextualMixSummary};
+
+    let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let mode_route = mode.clone();
+
+    let app = Router::new().route(
+        "/api/discovery/contextual-mixes",
+        get(move || {
+            let m = mode_route.clone();
+            async move {
+                match m.load(Ordering::SeqCst) {
+                    0 => Json(vec![ContextualMixSummary {
+                        slug: "winter".into(),
+                        kind: ContextualMixKind::Seasonal,
+                        i18n_key: "mix.seasonal.winter".into(),
+                        custom_name: Some("Winter Mix".into()),
+                        custom_description: None,
+                        built_in: true,
+                        country_code: None,
+                        local_pct: None,
+                        owned_pct: 100,
+                        offline_priority: true,
+                        exclude_from_core_taste: false,
+                        steering: None,
+                        active_from: None,
+                        active_until: None,
+                        expires_at: None,
+                        navidrome_playlist_id: Some("nav-winter".into()),
+                        weather_badge: None,
+                        track_count: 10,
+                        target_tracks: 20,
+                        valid_until_unix_ms: None,
+                        preparation_state: None,
+                        preparation_phase: None,
+                        preparation_current: None,
+                        preparation_total: None,
+                        taste_island: None,
+                    }]),
+                    // Mode 1: winter deactivated (empty list returned)
+                    1 => Json(Vec::<ContextualMixSummary>::new()),
+                    // Mode 2: 30 Navidrome-backed mixes (> old 24 cap, within new 48 cap)
+                    _ => Json(
+                        (0..30)
+                            .map(|i| ContextualMixSummary {
+                                slug: format!("taste_island_core_{i}"),
+                                kind: ContextualMixKind::Moment,
+                                i18n_key: format!("mix.core.{i}"),
+                                custom_name: Some(format!("Mix {i}")),
+                                custom_description: None,
+                                built_in: true,
+                                country_code: None,
+                                local_pct: None,
+                                owned_pct: 100,
+                                offline_priority: false,
+                                exclude_from_core_taste: false,
+                                steering: None,
+                                active_from: None,
+                                active_until: None,
+                                expires_at: None,
+                                navidrome_playlist_id: Some(format!("nav-pl-{i:02}")),
+                                weather_badge: None,
+                                track_count: 5,
+                                target_tracks: 20,
+                                valid_until_unix_ms: None,
+                                preparation_state: None,
+                                preparation_phase: None,
+                                preparation_current: None,
+                                preparation_total: None,
+                                taste_island: None,
+                            })
+                            .collect(),
+                    ),
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base_url), 10_000_000))
+        .await
+        .unwrap();
+    let now = 1_700_000_000i64;
+
+    // Seed three Navidrome-backed playlists:
+    // 1. nav-winter (becomes priority in mode 0, then deactivated in mode 1 -> reset to 0)
+    // 2. nav-drive (slug = " drive " with offline_priority = true -> must stay 1)
+    // 3. nav-comment (comment contains offline_priority -> must stay 1)
+    for (id, name, slug, comment, prio) in [
+        ("nav-winter", "Winter", Some("winter"), None, false),
+        ("nav-drive", "Drive Mix", Some(" drive "), None, true),
+        (
+            "nav-comment",
+            "Commute",
+            Some("commute"),
+            Some("custom offline_priority tag"),
+            true,
+        ),
+    ] {
+        upsert_playlist(
+            core.pool(),
+            &LocalPlaylist {
+                id: id.into(),
+                name: name.into(),
+                comment: comment.map(ToString::to_string),
+                owner: None,
+                song_count: 10,
+                duration_secs: 2000,
+                cover_art_id: None,
+                is_smart: true,
+                kind: "seasonal".into(),
+                slug: slug.map(ToString::to_string),
+                changed_at: None,
+                offline_priority: prio,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    // Mode 0: nav-winter gets offline_priority = true -> changed = true
+    assert!(core.sync_contextual_mixes_if_stale(true).await.unwrap());
+    let pls = core.list_playlists().await.unwrap();
+    assert!(pls.iter().find(|p| p.id == "nav-winter").unwrap().offline_priority);
+
+    // Repeat mode 0 with identical data -> changed = false
+    assert!(!core.sync_contextual_mixes_if_stale(true).await.unwrap());
+
+    // Mode 1: nav-winter is deactivated (omitted from server response) -> reset to 0, changed = true
+    mode.store(1, Ordering::SeqCst);
+    assert!(core.sync_contextual_mixes_if_stale(true).await.unwrap());
+    let pls_after = core.list_playlists().await.unwrap();
+    assert!(
+        !pls_after.iter().find(|p| p.id == "nav-winter").unwrap().offline_priority,
+        "deactivated Navidrome-backed playlist must have offline_priority reset to false"
+    );
+    assert!(
+        pls_after.iter().find(|p| p.id == "nav-drive").unwrap().offline_priority,
+        "drive slug playlist must keep offline_priority"
+    );
+    assert!(
+        pls_after.iter().find(|p| p.id == "nav-comment").unwrap().offline_priority,
+        "comment-tagged offline_priority playlist must keep offline_priority"
+    );
+
+    // Repeat mode 1 (empty mixes, nothing left to change) -> changed = false
+    assert!(!core.sync_contextual_mixes_if_stale(true).await.unwrap());
+
+    // Mode 2: 30 mixes (> old 24 cap) must all be enriched
+    for i in 0..30 {
+        upsert_playlist(
+            core.pool(),
+            &LocalPlaylist {
+                id: format!("nav-pl-{i:02}"),
+                name: format!("Raw {i}"),
+                comment: None,
+                owner: None,
+                song_count: 5,
+                duration_secs: 1000,
+                cover_art_id: None,
+                is_smart: true,
+                kind: "user".into(),
+                slug: None,
+                changed_at: None,
+                offline_priority: false,
+                updated_at: now,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    mode.store(2, Ordering::SeqCst);
+    assert!(core.sync_contextual_mixes_if_stale(true).await.unwrap());
+    let pls_30 = core.list_playlists().await.unwrap();
+    let pl29 = pls_30.iter().find(|p| p.id == "nav-pl-29").unwrap();
+    assert_eq!(pl29.name, "Mix 29");
+    assert_eq!(pl29.slug.as_deref(), Some("taste_island_core_29"));
 
     server.abort();
 }

@@ -226,6 +226,7 @@ pub struct FfiCachePolicy {
     pub auto_pin_starred: bool,
     pub auto_pin_weekly_radar: bool,
     pub auto_pin_active_seasonal: bool,
+    pub auto_pin_drive_mix: bool,
 }
 
 impl From<FfiCachePolicy> for CachePolicy {
@@ -238,6 +239,7 @@ impl From<FfiCachePolicy> for CachePolicy {
             auto_pin_starred: v.auto_pin_starred,
             auto_pin_weekly_radar: v.auto_pin_weekly_radar,
             auto_pin_active_seasonal: v.auto_pin_active_seasonal,
+            auto_pin_drive_mix: v.auto_pin_drive_mix,
         }
     }
 }
@@ -252,6 +254,7 @@ impl From<CachePolicy> for FfiCachePolicy {
             auto_pin_starred: v.auto_pin_starred,
             auto_pin_weekly_radar: v.auto_pin_weekly_radar,
             auto_pin_active_seasonal: v.auto_pin_active_seasonal,
+            auto_pin_drive_mix: v.auto_pin_drive_mix,
         }
     }
 }
@@ -401,6 +404,7 @@ pub enum FfiPinTarget {
     Starred,
     WeeklyRadar,
     SeasonalPack { slug: String },
+    DriveMix,
 }
 
 impl From<FfiPinTarget> for PinTarget {
@@ -413,6 +417,7 @@ impl From<FfiPinTarget> for PinTarget {
             FfiPinTarget::Starred => Self::Starred,
             FfiPinTarget::WeeklyRadar => Self::WeeklyRadar,
             FfiPinTarget::SeasonalPack { slug } => Self::SeasonalPack(slug),
+            FfiPinTarget::DriveMix => Self::DriveMix,
         }
     }
 }
@@ -427,6 +432,7 @@ impl From<PinTarget> for FfiPinTarget {
             PinTarget::Starred => Self::Starred,
             PinTarget::WeeklyRadar => Self::WeeklyRadar,
             PinTarget::SeasonalPack(slug) => Self::SeasonalPack { slug },
+            PinTarget::DriveMix => Self::DriveMix,
         }
     }
 }
@@ -646,6 +652,7 @@ pub struct FfiPlaylist {
     pub kind: String,
     pub slug: Option<String>,
     pub changed_at: Option<String>,
+    pub offline_priority: bool,
     pub updated_at: i64,
 }
 
@@ -663,6 +670,7 @@ impl From<LocalPlaylist> for FfiPlaylist {
             kind: v.kind,
             slug: v.slug,
             changed_at: v.changed_at,
+            offline_priority: v.offline_priority,
             updated_at: v.updated_at,
         }
     }
@@ -3012,12 +3020,30 @@ impl SoulbeetCoreHandle {
         drop(prev);
     }
 
+    /// Sets or clears coarse weather coordinates (rounded to 0.1 degree) sent with contextual mix
+    /// requests. Pass `None` to clear immediately.
+    pub fn set_weather_coordinates(&self, lat: Option<f64>, lon: Option<f64>) {
+        self.core.set_weather_coordinates(lat, lon);
+    }
+
     /// Returns the earliest Unix timestamp (ms) at which locally mirrored SQLite contextual
     /// mixes become stale, or `None` if unknown.
     pub async fn get_mixes_valid_until_unix_ms(&self) -> Result<Option<i64>, FfiError> {
         let core = self.core.clone();
         self.run_async(async move {
             core.mixes_valid_until_unix_ms()
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
+    /// Lightweight contextual-mix refresh gated by `CURSOR_MIXES_VALID_UNTIL_MS`.
+    /// Returns `Ok(false)` when offline-only or still fresh (unless `force` is `true`).
+    pub async fn sync_contextual_mixes_if_stale(&self, force: bool) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async_cooperative(|cancel| async move {
+            core.sync_contextual_mixes_if_stale_cancellable(force, &cancel)
                 .await
                 .map_err(FfiError::from)
         })

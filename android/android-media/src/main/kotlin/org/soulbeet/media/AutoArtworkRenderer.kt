@@ -28,8 +28,9 @@ import kotlin.math.sin
  * Generates crisp 512x512 PNG files (disk-cached under `cacheDir/auto_sleeves_v2/`) with:
  * - Optical centering around (256, 256) inside a 12.5% safe-zone margin (`[64..448]`) so rounded
  *   and circular head-unit crops never clip core artwork.
- * - Bespoke Midnight Studio vector motifs for all 34 built-in mix sleeves plus Android Auto
- *   browse tiles (`triage`, `starred`, `offline`, `shuffle`, `mood:*`, `genre:*`, and fallbacks).
+ * - Bespoke Midnight Studio vector motifs for all 43 built-in mix sleeves (including Daily Mixes)
+ *   plus Android Auto browse tiles (`triage`, `starred`, `offline`, `shuffle`, `mood:*`, `genre:*`,
+ *   and fallbacks).
  * - Strict allowlisting and bounded cache keys so exported ContentProvider callers cannot fill
  *   disk space, plus striped synchronization and atomic temp-file renames so concurrent Binder
  *   threads never observe half-written PNGs.
@@ -91,6 +92,16 @@ object AutoArtworkRenderer {
         "late_summer_reset",
         "autumn",
         "halloween",
+        // Daily Mixes (9: Core 1..6 + Specialty Musicals / Holiday / Kids)
+        "taste_island_core_1",
+        "taste_island_core_2",
+        "taste_island_core_3",
+        "taste_island_core_4",
+        "taste_island_core_5",
+        "taste_island_core_6",
+        "taste_island_specialty_musical",
+        "taste_island_specialty_holiday",
+        "taste_island_specialty_kids",
     )
 
     private val AUTO_BROWSE_SLUGS: Set<String> = setOf(
@@ -105,7 +116,7 @@ object AutoArtworkRenderer {
 
     private val KNOWN_SLEEVE_SLUGS: Set<String> = BUILT_IN_MIX_SLUGS + AUTO_BROWSE_SLUGS
 
-    private data class SleevePalette(
+    internal data class SleevePalette(
         val start: Int,
         val mid: Int,
         val end: Int,
@@ -166,6 +177,9 @@ object AutoArtworkRenderer {
         val resolved = resolveSleeveRequest(rawSlug, genreLabel)
         return renderBackdropBitmap(resolved.palette)
     }
+
+    internal fun resolvePaletteForTests(rawSlug: String, genreLabel: String? = null): SleevePalette =
+        resolveSleeveRequest(rawSlug, genreLabel).palette
 
     internal fun clearLegacyCleanupStateForTests() {
         cleanedCacheRoots.clear()
@@ -256,6 +270,8 @@ object AutoArtworkRenderer {
     internal fun normalizeSlug(raw: String): String {
         val lower = raw.trim().lowercase(Locale.ROOT)
         val stripped = when {
+            lower.startsWith("mix.taste_island.") ->
+                "taste_island_" + lower.removePrefix("mix.taste_island.").replace('.', '_')
             lower.startsWith("mix.seasonal.") -> lower.removePrefix("mix.seasonal.")
             lower.startsWith("mix.moment.") -> lower.removePrefix("mix.moment.")
             lower.startsWith("mix.rolling.") -> lower.removePrefix("mix.rolling.")
@@ -463,6 +479,12 @@ object AutoArtworkRenderer {
             "late_summer_reset" -> drawLateSummerReset(canvas, vb)
             "autumn" -> drawAutumn(canvas, vb)
             "halloween" -> drawHalloween(canvas, vb)
+
+            // --- Daily Mixes (9) ---
+            "daily_mix_core" -> drawDailyMixCore(canvas, vb, p)
+            "daily_mix_musical" -> drawDailyMixMusical(canvas, vb, p)
+            "daily_mix_holiday" -> drawDailyMixHoliday(canvas, vb, p)
+            "daily_mix_kids" -> drawDailyMixKids(canvas, vb, p)
 
             // --- Android Auto Browse Categories ---
             "triage" -> drawTriage(canvas, vb, p)
@@ -2485,6 +2507,161 @@ object AutoArtworkRenderer {
     }
 
     // =========================================================================
+    // Daily Mixes (9: Core 1..6 + Specialty Musicals / Holiday / Kids)
+    // =========================================================================
+
+    private fun drawDailyMixCore(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
+        val cx = vb.x(100f)
+        val cy = vb.y(100f)
+        drawRadialDisc(
+            canvas,
+            cx,
+            cy,
+            vb.s(84f),
+            intArrayOf(withAlpha(p.accent, 0x42), withAlpha(p.accentSoft, 0x1A), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.54f, 1f),
+        )
+
+        // Concentric vinyl-groove rings optically framing the centered "01".."06" watermark
+        canvas.drawCircle(cx, cy, vb.s(76f), strokePaint(withAlpha(p.accent, 0x4C), vb.s(1.8f)))
+        canvas.drawCircle(
+            cx,
+            cy,
+            vb.s(62f),
+            strokePaint(
+                withAlpha(p.accentSoft, 0x6A),
+                vb.s(2.0f),
+                floatArrayOf(vb.s(14f), vb.s(9f)),
+            ),
+        )
+        canvas.drawCircle(cx, cy, vb.s(46f), fillPaint(withAlpha(p.accent, 0x1E)))
+        canvas.drawCircle(cx, cy, vb.s(46f), strokePaint(withAlpha(p.accent, 0x9C), vb.s(2.4f)))
+
+        // Symmetric diagonal orbital pips to keep optical mass dead-center
+        canvas.drawCircle(vb.x(154f), vb.y(46f), vb.s(4.2f), fillPaint(withAlpha(p.accent, 0xE2)))
+        canvas.drawCircle(vb.x(46f), vb.y(154f), vb.s(4.2f), fillPaint(withAlpha(p.accentSoft, 0xD2)))
+    }
+
+    private fun drawDailyMixMusical(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
+        val cx = vb.x(100f)
+        val cy = vb.y(100f)
+        drawRadialDisc(
+            canvas,
+            cx,
+            cy,
+            vb.s(86f),
+            intArrayOf(withAlpha(p.accent, 0x48), withAlpha(p.accentSoft, 0x1E), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.54f, 1f),
+        )
+
+        // Symmetric stage spotlight rays intersecting at dead-center
+        val rayPaint = strokePaint(withAlpha(p.accentSoft, 0x42), vb.s(10f))
+        canvas.drawLine(vb.x(42f), vb.y(38f), vb.x(158f), vb.y(162f), rayPaint)
+        canvas.drawLine(vb.x(158f), vb.y(38f), vb.x(42f), vb.y(162f), rayPaint)
+
+        // Double velvet-stage proscenium halo rings
+        canvas.drawCircle(cx, cy, vb.s(74f), strokePaint(withAlpha(p.accentSoft, 0x58), vb.s(1.8f)))
+        canvas.drawCircle(
+            cx,
+            cy,
+            vb.s(54f),
+            strokePaint(
+                withAlpha(p.accent, 0x7A),
+                vb.s(2.2f),
+                floatArrayOf(vb.s(4f), vb.s(10f)),
+            ),
+        )
+
+        // Centered radiant marquee star
+        val star = buildSmoothFourPointStar(cx, cy, vb.s(44f), vb.s(4.4f))
+        canvas.drawPath(star, fillPaint(withAlpha(p.accent, 0x4C)))
+        canvas.drawPath(star, strokePaint(withAlpha(p.accent, 0xEA), vb.s(2.6f)))
+        canvas.drawCircle(cx, cy, vb.s(6.5f), fillPaint(0xF0FFFBEB.toInt()))
+
+        // 4 symmetric marquee bulbs on the outer ring
+        val bulbAngles = doubleArrayOf(45.0, 135.0, 225.0, 315.0)
+        for (deg in bulbAngles) {
+            val rad = Math.toRadians(deg)
+            val bx = 100f + cos(rad).toFloat() * 74f
+            val by = 100f + sin(rad).toFloat() * 74f
+            canvas.drawCircle(vb.x(bx), vb.y(by), vb.s(3.8f), fillPaint(withAlpha(p.accent, 0xE6)))
+        }
+    }
+
+    private fun drawDailyMixHoliday(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
+        val cx = vb.x(100f)
+        val cy = vb.y(100f)
+        drawRadialDisc(
+            canvas,
+            cx,
+            cy,
+            vb.s(86f),
+            intArrayOf(withAlpha(p.accent, 0x46), withAlpha(p.accentSoft, 0x20), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.56f, 1f),
+        )
+
+        // Pine-mint outer wreath ring + dashed warm gold garland ring
+        canvas.drawCircle(cx, cy, vb.s(72f), strokePaint(withAlpha(p.accentSoft, 0x72), vb.s(2.6f)))
+        canvas.drawCircle(
+            cx,
+            cy,
+            vb.s(56f),
+            strokePaint(
+                withAlpha(p.accent, 0x82),
+                vb.s(2.0f),
+                floatArrayOf(vb.s(8f), vb.s(8f)),
+            ),
+        )
+
+        // Centered 8-point festive holiday star
+        val star = buildStarPath(cx, cy, vb.s(46f), vb.s(18f), 8)
+        canvas.drawPath(star, fillPaint(withAlpha(p.accent, 0x3C)))
+        canvas.drawPath(star, strokePaint(withAlpha(p.accent, 0xE8), vb.s(2.6f)))
+        canvas.drawCircle(cx, cy, vb.s(6.2f), fillPaint(0xF0FFFBEB.toInt()))
+
+        // 4 symmetric cardinal ornaments on the wreath ring
+        canvas.drawCircle(cx, vb.y(28f), vb.s(4.2f), fillPaint(withAlpha(p.accent, 0xEA)))
+        canvas.drawCircle(cx, vb.y(172f), vb.s(4.2f), fillPaint(withAlpha(p.accent, 0xEA)))
+        canvas.drawCircle(vb.x(28f), cy, vb.s(4.2f), fillPaint(withAlpha(p.accentSoft, 0xE2)))
+        canvas.drawCircle(vb.x(172f), cy, vb.s(4.2f), fillPaint(withAlpha(p.accentSoft, 0xE2)))
+    }
+
+    private fun drawDailyMixKids(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
+        val cx = vb.x(100f)
+        val cy = vb.y(100f)
+        drawRadialDisc(
+            canvas,
+            cx,
+            cy,
+            vb.s(84f),
+            intArrayOf(withAlpha(p.accent, 0x44), withAlpha(p.accentSoft, 0x22), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.56f, 1f),
+        )
+
+        // Playful intersecting symmetric orbital rings
+        canvas.save()
+        canvas.rotate(-28f, cx, cy)
+        canvas.drawOval(vb.rect(24f, 64f, 176f, 136f), strokePaint(withAlpha(p.accentSoft, 0x86), vb.s(2.4f)))
+        canvas.restore()
+
+        canvas.save()
+        canvas.rotate(28f, cx, cy)
+        canvas.drawOval(vb.rect(24f, 64f, 176f, 136f), strokePaint(withAlpha(p.accent, 0x86), vb.s(2.4f)))
+        canvas.restore()
+
+        // Cheerful centered 5-point star (slight +2 optical offset for 5-point visual balance)
+        val star = buildStarPath(cx, vb.y(102f), vb.s(38f), vb.s(17f), 5)
+        canvas.drawPath(star, fillPaint(withAlpha(p.accent, 0x46)))
+        canvas.drawPath(star, strokePaint(withAlpha(p.accent, 0xEC), vb.s(3.0f)))
+
+        // 4 symmetric colorful satellite bubbles
+        canvas.drawCircle(vb.x(44f), vb.y(48f), vb.s(5.4f), fillPaint(withAlpha(p.accent, 0xE6)))
+        canvas.drawCircle(vb.x(156f), vb.y(152f), vb.s(5.4f), fillPaint(withAlpha(p.accent, 0xE6)))
+        canvas.drawCircle(vb.x(156f), vb.y(48f), vb.s(4.6f), fillPaint(withAlpha(p.accentSoft, 0xE2)))
+        canvas.drawCircle(vb.x(44f), vb.y(152f), vb.s(4.6f), fillPaint(withAlpha(p.accentSoft, 0xE2)))
+    }
+
+    // =========================================================================
     // Android Auto-Specific Browse Categories
     // =========================================================================
 
@@ -2767,6 +2944,17 @@ object AutoArtworkRenderer {
         "late_summer_reset" -> SleevePalette(0xFF2F1728.toInt(), 0xFF1D1234.toInt(), 0xFF120820.toInt(), 0.56f, 0xFFF0ABFC.toInt(), 0xFFFB923C.toInt(), "late_summer_reset")
         "autumn" -> SleevePalette(0xFF331914.toInt(), 0xFF221128.toInt(), 0xFF130820.toInt(), 0.56f, 0xFFFBBF24.toInt(), 0xFFFB923C.toInt(), "autumn")
         "halloween" -> SleevePalette(0xFF250E33.toInt(), 0xFF1A0B28.toInt(), 0xFF170D16.toInt(), 0.54f, 0xFFFB923C.toInt(), 0xFFC084FC.toInt(), "halloween")
+
+        // Daily Mixes (9: Core 1..6 + Specialty Musicals / Holiday / Kids)
+        "taste_island_core_1" -> SleevePalette(0xFF391254.toInt(), 0xFF21103C.toInt(), 0xFF120822.toInt(), 0.54f, 0xFFF472F4.toInt(), 0xFFD8B4FE.toInt(), "daily_mix_core", "01")
+        "taste_island_core_2" -> SleevePalette(0xFF0E3331.toInt(), 0xFF151936.toInt(), 0xFF100820.toInt(), 0.56f, 0xFF33FFB0.toInt(), 0xFF6EE7B7.toInt(), "daily_mix_core", "02")
+        "taste_island_core_3" -> SleevePalette(0xFF3D2114.toInt(), 0xFF261230.toInt(), 0xFF130820.toInt(), 0.56f, 0xFFFFD166.toInt(), 0xFFFB923C.toInt(), "daily_mix_core", "03")
+        "taste_island_core_4" -> SleevePalette(0xFF112945.toInt(), 0xFF18143A.toInt(), 0xFF100822.toInt(), 0.55f, 0xFF7DD3FC.toInt(), 0xFF38BDF8.toInt(), "daily_mix_core", "04")
+        "taste_island_core_5" -> SleevePalette(0xFF3D132B.toInt(), 0xFF230F32.toInt(), 0xFF120820.toInt(), 0.55f, 0xFFFF85A3.toInt(), 0xFFF472B6.toInt(), "daily_mix_core", "05")
+        "taste_island_core_6" -> SleevePalette(0xFF26174A.toInt(), 0xFF19123B.toInt(), 0xFF100822.toInt(), 0.55f, 0xFFD8B4FE.toInt(), 0xFFA78BFA.toInt(), "daily_mix_core", "06")
+        "taste_island_specialty_musical" -> SleevePalette(0xFF421226.toInt(), 0xFF291130.toInt(), 0xFF140820.toInt(), 0.56f, 0xFFFDE047.toInt(), 0xFFFBBF24.toInt(), "daily_mix_musical")
+        "taste_island_specialty_holiday" -> SleevePalette(0xFF143428.toInt(), 0xFF24162E.toInt(), 0xFF130920.toInt(), 0.55f, 0xFFFFD166.toInt(), 0xFF6EE7B7.toInt(), "daily_mix_holiday")
+        "taste_island_specialty_kids" -> SleevePalette(0xFF142D42.toInt(), 0xFF1E193E.toInt(), 0xFF130922.toInt(), 0.55f, 0xFF6EE7B7.toInt(), 0xFF7DD3FC.toInt(), "daily_mix_kids")
 
         // Android Auto Browse Categories
         "triage" -> SleevePalette(0xFF16272B.toInt(), 0xFF24103B.toInt(), 0xFF110720.toInt(), 0.54f, 0xFF33FFB0.toInt(), 0xFFF472F4.toInt(), "triage")

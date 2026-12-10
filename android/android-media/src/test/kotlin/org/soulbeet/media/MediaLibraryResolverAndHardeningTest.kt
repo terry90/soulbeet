@@ -158,6 +158,7 @@ class MediaLibraryResolverAndHardeningTest {
                 kind = "user",
                 slug = null,
                 changedAt = null,
+                offlinePriority = false,
                 updatedAt = 1_700_000_000L,
             ),
         )
@@ -195,7 +196,7 @@ class MediaLibraryResolverAndHardeningTest {
     fun resolveItemByIdSupportsContainersAndTracks() = runTest {
         val core = FakeCoreClient()
         core.playlists.add(
-            FfiPlaylist("p1", "Starred Mix", null, "doc", 10L, 1800L, "art-pl", false, "user", null, null, 1L),
+            FfiPlaylist("p1", "Starred Mix", null, "doc", 10L, 1800L, "art-pl", false, "user", null, null, false, 1L),
         )
         core.albumsById["al1"] = FfiAlbum(
             "al1", "Discovery", "ar1", "Daft Punk", 2001L, "Electronic", 14L, 3600L, "art-al", true, null, 1L,
@@ -441,6 +442,7 @@ class MediaLibraryResolverAndHardeningTest {
                 kind = "user",
                 slug = null,
                 changedAt = null,
+                offlinePriority = false,
                 updatedAt = 0L,
             ),
         )
@@ -457,6 +459,7 @@ class MediaLibraryResolverAndHardeningTest {
                 kind = "user",
                 slug = null,
                 changedAt = null,
+                offlinePriority = false,
                 updatedAt = 0L,
             ),
         )
@@ -706,6 +709,167 @@ class MediaLibraryResolverAndHardeningTest {
         )
         assertFalse(
             hydrated[2].mediaMetadata.extras?.getBoolean(AutoBrowseTree.EXTRA_IS_DISCOVERY, false) == true,
+        )
+    }
+
+    @Test
+    fun autoMixesRefreshCoordinatorRespectsOfflineAndNotifiesOnlyWhenRefreshed() = runTest {
+        val core = FakeCoreClient().apply {
+            childrenByParent[AutoBrowseTree.TAB_FOR_YOU] = listOf(
+                FakeCoreClient.browseNode("for_you:drive_mix", "Drive Mix", FfiAutoNodeKind.PLAYLIST),
+                FakeCoreClient.browseNode("playlist:dm1", "Daily Mix 1", FfiAutoNodeKind.PLAYLIST),
+            )
+            childrenByParent[AutoBrowseTree.TAB_PLAYLISTS] = listOf(
+                FakeCoreClient.browseNode("playlist:starred", "Starred", FfiAutoNodeKind.PLAYLIST),
+            )
+        }
+        var nowMs = 10_000L
+        var online = true
+        val notifications = mutableListOf<Pair<String, Int>>()
+        val coordinator = AutoMixesRefreshCoordinator(
+            minIntervalMs = 60_000L,
+            clockMs = { nowMs },
+            isOnline = { online },
+            onNotifyChildrenChanged = { parentId, count ->
+                notifications.add(parentId to count)
+            },
+        )
+
+        // 1. Offline-only param skips refresh
+        core.syncContextualMixesIfStaleHandler = { true }
+        assertFalse(coordinator.maybeRefresh(core, offlineOnly = true))
+        assertEquals(0, core.syncContextualMixesIfStaleCalls)
+        assertTrue(notifications.isEmpty())
+
+        // 2. Core offlineOnly flag skips refresh
+        core.offlineOnlyFlag = true
+        assertFalse(coordinator.maybeRefresh(core, offlineOnly = false))
+        assertEquals(0, core.syncContextualMixesIfStaleCalls)
+        core.offlineOnlyFlag = false
+
+        // 3. Device offline skips refresh
+        online = false
+        assertFalse(coordinator.maybeRefresh(core, offlineOnly = false))
+        assertEquals(0, core.syncContextualMixesIfStaleCalls)
+        online = true
+
+        // 4. Online + stale -> returns true and notifies TAB_FOR_YOU & TAB_PLAYLISTS
+        assertTrue(coordinator.maybeRefresh(core, offlineOnly = false))
+        assertEquals(1, core.syncContextualMixesIfStaleCalls)
+        assertEquals(
+            listOf(AutoBrowseTree.TAB_FOR_YOU to 2, AutoBrowseTree.TAB_PLAYLISTS to 1),
+            notifications,
+        )
+
+        // 5. Within 60s cooldown -> skipped
+        nowMs += 30_000L
+        assertFalse(coordinator.maybeRefresh(core, offlineOnly = false))
+        assertEquals(1, core.syncContextualMixesIfStaleCalls)
+        assertEquals(2, notifications.size)
+
+        // 6. After cooldown, when syncContextualMixesIfStale returns false -> no notification
+        nowMs += 35_000L
+        core.syncContextualMixesIfStaleHandler = { false }
+        assertFalse(coordinator.maybeRefresh(core, offlineOnly = false))
+        assertEquals(2, core.syncContextualMixesIfStaleCalls)
+        assertEquals(2, notifications.size)
+
+        // 7. After cooldown, when syncContextualMixesIfStale throws -> swallowed cleanly, no notification
+        nowMs += 65_000L
+        core.syncContextualMixesIfStaleHandler = { throw FfiException.Http("timeout") }
+        assertFalse(coordinator.maybeRefresh(core, offlineOnly = false))
+        assertEquals(3, core.syncContextualMixesIfStaleCalls)
+        assertEquals(2, notifications.size)
+    }
+
+    @Test
+    fun autoMixesRefreshCoordinatorEnforcesSingleFlightUnderConcurrentCalls() = runTest {
+        val core = FakeCoreClient().apply {
+            childrenByParent[AutoBrowseTree.TAB_FOR_YOU] = listOf(
+                FakeCoreClient.browseNode("playlist:dm1", "Daily Mix 1", FfiAutoNodeKind.PLAYLIST),
+            )
+            syncContextualMixesIfStaleHandler = {
+                delay(50L)
+                true
+            }
+        }
+        val notifications = mutableListOf<Pair<String, Int>>()
+        val coordinator = AutoMixesRefreshCoordinator(
+            minIntervalMs = 60_000L,
+            clockMs = { 100_000L },
+            isOnline = { true },
+            onNotifyChildrenChanged = { parentId, count ->
+                notifications.add(parentId to count)
+            },
+        )
+
+        val first = async { coordinator.maybeRefresh(core, offlineOnly = false) }
+        val second = async { coordinator.maybeRefresh(core, offlineOnly = false) }
+        val results = listOf(first.await(), second.await())
+
+        assertEquals(1, results.count { it })
+        assertEquals(1, core.syncContextualMixesIfStaleCalls)
+        assertEquals(
+            listOf(AutoBrowseTree.TAB_FOR_YOU to 1, AutoBrowseTree.TAB_PLAYLISTS to 0),
+            notifications,
+        )
+    }
+
+    @Test
+    fun autoMixesRefreshCoordinatorPropagatesCancellationAndSkipsBogusZeroOnChildError() = runTest {
+        val notifications = mutableListOf<Pair<String, Int>>()
+        var nowMs = 10_000L
+        val coordinator = AutoMixesRefreshCoordinator(
+            minIntervalMs = 60_000L,
+            clockMs = { nowMs },
+            isOnline = { true },
+            onNotifyChildrenChanged = { parentId, count ->
+                notifications.add(parentId to count)
+            },
+        )
+
+        // 1. Non-cancellation error reading child count aborts without emitting bogus 0-item notifications
+        val failingCore = FakeCoreClient().apply {
+            syncContextualMixesIfStaleHandler = { true }
+            autoChildrenWithOfflineHandler = { _, _ -> throw FfiException.Io("db busy") }
+        }
+        assertFalse(coordinator.maybeRefresh(failingCore, offlineOnly = false))
+        assertTrue(notifications.isEmpty())
+
+        // 2. CancellationException propagates and resets inFlight cleanly
+        nowMs += 65_000L
+        val cancellingCore = FakeCoreClient().apply {
+            syncContextualMixesIfStaleHandler = { true }
+            autoChildrenWithOfflineHandler = { _, _ -> throw kotlinx.coroutines.CancellationException("service stopped") }
+        }
+        var caughtCancellation = false
+        try {
+            coordinator.maybeRefresh(cancellingCore, offlineOnly = false)
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue(caughtCancellation)
+        assertTrue(notifications.isEmpty())
+
+        // 3. Racing Offline Only flip during sync passes core.isOfflineOnly() to autoChildrenWithOffline
+        nowMs += 65_000L
+        val racingCore = FakeCoreClient().apply {
+            childrenByParent[AutoBrowseTree.TAB_FOR_YOU] = listOf(
+                FakeCoreClient.browseNode("playlist:dm1", "Daily Mix 1", FfiAutoNodeKind.PLAYLIST),
+            )
+            syncContextualMixesIfStaleHandler = {
+                offlineOnlyFlag = true
+                true
+            }
+        }
+        assertTrue(coordinator.maybeRefresh(racingCore, offlineOnly = false))
+        assertEquals(
+            listOf(AutoBrowseTree.TAB_FOR_YOU to true, AutoBrowseTree.TAB_PLAYLISTS to true),
+            racingCore.autoChildrenWithOfflineCalls,
+        )
+        assertEquals(
+            listOf(AutoBrowseTree.TAB_FOR_YOU to 1, AutoBrowseTree.TAB_PLAYLISTS to 0),
+            notifications,
         )
     }
 

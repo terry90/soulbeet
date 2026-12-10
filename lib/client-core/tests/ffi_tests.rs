@@ -147,6 +147,7 @@ async fn seed_sample_library(handle: &SoulbeetCoreHandle) {
             kind: "moment".into(),
             slug: Some("drive-mix".into()),
             changed_at: Some("2026-01-02T00:00:00Z".into()),
+            offline_priority: true,
             updated_at: now,
         },
     )
@@ -907,6 +908,7 @@ async fn event_listener_callbacks_fire_and_reentrancy_never_deadlocks() {
         auto_pin_starred: true,
         auto_pin_weekly_radar: false,
         auto_pin_active_seasonal: false,
+        auto_pin_drive_mix: false,
     };
     handle.set_cache_policy(custom_policy.clone()).await.unwrap();
     assert_eq!(handle.cache_policy().await.unwrap(), custom_policy);
@@ -1773,6 +1775,37 @@ async fn ffi_endless_methods_and_settings_roundtrip() {
         .await
         .unwrap();
     assert!(empty_radio.is_empty());
+
+    handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ffi_drive_mix_pin_offline_priority_weather_coords_and_stale_sync() {
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    seed_sample_library(&handle).await;
+
+    // Default cache policy has auto_pin_drive_mix = true
+    let policy = handle.cache_policy().await.unwrap();
+    assert!(policy.auto_pin_drive_mix);
+
+    // FfiPlaylist exposes offline_priority
+    let playlists = handle.list_playlists().await.unwrap();
+    assert!(playlists.iter().find(|p| p.id == "pl-1").unwrap().offline_priority);
+
+    // FfiPinTarget::DriveMix roundtrips cleanly
+    let missing = handle.pin(FfiPinTarget::DriveMix).await.unwrap();
+    assert_eq!(missing.len(), 2);
+    let pins = handle.list_pinned_targets().await.unwrap();
+    assert!(pins.iter().any(|p| p.target == FfiPinTarget::DriveMix));
+    handle.unpin(FfiPinTarget::DriveMix).await.unwrap();
+
+    // Sync weather coordinate setter & offline-only stale sync return Ok(false) cleanly
+    handle.set_weather_coordinates(Some(45.764), Some(4.8357));
+    handle.set_weather_coordinates(None, None);
+    assert!(!handle.sync_contextual_mixes_if_stale(true).await.unwrap());
 
     handle.shutdown().await.unwrap();
 }
