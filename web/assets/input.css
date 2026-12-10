@@ -12,6 +12,8 @@
 
 :root {
     /* Surface Scale (Tonal Elevation, Violet-Tinted OLED) */
+    --beet-window-top: 0px;
+    --beet-window-edge: 0px;
     --beet-canvas: #0f0518;
     --beet-canvas-oled: #000000;
     --beet-sunken: #0b0312;
@@ -123,6 +125,8 @@
     --color-beet-surface: #140922;
     --color-beet-dark: #000000;
     --color-beet-panel: #140922;
+    --color-beet-border-subtle: rgba(216, 194, 245, 0.12);
+    --color-beet-border-default: rgba(216, 194, 245, 0.20);
 }
 
 @theme {

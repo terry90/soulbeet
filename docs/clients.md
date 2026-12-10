@@ -117,7 +117,7 @@ Run desktop unit tests:
 cargo test -p desktop
 ```
 
-Package a self-contained Linux AppImage (builds a lean audio-only `libmpv.so.2` with static audio FFmpeg + HTTPS/TLS, bundles `libmpv.so.2` and `libxdo.so.3` into `AppDir/usr/lib/` with `RPATH=$ORIGIN/../lib`, verifies ELF linkage, and invokes `appimagetool` if available to produce `target/Soulbeet-x86_64.AppImage`):
+Package a fully self-contained Linux AppImage (builds a lean audio-only `libmpv.so.2` with static audio FFmpeg + HTTPS/TLS, bundles `libmpv.so.2`, `libxdo.so.3`, GTK 3, WebKitGTK 4.1, and WebKit helper processes via `linuxdeploy` + `linuxdeploy-plugin-gtk.sh` while excluding host display/Mesa drivers, verifies ELF linkage, and invokes `appimagetool` to produce `target/Soulbeet-x86_64.AppImage`):
 
 ```bash
 ./desktop/packaging/build-linux-appimage.sh
@@ -131,8 +131,8 @@ Package a self-contained single-file Linux Flatpak bundle (uses `org.gnome.Platf
 
 Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak bundle (`soulbeet-<tag>-linux-x86_64.flatpak`), Android APK, and Windows (`soulbeet-<tag>-windows-x86_64.zip`, bundled with `libmpv-2.dll`) binaries are attached to every GitHub Release alongside `SHA256SUMS.txt`.
 
-- **Linux Flatpak (recommended for KDE / immutable / minimal distros)**: `flatpak install --user soulbeet-<tag>-linux-x86_64.flatpak` (zero host library requirements beyond Flatpak + Flathub runtime).
-- **Linux AppImage**: bundles `libmpv.so.2` and `libxdo.so.3` and is built against `glibc 2.35` (Ubuntu 22.04+, Debian 12+, Fedora, Arch); expects host GTK 3 and WebKitGTK 4.1.
+- **Linux AppImage**: fully self-contained (bundles audio-only `libmpv.so.2`, `libxdo.so.3`, GTK 3, and WebKitGTK 4.1; built against `glibc 2.35` for Ubuntu 22.04+, Debian 12+, Fedora GNOME/KDE, and Arch).
+- **Linux Flatpak**: `flatpak install --user soulbeet-<tag>-linux-x86_64.flatpak` (sandboxed GNOME 50 runtime with native portal and Wayland/Mesa integration).
 
 ## Android & Android Auto
 

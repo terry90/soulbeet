@@ -141,7 +141,7 @@ pub fn StudioRightDrawer(
     rsx! {
         // Mobile/tablet backdrop for overlay mode (< xl)
         div {
-            class: "fixed inset-0 bg-beet-sunken/75 backdrop-blur-xs z-40 xl:hidden",
+            class: "fixed top-[var(--beet-window-top,0px)] right-[var(--beet-window-edge,0px)] bottom-[var(--beet-window-edge,0px)] left-[var(--beet-window-edge,0px)] bg-beet-sunken/75 backdrop-blur-xs z-40 xl:hidden",
             onclick: move |_| on_close.call(()),
         }
 
@@ -149,7 +149,7 @@ pub fn StudioRightDrawer(
             role: drawer_role,
             aria_modal: drawer_aria_modal,
             aria_label: "Studio contextual drawer",
-            class: "fixed right-0 top-0 bottom-0 lg:bottom-[calc(84px+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
+            class: "fixed right-[var(--beet-window-edge,0px)] top-[var(--beet-window-top,0px)] bottom-[var(--beet-window-edge,0px)] lg:bottom-[calc(84px+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] z-50 w-[320px] max-w-[92vw] xl:static xl:z-auto xl:bottom-auto xl:h-full bg-beet-sunken border-l border-beet-border-subtle flex flex-col shrink-0 safe-top safe-bottom safe-right lg:pb-0",
 
             // Segmented Header
             div { class: "h-14 px-3 border-b border-beet-border-subtle flex items-center justify-between gap-2 shrink-0",

@@ -8,6 +8,7 @@
 //! - Interactive seekable progress rail (swaps to Soulbeet `seam-light` while loading/buffering)
 //! - Restore Studio & Close buttons with monotonic window generation guard
 
+use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
@@ -25,6 +26,7 @@ use crate::desktop_state::{
 pub async fn open_mini_player_window(bridge: MiniPlayerBridge) -> DesktopContext {
     let dom = VirtualDom::new_with_props(MiniPlayerApp, MiniPlayerProps { bridge });
     let cfg = Config::new()
+        .with_menu(None)
         .with_window(
             WindowBuilder::new()
                 .with_title("Soulbeet Mini")
@@ -123,7 +125,11 @@ fn MiniPlayerApp(props: MiniPlayerProps) -> Element {
             // Top Window Drag Strip + Main Content
             div {
                 class: "flex items-center gap-3 px-2.5 pt-2.5 pb-1.5 flex-1 min-h-0",
-                onmousedown: move |_| dioxus_desktop::window().drag(),
+                onmousedown: move |evt| {
+                    if evt.trigger_button() == Some(MouseButton::Primary) {
+                        dioxus_desktop::window().drag();
+                    }
+                },
 
                 // 64x64 Rounded Album Artwork
                 div { class: "w-16 h-16 rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",

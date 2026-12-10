@@ -92,7 +92,7 @@ pub fn Modal(props: Props) -> Element {
 
         // The area around the panel
         div {
-          class: "flex h-full w-full items-center justify-center pt-[calc(1rem+env(safe-area-inset-top,0px))] pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))]",
+          class: "flex h-full w-full items-center justify-center pt-[calc(1rem+var(--beet-window-top,0px)+env(safe-area-inset-top,0px))] pb-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-bottom,0px))] pl-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-left,0px))] pr-[calc(1rem+var(--beet-window-edge,0px)+env(safe-area-inset-right,0px))]",
           onclick: move |_| props.on_close.call(()),
 
           // Content
