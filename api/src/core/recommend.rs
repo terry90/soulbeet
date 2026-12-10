@@ -329,6 +329,17 @@ fn order_profiles_for_generation(profiles: &[DiscoveryProfile]) -> Vec<Discovery
     ordered
 }
 
+/// Persistent per-track exclusions split into:
+/// - `hard`: tracks the user has already seen, rejected, disliked, missed repeatedly, or currently
+///   has pending. Never relaxed.
+/// - `other_profile_unused`: unused candidates currently held in other profiles' pools when
+///   regenerating a subset of profiles. Applied as a soft disjointness preference so normal pools
+///   have zero cross-profile overlap while tiny/cold-start pools never starve to zero tracks.
+struct PersistentExclusions {
+    hard: HashSet<String>,
+    other_profile_unused: HashSet<String>,
+}
+
 /// Loads all persistent per-track exclusions (`discovery_history`, `discovery_rejections`,
 /// disliked `deletion_reviews`, repeated search misses, currently pending `discovery_tracks`, and
 /// unused candidates already held by *other* profiles) so candidate generation skips them upfront
@@ -337,8 +348,8 @@ async fn load_persistent_excluded_track_keys(
     db: &SqlitePool,
     user_id: &str,
     regenerating_profiles: &[DiscoveryProfile],
-) -> Result<HashSet<String>, Failure> {
-    let mut keys = DiscoveryHistoryRow::active_exclusion_keys_in(
+) -> Result<PersistentExclusions, Failure> {
+    let mut hard = DiscoveryHistoryRow::active_exclusion_keys_in(
         db,
         user_id,
         DISCOVERY_HISTORY_COOLDOWN_DAYS,
@@ -349,19 +360,19 @@ async fn load_persistent_excluded_track_keys(
     let rejected = DiscoveryRejectionRow::keys_for_user_in(db, user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    keys.extend(rejected);
+    hard.extend(rejected);
 
     let disliked = DeletionReviewRow::disliked_keys_in(db, user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    keys.extend(disliked);
+    hard.extend(disliked);
 
     let kept_out = discovery_search_miss::kept_out_keys_in(db, user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     for raw in kept_out {
         for canonical in canonicalize_stored_track_key(&raw) {
-            keys.insert(canonical);
+            hard.insert(canonical);
         }
     }
 
@@ -369,23 +380,26 @@ async fn load_persistent_excluded_track_keys(
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     for dt in pending {
-        keys.insert(CandidateSet::key(&dt.artist, &dt.title));
+        hard.insert(CandidateSet::key(&dt.artist, &dt.title));
     }
 
-    if regenerating_profiles.len() < DiscoveryProfile::ALL.len() {
+    let other_profile_unused = if regenerating_profiles.len() < DiscoveryProfile::ALL.len() {
         let names: Vec<&str> = regenerating_profiles
             .iter()
             .copied()
             .map(DiscoveryProfile::name)
             .collect();
-        let other_pool_keys =
-            DiscoveryCandidateRow::unused_keys_for_other_profiles_in(db, user_id, &names)
-                .await
-                .map_err(|e| database_failure(Stage::Input, e))?;
-        keys.extend(other_pool_keys);
-    }
+        DiscoveryCandidateRow::unused_keys_for_other_profiles_in(db, user_id, &names)
+            .await
+            .map_err(|e| database_failure(Stage::Input, e))?
+    } else {
+        HashSet::new()
+    };
 
-    Ok(keys)
+    Ok(PersistentExclusions {
+        hard,
+        other_profile_unused,
+    })
 }
 
 /// Returns how many candidates were stored in all. Fails when the Navidrome library cannot
@@ -407,7 +421,7 @@ pub(crate) async fn generate_in(
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     let ordered_profiles = order_profiles_for_generation(profiles);
-    let excluded_track_keys =
+    let persistent_exclusions =
         load_persistent_excluded_track_keys(db, &user_id, &ordered_profiles).await?;
 
     let RunSources {
@@ -425,35 +439,82 @@ pub(crate) async fn generate_in(
         }
     };
 
-    let mut build = build_profile(&histories, knowledge.as_ref()).await;
-    for key in &excluded_track_keys {
-        build.profile.known.add_excluded_track_key(key.clone());
+    let mut base_build = build_profile(&histories, knowledge.as_ref()).await;
+    for key in &persistent_exclusions.hard {
+        base_build.profile.known.add_excluded_track_key(key.clone());
     }
 
     let stored = |e: String| database_failure(Stage::Input, e);
-    let mut cross_profile_picked: HashSet<String> = HashSet::new();
+    let mut soft_cross_profile: HashSet<String> = persistent_exclusions.other_profile_unused;
     let mut total = 0u32;
     for profile in ordered_profiles {
         let config = ProfileConfig::from_profile(profile);
-        let (mut candidates, mut report) = recommend(
-            &build,
-            &generators,
-            knowledge.as_ref(),
-            &config,
-            CANDIDATES_PER_PROFILE,
-        )
-        .await;
-        if !excluded_track_keys.is_empty() || !cross_profile_picked.is_empty() {
-            candidates.retain(|c| {
+        let (candidates, mut report) = if soft_cross_profile.is_empty() {
+            let (mut cands, mut rep) = recommend(
+                &base_build,
+                &generators,
+                knowledge.as_ref(),
+                &config,
+                CANDIDATES_PER_PROFILE,
+            )
+            .await;
+            if !persistent_exclusions.hard.is_empty() {
+                cands.retain(|c| {
+                    !persistent_exclusions
+                        .hard
+                        .contains(&CandidateSet::key(&c.artist, &c.track))
+                });
+                rep.final_count = cands.len();
+            }
+            (cands, rep)
+        } else {
+            let mut disjoint_build = base_build.clone();
+            for key in &soft_cross_profile {
+                disjoint_build
+                    .profile
+                    .known
+                    .add_excluded_track_key(key.clone());
+            }
+            let (mut cands, mut rep) = recommend(
+                &disjoint_build,
+                &generators,
+                knowledge.as_ref(),
+                &config,
+                CANDIDATES_PER_PROFILE,
+            )
+            .await;
+            cands.retain(|c| {
                 let key = CandidateSet::key(&c.artist, &c.track);
-                !excluded_track_keys.contains(&key) && !cross_profile_picked.contains(&key)
+                !persistent_exclusions.hard.contains(&key) && !soft_cross_profile.contains(&key)
             });
-            report.final_count = candidates.len();
-        }
+            rep.final_count = cands.len();
+            if cands.is_empty() {
+                // Tiny / cold-start candidate pools (where an earlier profile already consumed
+                // every available track) fall back to base_build so this profile is not starved
+                // to zero tracks, while still strictly honoring all hard exclusions.
+                let (mut fallback_cands, mut fallback_rep) = recommend(
+                    &base_build,
+                    &generators,
+                    knowledge.as_ref(),
+                    &config,
+                    CANDIDATES_PER_PROFILE,
+                )
+                .await;
+                if !persistent_exclusions.hard.is_empty() {
+                    fallback_cands.retain(|c| {
+                        !persistent_exclusions
+                            .hard
+                            .contains(&CandidateSet::key(&c.artist, &c.track))
+                    });
+                    fallback_rep.final_count = fallback_cands.len();
+                }
+                (fallback_cands, fallback_rep)
+            } else {
+                (cands, rep)
+            }
+        };
         for c in &candidates {
-            let key = CandidateSet::key(&c.artist, &c.track);
-            build.profile.known.add_excluded_track_key(key.clone());
-            cross_profile_picked.insert(key);
+            soft_cross_profile.insert(CandidateSet::key(&c.artist, &c.track));
         }
         // The setup's errors first, so a refused token is the message its source shows.
         let mut all = errors.clone();
@@ -466,8 +527,8 @@ pub(crate) async fn generate_in(
         info!("{name}: {} candidates for {user_id}", candidates.len());
         total += candidates.len() as u32;
     }
-    if !build.profile.has_seeds() {
-        return Err(no_seeds(build.errors.into_vec()));
+    if !base_build.profile.has_seeds() {
+        return Err(no_seeds(base_build.errors.into_vec()));
     }
     Ok(total)
 }
@@ -1567,6 +1628,76 @@ mod tests {
         let mut services = services_at(&db, &meta.url);
         services.hosts.labs = meta.url.clone();
 
+        // 1. When another profile already holds unused candidates and unseen tracks remain,
+        //    single-profile regeneration stays strictly disjoint from the other profile's pool.
+        let mut conn = db.acquire().await.unwrap();
+        DiscoveryCandidateRow::upsert_batch_in(
+            &mut conn,
+            "nana",
+            "Balanced",
+            &[
+                Candidate {
+                    artist: "Alpha Echo".into(),
+                    track: "Fresh One".into(),
+                    album: None,
+                    mbid: Some(rec_fresh_1.into()),
+                    score: 0.9,
+                    signals: vec!["artist_hop1".into()],
+                    source: "catalog".into(),
+                    artist_listener_count: None,
+                    primary_genre: None,
+                    release_year: Some(2024),
+                    artist_mbid: None,
+                    reason: None,
+                    culture_bucket: None,
+                },
+                Candidate {
+                    artist: "Alpha Echo".into(),
+                    track: "Fresh Two".into(),
+                    album: None,
+                    mbid: Some(rec_fresh_2.into()),
+                    score: 0.85,
+                    signals: vec!["artist_hop1".into()],
+                    source: "catalog".into(),
+                    artist_listener_count: None,
+                    primary_genre: None,
+                    release_year: Some(2024),
+                    artist_mbid: None,
+                    reason: None,
+                    culture_bucket: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        drop(conn);
+
+        generate_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            &services,
+            &UserId::new("nana"),
+            &[DiscoveryProfile::Conservative],
+        )
+        .await
+        .unwrap();
+
+        let conservative_disjoint =
+            DiscoveryCandidateRow::get_unused_in(&db, "nana", "Conservative", 50)
+                .await
+                .unwrap();
+        let conservative_tracks: HashSet<&str> = conservative_disjoint
+            .iter()
+            .map(|c| c.track.as_str())
+            .collect();
+        assert_eq!(
+            conservative_tracks,
+            HashSet::from(["Fresh Three", "Fresh Four"]),
+            "Conservative must stay disjoint from Balanced's unused pool and skip history"
+        );
+
+        // 2. On a tiny 4-track universe where Balanced consumes every available track, later
+        //    profiles fall back instead of starving to 0 while still honoring all hard exclusions.
         generate_in(
             &db,
             &NavidromeFor(Ok(navi.client())),
@@ -1587,27 +1718,21 @@ mod tests {
             .await
             .unwrap();
 
-        let mut all_keys = HashSet::new();
         for (profile, list) in [
             ("Balanced", &balanced),
             ("Conservative", &conservative),
             ("Adventurous", &adventurous),
         ] {
+            assert!(
+                !list.is_empty(),
+                "{profile} must not starve to 0 on a tiny candidate universe"
+            );
             for c in list {
                 assert_ne!(c.track, "Old Expired", "{profile} leaked expired history");
                 assert_ne!(c.track, "Hard Removed", "{profile} leaked removed history");
-                let key = CandidateSet::key(&c.artist, &c.track);
-                assert!(
-                    all_keys.insert(key.clone()),
-                    "duplicate candidate '{key}' across profiles"
-                );
             }
         }
-        assert!(
-            !balanced.is_empty(),
-            "Balanced profile must receive fresh unseen candidates"
-        );
-        assert_eq!(all_keys.len(), 4, "all 4 fresh tracks should be distributed with zero overlap");
+        assert_eq!(balanced.len(), 4);
     }
 
     #[test]
