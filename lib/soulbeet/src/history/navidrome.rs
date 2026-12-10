@@ -9,15 +9,26 @@ use shared::recommendation::{
     normalize_for_matching, ArtistRef, KnownMusic, Listen, PlayedArtist, PlayedTrack, TimePeriod,
     TrackRef,
 };
+use shared::search_norm::canonical_artist_key;
 
 use super::HistoryError;
+use crate::engine::content_class::{
+    count_domains, score_catalog_domains_with_album_propagation, DomainCounts, DomainScores,
+    DomainTrackRef,
+};
 use crate::navidrome::models::{NativeArtist, NativeSong, Participant};
 use crate::navidrome::NavidromeClient;
 use crate::traits::ListeningHistory;
 
+/// Maximum unplayed fallback seed tracks contributed by any single artist so one large album
+/// cannot dominate cold-start discovery seeds.
+const MAX_COLD_START_ARTIST_TRACKS: usize = 3;
+
 /// The library's songs with this user's annotations, read once.
 pub struct NavidromeHistory {
     songs: Vec<NativeSong>,
+    domain_scores: Vec<DomainScores>,
+    domain_counts: DomainCounts,
     /// Songs excluded from core taste profile building (non-promoted discovery tracks)
     /// but still present on disk so `known()` keeps them out of future recommendations.
     excluded_from_taste: Vec<NativeSong>,
@@ -88,6 +99,26 @@ fn favoured_at(song: &NativeSong) -> Option<DateTime<Utc>> {
     starred.max(rated)
 }
 
+fn score_library_domains(songs: &[NativeSong]) -> (Vec<DomainScores>, DomainCounts) {
+    let refs: Vec<DomainTrackRef<'_>> = songs
+        .iter()
+        .map(|song| DomainTrackRef {
+            title: &song.title,
+            artist: &song.artist,
+            album: &song.album,
+            album_id: (!song.album_id.is_empty()).then_some(song.album_id.as_str()),
+            genres: song.tag_values("genre"),
+            moods: song.moods(),
+            groupings: song.tag_values("grouping"),
+            path: &song.path,
+            pack_slug: None,
+        })
+        .collect();
+    let scores = score_catalog_domains_with_album_propagation(&refs);
+    let counts = count_domains(&scores);
+    (scores, counts)
+}
+
 impl NavidromeHistory {
     pub fn from_songs(
         songs: Vec<NativeSong>,
@@ -98,8 +129,11 @@ impl NavidromeHistory {
             .into_iter()
             .filter_map(|a| Some((a.id, a.mbz_artist_id?)))
             .collect();
+        let (domain_scores, domain_counts) = score_library_domains(&songs);
         Self {
             songs,
+            domain_scores,
+            domain_counts,
             excluded_from_taste: Vec::new(),
             artist_mbids,
             now,
@@ -119,7 +153,84 @@ impl NavidromeHistory {
             }
         }
         self.songs = crate::engine::contextual::filter_core_taste_tracks(self.songs, is_excluded);
+        let (domain_scores, domain_counts) = score_library_domains(&self.songs);
+        self.domain_scores = domain_scores;
+        self.domain_counts = domain_counts;
         self
+    }
+
+    fn domain_multiplier(&self, idx: usize) -> f64 {
+        let total = self.songs.len();
+        let s = self.domain_scores[idx];
+        let c = &self.domain_counts;
+        let mut mult = 1.0f64;
+
+        if s.spoken >= 0.45 {
+            mult = mult.min(if c.has_specialist_escape(total, c.spoken) {
+                0.5
+            } else {
+                0.0
+            });
+        }
+        if s.holiday >= 0.55 {
+            mult = mult.min(if c.has_specialist_escape(total, c.holiday) {
+                0.5
+            } else {
+                0.0
+            });
+        }
+        if s.kids >= 0.55 {
+            mult = mult.min(if c.has_specialist_escape(total, c.kids) {
+                0.5
+            } else {
+                0.05
+            });
+        }
+        if s.musical >= 0.55 {
+            mult = mult.min(if c.has_specialist_escape(total, c.musical) {
+                0.5
+            } else {
+                0.15
+            });
+        }
+        if s.ost >= 0.55 {
+            mult = mult.min(if c.has_specialist_escape(total, c.ost) {
+                0.5
+            } else {
+                0.30
+            });
+        }
+        mult
+    }
+
+    fn collect_cold_start_seeds(&self, mut indices: Vec<usize>) -> Vec<(&NativeSong, u64)> {
+        indices.retain(|&idx| self.domain_multiplier(idx) > 0.0);
+        // Prefer core tracks over specialty tracks, then higher-rated / starred / recently
+        // favoured tracks before applying the per-artist cold-start cap.
+        indices.sort_by(|&a, &b| {
+            let sa = &self.songs[a];
+            let sb = &self.songs[b];
+            self.domain_multiplier(b)
+                .total_cmp(&self.domain_multiplier(a))
+                .then_with(|| sb.rating.cmp(&sa.rating))
+                .then_with(|| sb.starred.cmp(&sa.starred))
+                .then_with(|| favoured_at(sb).cmp(&favoured_at(sa)))
+                .then_with(|| a.cmp(&b))
+        });
+
+        let mut per_artist: HashMap<String, usize> = HashMap::new();
+        let mut out = Vec::new();
+        for idx in indices {
+            let song = &self.songs[idx];
+            let artist_key = canonical_artist_key(&self.artist_of(song).name);
+            let count = per_artist.entry(artist_key).or_default();
+            if *count >= MAX_COLD_START_ARTIST_TRACKS {
+                continue;
+            }
+            *count += 1;
+            out.push((song, 1));
+        }
+        out
     }
 
     fn mbid_of(&self, participant: &Participant) -> Option<String> {
@@ -164,30 +275,47 @@ impl NavidromeHistory {
         let played: Vec<(&NativeSong, u64)> = self
             .songs
             .iter()
-            .filter(|s| s.play_count > 0 && !disliked(s))
-            .filter(|s| match since {
+            .enumerate()
+            .filter(|(_, s)| s.play_count > 0 && !disliked(s))
+            .filter(|(_, s)| match since {
                 Some(since) => s.play_date.is_some_and(|d| d >= since),
                 None => true,
             })
-            .map(|s| (s, s.play_count))
+            .filter_map(|(idx, s)| {
+                let dm = self.domain_multiplier(idx);
+                if dm <= 0.0 {
+                    return None;
+                }
+                let weight = if (dm - 1.0).abs() < f64::EPSILON {
+                    s.play_count
+                } else {
+                    ((s.play_count as f64) * dm).round().max(1.0) as u64
+                };
+                Some((s, weight))
+            })
             .collect();
         if !played.is_empty() || period != TimePeriod::AllTime {
             return played;
         }
-        let favoured: Vec<(&NativeSong, u64)> = self
+        let favoured_indices: Vec<usize> = self
             .songs
             .iter()
-            .filter(|s| !disliked(s) && (s.starred || s.rating >= 4))
-            .map(|s| (s, 1))
+            .enumerate()
+            .filter(|(_, s)| !disliked(s) && (s.starred || s.rating >= 4))
+            .map(|(idx, _)| idx)
             .collect();
+        let favoured = self.collect_cold_start_seeds(favoured_indices);
         if !favoured.is_empty() {
             return favoured;
         }
-        self.songs
+        let non_disliked_indices: Vec<usize> = self
+            .songs
             .iter()
-            .filter(|s| !disliked(s))
-            .map(|s| (s, 1))
-            .collect()
+            .enumerate()
+            .filter(|(_, s)| !disliked(s))
+            .map(|(idx, _)| idx)
+            .collect();
+        self.collect_cold_start_seeds(non_disliked_indices)
     }
 }
 
@@ -249,11 +377,27 @@ impl ListeningHistory for NavidromeHistory {
     }
 
     async fn listens(&self, count: usize) -> Result<Vec<Listen>, HistoryError> {
+        let total = self.songs.len();
+        let kids_escape = self
+            .domain_counts
+            .has_specialist_escape(total, self.domain_counts.kids);
         let mut played: Vec<(&NativeSong, DateTime<Utc>)> = self
             .songs
             .iter()
-            .filter(|s| s.play_count > 0 && !disliked(s))
-            .filter_map(|s| Some((s, s.play_date?)))
+            .enumerate()
+            .filter(|(idx, s)| {
+                if s.play_count == 0 || disliked(s) {
+                    return false;
+                }
+                if self.domain_multiplier(*idx) == 0.0 {
+                    return false;
+                }
+                if self.domain_scores[*idx].kids >= 0.55 && !kids_escape {
+                    return false;
+                }
+                true
+            })
+            .filter_map(|(_, s)| Some((s, s.play_date?)))
             .collect();
         played.sort_by_key(|p| std::cmp::Reverse(p.1));
         Ok(played
@@ -270,20 +414,51 @@ impl ListeningHistory for NavidromeHistory {
 
     /// Navidrome lists songs oldest import first; favourites go by when the user favoured them.
     async fn favourites(&self) -> Result<Vec<TrackRef>, HistoryError> {
-        let mut songs: Vec<&NativeSong> = self
+        let total = self.songs.len();
+        let c = &self.domain_counts;
+        let spoken_escape = c.has_specialist_escape(total, c.spoken);
+        let holiday_escape = c.has_specialist_escape(total, c.holiday);
+        let kids_escape = c.has_specialist_escape(total, c.kids);
+
+        let mut indexed: Vec<(usize, &NativeSong)> = self
             .songs
             .iter()
-            .filter(|s| !disliked(s) && (s.starred || s.rating >= 4))
+            .enumerate()
+            .filter(|(idx, s)| {
+                if disliked(s) || !(s.starred || s.rating >= 4) {
+                    return false;
+                }
+                let d = self.domain_scores[*idx];
+                if d.spoken >= 0.45 && !spoken_escape {
+                    return false;
+                }
+                if d.holiday >= 0.55 && !holiday_escape {
+                    return false;
+                }
+                if d.kids >= 0.55 && !kids_escape {
+                    return false;
+                }
+                true
+            })
             .collect();
-        songs.sort_by(|a, b| {
-            favoured_at(b)
-                .cmp(&favoured_at(a))
+
+        indexed.sort_by(|&(ia, a), &(ib, b)| {
+            let da = self.domain_scores[ia];
+            let db = self.domain_scores[ib];
+            let a_is_core = da.musical < 0.55 && da.ost < 0.55;
+            let b_is_core = db.musical < 0.55 && db.ost < 0.55;
+            b_is_core
+                .cmp(&a_is_core)
+                .then_with(|| favoured_at(b).cmp(&favoured_at(a)))
                 .then_with(|| b.rating.cmp(&a.rating))
                 .then_with(|| b.play_count.cmp(&a.play_count))
                 .then_with(|| b.play_date.cmp(&a.play_date))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        Ok(songs.into_iter().map(|s| self.track_ref(s)).collect())
+        Ok(indexed
+            .into_iter()
+            .map(|(_, s)| self.track_ref(s))
+            .collect())
     }
 
     async fn known(&self) -> Result<KnownMusic, HistoryError> {
@@ -1025,5 +1200,290 @@ mod tests {
             title: "Staged Song".into(),
             mbid: None,
         }));
+    }
+
+    #[tokio::test]
+    async fn specialty_domains_are_downweighted_or_excluded_in_seeds_and_favourites() {
+        let mut core = song(
+            "core-1",
+            "Static Harbor",
+            "Northern Line",
+            10,
+            Some("2026-11-18T20:00:00Z"),
+            5,
+            true,
+        );
+        core.album = "Harbor Lights".into();
+
+        let mut kids = song(
+            "kids-1",
+            "La Fabrique à Comptines",
+            "Au clair de la lune",
+            100,
+            Some("2026-11-18T21:00:00Z"),
+            5,
+            true,
+        );
+        kids.album = "365 jours pour être sage".into();
+
+        let mut musical = song(
+            "mus-1",
+            "Idina Menzel",
+            "Let It Go",
+            40,
+            Some("2026-11-18T21:00:00Z"),
+            5,
+            true,
+        );
+        musical.album = "Frozen".into();
+
+        let mut ost = song(
+            "ost-1",
+            "Lorien Testard",
+            "Lumière",
+            30,
+            Some("2026-11-18T21:00:00Z"),
+            5,
+            true,
+        );
+        ost.album = "Clair Obscur: Expedition 33 (Original Soundtrack)".into();
+
+        let mut holiday = song(
+            "hol-1",
+            "Mariah",
+            "Silent Night",
+            80,
+            Some("2026-11-18T21:00:00Z"),
+            5,
+            true,
+        );
+        holiday.album = "White Christmas".into();
+
+        // Add enough regular filler songs so specialty domains stay well below 45%.
+        let mut songs = vec![core, kids, musical, ost, holiday];
+        for i in 0..8 {
+            songs.push(song(
+                &format!("pad-{i}"),
+                &format!("Band {i}"),
+                &format!("Song {i}"),
+                0,
+                None,
+                0,
+                false,
+            ));
+        }
+
+        let h = history(songs);
+        let artists = h.top_artists(TimePeriod::AllTime, 10).await.unwrap();
+        let by_name: HashMap<&str, u64> = artists
+            .iter()
+            .map(|a| (a.artist.name.as_str(), a.plays))
+            .collect();
+
+        // Holiday is excluded (0.0); kids (100*0.05=5), musical (40*0.15=6), ost (30*0.30=9)
+        // are downweighted below the core artist (10).
+        assert!(!by_name.contains_key("Mariah"));
+        assert_eq!(by_name.get("Static Harbor"), Some(&10));
+        assert_eq!(by_name.get("Lorien Testard"), Some(&9));
+        assert_eq!(by_name.get("Idina Menzel"), Some(&6));
+        assert_eq!(by_name.get("La Fabrique à Comptines"), Some(&5));
+        assert_eq!(artists[0].artist.name, "Static Harbor");
+
+        // Favourites exclude kids & holiday and rank core ahead of musical/ost.
+        let favs = h.favourites().await.unwrap();
+        let fav_titles: Vec<&str> = favs.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(fav_titles[0], "Northern Line");
+        assert!(!fav_titles.contains(&"Au clair de la lune"));
+        assert!(!fav_titles.contains(&"Silent Night"));
+        assert!(fav_titles.contains(&"Let It Go"));
+        assert!(fav_titles.contains(&"Lumière"));
+    }
+
+    #[tokio::test]
+    async fn specialist_escape_hatch_preserves_dominant_domain_and_caps_cold_start_artists() {
+        // Specialist kids library (5 of 6 tracks >= 45%) triggers escape hatch (0.5x weight).
+        let mut kids_lib: Vec<NativeSong> = (0..5)
+            .map(|i| {
+                let mut s = song(
+                    &format!("k-{i}"),
+                    "La Fabrique à Comptines",
+                    &format!("Comptine {i}"),
+                    20,
+                    Some("2026-11-18T20:00:00Z"),
+                    5,
+                    true,
+                );
+                s.album = "365 jours pour être sage".into();
+                s
+            })
+            .collect();
+        kids_lib.push(song(
+            "regular-1",
+            "Static Harbor",
+            "Northern Line",
+            10,
+            Some("2026-11-18T20:00:00Z"),
+            0,
+            false,
+        ));
+
+        let h_kids = history(kids_lib);
+        let top = h_kids.top_artists(TimePeriod::AllTime, 10).await.unwrap();
+        let kids_entry = top
+            .iter()
+            .find(|a| a.artist.name == "La Fabrique à Comptines")
+            .unwrap();
+        // 5 tracks * round(20 * 0.5) = 50 plays.
+        assert_eq!(kids_entry.plays, 50);
+        // Escape hatch also allows kids favourites when >= 45% of library is kids.
+        assert_eq!(h_kids.favourites().await.unwrap().len(), 5);
+
+        // Cold-start per-artist cap: one huge 10-track unplayed album must cap at 3 tracks.
+        let mut cold_songs = Vec::new();
+        for i in 0..10 {
+            cold_songs.push(song(
+                &format!("big-{i}"),
+                "Huge Album Artist",
+                &format!("Track {i}"),
+                0,
+                None,
+                0,
+                false,
+            ));
+        }
+        cold_songs.push(song("other-1", "Small Act", "Single", 0, None, 0, false));
+        let h_cold = history(cold_songs);
+        let cold_artists = h_cold.top_artists(TimePeriod::AllTime, 10).await.unwrap();
+        let got: Vec<(&str, u64)> = cold_artists
+            .iter()
+            .map(|a| (a.artist.name.as_str(), a.plays))
+            .collect();
+        assert_eq!(got, [("Huge Album Artist", 3), ("Small Act", 1)]);
+    }
+
+    #[tokio::test]
+    async fn cold_start_seeds_keep_five_star_starred_tracks_ahead_of_earlier_four_star_tracks() {
+        let mut songs = Vec::new();
+        // 4 earlier-imported 4-star unstarred tracks by the same artist.
+        for i in 0..4 {
+            songs.push(song(
+                &format!("four-{i}"),
+                "Same Artist",
+                &format!("Four Star {i}"),
+                0,
+                None,
+                4,
+                false,
+            ));
+        }
+        // 3 later-imported 5-star starred tracks by the same artist.
+        for i in 0..3 {
+            songs.push(song(
+                &format!("five-{i}"),
+                "Same Artist",
+                &format!("Five Star {i}"),
+                0,
+                None,
+                5,
+                true,
+            ));
+        }
+        let h = history(songs);
+        let top = h.top_tracks(TimePeriod::AllTime, 10).await.unwrap();
+        let got = titles(&top);
+        assert_eq!(got, ["Five Star 0", "Five Star 1", "Five Star 2"]);
+    }
+
+    #[tokio::test]
+    async fn listens_exclude_specialty_domains_unless_specialist_escape_applies() {
+        let mut core = song(
+            "core-1",
+            "Static Harbor",
+            "Northern Line",
+            5,
+            Some("2026-11-18T18:00:00Z"),
+            0,
+            false,
+        );
+        core.album = "Harbor Lights".into();
+
+        let mut holiday = song(
+            "hol-1",
+            "Mariah",
+            "Silent Night",
+            10,
+            Some("2026-11-18T22:00:00Z"),
+            0,
+            false,
+        );
+        holiday.album = "White Christmas".into();
+
+        let mut spoken = song(
+            "spk-1",
+            "Standup Comic",
+            "Opening Monologue",
+            10,
+            Some("2026-11-18T21:00:00Z"),
+            0,
+            false,
+        );
+        spoken.album = "Comedy Special".into();
+
+        let mut kids = song(
+            "kids-1",
+            "La Fabrique à Comptines",
+            "Au clair de la lune",
+            10,
+            Some("2026-11-18T20:00:00Z"),
+            0,
+            false,
+        );
+        kids.album = "365 jours pour être sage".into();
+
+        let mut mixed = vec![core, holiday, spoken, kids];
+        for i in 0..8 {
+            mixed.push(song(
+                &format!("pad-{i}"),
+                &format!("Band {i}"),
+                &format!("Song {i}"),
+                0,
+                None,
+                0,
+                false,
+            ));
+        }
+        let h_mixed = history(mixed);
+        let mixed_listens = h_mixed.listens(10).await.unwrap();
+        let mixed_tracks: Vec<&str> = mixed_listens.iter().map(|l| l.track.as_str()).collect();
+        assert_eq!(mixed_tracks, ["Northern Line"]);
+
+        // When >= 45% of the library is kids, specialist escape retains kids listens.
+        let mut kids_specialist: Vec<NativeSong> = (0..5)
+            .map(|i| {
+                let mut s = song(
+                    &format!("k-{i}"),
+                    "La Fabrique à Comptines",
+                    &format!("Comptine {i}"),
+                    4,
+                    Some("2026-11-18T20:00:00Z"),
+                    0,
+                    false,
+                );
+                s.album = "365 jours pour être sage".into();
+                s
+            })
+            .collect();
+        kids_specialist.push(song(
+            "reg-1",
+            "Static Harbor",
+            "Northern Line",
+            2,
+            Some("2026-11-18T19:00:00Z"),
+            0,
+            false,
+        ));
+        let h_kids = history(kids_specialist);
+        let kids_listens = h_kids.listens(10).await.unwrap();
+        assert_eq!(kids_listens.len(), 6);
     }
 }

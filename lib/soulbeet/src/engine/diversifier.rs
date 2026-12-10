@@ -34,7 +34,19 @@ pub fn diversify(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    let popularity_penalized = penalise_popular(&mut pool, config.popularity_penalty_strength);
+    let obscurity = if profile.obscurity_score.is_finite() {
+        profile.obscurity_score.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let penalty_strength = if config.popularity_penalty_strength.is_finite() {
+        config.popularity_penalty_strength
+    } else {
+        0.0
+    };
+    let obscurity_scale = (0.5 + obscurity).clamp(0.5, 1.5);
+    let effective_penalty = (penalty_strength * obscurity_scale).clamp(0.0, 1.0);
+    let popularity_penalized = penalise_popular(&mut pool, effective_penalty);
 
     // Re-sort after popularity penalty
     pool.sort_by(|a, b| {
@@ -629,5 +641,68 @@ mod tests {
             .filter(|c| c.signals.iter().any(|s| s.contains("tag_explore")))
             .count();
         assert_eq!(explore_capped, 1);
+    }
+
+    #[test]
+    fn obscurity_score_scales_popularity_penalty_monotonically() {
+        let config = ProfileConfig::from_profile(DiscoveryProfile::Balanced);
+        // Balanced popularity_penalty_strength = 0.6:
+        // obscurity = 0.0 -> scale 0.5 -> effective 0.30 -> top track keeps 0.70
+        // obscurity = 0.5 -> scale 1.0 -> effective 0.60 -> top track keeps 0.40
+        // obscurity = 1.0 -> scale 1.5 -> effective 0.90 -> top track keeps 0.10
+        let run_for_obscurity = |obscurity_score: f64| -> f64 {
+            let mut set = CandidateSet::new();
+            for c in counted(10) {
+                set.insert(c);
+            }
+            let profile = UserMusicProfile {
+                obscurity_score,
+                ..Default::default()
+            };
+            let (got, summary) = diversify(set, &profile, &config, 10);
+            assert_eq!(summary.popularity_penalized, 1);
+            score_of(&got, 10)
+        };
+
+        let s_default = run_for_obscurity(UserMusicProfile::default().obscurity_score);
+        let s_mid = run_for_obscurity(0.5);
+        let s_deep = run_for_obscurity(1.0);
+
+        assert!((s_default - 0.70).abs() < 1e-9, "got {s_default}");
+        assert!((s_mid - 0.40).abs() < 1e-9, "got {s_mid}");
+        assert!((s_deep - 0.10).abs() < 1e-9, "got {s_deep}");
+        assert!(s_default > s_mid && s_mid > s_deep);
+    }
+
+    #[test]
+    fn non_finite_obscurity_or_penalty_strength_never_slashes_scores() {
+        let config = ProfileConfig::from_profile(DiscoveryProfile::Balanced);
+        let run = |obscurity_score: f64, penalty_strength: f64| -> f64 {
+            let mut set = CandidateSet::new();
+            for c in counted(10) {
+                set.insert(c);
+            }
+            let profile = UserMusicProfile {
+                obscurity_score,
+                ..Default::default()
+            };
+            let mut cfg = config.clone();
+            cfg.popularity_penalty_strength = penalty_strength;
+            let (got, _) = diversify(set, &profile, &cfg, 10);
+            score_of(&got, 10)
+        };
+
+        let s_neutral = run(0.5, config.popularity_penalty_strength);
+        let s_nan_obscurity = run(f64::NAN, config.popularity_penalty_strength);
+        assert!(
+            (s_nan_obscurity - s_neutral).abs() < 1e-9,
+            "NaN obscurity_score must match neutral 0.5 ({s_neutral}), got {s_nan_obscurity}"
+        );
+
+        let s_nan_strength = run(0.5, f64::NAN);
+        assert!(
+            (s_nan_strength - 1.0).abs() < 1e-9,
+            "NaN popularity_penalty_strength must fall back to 0.0 (score 1.0), got {s_nan_strength}"
+        );
     }
 }

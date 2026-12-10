@@ -18,19 +18,27 @@ use shared::client::SeasonalPackSummary;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::{DiscoveryStatus, DiscoveryTrack};
 use shared::recommendation::{
-    canonical_mix_title, discovery_name, CandidateReason, CandidateSet, ContextualMixDefinition,
-    ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary, ContextualMixTrack,
-    CultureBucket, CultureSteering, DiscoveryProfile, MixSelectionRules, MixSortOrder,
-    SetMixEnabledRequest, UpdateCultureProfileRequest, UpsertContextualMixRequest,
+    canonical_album_name, canonical_mix_title, discovery_name, CandidateReason, CandidateSet,
+    ContextualMixDefinition, ContextualMixKind, ContextualMixPlaylist, ContextualMixSummary,
+    ContextualMixTrack, CultureBucket, CultureSteering, DiscoveryProfile, MixSelectionRules,
+    MixSortOrder, SetMixEnabledRequest, UpdateCultureProfileRequest, UpsertContextualMixRequest,
     UserCultureProfile, WeatherCondition, WeatherSnapshot,
 };
 #[cfg(test)]
 use shared::recommendation::{SeedRadioRequest, SeedRadioResponse};
+use soulbeet::engine::content_class::{
+    score_track_domains, whole_word_tag_match, DomainScores, DomainTrackRef,
+};
 use soulbeet::engine::contextual::MAX_TRACKS_PER_ARTIST;
+use soulbeet::engine::moment_mix::{
+    build_moment_mix, LibraryShapeProfile, MomentMixRequest, MomentTrack, PendingFreshInput,
+    SelectedMomentEntry,
+};
 #[cfg(test)]
 use soulbeet::navidrome::models::SubsonicNamedGenre;
 use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::navidrome::{filepath_rules, NavidromeClient, PlaylistMeta, SmartPlaylistChange};
+use soulbeet::sonic::SonicSnapshot;
 #[cfg(test)]
 use soulbeet::MusicKnowledge;
 use sqlx::SqlitePool;
@@ -38,7 +46,7 @@ use tracing::{info, warn};
 
 use crate::auth::{UserCtx, UserId};
 use crate::core::catalog::{
-    fetch_user_catalog_cached, load_recently_deleted_song_ids, UserCatalog,
+    fetch_user_catalog_cached, load_recently_deleted_song_ids, CatalogSong, UserCatalog,
 };
 use crate::core::database_failure;
 use crate::core::discovery::{expires_at_with_seasonal, parse_profiles, SeasonalExpiryLookup};
@@ -64,6 +72,7 @@ struct MixPlanCacheKey {
     pending_fp: u64,
     def_fp: u64,
     deleted_fp: u64,
+    sonic_export_epoch: u64,
 }
 
 struct CachedMixPlan {
@@ -155,6 +164,7 @@ fn fingerprint_definition(def: &ContextualMixDefinition) -> u64 {
     let mut h = FNV_OFFSET_BASIS;
     fnv_write_bytes(&mut h, def.slug.as_bytes());
     fnv_write_bytes(&mut h, def.kind.as_str().as_bytes());
+    fnv_write_u64(&mut h, u64::from(def.built_in));
     fnv_write_u64(&mut h, u64::from(def.target_tracks));
     fnv_write_u64(&mut h, u64::from(def.owned_ratio.to_bits()));
     fnv_write_u64(&mut h, def.theme_tags.len() as u64);
@@ -1639,8 +1649,8 @@ impl SeasonalMatchers {
 
     /// Returns the matched seasonal keyword/tag if `song` genuinely belongs to this seasonal theme,
     /// using strict word-boundary matching across all genres, title, album, and artist.
-    fn matches(&self, song: &SubsonicSong) -> Option<String> {
-        for genre in song.all_genres() {
+    fn matches(&self, song: &CatalogSong) -> Option<String> {
+        for genre in &song.genres {
             let tokens = fold_tokens(genre);
             for (label, needle) in &self.genre_phrases {
                 if tokens_contain_phrase(&tokens, needle) {
@@ -1654,16 +1664,16 @@ impl SeasonalMatchers {
                 return Some(label.clone());
             }
         }
-        if let Some(album) = song.album.as_deref() {
-            let album_tokens = fold_tokens(album);
+        if !song.album.is_empty() {
+            let album_tokens = fold_tokens(&song.album);
             for (label, needle) in &self.text_phrases {
                 if tokens_contain_phrase(&album_tokens, needle) {
                     return Some(label.clone());
                 }
             }
         }
-        if let Some(artist) = song.artist.as_deref() {
-            let artist_tokens = fold_tokens(artist);
+        if !song.artist.is_empty() {
+            let artist_tokens = fold_tokens(&song.artist);
             for (label, needle) in &self.artist_phrases {
                 if tokens_contain_phrase(&artist_tokens, needle) {
                     return Some(label.clone());
@@ -1689,24 +1699,16 @@ fn daily_track_hash(user_id: &str, mix_slug: &str, date_key: &str, song_id: &str
     hash
 }
 
-/// Parses a Navidrome RFC3339 timestamp into UTC.
-fn parse_rfc3339_utc(raw: Option<&str>) -> Option<chrono::DateTime<Utc>> {
-    raw.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-/// Evaluates optional structured `MixSelectionRules` against an owned library song.
+/// Evaluates optional structured `MixSelectionRules` against an owned `CatalogSong`.
 fn matches_selection_rules(
-    song: &SubsonicSong,
+    song: &CatalogSong,
     rules: &MixSelectionRules,
     now: chrono::DateTime<Utc>,
 ) -> bool {
     if let Some((min_y, max_y)) = rules.year_range {
-        if !song
-            .year
-            .is_some_and(|y| y >= u32::from(min_y) && y <= u32::from(max_y))
+        if song.effective_year == 0
+            || song.effective_year < u32::from(min_y)
+            || song.effective_year > u32::from(max_y)
         {
             return false;
         }
@@ -1715,30 +1717,27 @@ fn matches_selection_rules(
         let Some(cutoff) = now.checked_sub_signed(chrono::Duration::days(i64::from(days))) else {
             return false;
         };
-        if parse_rfc3339_utc(song.played.as_deref()).is_none_or(|dt| dt > cutoff) {
+        if song.play_date.is_none_or(|dt| dt > cutoff) {
             return false;
         }
     }
     match (rules.min_rating, rules.min_play_count) {
         (Some(min_r), Some(min_p)) => {
-            let rating_ok = normalized_rating(song.user_rating).is_some_and(|r| r >= min_r);
-            let plays_ok = song.play_count.unwrap_or(0) >= min_p;
-            let starred_ok = song.starred.is_some();
-            if !(starred_ok || rating_ok || plays_ok) {
+            let rating_ok = normalized_rating(Some(song.rating)).is_some_and(|r| r >= min_r);
+            let plays_ok = song.play_count >= u64::from(min_p);
+            if !(song.starred || rating_ok || plays_ok) {
                 return false;
             }
         }
         (Some(min_r), None) => {
-            let rating_ok = normalized_rating(song.user_rating).is_some_and(|r| r >= min_r);
-            let starred_ok = song.starred.is_some();
-            if !(starred_ok || rating_ok) {
+            let rating_ok = normalized_rating(Some(song.rating)).is_some_and(|r| r >= min_r);
+            if !(song.starred || rating_ok) {
                 return false;
             }
         }
         (None, Some(min_p)) => {
-            let plays_ok = song.play_count.unwrap_or(0) >= min_p;
-            let starred_ok = song.starred.is_some();
-            if !(starred_ok || plays_ok) {
+            let plays_ok = song.play_count >= u64::from(min_p);
+            if !(song.starred || plays_ok) {
                 return false;
             }
         }
@@ -1748,12 +1747,13 @@ fn matches_selection_rules(
         let Some(cutoff) = now.checked_sub_signed(chrono::Duration::days(i64::from(days))) else {
             return false;
         };
-        if parse_rfc3339_utc(song.created.as_deref()).is_none_or(|dt| dt < cutoff) {
+        // Strictly use `created_at`, never falling back to `updated_at`.
+        if song.created_at.is_none_or(|dt| dt < cutoff) {
             return false;
         }
     }
     if let Some(max_p) = rules.max_play_count {
-        if song.play_count.unwrap_or(0) > max_p {
+        if song.play_count > u64::from(max_p) {
             return false;
         }
     }
@@ -1763,7 +1763,7 @@ fn matches_selection_rules(
 /// Sorts owned candidate songs according to `sort_order` with daily deterministic rotation jitter
 /// inside coarse tiers/windows so favorites stay near the top while order refreshes each day.
 fn sort_owned_candidates<T>(
-    items: &mut [(&SubsonicSong, T)],
+    items: &mut [(&CatalogSong, T)],
     sort_order: MixSortOrder,
     user_id: &str,
     mix_slug: &str,
@@ -1772,13 +1772,12 @@ fn sort_owned_candidates<T>(
     match sort_order {
         MixSortOrder::RatingThenPlays => {
             items.sort_by_key(|(s, _)| {
-                let plays = s.play_count.unwrap_or(0);
-                let tier: u8 = match normalized_rating(s.user_rating) {
+                let tier: u8 = match normalized_rating(Some(s.rating)) {
                     Some(5) => 0,
                     Some(4) => 1,
-                    None if s.starred.is_some() => 1,
-                    _ if plays >= 5 => 2,
-                    _ if plays >= 1 => 3,
+                    None if s.starred => 1,
+                    _ if s.play_count >= 5 => 2,
+                    _ if s.play_count >= 1 => 3,
                     _ => 4,
                 };
                 (tier, daily_track_hash(user_id, mix_slug, date_key, &s.id))
@@ -1786,7 +1785,8 @@ fn sort_owned_candidates<T>(
         }
         MixSortOrder::OldestPlayedFirst => {
             items.sort_by_key(|(s, _)| {
-                let window = parse_rfc3339_utc(s.played.as_deref())
+                let window = s
+                    .play_date
                     .map(|dt| dt.timestamp().div_euclid(30 * 86_400))
                     .unwrap_or(i64::MAX);
                 (window, daily_track_hash(user_id, mix_slug, date_key, &s.id))
@@ -1794,7 +1794,8 @@ fn sort_owned_candidates<T>(
         }
         MixSortOrder::NewestAddedFirst => {
             items.sort_by_key(|(s, _)| {
-                let window = parse_rfc3339_utc(s.created.as_deref())
+                let window = s
+                    .created_at
                     .map(|dt| dt.timestamp().div_euclid(7 * 86_400))
                     .unwrap_or(i64::MIN);
                 (
@@ -1806,378 +1807,74 @@ fn sort_owned_candidates<T>(
     }
 }
 
-/// Builds the exact playable blended tracklist for `def` from owned `library` songs and staged
-/// `pending` discovery tracks using the mix's `owned_ratio`, `theme_tags`, `selection_rules`,
-/// daily deterministic jitter, and `MAX_TRACKS_PER_ARTIST` cap. Shared by both
-/// `list_active_contextual_mixes_in` (for exact playable `track_count`) and
-/// `resolve_contextual_mix_playlist_in` so card counts always match the resolved playlist.
-fn build_contextual_mix_tracks(
-    user_id: &str,
-    def: &ContextualMixDefinition,
-    library: Option<&[SubsonicSong]>,
-    pending: &[DiscoveryTrack],
-    recently_deleted: &HashSet<String>,
-    now: chrono::DateTime<Utc>,
-) -> Vec<ContextualMixTrack> {
-    let target = def.target_tracks as usize;
-    let date_key = now.format("%Y-%m-%d").to_string();
-    let song_by_id: HashMap<&str, &SubsonicSong> = library
-        .map(|songs| songs.iter().map(|s| (s.id.as_str(), s)).collect())
-        .unwrap_or_default();
+fn parse_culture_bucket(raw: Option<&str>) -> Option<CultureBucket> {
+    raw.and_then(|b| match b {
+        "local" => Some(CultureBucket::Local),
+        "international" => Some(CultureBucket::International),
+        "taste_wildcard" => Some(CultureBucket::TasteWildcard),
+        _ => None,
+    })
+}
 
-    let mut owned_tracks: Vec<ContextualMixTrack> = Vec::new();
-    let mut fresh_tracks: Vec<ContextualMixTrack> = Vec::new();
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+fn catalog_song_duration_s(song: &CatalogSong) -> Option<u32> {
+    (song.duration > 0).then(|| u32::try_from(song.duration).unwrap_or(u32::MAX))
+}
 
-    if def.kind == ContextualMixKind::Seasonal {
-        // Seasonal mixes prioritize staged `pack_slug` discovery tracks and also match owned
-        // holiday/seasonal library tracks strictly (never falling back to unrelated songs),
-        // so users with existing holiday tracks get an immediate playable mix.
-        for dt in pending
-            .iter()
-            .filter(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()))
-        {
-            if fresh_tracks.len() >= target {
-                break;
-            }
-            let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            if recently_deleted.contains(song_id) {
-                continue;
-            }
-            let nav_song = song_by_id.get(song_id).copied();
-            if library.is_some() && nav_song.is_none() {
-                continue;
-            }
-            let effective_rating = nav_song
-                .and_then(|s| normalized_rating(s.user_rating))
-                .or_else(|| normalized_rating(dt.rating));
-            if matches!(effective_rating, Some(1..=2)) {
-                continue;
-            }
-            let key = CandidateSet::key(&dt.artist, &dt.title);
-            if !seen_keys.insert(key) {
-                continue;
-            }
-            let artist_key = discovery_name(&dt.artist);
-            let count = artist_counts.entry(artist_key).or_insert(0);
-            if *count >= MAX_TRACKS_PER_ARTIST {
-                continue;
-            }
-            *count += 1;
-            let bucket = dt.culture_bucket.as_deref().and_then(|b| match b {
-                "local" => Some(CultureBucket::Local),
-                "international" => Some(CultureBucket::International),
-                "taste_wildcard" => Some(CultureBucket::TasteWildcard),
-                _ => None,
-            });
-            fresh_tracks.push(ContextualMixTrack {
-                song_id: song_id.to_string(),
-                discovery_track_id: Some(dt.id.clone()),
-                artist: dt.artist.clone(),
-                title: dt.title.clone(),
-                album: (!dt.album.is_empty()).then(|| dt.album.clone()),
-                duration_s: nav_song.and_then(|s| s.duration.filter(|&d| d > 0)),
-                owned: false,
-                rating: effective_rating,
-                starred: nav_song.is_some_and(|s| s.starred.is_some()),
-                reason: dt.reason.as_deref().cloned().or_else(|| {
-                    Some(CandidateReason::InternationalContextual {
-                        mix_slug: def.slug.clone(),
-                    })
-                }),
-                culture_bucket: bucket,
-                suffix: normalize_suffix(nav_song.and_then(|s| s.suffix.as_deref()))
-                    .or_else(|| suffix_from_path(&dt.path)),
-                content_type: normalize_content_type(
-                    nav_song.and_then(|s| s.content_type.as_deref()),
-                ),
-            });
-        }
-
-        let owned_cap = if def.owned_ratio > 0.0 {
-            ((target as f32) * def.owned_ratio).round() as usize
-        } else {
-            target.saturating_sub(fresh_tracks.len())
-        };
-
-        if owned_cap > 0 {
-            if let Some(library) = library {
-                let pending_song_ids: HashSet<&str> = pending
-                    .iter()
-                    .filter_map(|t| t.song_id.as_deref().filter(|s| !s.is_empty()))
-                    .collect();
-                let pending_keys: HashSet<String> = pending
-                    .iter()
-                    .map(|t| CandidateSet::key(&t.artist, &t.title))
-                    .collect();
-
-                let matchers = SeasonalMatchers::for_definition(def);
-                let mut matched = Vec::new();
-                for song in library {
-                    if recently_deleted.contains(song.id.as_str()) {
-                        continue;
-                    }
-                    if matches!(song.user_rating, Some(1..=2)) {
-                        continue;
-                    }
-                    if pending_song_ids.contains(song.id.as_str()) {
-                        continue;
-                    }
-                    let artist_ref = song.artist.as_deref().unwrap_or("");
-                    if pending_keys.contains(&CandidateSet::key(artist_ref, &song.title)) {
-                        continue;
-                    }
-                    if song.path.as_deref().is_some_and(is_staged_discovery_path) {
-                        continue;
-                    }
-                    if let Some(matched_tag) = matchers.matches(song) {
-                        matched.push((song, matched_tag));
-                    }
-                }
-
-                let sort_order = def
-                    .selection_rules
-                    .as_ref()
-                    .map(|r| r.sort_order)
-                    .unwrap_or_default();
-                sort_owned_candidates(&mut matched, sort_order, user_id, &def.slug, &date_key);
-
-                for (song, matched_tag) in matched {
-                    if owned_tracks.len() >= owned_cap {
-                        break;
-                    }
-                    let artist = song.artist.clone().unwrap_or_default();
-                    let key = CandidateSet::key(&artist, &song.title);
-                    if !seen_keys.insert(key) {
-                        continue;
-                    }
-                    let artist_key = discovery_name(&artist);
-                    let count = artist_counts.entry(artist_key).or_insert(0);
-                    if *count >= MAX_TRACKS_PER_ARTIST {
-                        continue;
-                    }
-                    *count += 1;
-                    owned_tracks.push(ContextualMixTrack {
-                        song_id: song.id.clone(),
-                        discovery_track_id: None,
-                        artist,
-                        title: song.title.clone(),
-                        album: song.album.clone(),
-                        duration_s: song.duration,
-                        owned: true,
-                        rating: normalized_rating(song.user_rating),
-                        starred: song.starred.is_some(),
-                        reason: Some(CandidateReason::LibraryMatch {
-                            mix_slug: def.slug.clone(),
-                            matched_genre: Some(matched_tag),
-                        }),
-                        culture_bucket: Some(CultureBucket::OwnedLibrary),
-                        suffix: normalize_suffix(song.suffix.as_deref())
-                            .or_else(|| song.path.as_deref().and_then(suffix_from_path)),
-                        content_type: normalize_content_type(song.content_type.as_deref()),
-                    });
-                }
-            }
-        }
-    } else {
-        let owned_target = ((target as f32) * def.owned_ratio).round() as usize;
-        let fresh_target = target.saturating_sub(owned_target);
-        let strict_match = def.selection_rules.as_ref().is_some_and(|r| r.strict_match);
-
-        if owned_target > 0 {
-            if let Some(library) = library {
-                let pending_song_ids: HashSet<&str> = pending
-                    .iter()
-                    .filter_map(|t| t.song_id.as_deref().filter(|s| !s.is_empty()))
-                    .collect();
-                let pending_keys: HashSet<String> = pending
-                    .iter()
-                    .map(|t| CandidateSet::key(&t.artist, &t.title))
-                    .collect();
-
-                let tags_lower: Vec<String> = def
-                    .theme_tags
-                    .iter()
-                    .map(|t| t.to_ascii_lowercase())
-                    .collect();
-
-                // Prefer owned library songs matching selection_rules and theme_tags, excluding
-                // disliked tracks and staged Discovery/ or pending discovery_tracks rows.
-                let mut matched = Vec::new();
-                let mut fallback = Vec::new();
-                for song in library {
-                    if recently_deleted.contains(song.id.as_str()) {
-                        continue;
-                    }
-                    if matches!(song.user_rating, Some(1..=2)) {
-                        continue;
-                    }
-                    if pending_song_ids.contains(song.id.as_str()) {
-                        continue;
-                    }
-                    let artist_ref = song.artist.as_deref().unwrap_or("");
-                    if pending_keys.contains(&CandidateSet::key(artist_ref, &song.title)) {
-                        continue;
-                    }
-                    if song.path.as_deref().is_some_and(is_staged_discovery_path) {
-                        continue;
-                    }
-                    if let Some(ref rules) = def.selection_rules {
-                        if !matches_selection_rules(song, rules, now) {
-                            continue;
-                        }
-                    }
-
-                    if tags_lower.is_empty() {
-                        matched.push((song, None));
-                    } else {
-                        let hit = song.all_genres().find_map(|g| {
-                            let g_lower = g.to_ascii_lowercase();
-                            tags_lower
-                                .iter()
-                                .find(|t| !t.is_empty() && g_lower.contains(t.as_str()))
-                                .cloned()
-                        });
-                        if let Some(matched_genre) = hit {
-                            matched.push((song, Some(matched_genre)));
-                        } else if !strict_match {
-                            fallback.push((song, None));
-                        }
-                    }
-                }
-
-                let sort_order = def
-                    .selection_rules
-                    .as_ref()
-                    .map(|r| r.sort_order)
-                    .unwrap_or_default();
-                sort_owned_candidates(&mut matched, sort_order, user_id, &def.slug, &date_key);
-                sort_owned_candidates(&mut fallback, sort_order, user_id, &def.slug, &date_key);
-
-                let ordered = if strict_match {
-                    matched
-                } else {
-                    matched.into_iter().chain(fallback).collect()
-                };
-
-                for (song, matched_genre) in ordered {
-                    if owned_tracks.len() >= owned_target {
-                        break;
-                    }
-                    let artist = song.artist.clone().unwrap_or_default();
-                    let key = CandidateSet::key(&artist, &song.title);
-                    if !seen_keys.insert(key) {
-                        continue;
-                    }
-                    let artist_key = discovery_name(&artist);
-                    let count = artist_counts.entry(artist_key).or_insert(0);
-                    if *count >= MAX_TRACKS_PER_ARTIST {
-                        continue;
-                    }
-                    *count += 1;
-                    owned_tracks.push(ContextualMixTrack {
-                        song_id: song.id.clone(),
-                        discovery_track_id: None,
-                        artist,
-                        title: song.title.clone(),
-                        album: song.album.clone(),
-                        duration_s: song.duration,
-                        owned: true,
-                        rating: normalized_rating(song.user_rating),
-                        starred: song.starred.is_some(),
-                        reason: Some(CandidateReason::LibraryMatch {
-                            mix_slug: def.slug.clone(),
-                            matched_genre,
-                        }),
-                        culture_bucket: None,
-                        suffix: normalize_suffix(song.suffix.as_deref())
-                            .or_else(|| song.path.as_deref().and_then(suffix_from_path)),
-                        content_type: normalize_content_type(song.content_type.as_deref()),
-                    });
-                }
-            }
-        }
-
-        // Collect staged fresh tracks: exact pack_slug matches first, then general pending discovery tracks
-        // for hybrid moment mixes (never pulling seasonal tracks into non-seasonal mixes, and never
-        // pulling unrelated pending tracks into strict_match mixes).
-        let staged_iter = pending
-            .iter()
-            .filter(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()))
-            .chain(pending.iter().filter(|t| {
-                !strict_match
-                    && def.kind == ContextualMixKind::Moment
-                    && t.pack_slug.is_none()
-                    && !t.exclude_from_core_taste
-            }));
-
-        for dt in staged_iter {
-            if fresh_tracks.len() >= fresh_target {
-                break;
-            }
-            let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            if recently_deleted.contains(song_id) {
-                continue;
-            }
-            let nav_song = song_by_id.get(song_id).copied();
-            if library.is_some() && nav_song.is_none() {
-                continue;
-            }
-            let effective_rating = nav_song
-                .and_then(|s| normalized_rating(s.user_rating))
-                .or_else(|| normalized_rating(dt.rating));
-            if matches!(effective_rating, Some(1..=2)) {
-                continue;
-            }
-            let key = CandidateSet::key(&dt.artist, &dt.title);
-            if !seen_keys.insert(key) {
-                continue;
-            }
-            let artist_key = discovery_name(&dt.artist);
-            let count = artist_counts.entry(artist_key).or_insert(0);
-            if *count >= MAX_TRACKS_PER_ARTIST {
-                continue;
-            }
-            *count += 1;
-            let bucket = dt.culture_bucket.as_deref().and_then(|b| match b {
-                "local" => Some(CultureBucket::Local),
-                "international" => Some(CultureBucket::International),
-                "taste_wildcard" => Some(CultureBucket::TasteWildcard),
-                _ => None,
-            });
-            fresh_tracks.push(ContextualMixTrack {
-                song_id: song_id.to_string(),
-                discovery_track_id: Some(dt.id.clone()),
-                artist: dt.artist.clone(),
-                title: dt.title.clone(),
-                album: (!dt.album.is_empty()).then(|| dt.album.clone()),
-                duration_s: nav_song.and_then(|s| s.duration.filter(|&d| d > 0)),
-                owned: false,
-                rating: effective_rating,
-                starred: nav_song.is_some_and(|s| s.starred.is_some()),
-                reason: dt.reason.as_deref().cloned().or_else(|| {
-                    Some(CandidateReason::MomentMatch {
-                        mix_slug: def.slug.clone(),
-                        mood_tag: def.primary_tag().map(str::to_string),
-                        genre: None,
-                    })
-                }),
-                culture_bucket: bucket,
-                suffix: normalize_suffix(nav_song.and_then(|s| s.suffix.as_deref()))
-                    .or_else(|| suffix_from_path(&dt.path)),
-                content_type: normalize_content_type(
-                    nav_song.and_then(|s| s.content_type.as_deref()),
-                ),
-            });
-        }
+fn catalog_song_to_mix_track(
+    song: &CatalogSong,
+    mix_slug: &str,
+    matched_genre: Option<String>,
+    culture_bucket: Option<CultureBucket>,
+) -> ContextualMixTrack {
+    ContextualMixTrack {
+        song_id: song.id.clone(),
+        discovery_track_id: None,
+        artist: song.artist.clone(),
+        title: song.title.clone(),
+        album: (!song.album.is_empty()).then(|| song.album.clone()),
+        duration_s: catalog_song_duration_s(song),
+        owned: true,
+        rating: normalized_rating(Some(song.rating)),
+        starred: song.starred,
+        reason: Some(CandidateReason::LibraryMatch {
+            mix_slug: mix_slug.to_string(),
+            matched_genre,
+        }),
+        culture_bucket,
+        suffix: normalize_suffix(song.suffix.as_deref()).or_else(|| suffix_from_path(&song.path)),
+        content_type: normalize_content_type(song.content_type.as_deref()),
     }
+}
 
-    // Interleave owned (~3) : fresh (~1) smoothly for hybrid mixes.
+fn pending_to_mix_track(
+    dt: &DiscoveryTrack,
+    song_id: &str,
+    cat_song: Option<&CatalogSong>,
+    effective_rating: Option<u8>,
+    fallback_reason: Option<CandidateReason>,
+) -> ContextualMixTrack {
+    ContextualMixTrack {
+        song_id: song_id.to_string(),
+        discovery_track_id: Some(dt.id.clone()),
+        artist: dt.artist.clone(),
+        title: dt.title.clone(),
+        album: (!dt.album.is_empty()).then(|| dt.album.clone()),
+        duration_s: cat_song.and_then(catalog_song_duration_s),
+        owned: false,
+        rating: effective_rating,
+        starred: cat_song.is_some_and(|s| s.starred),
+        reason: dt.reason.as_deref().cloned().or(fallback_reason),
+        culture_bucket: parse_culture_bucket(dt.culture_bucket.as_deref()),
+        suffix: normalize_suffix(cat_song.and_then(|s| s.suffix.as_deref()))
+            .or_else(|| suffix_from_path(&dt.path)),
+        content_type: normalize_content_type(cat_song.and_then(|s| s.content_type.as_deref())),
+    }
+}
+
+fn interleave_owned_and_fresh(
+    owned_tracks: Vec<ContextualMixTrack>,
+    fresh_tracks: Vec<ContextualMixTrack>,
+) -> Vec<ContextualMixTrack> {
     let mut tracks = Vec::with_capacity(owned_tracks.len() + fresh_tracks.len());
     let mut owned_it = owned_tracks.into_iter();
     let mut fresh_it = fresh_tracks.into_iter();
@@ -2200,17 +1897,687 @@ fn build_contextual_mix_tracks(
     tracks
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cached_contextual_mix_tracks(
+/// Builds a vibe Moment mix (`kind == Moment && selection_rules.is_none()`) via the adaptive
+/// 7-stage `soulbeet::engine::moment_mix::build_moment_mix` pipeline.
+fn build_vibe_moment_mix_tracks(
     user_id: &str,
     def: &ContextualMixDefinition,
     catalog: Option<&UserCatalog>,
     pending: &[DiscoveryTrack],
-    pending_fp: u64,
     recently_deleted: &HashSet<String>,
+    sonic: Option<&SonicSnapshot>,
+    now: chrono::DateTime<Utc>,
+) -> Vec<ContextualMixTrack> {
+    let target = def.target_tracks as usize;
+    let date_key = now.format("%Y-%m-%d").to_string();
+
+    let pending_song_ids: HashSet<&str> = pending
+        .iter()
+        .filter_map(|t| t.song_id.as_deref().filter(|s| !s.is_empty()))
+        .collect();
+    let pending_keys: HashSet<String> = pending
+        .iter()
+        .map(|t| CandidateSet::key(&t.artist, &t.title))
+        .collect();
+
+    let mut owned_catalog_indices: Vec<usize> = Vec::new();
+    let mut owned_tracks: Vec<MomentTrack<'_>> = Vec::new();
+    if let Some(cat) = catalog {
+        owned_catalog_indices.reserve(cat.songs.len());
+        owned_tracks.reserve(cat.songs.len());
+        for (idx, song) in cat.songs.iter().enumerate() {
+            if is_staged_discovery_path(&song.path)
+                || recently_deleted.contains(&song.id)
+                || matches!(song.rating, 1 | 2)
+                || pending_song_ids.contains(song.id.as_str())
+                || pending_keys.contains(song.track_key.as_str())
+            {
+                continue;
+            }
+            owned_catalog_indices.push(idx);
+            owned_tracks.push(MomentTrack {
+                song_id: &song.id,
+                artist: &song.artist,
+                artist_key: &song.artist_key,
+                title: &song.title,
+                album: &song.album,
+                rating: song.rating,
+                starred: song.starred,
+                play_count: song.play_count,
+                play_date: song.play_date,
+                genres: &song.genres,
+                moods: &song.moods,
+                groupings: &song.groupings,
+                rg_track_gain: song.rg_track_gain,
+                bpm: song.bpm,
+                camelot_key: song.camelot_key,
+                domains: cat.domains[idx],
+            });
+        }
+    }
+
+    struct EligiblePending<'a> {
+        dt: &'a DiscoveryTrack,
+        song_id: &'a str,
+        cat_song: Option<&'a CatalogSong>,
+        artist_key: String,
+        effective_rating: Option<u8>,
+        domains: DomainScores,
+    }
+
+    let mut seen_pending_ids: HashSet<&str> = HashSet::new();
+    let mut eligible_pending: Vec<EligiblePending<'_>> = Vec::new();
+    let staged_iter = pending
+        .iter()
+        .filter(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()))
+        .chain(
+            pending
+                .iter()
+                .filter(|t| t.pack_slug.is_none() && !t.exclude_from_core_taste),
+        );
+
+    for dt in staged_iter {
+        let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if recently_deleted.contains(song_id) {
+            continue;
+        }
+        let cat_idx = catalog.and_then(|c| c.by_id.get(song_id).copied());
+        if catalog.is_some() && cat_idx.is_none() {
+            continue;
+        }
+        let cat_song = catalog.zip(cat_idx).map(|(c, idx)| &c.songs[idx]);
+        let effective_rating = cat_song
+            .and_then(|s| normalized_rating(Some(s.rating)))
+            .or_else(|| normalized_rating(dt.rating));
+        if matches!(effective_rating, Some(1..=2)) {
+            continue;
+        }
+        if !seen_pending_ids.insert(song_id) {
+            continue;
+        }
+        let mut domains = match (catalog, cat_idx) {
+            (Some(c), Some(idx)) => c.domains[idx],
+            _ => score_track_domains(&DomainTrackRef {
+                title: &dt.title,
+                artist: &dt.artist,
+                album: &dt.album,
+                album_id: None,
+                genres: &[],
+                moods: &[],
+                groupings: &[],
+                path: &dt.path,
+                pack_slug: dt.pack_slug.as_deref(),
+            }),
+        };
+        if dt.pack_slug.as_deref() == Some("winter_holiday") {
+            domains.holiday = 1.0;
+        }
+        let artist_key = cat_song
+            .map(|s| s.artist_key.clone())
+            .unwrap_or_else(|| discovery_name(&dt.artist));
+        eligible_pending.push(EligiblePending {
+            dt,
+            song_id,
+            cat_song,
+            artist_key,
+            effective_rating,
+            domains,
+        });
+    }
+
+    let empty_tags: &[String] = &[];
+    let pending_inputs: Vec<PendingFreshInput<'_>> = eligible_pending
+        .iter()
+        .enumerate()
+        .map(|(idx, ep)| PendingFreshInput {
+            index: idx,
+            song_id: Some(ep.song_id),
+            artist: &ep.dt.artist,
+            artist_key: &ep.artist_key,
+            title: &ep.dt.title,
+            genres: ep.cat_song.map_or(empty_tags, |s| s.genres.as_slice()),
+            moods: ep.cat_song.map_or(empty_tags, |s| s.moods.as_slice()),
+            groupings: ep.cat_song.map_or(empty_tags, |s| s.groupings.as_slice()),
+            rg_track_gain: ep.cat_song.and_then(|s| s.rg_track_gain),
+            bpm: ep.cat_song.and_then(|s| s.bpm),
+            camelot_key: ep.cat_song.and_then(|s| s.camelot_key),
+            domains: ep.domains,
+        })
+        .collect();
+
+    let empty_shape;
+    let shape = match catalog {
+        Some(cat) => cat.shape.as_ref(),
+        None => {
+            empty_shape = LibraryShapeProfile::from_tracks(&[]);
+            &empty_shape
+        }
+    };
+
+    let req = MomentMixRequest {
+        user_id,
+        slug: &def.slug,
+        date_key: &date_key,
+        theme_tags: &def.theme_tags,
+        target_tracks: target,
+        owned_ratio: def.owned_ratio,
+        now,
+    };
+    let output = build_moment_mix(&req, &owned_tracks, &pending_inputs, shape, sonic);
+
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let top_breakdowns: Vec<String> = output
+            .entries
+            .iter()
+            .take(3)
+            .map(|entry| match entry {
+                SelectedMomentEntry::Owned {
+                    track_index,
+                    breakdown,
+                    ..
+                } => {
+                    let song_id = owned_tracks[*track_index].song_id;
+                    format!(
+                        "{song_id}(score={:.3},aff={:.2},rec={:.2},ctx={:.2},dm={:.2},proto={:?},q={})",
+                        breakdown.final_score,
+                        breakdown.affinity,
+                        breakdown.recency,
+                        breakdown.context_fit,
+                        breakdown.domain_mult,
+                        breakdown.sonic_proto,
+                        breakdown.quantile_calibrated,
+                    )
+                }
+                SelectedMomentEntry::Fresh {
+                    pending_index,
+                    fit_score,
+                } => {
+                    let song_id = eligible_pending[*pending_index].song_id;
+                    format!("{song_id}(fresh,fit={fit_score:.3})")
+                }
+            })
+            .collect();
+        tracing::debug!(
+            user_id,
+            slug = def.slug.as_str(),
+            selected = output.entries.len(),
+            pool_size = output.pool_size,
+            tau = output.tau,
+            half_life_h = output.half_life_h,
+            artist_cap = output.artist_cap,
+            energy_spread_weight = output.energy_spread_weight,
+            quantile_mapped_count = output.quantile_mapped_count,
+            top3 = ?top_breakdowns,
+            "Built adaptive Moment mix"
+        );
+    }
+
+    let mut tracks = Vec::with_capacity(output.entries.len());
+    for entry in output.entries {
+        match entry {
+            SelectedMomentEntry::Owned {
+                track_index,
+                matched_genre,
+                ..
+            } => {
+                if let Some(cat) = catalog {
+                    let song = &cat.songs[owned_catalog_indices[track_index]];
+                    tracks.push(catalog_song_to_mix_track(
+                        song,
+                        &def.slug,
+                        matched_genre,
+                        None,
+                    ));
+                }
+            }
+            SelectedMomentEntry::Fresh { pending_index, .. } => {
+                let ep = &eligible_pending[pending_index];
+                tracks.push(pending_to_mix_track(
+                    ep.dt,
+                    ep.song_id,
+                    ep.cat_song,
+                    ep.effective_rating,
+                    Some(CandidateReason::MomentMatch {
+                        mix_slug: def.slug.clone(),
+                        mood_tag: def.primary_tag().map(str::to_string),
+                        genre: None,
+                    }),
+                ));
+            }
+        }
+    }
+    tracks
+}
+
+/// Builds a Seasonal contextual mix from staged `pack_slug` tracks and strictly matched owned
+/// seasonal library tracks.
+fn build_seasonal_mix_tracks(
+    user_id: &str,
+    def: &ContextualMixDefinition,
+    catalog: Option<&UserCatalog>,
+    pending: &[DiscoveryTrack],
+    recently_deleted: &HashSet<String>,
+    now: chrono::DateTime<Utc>,
+) -> Vec<ContextualMixTrack> {
+    let target = def.target_tracks as usize;
+    let date_key = now.format("%Y-%m-%d").to_string();
+
+    let mut owned_tracks: Vec<ContextualMixTrack> = Vec::new();
+    let mut fresh_tracks: Vec<ContextualMixTrack> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+
+    for dt in pending
+        .iter()
+        .filter(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()))
+    {
+        if fresh_tracks.len() >= target {
+            break;
+        }
+        let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if recently_deleted.contains(song_id) {
+            continue;
+        }
+        let cat_song = catalog.and_then(|c| c.get(song_id));
+        if catalog.is_some() && cat_song.is_none() {
+            continue;
+        }
+        let effective_rating = cat_song
+            .and_then(|s| normalized_rating(Some(s.rating)))
+            .or_else(|| normalized_rating(dt.rating));
+        if matches!(effective_rating, Some(1..=2)) {
+            continue;
+        }
+        let key = CandidateSet::key(&dt.artist, &dt.title);
+        if !seen_keys.insert(key) {
+            continue;
+        }
+        let artist_key = discovery_name(&dt.artist);
+        let count = artist_counts.entry(artist_key).or_insert(0);
+        if *count >= MAX_TRACKS_PER_ARTIST {
+            continue;
+        }
+        *count += 1;
+        fresh_tracks.push(pending_to_mix_track(
+            dt,
+            song_id,
+            cat_song,
+            effective_rating,
+            Some(CandidateReason::InternationalContextual {
+                mix_slug: def.slug.clone(),
+            }),
+        ));
+    }
+
+    let owned_cap = if def.owned_ratio > 0.0 {
+        ((target as f32) * def.owned_ratio).round() as usize
+    } else {
+        target.saturating_sub(fresh_tracks.len())
+    };
+
+    if owned_cap > 0 {
+        if let Some(cat) = catalog {
+            let pending_song_ids: HashSet<&str> = pending
+                .iter()
+                .filter_map(|t| t.song_id.as_deref().filter(|s| !s.is_empty()))
+                .collect();
+            let pending_keys: HashSet<String> = pending
+                .iter()
+                .map(|t| CandidateSet::key(&t.artist, &t.title))
+                .collect();
+
+            let matchers = SeasonalMatchers::for_definition(def);
+            let mut matched = Vec::new();
+            for song in cat.songs.iter() {
+                if recently_deleted.contains(&song.id)
+                    || matches!(song.rating, 1 | 2)
+                    || pending_song_ids.contains(song.id.as_str())
+                    || pending_keys.contains(song.track_key.as_str())
+                    || is_staged_discovery_path(&song.path)
+                {
+                    continue;
+                }
+                if let Some(matched_tag) = matchers.matches(song) {
+                    matched.push((song, matched_tag));
+                }
+            }
+
+            let sort_order = def
+                .selection_rules
+                .as_ref()
+                .map(|r| r.sort_order)
+                .unwrap_or_default();
+            sort_owned_candidates(&mut matched, sort_order, user_id, &def.slug, &date_key);
+
+            for (song, matched_tag) in matched {
+                if owned_tracks.len() >= owned_cap {
+                    break;
+                }
+                let artist_count = artist_counts
+                    .get(song.artist_key.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                if artist_count >= MAX_TRACKS_PER_ARTIST {
+                    continue;
+                }
+                if !seen_keys.insert(song.track_key.clone()) {
+                    continue;
+                }
+                *artist_counts.entry(song.artist_key.clone()).or_insert(0) += 1;
+                owned_tracks.push(catalog_song_to_mix_track(
+                    song,
+                    &def.slug,
+                    Some(matched_tag),
+                    Some(CultureBucket::OwnedLibrary),
+                ));
+            }
+        }
+    }
+
+    interleave_owned_and_fresh(owned_tracks, fresh_tracks)
+}
+
+/// Builds a Smart Rule mix (`kind == Moment && selection_rules.is_some()`) directly over
+/// `CatalogSong` with adaptive `forgotten_gems` thresholds and adaptive `fresh_arrivals`
+/// bulk-import exclusion + per-album capping for unmodified built-in definitions.
+fn build_smart_rule_mix_tracks(
+    user_id: &str,
+    def: &ContextualMixDefinition,
+    catalog: Option<&UserCatalog>,
+    pending: &[DiscoveryTrack],
+    recently_deleted: &HashSet<String>,
+    now: chrono::DateTime<Utc>,
+) -> Vec<ContextualMixTrack> {
+    let target = def.target_tracks as usize;
+    let date_key = now.format("%Y-%m-%d").to_string();
+    let owned_target = ((target as f32) * def.owned_ratio).round() as usize;
+    let fresh_target = target.saturating_sub(owned_target);
+    let rules = def
+        .selection_rules
+        .as_ref()
+        .expect("smart rule mix requires selection_rules");
+    let strict_match = rules.strict_match;
+    let is_builtin_fresh_arrivals = def.built_in && def.slug == "fresh_arrivals";
+
+    let mut owned_tracks: Vec<ContextualMixTrack> = Vec::new();
+    let mut fresh_tracks: Vec<ContextualMixTrack> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+    let mut album_counts: HashMap<(&str, String), usize> = HashMap::new();
+
+    if owned_target > 0 {
+        if let Some(cat) = catalog {
+            let mut effective_rules = rules.clone();
+            if def.built_in
+                && def.slug == "forgotten_gems"
+                && effective_rules.min_play_count == Some(5)
+                && effective_rules.not_played_days == Some(180)
+            {
+                effective_rules.min_play_count = Some(cat.shape.fg_p_min);
+                effective_rules.not_played_days = Some(cat.shape.fg_d_min_at(now));
+            }
+
+            let pending_song_ids: HashSet<&str> = pending
+                .iter()
+                .filter_map(|t| t.song_id.as_deref().filter(|s| !s.is_empty()))
+                .collect();
+            let pending_keys: HashSet<String> = pending
+                .iter()
+                .map(|t| CandidateSet::key(&t.artist, &t.title))
+                .collect();
+
+            let mut matched = Vec::new();
+            let mut fallback = Vec::new();
+            for song in cat.songs.iter() {
+                if recently_deleted.contains(&song.id)
+                    || matches!(song.rating, 1 | 2)
+                    || pending_song_ids.contains(song.id.as_str())
+                    || pending_keys.contains(song.track_key.as_str())
+                    || is_staged_discovery_path(&song.path)
+                {
+                    continue;
+                }
+                if !matches_selection_rules(song, &effective_rules, now) {
+                    continue;
+                }
+
+                if def.theme_tags.is_empty() {
+                    matched.push((song, None));
+                } else {
+                    let hit = song
+                        .genres
+                        .iter()
+                        .chain(song.moods.iter())
+                        .chain(song.groupings.iter())
+                        .find_map(|tag| {
+                            def.theme_tags
+                                .iter()
+                                .find(|theme| !theme.is_empty() && whole_word_tag_match(tag, theme))
+                                .cloned()
+                        });
+                    if let Some(matched_genre) = hit {
+                        matched.push((song, Some(matched_genre)));
+                    } else if !strict_match {
+                        fallback.push((song, None));
+                    }
+                }
+            }
+
+            if is_builtin_fresh_arrivals {
+                if let Some(bulk_day) = cat.shape.bulk_import_day {
+                    let non_bulk: Vec<(&CatalogSong, Option<String>)> = matched
+                        .iter()
+                        .filter(|(song, _)| {
+                            song.created_at
+                                .map(|dt| dt.timestamp().div_euclid(86_400))
+                                != Some(bulk_day)
+                        })
+                        .cloned()
+                        .collect();
+                    if non_bulk.len() >= 10 {
+                        matched = non_bulk;
+                    } else {
+                        let unplayed: Vec<(&CatalogSong, Option<String>)> = matched
+                            .iter()
+                            .filter(|(song, _)| song.play_count == 0)
+                            .cloned()
+                            .collect();
+                        if !unplayed.is_empty() {
+                            matched = unplayed;
+                        }
+                    }
+                }
+            }
+
+            sort_owned_candidates(
+                &mut matched,
+                effective_rules.sort_order,
+                user_id,
+                &def.slug,
+                &date_key,
+            );
+            sort_owned_candidates(
+                &mut fallback,
+                effective_rules.sort_order,
+                user_id,
+                &def.slug,
+                &date_key,
+            );
+
+            let ordered = if strict_match {
+                matched
+            } else {
+                matched.into_iter().chain(fallback).collect()
+            };
+
+            for (song, matched_genre) in ordered {
+                if owned_tracks.len() >= owned_target {
+                    break;
+                }
+                let artist_count = artist_counts
+                    .get(song.artist_key.as_str())
+                    .copied()
+                    .unwrap_or(0);
+                if artist_count >= MAX_TRACKS_PER_ARTIST {
+                    continue;
+                }
+                let album_key = if is_builtin_fresh_arrivals {
+                    canonical_album_name(&song.album).map(|alb| (song.artist_key.as_str(), alb))
+                } else {
+                    None
+                };
+                if let Some(ref ak) = album_key {
+                    if album_counts.get(ak).copied().unwrap_or(0) >= 2 {
+                        continue;
+                    }
+                }
+                if !seen_keys.insert(song.track_key.clone()) {
+                    continue;
+                }
+                *artist_counts.entry(song.artist_key.clone()).or_insert(0) += 1;
+                if let Some(ak) = album_key {
+                    *album_counts.entry(ak).or_insert(0) += 1;
+                }
+                owned_tracks.push(catalog_song_to_mix_track(
+                    song,
+                    &def.slug,
+                    matched_genre,
+                    None,
+                ));
+            }
+        }
+    }
+
+    if fresh_target > 0 {
+        let staged_iter = pending
+            .iter()
+            .filter(|t| t.pack_slug.as_deref() == Some(def.slug.as_str()))
+            .chain(pending.iter().filter(|t| {
+                !strict_match
+                    && def.kind == ContextualMixKind::Moment
+                    && t.pack_slug.is_none()
+                    && !t.exclude_from_core_taste
+            }));
+
+        for dt in staged_iter {
+            if fresh_tracks.len() >= fresh_target {
+                break;
+            }
+            let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if recently_deleted.contains(song_id) {
+                continue;
+            }
+            let cat_song = catalog.and_then(|c| c.get(song_id));
+            if catalog.is_some() && cat_song.is_none() {
+                continue;
+            }
+            let effective_rating = cat_song
+                .and_then(|s| normalized_rating(Some(s.rating)))
+                .or_else(|| normalized_rating(dt.rating));
+            if matches!(effective_rating, Some(1..=2)) {
+                continue;
+            }
+            let artist_key = discovery_name(&dt.artist);
+            let artist_count = artist_counts
+                .get(artist_key.as_str())
+                .copied()
+                .unwrap_or(0);
+            if artist_count >= MAX_TRACKS_PER_ARTIST {
+                continue;
+            }
+            let key = CandidateSet::key(&dt.artist, &dt.title);
+            if !seen_keys.insert(key) {
+                continue;
+            }
+            *artist_counts.entry(artist_key).or_insert(0) += 1;
+            fresh_tracks.push(pending_to_mix_track(
+                dt,
+                song_id,
+                cat_song,
+                effective_rating,
+                Some(CandidateReason::MomentMatch {
+                    mix_slug: def.slug.clone(),
+                    mood_tag: def.primary_tag().map(str::to_string),
+                    genre: None,
+                }),
+            ));
+        }
+    }
+
+    interleave_owned_and_fresh(owned_tracks, fresh_tracks)
+}
+
+/// Builds the exact playable tracklist for `def` from owned `catalog` songs and staged `pending`
+/// discovery tracks. Shared by `list_active_contextual_mixes_with_weather_expiry_in` (for exact
+/// playable `track_count`) and `resolve_contextual_mix_playlist_in` so card counts always match the
+/// resolved playlist.
+fn build_contextual_mix_tracks(
+    user_id: &str,
+    def: &ContextualMixDefinition,
+    catalog: Option<&UserCatalog>,
+    pending: &[DiscoveryTrack],
+    recently_deleted: &HashSet<String>,
+    sonic: Option<&SonicSnapshot>,
+    now: chrono::DateTime<Utc>,
+) -> Vec<ContextualMixTrack> {
+    if def.kind == ContextualMixKind::Seasonal {
+        build_seasonal_mix_tracks(user_id, def, catalog, pending, recently_deleted, now)
+    } else if def.selection_rules.is_some() {
+        build_smart_rule_mix_tracks(user_id, def, catalog, pending, recently_deleted, now)
+    } else {
+        build_vibe_moment_mix_tracks(user_id, def, catalog, pending, recently_deleted, sonic, now)
+    }
+}
+
+/// Takes a single short read lock on `SONIC.index()` to snapshot only this user's non-deleted
+/// catalog song IDs, then drops the lock immediately before any math or blocking work runs.
+fn acquire_sonic_snapshot(
+    catalog: &UserCatalog,
+    recently_deleted: &HashSet<String>,
+) -> Option<Arc<SonicSnapshot>> {
+    if !crate::core::sonic::SONIC.has_embeddings() || catalog.songs.is_empty() {
+        return None;
+    }
+    let allowed_ids: HashSet<String> = catalog
+        .songs
+        .iter()
+        .filter(|s| !recently_deleted.contains(&s.id))
+        .map(|s| s.id.clone())
+        .collect();
+    if allowed_ids.is_empty() {
+        return None;
+    }
+    let snapshot = {
+        let index = crate::core::sonic::SONIC
+            .index()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        index.snapshot_for_songs(&allowed_ids)
+    };
+    (!snapshot.is_empty()).then(|| Arc::new(snapshot))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn cached_contextual_mix_tracks(
+    user_id: &str,
+    def: &ContextualMixDefinition,
+    catalog: Option<&Arc<UserCatalog>>,
+    pending: &Arc<Vec<DiscoveryTrack>>,
+    pending_fp: u64,
+    recently_deleted: &Arc<HashSet<String>>,
     deleted_fp: u64,
+    sonic_snapshot: &mut Option<(u64, Option<Arc<SonicSnapshot>>)>,
     now: chrono::DateTime<Utc>,
 ) -> Arc<Vec<ContextualMixTrack>> {
+    let is_vibe_moment =
+        def.kind == ContextualMixKind::Moment && def.selection_rules.is_none();
+
     let Some(catalog) = catalog else {
         return Arc::new(build_contextual_mix_tracks(
             user_id,
@@ -2218,8 +2585,15 @@ fn cached_contextual_mix_tracks(
             None,
             pending,
             recently_deleted,
+            None,
             now,
         ));
+    };
+
+    let sonic_export_epoch = if is_vibe_moment {
+        crate::core::sonic::SONIC.export_epoch()
+    } else {
+        0
     };
 
     let key = MixPlanCacheKey {
@@ -2230,6 +2604,7 @@ fn cached_contextual_mix_tracks(
         pending_fp,
         def_fp: fingerprint_definition(def),
         deleted_fp,
+        sonic_export_epoch,
     };
     let instant = Instant::now();
     let token_before = match lookup_cached_mix_plan(&key, instant) {
@@ -2237,14 +2612,58 @@ fn cached_contextual_mix_tracks(
         MixPlanLookup::Miss(token) => token,
     };
 
-    let tracks = Arc::new(build_contextual_mix_tracks(
-        user_id,
-        def,
-        Some(catalog.subsonic.as_slice()),
-        pending,
-        recently_deleted,
-        now,
-    ));
+    let tracks = if is_vibe_moment {
+        let cached_snap = match sonic_snapshot {
+            Some((epoch, snap)) if *epoch == sonic_export_epoch => Some(snap.clone()),
+            _ => None,
+        };
+        let user_id_owned = user_id.to_string();
+        let def_owned = def.clone();
+        let catalog_owned = Arc::clone(catalog);
+        let pending_owned = Arc::clone(pending);
+        let deleted_owned = Arc::clone(recently_deleted);
+        let built = tokio::task::spawn_blocking(move || {
+            let snap = cached_snap
+                .unwrap_or_else(|| acquire_sonic_snapshot(catalog_owned.as_ref(), &deleted_owned));
+            let tracks = build_vibe_moment_mix_tracks(
+                &user_id_owned,
+                &def_owned,
+                Some(catalog_owned.as_ref()),
+                &pending_owned,
+                &deleted_owned,
+                snap.as_deref(),
+                now,
+            );
+            (snap, tracks)
+        })
+        .await;
+        match built {
+            Ok((snap, tracks)) => {
+                if !matches!(sonic_snapshot, Some((epoch, _)) if *epoch == sonic_export_epoch) {
+                    *sonic_snapshot = Some((sonic_export_epoch, snap));
+                }
+                Arc::new(tracks)
+            }
+            Err(e) => {
+                warn!(
+                    "Blocking Moment mix task failed for user '{}' slug '{}': {e}",
+                    user_id, def.slug
+                );
+                Arc::new(Vec::new())
+            }
+        }
+    } else {
+        Arc::new(build_contextual_mix_tracks(
+            user_id,
+            def,
+            Some(catalog.as_ref()),
+            pending,
+            recently_deleted,
+            None,
+            now,
+        ))
+    };
+
     store_cached_mix_plan(key, token_before, Arc::clone(&tracks), instant);
     tracks
 }
@@ -2423,15 +2842,11 @@ fn rolling_profile_for_slug(slug: &str) -> Option<DiscoveryProfile> {
 
 fn build_rolling_mix_tracks(
     profile: DiscoveryProfile,
-    library: Option<&[SubsonicSong]>,
+    catalog: Option<&UserCatalog>,
     pending: &[DiscoveryTrack],
     recently_deleted: &HashSet<String>,
 ) -> Vec<ContextualMixTrack> {
     let profile_name = profile.name();
-    let song_by_id: HashMap<&str, &SubsonicSong> = library
-        .map(|songs| songs.iter().map(|s| (s.id.as_str(), s)).collect())
-        .unwrap_or_default();
-
     let mut seen_keys: HashSet<String> = HashSet::new();
     let mut tracks: Vec<ContextualMixTrack> = Vec::new();
     for dt in pending
@@ -2444,12 +2859,12 @@ fn build_rolling_mix_tracks(
         if recently_deleted.contains(song_id) {
             continue;
         }
-        let nav_song = song_by_id.get(song_id).copied();
-        if library.is_some() && nav_song.is_none() {
+        let cat_song = catalog.and_then(|c| c.get(song_id));
+        if catalog.is_some() && cat_song.is_none() {
             continue;
         }
-        let effective_rating = nav_song
-            .and_then(|s| normalized_rating(s.user_rating))
+        let effective_rating = cat_song
+            .and_then(|s| normalized_rating(Some(s.rating)))
             .or_else(|| normalized_rating(dt.rating));
         if matches!(effective_rating, Some(1..=2)) {
             continue;
@@ -2458,30 +2873,13 @@ fn build_rolling_mix_tracks(
         if !seen_keys.insert(key) {
             continue;
         }
-        let bucket = dt.culture_bucket.as_deref().and_then(|b| match b {
-            "local" => Some(CultureBucket::Local),
-            "international" => Some(CultureBucket::International),
-            "taste_wildcard" => Some(CultureBucket::TasteWildcard),
-            _ => None,
-        });
-        tracks.push(ContextualMixTrack {
-            song_id: song_id.to_string(),
-            discovery_track_id: Some(dt.id.clone()),
-            artist: dt.artist.clone(),
-            title: dt.title.clone(),
-            album: (!dt.album.is_empty()).then(|| dt.album.clone()),
-            duration_s: nav_song.and_then(|s| s.duration.filter(|&d| d > 0)),
-            owned: false,
-            rating: effective_rating,
-            starred: nav_song.is_some_and(|s| s.starred.is_some()),
-            reason: dt.reason.as_deref().cloned(),
-            culture_bucket: bucket,
-            suffix: normalize_suffix(nav_song.and_then(|s| s.suffix.as_deref()))
-                .or_else(|| suffix_from_path(&dt.path)),
-            content_type: normalize_content_type(
-                nav_song.and_then(|s| s.content_type.as_deref()),
-            ),
-        });
+        tracks.push(pending_to_mix_track(
+            dt,
+            song_id,
+            cat_song,
+            effective_rating,
+            None,
+        ));
     }
     tracks
 }
@@ -2516,6 +2914,7 @@ fn cached_rolling_mix_tracks(
         pending_fp,
         def_fp,
         deleted_fp,
+        sonic_export_epoch: 0,
     };
     let instant = Instant::now();
     let token_before = match lookup_cached_mix_plan(&key, instant) {
@@ -2525,7 +2924,7 @@ fn cached_rolling_mix_tracks(
 
     let tracks = Arc::new(build_rolling_mix_tracks(
         profile,
-        Some(catalog.subsonic.as_slice()),
+        Some(catalog),
         pending,
         recently_deleted,
     ));
@@ -2909,9 +3308,11 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         }
     }
 
-    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
+    let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
     let deleted_fp = fingerprint_deleted(&recently_deleted);
+    let mut sonic_snapshot = None;
 
     let live_progress = live_discovery_progress_for(&ctx.user_id).await;
     let queued_profiles = crate::server_fns::discovery::pending_generation_profiles_for(&ctx.user_id);
@@ -2923,13 +3324,15 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         let tracks = cached_contextual_mix_tracks(
             &ctx.user_id,
             def,
-            catalog.as_deref(),
+            catalog.as_ref(),
             &pending,
             pending_fp,
             &recently_deleted,
             deleted_fp,
+            &mut sonic_snapshot,
             now,
-        );
+        )
+        .await;
         let mut summary = summarize_definition(
             def,
             &culture,
@@ -3128,22 +3531,26 @@ pub(crate) async fn list_active_seasonal_packs_in(
         }
     }
 
-    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
+    let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
     let deleted_fp = fingerprint_deleted(&recently_deleted);
+    let mut sonic_snapshot = None;
 
     let mut seasonal: Vec<(u32, ContextualMixSummary)> = Vec::new();
     for (def, state) in active_seasonal {
         let tracks = cached_contextual_mix_tracks(
             &ctx.user_id,
             def,
-            catalog.as_deref(),
+            catalog.as_ref(),
             &pending,
             pending_fp,
             &recently_deleted,
             deleted_fp,
+            &mut sonic_snapshot,
             now,
-        );
+        )
+        .await;
         if tracks.is_empty() {
             continue;
         }
@@ -3255,19 +3662,23 @@ pub(crate) async fn steer_seasonal_pack_in(
             reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
         }
     }
-    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
+    let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
     let deleted_fp = fingerprint_deleted(&recently_deleted);
+    let mut sonic_snapshot = None;
     let tracks = cached_contextual_mix_tracks(
         &ctx.user_id,
         &def,
-        catalog.as_deref(),
+        catalog.as_ref(),
         &pending,
         pending_fp,
         &recently_deleted,
         deleted_fp,
+        &mut sonic_snapshot,
         now,
-    );
+    )
+    .await;
     let summary = summarize_definition(&def, &culture, Some(&state), now, tracks.len() as u32, None);
     crate::events::notify_user(
         &ctx.id(),
@@ -3822,19 +4233,23 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         }
     }
 
-    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let recently_deleted = Arc::new(load_recently_deleted_song_ids(Some(db), &ctx.user_id).await);
+    let pending = Arc::new(pending);
     let pending_fp = fingerprint_pending(&pending);
     let deleted_fp = fingerprint_deleted(&recently_deleted);
+    let mut sonic_snapshot = None;
     let tracks = (*cached_contextual_mix_tracks(
         &ctx.user_id,
         &def,
-        catalog.as_deref(),
+        catalog.as_ref(),
         &pending,
         pending_fp,
         &recently_deleted,
         deleted_fp,
+        &mut sonic_snapshot,
         now,
-    ))
+    )
+    .await)
     .clone();
 
     // Optionally materialize as a real static Navidrome playlist (ONLY for Moment mixes and ONLY
@@ -6431,6 +6846,14 @@ mod tests {
             }
         };
 
+        let catalog_from = |songs: Vec<SubsonicSong>| {
+            UserCatalog::from_songs(
+                songs.into_iter().map(CatalogSong::from_subsonic).collect(),
+                1,
+                Instant::now(),
+            )
+        };
+
         let drive = shared::recommendation::builtin_contextual_mixes()
             .into_iter()
             .find(|d| d.slug == "drive")
@@ -6448,20 +6871,29 @@ mod tests {
                 )
             })
             .collect();
+        let drive_catalog = catalog_from(library);
 
         let day1 = Utc.with_ymd_and_hms(2026, 6, 15, 10, 0, 0).unwrap();
         let day1_later = Utc.with_ymd_and_hms(2026, 6, 15, 22, 30, 0).unwrap();
 
         let no_deleted = HashSet::new();
-        let tracks_a =
-            build_contextual_mix_tracks("alice", &drive, Some(&library), &[], &no_deleted, day1);
+        let tracks_a = build_contextual_mix_tracks(
+            "alice",
+            &drive,
+            Some(&drive_catalog),
+            &[],
+            &no_deleted,
+            None,
+            day1,
+        );
         let order_a: Vec<String> = tracks_a.iter().map(|t| t.song_id.clone()).collect();
         let order_b: Vec<String> = build_contextual_mix_tracks(
             "alice",
             &drive,
-            Some(&library),
+            Some(&drive_catalog),
             &[],
             &no_deleted,
+            None,
             day1_later,
         )
         .into_iter()
@@ -6484,36 +6916,50 @@ mod tests {
         );
         // Same day produces identical deterministic order
         assert_eq!(order_a, order_b);
-        // Tier 0 (5-star songs 0..4) stays strictly ahead of Tier 1 (4-star songs 4..6)
-        assert!(order_a[..4].iter().all(|id| !matches!(id.as_str(), "song-4" | "song-5")));
-        assert!(order_a[4..].iter().all(|id| matches!(id.as_str(), "song-4" | "song-5")));
 
-        // Across consecutive dates, order within the 5-star tier rotates deterministically
+        // Across consecutive dates, Gumbel daily rotation changes the track order while keeping
+        // 5-star tracks higher-ranked on average than 4-star tracks.
         let mut saw_different_day_order = false;
-        for day_offset in 1..=7 {
-            let next_day = day1 + chrono::Duration::days(day_offset);
-            let next_order: Vec<String> = build_contextual_mix_tracks(
+        let mut five_star_pos_sum = 0usize;
+        let mut five_star_count = 0usize;
+        let mut four_star_pos_sum = 0usize;
+        let mut four_star_count = 0usize;
+        for day_offset in 0..90 {
+            let day = day1 + chrono::Duration::days(day_offset);
+            let order: Vec<String> = build_contextual_mix_tracks(
                 "alice",
                 &drive,
-                Some(&library),
+                Some(&drive_catalog),
                 &[],
                 &no_deleted,
-                next_day,
+                None,
+                day,
             )
             .into_iter()
             .map(|t| t.song_id)
             .collect();
-            assert!(next_order[..4]
-                .iter()
-                .all(|id| !matches!(id.as_str(), "song-4" | "song-5")));
-            if next_order != order_a {
+            if day_offset > 0 && order != order_a {
                 saw_different_day_order = true;
-                break;
+            }
+            for (pos, id) in order.iter().enumerate() {
+                if matches!(id.as_str(), "song-4" | "song-5") {
+                    four_star_pos_sum += pos;
+                    four_star_count += 1;
+                } else {
+                    five_star_pos_sum += pos;
+                    five_star_count += 1;
+                }
             }
         }
         assert!(
             saw_different_day_order,
             "daily rotation jitter must rotate track order across calendar dates"
+        );
+        let avg_five_pos = (five_star_pos_sum as f64) / (five_star_count as f64);
+        let avg_four_pos = (four_star_pos_sum as f64) / (four_star_count as f64);
+        assert!(
+            avg_five_pos < avg_four_pos,
+            "5-star tracks must average earlier positions than 4-star tracks (avg 5-star={avg_five_pos:.3}, 4-star={avg_four_pos:.3})"
         );
 
         // Seasonal multi-genre matcher: primary "Rock" + secondary "Celtic" proves secondary
@@ -6522,17 +6968,18 @@ mod tests {
             .into_iter()
             .find(|d| d.slug == "celtic_spring")
             .unwrap();
-        let celtic_lib = vec![
+        let celtic_catalog = catalog_from(vec![
             make("c-1", "Dubliners Band", "Rock", &["Celtic"], Some(5)),
             make("c-folk", "Bob Dylan", "Folk", &[], Some(5)),
             make("c-fp", "Patrick Watson", "Indie", &["Chamber Pop"], Some(5)),
-        ];
+        ]);
         let celtic_tracks = build_contextual_mix_tracks(
             "alice",
             &celtic,
-            Some(&celtic_lib),
+            Some(&celtic_catalog),
             &[],
             &no_deleted,
+            None,
             day1,
         );
         let celtic_ids: Vec<&str> = celtic_tracks.iter().map(|t| t.song_id.as_str()).collect();
@@ -6544,17 +6991,18 @@ mod tests {
             .into_iter()
             .find(|d| d.slug == "valentines")
             .unwrap();
-        let val_lib = vec![
+        let val_catalog = catalog_from(vec![
             make("v-mbv", "My Bloody Valentine", "Shoegaze", &[], Some(5)),
             make("v-mcr", "My Chemical Romance", "Emo", &[], Some(5)),
             make("v-ok", "Chet Baker", "Jazz", &["Romance"], Some(5)),
-        ];
+        ]);
         let val_tracks = build_contextual_mix_tracks(
             "alice",
             &valentines,
-            Some(&val_lib),
+            Some(&val_catalog),
             &[],
             &no_deleted,
+            None,
             day1,
         );
         let val_ids: Vec<&str> = val_tracks.iter().map(|t| t.song_id.as_str()).collect();
@@ -6566,7 +7014,7 @@ mod tests {
             added_within_days: Some(u32::MAX),
             ..Default::default()
         };
-        assert!(!matches_selection_rules(&val_lib[2], &extreme_rules, day1));
+        assert!(!matches_selection_rules(&val_catalog.songs[2], &extreme_rules, day1));
     }
 
     #[tokio::test]
@@ -8163,5 +8611,543 @@ mod tests {
         assert!(!drive_after_del.tracks.iter().any(|t| t.song_id == "own-del"));
         assert!(drive_after_del.tracks.iter().any(|t| t.song_id == "own-1"));
         crate::core::catalog::clear_recently_deleted_songs(&uid, &[]);
+    }
+
+    #[tokio::test]
+    async fn adaptive_forgotten_gems_adapts_for_builtin_and_preserves_custom_rules() {
+        let db = test_db::migrated().await;
+        let uid = format!("fg-user-{}", uuid::Uuid::new_v4());
+        folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+        let now = Utc::now();
+
+        // Build a Nana-like library: unrated/unstarred, median positive plays = 3, dp_p75 ~ 102d,
+        // with 5 tracks played 3-4 times 110 days ago and 1 classic track played 6 times 220d ago.
+        let mut songs_json = Vec::new();
+        for i in 0..15 {
+            let age_days = if i < 5 {
+                20
+            } else if i < 10 {
+                55
+            } else {
+                98
+            };
+            let play_date = (now - chrono::Duration::days(age_days)).to_rfc3339();
+            songs_json.push(serde_json::json!({
+                "id": format!("fg-recent-{i}"),
+                "path": format!("{uid}/Recent {i}/Album/01.flac"),
+                "title": format!("Recent Track {i}"),
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "createdAt": (now - chrono::Duration::days(300)).to_rfc3339(),
+                "updatedAt": (now - chrono::Duration::days(300)).to_rfc3339(),
+                "artist": format!("Recent Artist {i}"),
+                "album": format!("Recent LP {i}"),
+                "albumArtist": format!("Recent Artist {i}"),
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 200.0,
+                "starred": false,
+                "playCount": 3,
+                "playDate": play_date
+            }));
+        }
+        for i in 0..5 {
+            let play_date = (now - chrono::Duration::days(110)).to_rfc3339();
+            songs_json.push(serde_json::json!({
+                "id": format!("fg-nana-{i}"),
+                "path": format!("{uid}/Nana {i}/Album/01.flac"),
+                "title": format!("Nana Gem {i}"),
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "createdAt": (now - chrono::Duration::days(300)).to_rfc3339(),
+                "updatedAt": (now - chrono::Duration::days(300)).to_rfc3339(),
+                "artist": format!("Nana Artist {i}"),
+                "album": format!("Nana LP {i}"),
+                "albumArtist": format!("Nana Artist {i}"),
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 210.0,
+                "starred": false,
+                "playCount": if i % 2 == 0 { 3 } else { 4 },
+                "playDate": play_date
+            }));
+        }
+        songs_json.push(serde_json::json!({
+            "id": "fg-classic",
+            "path": format!("{uid}/Classic/Album/01.flac"),
+            "title": "Deep Classic",
+            "size": 1000,
+            "libraryId": 1,
+            "libraryPath": "/music",
+            "missing": false,
+            "createdAt": (now - chrono::Duration::days(400)).to_rfc3339(),
+            "updatedAt": (now - chrono::Duration::days(400)).to_rfc3339(),
+            "artist": "Classic Artist",
+            "album": "Classic LP",
+            "albumArtist": "Classic Artist",
+            "genre": "Indie",
+            "genres": [{"id": "g1", "name": "Indie"}],
+            "rating": 0,
+            "duration": 220.0,
+            "starred": false,
+            "playCount": 6,
+            "playDate": (now - chrono::Duration::days(220)).to_rfc3339()
+        }));
+
+        let stub = NavidromeStub::start();
+        let total = songs_json.len().to_string();
+        stub.answer("/api/song", &[&serde_json::Value::Array(songs_json).to_string()]);
+        stub.header("/api/song", "X-Total-Count", &total);
+
+        // Built-in forgotten_gems adapts (fg_p_min ~ 2, fg_d_min ~ 102-110d) and includes the
+        // 110d/3-4 play tracks alongside the 220d classic while excluding <= 98d tracks.
+        let builtin_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "forgotten_gems",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        let builtin_ids: HashSet<&str> = builtin_pl.tracks.iter().map(|t| t.song_id.as_str()).collect();
+        for i in 0..5 {
+            assert!(
+                builtin_ids.contains(format!("fg-nana-{i}").as_str()),
+                "adaptive built-in forgotten_gems must include fg-nana-{i}; got {builtin_ids:?}"
+            );
+        }
+        assert!(builtin_ids.contains("fg-classic"));
+        assert!(!builtin_ids.iter().any(|id| id.starts_with("fg-recent-")));
+
+        // Custom mix with explicit min_play_count=5, not_played_days=180 must NOT adapt.
+        upsert_mix_definition_in(
+            &db,
+            &ctx,
+            UpsertContextualMixRequest {
+                slug: "strict_old_faves".into(),
+                kind: ContextualMixKind::Moment,
+                custom_name: Some("Strict Old Faves".into()),
+                custom_description: None,
+                global: false,
+                enabled: Some(true),
+                theme_tags: vec![],
+                international_queries: vec![],
+                calendar_window: None,
+                hour_window: None,
+                days_of_week: vec![],
+                weather_conditions: vec![],
+                always_surfaced: true,
+                countries: vec![],
+                owned_ratio: 1.0,
+                default_local_ratio: None,
+                exclude_from_core_taste: false,
+                offline_priority: false,
+                target_tracks: 25,
+                sync_to_navidrome: false,
+                selection_rules: Some(MixSelectionRules {
+                    min_rating: Some(4),
+                    min_play_count: Some(5),
+                    not_played_days: Some(180),
+                    strict_match: true,
+                    sort_order: MixSortOrder::OldestPlayedFirst,
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+        let custom_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "strict_old_faves",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        let custom_ids: Vec<&str> = custom_pl.tracks.iter().map(|t| t.song_id.as_str()).collect();
+        assert_eq!(
+            custom_ids,
+            vec!["fg-classic"],
+            "custom mix must strictly honor explicit min_play_count=5 and not_played_days=180"
+        );
+
+        crate::core::catalog::invalidate_user_catalog_cache(&uid);
+    }
+
+    #[tokio::test]
+    async fn adaptive_fresh_arrivals_excludes_bulk_spike_ignores_updated_at_and_caps_per_album() {
+        let db = test_db::migrated().await;
+        let uid = format!("fa-user-{}", uuid::Uuid::new_v4());
+        folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+        let now = Utc::now();
+
+        let spike_day = (now - chrono::Duration::days(15)).to_rfc3339();
+        let mut songs_json = Vec::new();
+
+        // 50-track single-day bulk_import_day spike (all within both 30d and 60d windows).
+        for i in 0..50 {
+            songs_json.push(serde_json::json!({
+                "id": format!("bulk-{i}"),
+                "path": format!("{uid}/Bulk {i}/LP/01.flac"),
+                "title": format!("Bulk Track {i}"),
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "createdAt": spike_day,
+                "updatedAt": spike_day,
+                "artist": format!("Bulk Artist {i}"),
+                "album": format!("Bulk Album {i}"),
+                "albumArtist": format!("Bulk Artist {i}"),
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 200.0,
+                "starred": false,
+                "playCount": 0
+            }));
+        }
+
+        // 12 organic recent tracks across different recent days: 4 on the same album by one artist
+        // (must be capped at <= 2 per album) + 8 by distinct artists.
+        for i in 0..4 {
+            let created = (now - chrono::Duration::days(2 + i64::from(i))).to_rfc3339();
+            songs_json.push(serde_json::json!({
+                "id": format!("org-same-alb-{i}"),
+                "path": format!("{uid}/Organic Band/Organic LP/0{i}.flac"),
+                "title": format!("Organic Album Track {i}"),
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "createdAt": created,
+                "updatedAt": created,
+                "artist": "Organic Band",
+                "album": "Organic LP",
+                "albumArtist": "Organic Band",
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 200.0,
+                "starred": false,
+                "playCount": 0
+            }));
+        }
+        for i in 0..8 {
+            let created = (now - chrono::Duration::days(3 + i64::from(i))).to_rfc3339();
+            songs_json.push(serde_json::json!({
+                "id": format!("org-solo-{i}"),
+                "path": format!("{uid}/Organic Solo {i}/LP/01.flac"),
+                "title": format!("Organic Solo {i}"),
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "createdAt": created,
+                "updatedAt": created,
+                "artist": format!("Organic Solo {i}"),
+                "album": format!("Solo Album {i}"),
+                "albumArtist": format!("Organic Solo {i}"),
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 200.0,
+                "starred": false,
+                "playCount": 0
+            }));
+        }
+
+        // 1 track with createdAt omitted (created_at: None) and updatedAt = now.
+        songs_json.push(serde_json::json!({
+            "id": "no-created-at",
+            "path": format!("{uid}/Tag Edited/LP/01.flac"),
+            "title": "Re-tagged Old Song",
+            "size": 1000,
+            "libraryId": 1,
+            "libraryPath": "/music",
+            "missing": false,
+            "updatedAt": now.to_rfc3339(),
+            "artist": "Tag Edited Artist",
+            "album": "Old Album",
+            "albumArtist": "Tag Edited Artist",
+            "genre": "Indie",
+            "genres": [{"id": "g1", "name": "Indie"}],
+            "rating": 0,
+            "duration": 200.0,
+            "starred": false,
+            "playCount": 0
+        }));
+
+        let stub = NavidromeStub::start();
+        let total = songs_json.len().to_string();
+        stub.answer("/api/song", &[&serde_json::Value::Array(songs_json).to_string()]);
+        stub.header("/api/song", "X-Total-Count", &total);
+
+        let fresh_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "fresh_arrivals",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        let fresh_ids: Vec<&str> = fresh_pl.tracks.iter().map(|t| t.song_id.as_str()).collect();
+        assert!(
+            !fresh_ids.iter().any(|id| id.starts_with("bulk-")),
+            "built-in fresh_arrivals must exclude the bulk_import_day spike"
+        );
+        assert!(
+            !fresh_ids.contains(&"no-created-at"),
+            "fresh_arrivals must never fall back to updated_at when created_at is None"
+        );
+        let same_album_count = fresh_ids
+            .iter()
+            .filter(|id| id.starts_with("org-same-alb-"))
+            .count();
+        assert_eq!(
+            same_album_count, 2,
+            "fresh_arrivals must cap tracks per (artist, album) at 2"
+        );
+        assert_eq!(
+            fresh_ids.len(),
+            10,
+            "expected 2 capped same-album tracks + 8 solo organic tracks"
+        );
+
+        // Custom mix with explicit added_within_days: Some(30) must NOT apply bulk-import
+        // exclusion, while still strictly ignoring updated_at when created_at is None.
+        upsert_mix_definition_in(
+            &db,
+            &ctx,
+            UpsertContextualMixRequest {
+                slug: "custom_recent_30d".into(),
+                kind: ContextualMixKind::Moment,
+                custom_name: Some("Custom Recent 30d".into()),
+                custom_description: None,
+                global: false,
+                enabled: Some(true),
+                theme_tags: vec![],
+                international_queries: vec![],
+                calendar_window: None,
+                hour_window: None,
+                days_of_week: vec![],
+                weather_conditions: vec![],
+                always_surfaced: true,
+                countries: vec![],
+                owned_ratio: 1.0,
+                default_local_ratio: None,
+                exclude_from_core_taste: false,
+                offline_priority: false,
+                target_tracks: 25,
+                sync_to_navidrome: false,
+                selection_rules: Some(MixSelectionRules {
+                    added_within_days: Some(30),
+                    max_play_count: Some(1),
+                    strict_match: true,
+                    sort_order: MixSortOrder::NewestAddedFirst,
+                    ..Default::default()
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+        let custom_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "custom_recent_30d",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        let custom_ids: Vec<&str> = custom_pl.tracks.iter().map(|t| t.song_id.as_str()).collect();
+        assert!(
+            custom_ids.iter().any(|id| id.starts_with("bulk-")),
+            "custom mix with explicit added_within_days must not exclude bulk_import_day tracks"
+        );
+        assert!(
+            !custom_ids.contains(&"no-created-at"),
+            "custom mix must still ignore updated_at when created_at is None"
+        );
+
+        crate::core::catalog::invalidate_user_catalog_cache(&uid);
+    }
+
+    #[tokio::test]
+    async fn sonic_export_epoch_invalidates_moment_mix_plan_cache() {
+        use crate::core::sonic::{ANALYZER_VERSION, SONIC};
+        use crate::models::track_audio_features::TrackAudioFeatureRow;
+        use soulbeet::sonic::{encode_f16_le, file_key};
+
+        let db = test_db::migrated().await;
+        let uid = format!("se-user-{}", uuid::Uuid::new_v4());
+        folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+        let now = Utc.with_ymd_and_hms(2026, 6, 15, 19, 0, 0).unwrap();
+
+        // 40 identical-metadata songs so without Sonic all tracks share identical base_score B,
+        // and once Sonic embeddings + contrasting energies are hydrated (|I| >= 20), Drive Mix
+        // (target high energy 0.50..0.95) shifts cleanly toward the high-energy half.
+        let mut songs_json = Vec::new();
+        let mut song_ids = Vec::new();
+        for i in 0..40 {
+            let sid = format!("se-{uid}-{i:02}");
+            song_ids.push(sid.clone());
+            songs_json.push(serde_json::json!({
+                "id": sid,
+                "path": format!("{uid}/Band {i:02}/LP/01.flac"),
+                "title": format!("Track {i:02}"),
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "createdAt": "2025-01-01T00:00:00Z",
+                "updatedAt": "2025-01-01T00:00:00Z",
+                "artist": format!("Band {i:02}"),
+                "album": format!("LP {i:02}"),
+                "albumArtist": format!("Band {i:02}"),
+                "genre": "Electronic",
+                "genres": [{"id": "g1", "name": "Electronic"}],
+                "rating": 0,
+                "duration": 200.0,
+                "starred": false,
+                "playCount": 0
+            }));
+        }
+
+        let stub = NavidromeStub::start();
+        let total = songs_json.len().to_string();
+        stub.answer("/api/song", &[&serde_json::Value::Array(songs_json).to_string()]);
+        stub.header("/api/song", "X-Total-Count", &total);
+
+        let before = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "drive",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        let before_ids: Vec<String> = before.tracks.iter().map(|t| t.song_id.clone()).collect();
+        assert_eq!(before_ids.len(), 25);
+
+        // Second call before Sonic update hits the warm mix-plan cache with zero extra /api/song calls.
+        let cached = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "drive",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cached.tracks.iter().map(|t| t.song_id.as_str()).collect::<Vec<_>>(),
+            before_ids.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            stub.asked().iter().filter(|p| p.as_str() == "/api/song").count(),
+            1
+        );
+
+        let epoch_before = SONIC.export_epoch();
+
+        // Hydrate Sonic embeddings where tracks 20..40 are high-energy (0.90) and 0..20 are
+        // low-energy (0.10), bumping SONIC.export_epoch() through the real hydrate path.
+        for (i, sid) in song_ids.iter().enumerate() {
+            let is_high = i >= 20;
+            let vec = if is_high {
+                vec![1.0f32, 0.0, 0.0]
+            } else {
+                vec![0.0f32, 1.0, 0.0]
+            };
+            let row = TrackAudioFeatureRow {
+                file_key: file_key(1, &format!("{uid}/Band {i:02}/LP/01.flac")),
+                song_id: sid.clone(),
+                file_size: 1000,
+                file_mtime: 1_700_000_000,
+                analyzer_version: ANALYZER_VERSION,
+                bpm: Some(if is_high { 128.0 } else { 64.0 }),
+                camelot_key: Some("8A".into()),
+                energy: Some(if is_high { 0.90 } else { 0.10 }),
+                embedding_dim: 3,
+                embedding_f16: encode_f16_le(&vec),
+                error: None,
+                analyzed_at: String::new(),
+            };
+            TrackAudioFeatureRow::upsert(&db, &row).await.unwrap();
+        }
+        SONIC.hydrate_from_db(&db).await;
+        assert!(
+            SONIC.export_epoch() > epoch_before,
+            "hydrating embeddings must advance SONIC.export_epoch()"
+        );
+
+        // Resolving Drive Mix again WITHOUT invalidating catalog cache must miss MixPlanCache via
+        // sonic_export_epoch and recompute using the live SonicSnapshot.
+        let after = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            None,
+            &ctx,
+            "drive",
+            false,
+            now,
+        )
+        .await
+        .unwrap();
+        let after_ids: Vec<String> = after.tracks.iter().map(|t| t.song_id.clone()).collect();
+        let high_count_after = after_ids
+            .iter()
+            .filter(|id| {
+                id.rsplit('-')
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|idx| idx >= 20)
+            })
+            .count();
+        assert_ne!(
+            after_ids, before_ids,
+            "sonic_export_epoch change must invalidate cached Moment mix plan"
+        );
+        assert!(
+            high_count_after >= 16,
+            "Sonic-backed Drive Mix must strongly prefer high-energy tracks (got {high_count_after}/25)"
+        );
+        assert_eq!(
+            stub.asked().iter().filter(|p| p.as_str() == "/api/song").count(),
+            1,
+            "catalog cache should stay warm while MixPlanCache invalidates on sonic_export_epoch"
+        );
+
+        // Clean up global SONIC and catalog state so parallel tests remain isolated.
+        SONIC.remove_song_ids_in(&db, &song_ids).await;
+        crate::core::catalog::invalidate_user_catalog_cache(&uid);
     }
 }

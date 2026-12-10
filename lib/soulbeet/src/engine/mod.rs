@@ -1,10 +1,12 @@
 pub mod blender;
 pub mod catalog;
+pub mod content_class;
 pub mod contextual;
 pub mod deezer_radio;
 pub mod diversifier;
 pub mod freshness;
 pub mod listenbrainz_account;
+pub mod moment_mix;
 pub mod taste;
 #[cfg(test)]
 pub(crate) mod test_support;

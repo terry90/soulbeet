@@ -57,6 +57,36 @@ impl SonicSnapshot {
         self.song_ids.is_empty()
     }
 
+    /// Binary-searches the lexicographically sorted `song_ids` table for `song_id`.
+    pub fn index_of(&self, song_id: &str) -> Option<usize> {
+        self.song_ids
+            .binary_search_by(|id| id.as_str().cmp(song_id))
+            .ok()
+    }
+
+    pub fn get_vector(&self, song_id: &str) -> Option<&[f32]> {
+        let idx = self.index_of(song_id)?;
+        Some(self.vector_at(idx))
+    }
+
+    pub fn get_meta(&self, song_id: &str) -> Option<&SonicTrackMeta> {
+        let idx = self.index_of(song_id)?;
+        Some(self.meta_at(idx))
+    }
+
+    pub fn vector_at(&self, idx: usize) -> &[f32] {
+        let start = idx * self.dim;
+        &self.vectors[start..start + self.dim]
+    }
+
+    pub fn meta_at(&self, idx: usize) -> &SonicTrackMeta {
+        &self.meta[idx]
+    }
+
+    pub fn song_ids(&self) -> &[String] {
+        &self.song_ids
+    }
+
     /// Computes top-`k` nearest neighbors per song purely within this snapshot (outside any lock),
     /// using SIMD-friendly `dot_product_f32`.
     pub fn compute_top_neighbors(&self, k: usize) -> Vec<SonicNeighborsEntry> {
@@ -414,12 +444,8 @@ impl SonicIndex {
             };
         }
 
-        let snapshot = SonicSnapshot {
-            dim: self.dim,
-            song_ids: self.song_ids.clone(),
-            vectors: self.vectors.clone(),
-            meta: self.meta.clone(),
-        };
+        let all_ids: HashSet<String> = self.song_ids.iter().cloned().collect();
+        let snapshot = self.snapshot_for_songs(&all_ids);
         let entries = snapshot.compute_top_neighbors(k);
 
         SonicNeighborsResponse {
@@ -566,5 +592,34 @@ mod tests {
                 assert!(allowed_a.contains(&edge.neighbor_song_id));
             }
         }
+    }
+
+    #[test]
+    fn snapshot_accessors_lookup_sorted_vectors_and_meta() {
+        let mut idx = SonicIndex::new(2);
+        idx.upsert(entry("z-last", vec![0.0, 1.0], Some(140.0), Some("9B")));
+        idx.upsert(entry("a-first", vec![1.0, 0.0], Some(118.0), Some("8A")));
+        idx.upsert(entry("m-mid", vec![0.6, 0.8], Some(125.0), Some("7A")));
+
+        let allowed: HashSet<String> = ["z-last", "a-first", "m-mid"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let snap = idx.snapshot_for_songs(&allowed);
+
+        assert_eq!(snap.song_ids(), &["a-first", "m-mid", "z-last"]);
+        assert_eq!(snap.index_of("a-first"), Some(0));
+        assert_eq!(snap.index_of("m-mid"), Some(1));
+        assert_eq!(snap.index_of("z-last"), Some(2));
+        assert_eq!(snap.index_of("missing"), None);
+
+        assert_eq!(snap.get_vector("a-first"), Some(snap.vector_at(0)));
+        assert_eq!(snap.get_vector("z-last").unwrap(), &[0.0, 1.0]);
+        assert_eq!(snap.get_vector("missing"), None);
+
+        assert_eq!(snap.get_meta("m-mid"), Some(snap.meta_at(1)));
+        assert_eq!(snap.get_meta("m-mid").unwrap().bpm, Some(125.0));
+        assert_eq!(snap.get_meta("z-last").unwrap().camelot_key.as_deref(), Some("9B"));
+        assert_eq!(snap.get_meta("missing"), None);
     }
 }
