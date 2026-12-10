@@ -37,11 +37,11 @@ Requires Docker and Docker Compose (AMD64 and ARM64 supported).
 
 Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, YouTube Music, and local Sonic audio analysis for Endless playback (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`:
 
-| Tier | Release Tag | Included Extras |
-| :--- | :--- | :--- |
-| **light** | `:latest` | Lean baseline: beets (`musicbrainz`, `mbtwopass`). Endless uses music graph + metadata matching (`SONIC=false`). |
-| **medium** | `:latest-medium` | `light` + AcoustID fingerprinting (`chroma`, `fpcalc`). Keeps image lean (`SONIC=false`). |
-| **full** | `:latest-full` | `medium` + `mbenrich`, `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`, static `ffmpeg`, `/opt/ytdlp` (`YTDLP=true`), and `/opt/sonic` (`SONIC=true`: `onnxruntime` + `discogs-effnet-bsdynamic-1` local audio embeddings). |
+| Tier | Release Tag | Size | Included Extras |
+| :--- | :--- | :---: | :--- |
+| **light** | `:latest` | [![Docker Image Size (light)](https://img.shields.io/docker/image-size/docccccc/soulbeet/latest)](https://hub.docker.com/r/docccccc/soulbeet/tags) | Lean baseline: beets (`musicbrainz`, `mbtwopass`). Endless uses music graph + metadata matching (`SONIC=false`). |
+| **medium** | `:latest-medium` | [![Docker Image Size (medium)](https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-medium)](https://hub.docker.com/r/docccccc/soulbeet/tags) | `light` + AcoustID fingerprinting (`chroma`, `fpcalc`). Keeps image lean (`SONIC=false`). |
+| **full** | `:latest-full` | [![Docker Image Size (full)](https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-full)](https://hub.docker.com/r/docccccc/soulbeet/tags) | `medium` + `mbenrich`, `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`, static `ffmpeg`, `/opt/ytdlp` (`YTDLP=true`), and `/opt/sonic` (`SONIC=true`: `onnxruntime` + `discogs-effnet-bsdynamic-1` local audio embeddings). |
 
 See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NOTICE) for third-party model and binary licensing in the `:full` image (`discogs-effnet-bsdynamic-1.onnx` is licensed under CC-BY-NC-SA 4.0; Soulbeet's own source code remains MIT-licensed).
 
