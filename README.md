@@ -37,11 +37,36 @@ Requires Docker and Docker Compose (AMD64 and ARM64 supported).
 
 Want AcoustID fingerprinting (`:latest-medium`) or cover art, lyrics, ReplayGain, YouTube Music, and local Sonic audio analysis for Endless playback (`:latest-full`)? Set `SOULBEET_TAG=latest-medium` or `SOULBEET_TAG=latest-full` in `.env`:
 
-| Tier | Release Tag | Size | Included Extras |
-| :--- | :--- | :---: | :--- |
-| **light** | `:latest` | [![Docker Image Size (light)](https://img.shields.io/docker/image-size/docccccc/soulbeet/latest)](https://hub.docker.com/r/docccccc/soulbeet/tags) | Lean baseline: beets (`musicbrainz`, `mbtwopass`). Endless uses music graph + metadata matching (`SONIC=false`). |
-| **medium** | `:latest-medium` | [![Docker Image Size (medium)](https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-medium)](https://hub.docker.com/r/docccccc/soulbeet/tags) | `light` + AcoustID fingerprinting (`chroma`, `fpcalc`). Keeps image lean (`SONIC=false`). |
-| **full** | `:latest-full` | [![Docker Image Size (full)](https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-full)](https://hub.docker.com/r/docccccc/soulbeet/tags) | `medium` + `mbenrich`, `fetchart`, `embedart`, `lyrics`, `lastgenre`, `scrub`, `replaygain`, static `ffmpeg`, `/opt/ytdlp` (`YTDLP=true`), and `/opt/sonic` (`SONIC=true`: `onnxruntime` + `discogs-effnet-bsdynamic-1` local audio embeddings). |
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="80">Tier</th>
+      <th align="left" width="145">Release Tag</th>
+      <th align="center" width="185">Image Size</th>
+      <th align="left">Included Extras</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>light</strong></td>
+      <td><code>:latest</code></td>
+      <td align="center" width="185"><a href="https://hub.docker.com/r/docccccc/soulbeet/tags"><img src="https://img.shields.io/docker/image-size/docccccc/soulbeet/latest?style=for-the-badge&amp;label=size" alt="Docker Image Size (light)" /></a></td>
+      <td>Lean baseline: beets (<code>musicbrainz</code>, <code>mbtwopass</code>). Endless uses music graph + metadata matching (<code>SONIC=false</code>).</td>
+    </tr>
+    <tr>
+      <td><strong>medium</strong></td>
+      <td><code>:latest-medium</code></td>
+      <td align="center" width="185"><a href="https://hub.docker.com/r/docccccc/soulbeet/tags"><img src="https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-medium?style=for-the-badge&amp;label=size" alt="Docker Image Size (medium)" /></a></td>
+      <td><code>light</code> + AcoustID fingerprinting (<code>chroma</code>, <code>fpcalc</code>). Keeps image lean (<code>SONIC=false</code>).</td>
+    </tr>
+    <tr>
+      <td><strong>full</strong></td>
+      <td><code>:latest-full</code></td>
+      <td align="center" width="185"><a href="https://hub.docker.com/r/docccccc/soulbeet/tags"><img src="https://img.shields.io/docker/image-size/docccccc/soulbeet/latest-full?style=for-the-badge&amp;label=size" alt="Docker Image Size (full)" /></a></td>
+      <td><code>medium</code> + <code>mbenrich</code>, <code>fetchart</code>, <code>embedart</code>, <code>lyrics</code>, <code>lastgenre</code>, <code>scrub</code>, <code>replaygain</code>, static <code>ffmpeg</code>, <code>/opt/ytdlp</code> (<code>YTDLP=true</code>), and <code>/opt/sonic</code> (<code>SONIC=true</code>: <code>onnxruntime</code> + <code>discogs-effnet-bsdynamic-1</code> local audio embeddings).</td>
+    </tr>
+  </tbody>
+</table>
 
 See [Beets plugins](docs/beets-plugins.md) for full tier details and [NOTICE](NOTICE) for third-party model and binary licensing in the `:full` image (`discogs-effnet-bsdynamic-1.onnx` is licensed under CC-BY-NC-SA 4.0; Soulbeet's own source code remains MIT-licensed).
 
