@@ -1241,7 +1241,7 @@ pub async fn get_contextual_mix_playlist(
 pub async fn refresh_contextual_mix(
     slug: String,
 ) -> Result<shared::recommendation::ContextualMixPlaylist, ServerFnError> {
-    crate::core::contextual::invalidate_library_snapshot_cache(&auth.0.user_id);
+    crate::core::catalog::invalidate_user_catalog_cache(&auth.0.user_id);
     let now = chrono::Utc::now();
     let playlist = crate::core::contextual::resolve_contextual_mix_playlist_in(
         &crate::db::DB,
@@ -1764,16 +1764,21 @@ async fn build_discovery_seen_set_in(
 ) -> Result<std::collections::HashSet<String>, Failure> {
     use crate::models::contextual::DiscoveryRejectionRow;
     use crate::models::deletion_review::DeletionReviewRow;
-    use crate::models::discovery_history::DiscoveryHistoryRow;
+    use crate::models::discovery_history::{DiscoveryHistoryRow, DISCOVERY_HISTORY_COOLDOWN_DAYS};
     use crate::models::discovery_search_miss;
     use shared::recommendation::canonicalize_stored_track_key;
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    // Past discovery suggestions
-    let history_keys = DiscoveryHistoryRow::get_suggested_keys_in(db, user_id)
-        .await
-        .map_err(|e| run_database_failure(Stage::Input, e))?;
+    // Past discovery suggestions (permanent for removed/rejected/promoted, 90-day cooldown for
+    // expired/suggested, matching `recommend::generate_in`).
+    let history_keys = DiscoveryHistoryRow::active_exclusion_keys_in(
+        db,
+        user_id,
+        DISCOVERY_HISTORY_COOLDOWN_DAYS,
+    )
+    .await
+    .map_err(|e| run_database_failure(Stage::Input, e))?;
     info!(
         "Loaded {} tracks from discovery history",
         history_keys.len()
@@ -1820,6 +1825,23 @@ async fn build_discovery_seen_set_in(
     seen.extend(live_library);
 
     Ok(seen)
+}
+
+/// Decides whether a candidate batch is stale enough (over 60% skipped as already seen, or
+/// zero queued after skipping seen rows) to trigger an inline recommendation regeneration so
+/// profiles do not starve on leftover stale candidate rows.
+#[cfg(feature = "server")]
+fn should_regenerate_stale_batch(
+    candidates_len: usize,
+    skipped_seen: usize,
+    queued_len: usize,
+    remaining: usize,
+    already_regenerated: bool,
+) -> bool {
+    if already_regenerated || candidates_len == 0 || queued_len >= remaining {
+        return false;
+    }
+    skipped_seen * 10 > candidates_len * 6 || (queued_len == 0 && skipped_seen > 0)
 }
 
 #[cfg(feature = "server")]
@@ -1993,8 +2015,8 @@ pub async fn generate_discovery_playlist_for_profiles(
         // Each attempt searches Soulseek, downloads, and imports. Tracks that fail
         // at any stage are added to `seen` so the next attempt skips them.
         let mut regenerated = false;
-        for _attempt in 0..3u32 {
-            stats.attempts += 1;
+        let mut attempt = 0u32;
+        while attempt < 3 {
             let remaining = tracks_per_profile.saturating_sub(profile_downloads as usize);
             if remaining == 0 {
                 break;
@@ -2052,6 +2074,7 @@ pub async fn generate_discovery_playlist_for_profiles(
 
             // Phase 1: Search and queue downloads
             let mut queued: Vec<QueuedTrack> = Vec::new();
+            let mut batch_skipped_seen: usize = 0;
 
             // Over-queue by 50% to absorb import failures without another retry round
             let queue_target = remaining + remaining.div_ceil(2);
@@ -2064,6 +2087,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                 let key = seen_key(&candidate.artist, &candidate.track);
                 if seen.contains(&key) {
                     stats.candidates_skipped_seen += 1;
+                    batch_skipped_seen += 1;
                     // Used, so the next attempt draws other candidates in its place.
                     DiscoveryCandidateRow::mark_used(
                         user_id,
@@ -2248,16 +2272,70 @@ pub async fn generate_discovery_playlist_for_profiles(
                 }
             }
 
+            if should_regenerate_stale_batch(
+                candidates.len(),
+                batch_skipped_seen,
+                queued.len(),
+                remaining,
+                regenerated,
+            ) && engine_issue.is_none()
+            {
+                regenerated = true;
+                update_progress(
+                    user_id,
+                    &profile_name,
+                    shared::navidrome::ProfilePhase::GeneratingRecommendations,
+                    0,
+                    0,
+                )
+                .await;
+                info!(
+                    "{}: {}/{} candidates skipped as seen (queued {}/{}), regenerating pool inline",
+                    profile_name,
+                    batch_skipped_seen,
+                    candidates.len(),
+                    queued.len(),
+                    remaining
+                );
+                match generate_recommendations_for_user(user_id, *profile).await {
+                    Ok(count) => {
+                        info!("Regenerated {} fresh candidates for {}", count, profile_name)
+                    }
+                    Err(f) => {
+                        warn!(
+                            "{} inline engine refresh failed: {}",
+                            profile_name,
+                            crate::core::logged(&f)
+                        );
+                        engine_issue = Some(f);
+                    }
+                }
+                if queued.is_empty() {
+                    if engine_issue.is_some() {
+                        break;
+                    }
+                    // Retry immediately with the freshly generated pool without burning an attempt.
+                    continue;
+                }
+            }
+
             if queued.is_empty() {
+                stats.attempts += 1;
+                if batch_skipped_seen > 0 {
+                    attempt += 1;
+                    continue;
+                }
                 break;
             }
+            stats.attempts += 1;
+            attempt += 1;
 
             // Phase 2: Wait for downloads to complete, then move to Discovery/
             info!(
                 "{}: {} downloads queued, waiting for completion (attempt {})...",
                 profile_name,
                 queued.len(),
-                _attempt + 1,
+                attempt,
             );
             let download_base = crate::config::CONFIG.download_path().clone();
 
@@ -2514,7 +2592,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                 profile_name,
                 profile_downloads,
                 tracks_per_profile,
-                _attempt + 1
+                attempt
             );
         } // end retry loop
 
@@ -2672,10 +2750,10 @@ async fn scan_reconcile_after_imports(user_id: &str, imported: u32) {
         let navidrome = crate::core::index::ServerNavidrome;
         let user = UserId::new(user_id);
         if scan_imports(&crate::db::DB, &navidrome, &user, &navi, imported).await {
-            crate::core::contextual::invalidate_library_snapshot_cache(user_id);
+            crate::core::catalog::invalidate_user_catalog_cache(user_id);
             match DiscoveryTrackRow::pending_for_user_in(&crate::db::DB, user_id).await {
                 Ok(mut pending) if !pending.is_empty() => {
-                    match crate::core::contextual::fetch_all_songs_native(&navi).await {
+                    match crate::core::catalog::fetch_all_songs_native(&navi).await {
                         Ok(library) => {
                             let cleared =
                                 crate::core::contextual::clear_stale_discovery_song_ids_in(
@@ -2859,6 +2937,15 @@ async fn generate_seasonal_packs_scoped(
             .await?;
             if gen.total_imported > 0 {
                 scan_reconcile_after_imports(user_id, gen.total_imported).await;
+                crate::events::notify_user(
+                    &UserId::new(user_id),
+                    &[
+                        shared::events::StateDomain::Library,
+                        shared::events::StateDomain::Mixes,
+                    ],
+                    None,
+                    None,
+                );
             }
             Ok::<_, Failure>(gen)
         })
@@ -6342,5 +6429,21 @@ mod tests {
         )
         .await;
         assert!(disabled.is_empty());
+    }
+
+    #[test]
+    fn should_regenerate_stale_batch_detects_over_60_pct_seen_and_prevents_loops() {
+        // 19 of 30 (63%) skipped as seen with fewer queued than remaining -> regenerate.
+        assert!(super::should_regenerate_stale_batch(30, 19, 4, 10, false));
+        // Exactly 60% (18 of 30) with non-zero queued -> do not regenerate yet.
+        assert!(!super::should_regenerate_stale_batch(30, 18, 4, 10, false));
+        // Zero queued after skipping at least one seen row -> regenerate even if <= 60%.
+        assert!(super::should_regenerate_stale_batch(10, 2, 0, 5, false));
+        // Already satisfied remaining target -> no regen needed.
+        assert!(!super::should_regenerate_stale_batch(30, 20, 10, 10, false));
+        // Already regenerated once -> strictly bounded, never loop.
+        assert!(!super::should_regenerate_stale_batch(30, 30, 0, 10, true));
+        // Empty batch -> handled by empty-pool branch.
+        assert!(!super::should_regenerate_stale_batch(0, 0, 0, 10, false));
     }
 }

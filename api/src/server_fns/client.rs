@@ -307,35 +307,15 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
     // Only surface non-empty active seasonal mixes; fail gracefully to empty if Navidrome is
     // unlinked, unreachable, or slow so bootstrap stays fast.
     let active_seasonal_packs = if navidrome.is_some() && settings.discovery_seasonal_enabled {
-        let mixes_fut = crate::core::contextual::list_active_contextual_mixes_in(
+        let seasonal_fut = crate::core::contextual::list_active_seasonal_packs_in(
             &crate::db::DB,
             &ServerNavidrome,
             crate::config::CONFIG.navidrome_music_path(),
             &auth.0,
             chrono::Utc::now(),
-            None,
-            None,
-            None,
         );
-        match tokio::time::timeout(std::time::Duration::from_secs(3), mixes_fut).await {
-            Ok(Ok(mixes)) => mixes
-                .into_iter()
-                .filter(|m| {
-                    m.kind == shared::recommendation::ContextualMixKind::Seasonal
-                        && m.track_count > 0
-                })
-                .map(|m| shared::client::SeasonalPackSummary {
-                    title: shared::recommendation::canonical_mix_title(
-                        &m.slug,
-                        Some(&m.i18n_key),
-                        m.custom_name.as_deref(),
-                    ),
-                    slug: m.slug,
-                    subtitle: m.custom_description.unwrap_or_default(),
-                    track_count: m.track_count,
-                    local_ratio: m.local_pct.map(|p| f32::from(p) / 100.0).unwrap_or(0.0),
-                })
-                .collect(),
+        match tokio::time::timeout(std::time::Duration::from_secs(3), seasonal_fut).await {
+            Ok(Ok(packs)) => packs,
             Ok(Err(e)) => {
                 tracing::warn!(
                     "Could not load active seasonal packs during bootstrap for user {}: {}",

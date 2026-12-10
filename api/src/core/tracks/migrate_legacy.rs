@@ -2013,6 +2013,16 @@ pub(crate) async fn migrate_legacy_folder(
         );
     }
 
+    if linked_count > 0 || removed_source_count > 0 {
+        crate::events::notify_all_users(
+            &[
+                shared::events::StateDomain::Library,
+                shared::events::StateDomain::Mixes,
+            ],
+            None,
+        );
+    }
+
     Ok(MigrateLegacyReport {
         legacy_path: req.legacy_path,
         dry_run: false,

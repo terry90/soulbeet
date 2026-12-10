@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use shared::endless::{SonicNeighborEdge, SonicNeighborsEntry, SonicNeighborsResponse};
+use shared::endless::{SonicNeighborEdge, SonicNeighborsEntry};
+#[cfg(test)]
+use shared::endless::SonicNeighborsResponse;
 
-use super::features::{dot_product, dot_product_f32, l2_normalize};
+use super::features::{dot_product_f32, l2_normalize};
 
 /// Default number of nearest neighbors exported per track for offline/client graph sync.
 pub const DEFAULT_TOP_NEIGHBORS_K: usize = 15;
@@ -287,26 +289,47 @@ impl SonicIndex {
         }
     }
 
-    /// Returns up to `k` tracks with the highest cosine similarity to `query`, excluding any
-    /// `song_id` present in `exclude`, sorted descending by similarity.
+    /// Returns up to `k` tracks within `allowed` with the highest cosine similarity to `query`,
+    /// excluding any `song_id` present in `exclude`, sorted descending by similarity.
     pub fn top_k_similar(
         &self,
         query: &[f32],
         k: usize,
+        allowed: &HashSet<&str>,
         exclude: &HashSet<&str>,
     ) -> Vec<(String, f32)> {
-        if self.dim == 0 || query.len() != self.dim || k == 0 || self.song_ids.is_empty() {
+        if self.dim == 0
+            || query.len() != self.dim
+            || k == 0
+            || self.song_ids.is_empty()
+            || allowed.is_empty()
+            || !query.iter().all(|v| v.is_finite())
+        {
             return Vec::new();
         }
 
-        let mut scored: Vec<(usize, f32)> = Vec::with_capacity(self.song_ids.len());
-        for (idx, song_id) in self.song_ids.iter().enumerate() {
-            if exclude.contains(song_id.as_str()) {
-                continue;
+        let mut scored: Vec<(usize, f32)> = Vec::with_capacity(allowed.len().min(self.song_ids.len()));
+        if allowed.len() < self.song_ids.len() {
+            for &song_id in allowed {
+                if exclude.contains(song_id) {
+                    continue;
+                }
+                if let Some(&idx) = self.id_to_idx.get(song_id) {
+                    let start = idx * self.dim;
+                    let sim = dot_product_f32(query, &self.vectors[start..start + self.dim]);
+                    scored.push((idx, sim));
+                }
             }
-            let start = idx * self.dim;
-            let sim = dot_product(query, &self.vectors[start..start + self.dim]);
-            scored.push((idx, sim));
+        } else {
+            for (idx, song_id) in self.song_ids.iter().enumerate() {
+                let id = song_id.as_str();
+                if !allowed.contains(id) || exclude.contains(id) {
+                    continue;
+                }
+                let start = idx * self.dim;
+                let sim = dot_product_f32(query, &self.vectors[start..start + self.dim]);
+                scored.push((idx, sim));
+            }
         }
 
         scored.sort_by(|a, b| {
@@ -327,12 +350,13 @@ impl SonicIndex {
             return None;
         }
         let vec = self.get_vector(song_id)?;
-        Some(dot_product(query, vec))
+        let sim = dot_product_f32(query, vec);
+        Some(if sim.is_finite() { sim } else { 0.0 })
     }
 
-    /// Copies only the songs present in `allowed` into an owned [`SonicSnapshot`] so callers can
-    /// release the read lock immediately and compute top-K neighbors off-thread purely within the
-    /// allowed song set.
+    /// Copies only the songs present in `allowed` into an owned [`SonicSnapshot`] sorted
+    /// lexicographically by `song_id`, so callers can release the read lock immediately and
+    /// run deterministic off-thread math purely within the allowed song set.
     pub fn snapshot_for_songs(&self, allowed: &HashSet<String>) -> SonicSnapshot {
         if self.is_empty() || self.dim == 0 || allowed.is_empty() {
             return SonicSnapshot {
@@ -343,29 +367,30 @@ impl SonicIndex {
             };
         }
 
-        let capacity = allowed.len().min(self.song_ids.len());
-        let mut song_ids = Vec::with_capacity(capacity);
-        let mut vectors = Vec::with_capacity(capacity * self.dim);
-        let mut meta = Vec::with_capacity(capacity);
-
+        let mut matched: Vec<usize> = Vec::with_capacity(allowed.len().min(self.song_ids.len()));
         if allowed.len() < self.song_ids.len() {
             for id in allowed {
                 if let Some(&idx) = self.id_to_idx.get(id) {
-                    let start = idx * self.dim;
-                    song_ids.push(self.song_ids[idx].clone());
-                    vectors.extend_from_slice(&self.vectors[start..start + self.dim]);
-                    meta.push(self.meta[idx].clone());
+                    matched.push(idx);
                 }
             }
         } else {
             for (idx, id) in self.song_ids.iter().enumerate() {
                 if allowed.contains(id) {
-                    let start = idx * self.dim;
-                    song_ids.push(id.clone());
-                    vectors.extend_from_slice(&self.vectors[start..start + self.dim]);
-                    meta.push(self.meta[idx].clone());
+                    matched.push(idx);
                 }
             }
+        }
+        matched.sort_unstable_by(|&a, &b| self.song_ids[a].cmp(&self.song_ids[b]));
+
+        let mut song_ids = Vec::with_capacity(matched.len());
+        let mut vectors = Vec::with_capacity(matched.len() * self.dim);
+        let mut meta = Vec::with_capacity(matched.len());
+        for idx in matched {
+            let start = idx * self.dim;
+            song_ids.push(self.song_ids[idx].clone());
+            vectors.extend_from_slice(&self.vectors[start..start + self.dim]);
+            meta.push(self.meta[idx].clone());
         }
 
         SonicSnapshot {
@@ -377,7 +402,9 @@ impl SonicIndex {
     }
 
     /// Exports the precomputed top-`k` nearest neighbors per indexed song, sorted descending by
-    /// similarity. Pass `0` to omit neighbor edges while still exporting per-track metadata.
+    /// similarity. Test-only: production code must use [`Self::snapshot_for_songs`] to isolate
+    /// per-user song sets.
+    #[cfg(test)]
     pub fn export_top_neighbors(&self, k: usize) -> SonicNeighborsResponse {
         if self.is_empty() {
             return SonicNeighborsResponse {
@@ -484,11 +511,19 @@ mod tests {
         assert!((idx.cosine_to(&query, "a").unwrap() - 1.0).abs() < 1e-5);
         assert!((idx.cosine_to(&query, "d").unwrap() + 1.0).abs() < 1e-5);
 
+        let allowed: HashSet<&str> = ["a", "b", "c", "d"].into_iter().collect();
         let exclude: HashSet<&str> = ["a"].into_iter().collect();
-        let top2 = idx.top_k_similar(&query, 2, &exclude);
+        let top2 = idx.top_k_similar(&query, 2, &allowed, &exclude);
         assert_eq!(top2.len(), 2);
         assert_eq!(top2[0].0, "b");
         assert_eq!(top2[1].0, "c");
+
+        // Scoping `allowed` strictly isolates results to the caller's songs.
+        let scoped: HashSet<&str> = ["a", "c", "d"].into_iter().collect();
+        let scoped_top = idx.top_k_similar(&query, 2, &scoped, &exclude);
+        assert_eq!(scoped_top.len(), 2);
+        assert_eq!(scoped_top[0].0, "c");
+        assert_eq!(scoped_top[1].0, "d");
 
         let graph = idx.export_top_neighbors(2);
         assert!(graph.available);
@@ -514,13 +549,15 @@ mod tests {
         idx.upsert(entry("b1", vec![0.999, 0.044], Some(120.0), Some("8A")));
         idx.upsert(entry("b2", vec![0.998, 0.063], Some(120.0), Some("8A")));
 
-        let allowed_a: HashSet<String> = ["a1".into(), "a2".into()].into_iter().collect();
+        let allowed_a: HashSet<String> = ["a2".into(), "a1".into()].into_iter().collect();
         let snap_a = idx.snapshot_for_songs(&allowed_a);
         assert_eq!(snap_a.len(), 2);
 
         let entries_a = snap_a.compute_top_neighbors(1);
         assert_eq!(entries_a.len(), 2);
+        // Lexicographic ordering guarantees deterministic output independent of HashSet iteration.
         assert_eq!(entries_a[0].song_id, "a1");
+        assert_eq!(entries_a[1].song_id, "a2");
         assert_eq!(entries_a[0].neighbors.len(), 1);
         assert_eq!(entries_a[0].neighbors[0].neighbor_song_id, "a2");
         for e in &entries_a {

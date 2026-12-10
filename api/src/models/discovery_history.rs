@@ -2,9 +2,16 @@ use serde::{Deserialize, Serialize};
 use shared::recommendation::canonical_track_key;
 
 #[cfg(feature = "server")]
+use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+#[cfg(feature = "server")]
 use crate::db::DB;
 #[cfg(feature = "server")]
 use uuid::Uuid;
+
+/// Cooldown window (in days) before an expired or previously suggested discovery track may be
+/// surfaced again. Permanently removed, rejected, or promoted tracks are never resurfaced.
+#[cfg(feature = "server")]
+pub(crate) const DISCOVERY_HISTORY_COOLDOWN_DAYS: i64 = 90;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "server", derive(sqlx::FromRow))]
@@ -38,6 +45,8 @@ impl DiscoveryHistoryRow {
 
     /// Update the outcome for a track (e.g., promoted, removed, expired), matching
     /// canonically so punctuation, diacritic, and edition differences match existing rows.
+    /// Never downgrades an already-permanent outcome (`removed`, `rejected`, `promoted`) back to
+    /// `expired`.
     pub(crate) async fn update_outcome_in(
         db: &sqlx::SqlitePool,
         user_id: &str,
@@ -46,15 +55,19 @@ impl DiscoveryHistoryRow {
         outcome: &str,
     ) -> Result<(), String> {
         let target = seen_key(artist, track);
-        let rows = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT id, artist, track FROM discovery_history WHERE user_id = ?",
+        let setting_expired = outcome.trim().eq_ignore_ascii_case("expired");
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT id, artist, track, outcome FROM discovery_history WHERE user_id = ?",
         )
         .bind(user_id)
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
-        for (id, row_artist, row_track) in rows {
+        for (id, row_artist, row_track, existing_outcome) in rows {
             if seen_key(&row_artist, &row_track) == target {
+                if setting_expired && is_permanent_outcome(&existing_outcome) {
+                    continue;
+                }
                 sqlx::query("UPDATE discovery_history SET outcome = ? WHERE id = ?")
                     .bind(outcome)
                     .bind(&id)
@@ -66,11 +79,7 @@ impl DiscoveryHistoryRow {
         Ok(())
     }
 
-    /// Check if a track was ever suggested to this user (in any profile, any batch).
-    pub async fn was_suggested(user_id: &str, artist: &str, track: &str) -> Result<bool, String> {
-        Self::was_suggested_in(&DB, user_id, artist, track).await
-    }
-
+    #[cfg(test)]
     pub(crate) async fn was_suggested_in(
         db: &sqlx::SqlitePool,
         user_id: &str,
@@ -88,13 +97,7 @@ impl DiscoveryHistoryRow {
         Ok(rows.iter().any(|(a, t)| seen_key(a, t) == target))
     }
 
-    /// Every track ever suggested to the user, as `seen_key`s.
-    pub async fn get_suggested_keys(
-        user_id: &str,
-    ) -> Result<std::collections::HashSet<String>, String> {
-        Self::get_suggested_keys_in(&DB, user_id).await
-    }
-
+    #[cfg(test)]
     pub(crate) async fn get_suggested_keys_in(
         db: &sqlx::SqlitePool,
         user_id: &str,
@@ -108,6 +111,66 @@ impl DiscoveryHistoryRow {
         .map_err(|e| e.to_string())?;
         Ok(rows.iter().map(|(a, t)| seen_key(a, t)).collect())
     }
+
+    /// Returns canonical track keys that must be excluded from new discovery recommendations and
+    /// downloads:
+    /// - `removed`, `rejected`, and `promoted` outcomes are excluded permanently.
+    /// - `expired` and `suggested` outcomes are excluded for `cooldown_days` from `created_at`.
+    pub(crate) async fn active_exclusion_keys_in(
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+        cooldown_days: i64,
+    ) -> Result<std::collections::HashSet<String>, String> {
+        Self::active_exclusion_keys_at_in(db, user_id, cooldown_days, Utc::now()).await
+    }
+
+    pub(crate) async fn active_exclusion_keys_at_in(
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+        cooldown_days: i64,
+        now: DateTime<Utc>,
+    ) -> Result<std::collections::HashSet<String>, String> {
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT artist, track, outcome, created_at FROM discovery_history WHERE user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        let cutoff = now - Duration::days(cooldown_days.max(0));
+        let mut keys = std::collections::HashSet::with_capacity(rows.len());
+        for (artist, track, outcome, created_at) in rows {
+            let still_in_cooldown = if is_permanent_outcome(&outcome) {
+                true
+            } else {
+                parse_history_timestamp(&created_at).is_none_or(|ts| ts >= cutoff)
+            };
+            if still_in_cooldown {
+                keys.insert(seen_key(&artist, &track));
+            }
+        }
+        Ok(keys)
+    }
+}
+
+#[cfg(feature = "server")]
+fn is_permanent_outcome(outcome: &str) -> bool {
+    matches!(
+        outcome.trim().to_ascii_lowercase().as_str(),
+        "removed" | "rejected" | "promoted"
+    )
+}
+
+#[cfg(feature = "server")]
+fn parse_history_timestamp(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    DateTime::parse_from_rfc3339(trimmed)
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f")
+                .map(|naive| naive.and_utc())
+        })
+        .ok()
 }
 
 /// The canonical key a Discovery run dedupes a track by. History, deletions, rejections,
@@ -213,5 +276,53 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(outcome, "removed");
+    }
+
+    #[tokio::test]
+    async fn active_exclusion_keys_enforce_permanent_removals_and_90_day_cooldown() {
+        let db = test_db::migrated().await;
+        let now = Utc::now();
+        let recent = (now - Duration::days(30)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let old = (now - Duration::days(120)).format("%Y-%m-%d %H:%M:%S").to_string();
+
+        for (id, artist, track, outcome, created_at) in [
+            ("h1", "Artist A", "Removed Old", "removed", old.as_str()),
+            ("h2", "Artist B", "Rejected Old", "rejected", old.as_str()),
+            ("h3", "Artist C", "Promoted Old", "promoted", old.as_str()),
+            ("h4", "Artist D", "Expired Recent", "expired", recent.as_str()),
+            ("h5", "Artist E", "Expired Old", "expired", old.as_str()),
+            ("h6", "Artist F", "Suggested Recent", "suggested", recent.as_str()),
+            ("h7", "Artist G", "Suggested Old", "suggested", old.as_str()),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_history (id, user_id, artist, track, profile, outcome, created_at) \
+                 VALUES (?, 'alice', ?, ?, 'Balanced', ?, ?)",
+            )
+            .bind(id)
+            .bind(artist)
+            .bind(track)
+            .bind(outcome)
+            .bind(created_at)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        let excluded = DiscoveryHistoryRow::active_exclusion_keys_at_in(
+            &db,
+            "alice",
+            DISCOVERY_HISTORY_COOLDOWN_DAYS,
+            now,
+        )
+        .await
+        .unwrap();
+
+        assert!(excluded.contains(&seen_key("Artist A", "Removed Old")));
+        assert!(excluded.contains(&seen_key("Artist B", "Rejected Old")));
+        assert!(excluded.contains(&seen_key("Artist C", "Promoted Old")));
+        assert!(excluded.contains(&seen_key("Artist D", "Expired Recent")));
+        assert!(excluded.contains(&seen_key("Artist F", "Suggested Recent")));
+        assert!(!excluded.contains(&seen_key("Artist E", "Expired Old")));
+        assert!(!excluded.contains(&seen_key("Artist G", "Suggested Old")));
     }
 }

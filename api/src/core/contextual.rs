@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Timelike, Utc};
+use shared::client::SeasonalPackSummary;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::navidrome::{DiscoveryStatus, DiscoveryTrack};
 use shared::recommendation::{
@@ -26,15 +27,19 @@ use shared::recommendation::{
 #[cfg(test)]
 use shared::recommendation::{SeedRadioRequest, SeedRadioResponse};
 use soulbeet::engine::contextual::MAX_TRACKS_PER_ARTIST;
-use soulbeet::navidrome::models::{NativeBrowseSong, SubsonicNamedGenre, SubsonicSong};
+#[cfg(test)]
+use soulbeet::navidrome::models::SubsonicNamedGenre;
+use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::navidrome::{filepath_rules, NavidromeClient, PlaylistMeta, SmartPlaylistChange};
 #[cfg(test)]
 use soulbeet::MusicKnowledge;
-use soulbeet::NavidromeError;
 use sqlx::SqlitePool;
 use tracing::{info, warn};
 
 use crate::auth::{UserCtx, UserId};
+use crate::core::catalog::{
+    fetch_user_catalog_cached, load_recently_deleted_song_ids, UserCatalog,
+};
 use crate::core::database_failure;
 use crate::core::discovery::{expires_at_with_seasonal, parse_profiles, SeasonalExpiryLookup};
 use crate::core::index::NavidromeOf;
@@ -47,16 +52,191 @@ use crate::models::navidrome_library::NavidromeLibraryRow;
 use crate::models::user_settings::UserSettings;
 use crate::services::NavidromeLookupError;
 
-const LIBRARY_SNAPSHOT_TTL: Duration = Duration::from_secs(45);
-const MAX_CACHED_LIBRARY_USERS: usize = 64;
+const MIX_PLAN_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_CACHED_MIX_PLANS: usize = 512;
 
-struct CachedLibrarySnapshot {
-    songs: Arc<Vec<SubsonicSong>>,
-    fetched_at: Instant,
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MixPlanCacheKey {
+    user_id: String,
+    slug: String,
+    date_key: String,
+    catalog_generation: u64,
+    pending_fp: u64,
+    def_fp: u64,
+    deleted_fp: u64,
 }
 
-static LIBRARY_SNAPSHOT_CACHE: LazyLock<Mutex<HashMap<(String, String), CachedLibrarySnapshot>>> =
-    LazyLock::new(Default::default);
+struct CachedMixPlan {
+    tracks: Arc<Vec<ContextualMixTrack>>,
+    cached_at: Instant,
+}
+
+#[derive(Default)]
+struct MixPlanCacheState {
+    entries: HashMap<MixPlanCacheKey, CachedMixPlan>,
+    user_epochs: HashMap<String, u64>,
+    global_epoch: u64,
+}
+
+impl MixPlanCacheState {
+    fn token_for(&self, user_id: &str) -> (u64, u64) {
+        (
+            self.global_epoch,
+            self.user_epochs.get(user_id).copied().unwrap_or(0),
+        )
+    }
+}
+
+static MIX_PLAN_CACHE: LazyLock<Mutex<MixPlanCacheState>> = LazyLock::new(Default::default);
+
+/// Drops cached contextual and rolling mix tracklists for `user_id`.
+pub(crate) fn invalidate_mix_plan_cache(user_id: &str) {
+    let mut state = MIX_PLAN_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let entry = state.user_epochs.entry(user_id.to_string()).or_insert(0);
+    *entry = entry.wrapping_add(1);
+    state.entries.retain(|k, _| k.user_id != user_id);
+}
+
+/// Drops all cached contextual and rolling mix tracklists across all users.
+pub(crate) fn invalidate_all_mix_plan_caches() {
+    let mut state = MIX_PLAN_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    state.global_epoch = state.global_epoch.wrapping_add(1);
+    state.entries.clear();
+}
+
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+fn fnv_write_bytes(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(FNV_PRIME);
+}
+
+fn fnv_write_u64(hash: &mut u64, value: u64) {
+    fnv_write_bytes(hash, &value.to_le_bytes());
+}
+
+fn fingerprint_pending(pending: &[DiscoveryTrack]) -> u64 {
+    let mut h = FNV_OFFSET_BASIS;
+    fnv_write_u64(&mut h, pending.len() as u64);
+    for dt in pending {
+        fnv_write_bytes(&mut h, dt.id.as_bytes());
+        fnv_write_bytes(&mut h, dt.song_id.as_deref().unwrap_or("").as_bytes());
+        fnv_write_bytes(&mut h, dt.artist.as_bytes());
+        fnv_write_bytes(&mut h, dt.title.as_bytes());
+        fnv_write_bytes(&mut h, dt.album.as_bytes());
+        fnv_write_bytes(&mut h, dt.path.as_bytes());
+        fnv_write_bytes(&mut h, dt.profile.as_bytes());
+        fnv_write_bytes(&mut h, dt.pack_slug.as_deref().unwrap_or("").as_bytes());
+        fnv_write_u64(&mut h, u64::from(dt.rating.unwrap_or(0)));
+        fnv_write_u64(&mut h, u64::from(dt.exclude_from_core_taste));
+        fnv_write_bytes(&mut h, dt.culture_bucket.as_deref().unwrap_or("").as_bytes());
+        if let Some(ref reason) = dt.reason {
+            fnv_write_u64(&mut h, 1);
+            if let Ok(json) = serde_json::to_vec(reason.as_ref()) {
+                fnv_write_bytes(&mut h, &json);
+            }
+        } else {
+            fnv_write_u64(&mut h, 0);
+        }
+    }
+    h
+}
+
+fn fingerprint_definition(def: &ContextualMixDefinition) -> u64 {
+    let mut h = FNV_OFFSET_BASIS;
+    fnv_write_bytes(&mut h, def.slug.as_bytes());
+    fnv_write_bytes(&mut h, def.kind.as_str().as_bytes());
+    fnv_write_u64(&mut h, u64::from(def.target_tracks));
+    fnv_write_u64(&mut h, u64::from(def.owned_ratio.to_bits()));
+    fnv_write_u64(&mut h, def.theme_tags.len() as u64);
+    for tag in &def.theme_tags {
+        fnv_write_bytes(&mut h, tag.as_bytes());
+    }
+    fnv_write_u64(&mut h, def.international_queries.len() as u64);
+    for query in &def.international_queries {
+        fnv_write_bytes(&mut h, query.as_bytes());
+    }
+    if let Some(ref rules) = def.selection_rules {
+        fnv_write_u64(&mut h, 1);
+        if let Ok(json) = serde_json::to_vec(rules) {
+            fnv_write_bytes(&mut h, &json);
+        }
+    } else {
+        fnv_write_u64(&mut h, 0);
+    }
+    h
+}
+
+fn fingerprint_deleted(deleted: &HashSet<String>) -> u64 {
+    let mut ids: Vec<&str> = deleted.iter().map(String::as_str).collect();
+    ids.sort_unstable();
+    let mut h = FNV_OFFSET_BASIS;
+    fnv_write_u64(&mut h, ids.len() as u64);
+    for id in ids {
+        fnv_write_bytes(&mut h, id.as_bytes());
+    }
+    h
+}
+
+enum MixPlanLookup {
+    Hit(Arc<Vec<ContextualMixTrack>>),
+    Miss((u64, u64)),
+}
+
+fn lookup_cached_mix_plan(key: &MixPlanCacheKey, now: Instant) -> MixPlanLookup {
+    let mut state = MIX_PLAN_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(entry) = state.entries.get(key) {
+        if now.saturating_duration_since(entry.cached_at) < MIX_PLAN_CACHE_TTL {
+            return MixPlanLookup::Hit(Arc::clone(&entry.tracks));
+        }
+    }
+    state
+        .entries
+        .retain(|_, v| now.saturating_duration_since(v.cached_at) < MIX_PLAN_CACHE_TTL);
+    MixPlanLookup::Miss(state.token_for(&key.user_id))
+}
+
+fn store_cached_mix_plan(
+    key: MixPlanCacheKey,
+    token_before: (u64, u64),
+    tracks: Arc<Vec<ContextualMixTrack>>,
+    now: Instant,
+) {
+    let mut state = MIX_PLAN_CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if state.token_for(&key.user_id) != token_before {
+        return;
+    }
+    if state.entries.len() >= MAX_CACHED_MIX_PLANS && !state.entries.contains_key(&key) {
+        if let Some(oldest_key) = state
+            .entries
+            .iter()
+            .min_by_key(|(_, v)| v.cached_at)
+            .map(|(k, _)| k.clone())
+        {
+            state.entries.remove(&oldest_key);
+        }
+    }
+    state.entries.insert(
+        key,
+        CachedMixPlan {
+            tracks,
+            cached_at: now,
+        },
+    );
+}
 
 fn normalize_suffix(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
@@ -77,133 +257,6 @@ fn suffix_from_path(path: &str) -> Option<String> {
         .map(str::trim)
         .filter(|ext| !ext.is_empty())
         .map(|ext| ext.to_ascii_lowercase())
-}
-
-fn native_song_to_subsonic(browse: NativeBrowseSong) -> SubsonicSong {
-    let song = browse.song;
-    let genre = (!browse.genre.trim().is_empty()).then_some(browse.genre);
-    let genres = browse
-        .genres
-        .into_iter()
-        .filter(|g| !g.name.trim().is_empty())
-        .map(|g| SubsonicNamedGenre { name: g.name })
-        .collect();
-    let created = browse
-        .created_at
-        .map(|d| d.to_rfc3339())
-        .or_else(|| Some(song.updated_at.to_rfc3339()));
-    let replay_gain = song.replay_gain();
-    SubsonicSong {
-        id: song.id,
-        title: song.title,
-        artist: (!song.artist.is_empty()).then_some(song.artist),
-        album: (!song.album.is_empty()).then_some(song.album),
-        album_id: (!song.album_id.is_empty()).then_some(song.album_id),
-        genre,
-        genres,
-        duration: (song.duration > 0.0).then_some(song.duration.round() as u32),
-        user_rating: (song.rating > 0).then_some(song.rating),
-        play_count: (song.play_count > 0)
-            .then_some(u32::try_from(song.play_count).unwrap_or(u32::MAX)),
-        created,
-        played: song.play_date.map(|d| d.to_rfc3339()),
-        starred: song.starred.then(|| {
-            song.starred_at
-                .map(|d| d.to_rfc3339())
-                .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
-        }),
-        music_brainz_id: song.mbz_recording_id,
-        suffix: normalize_suffix(Some(song.suffix.as_str())),
-        content_type: None,
-        bit_rate: (song.bit_rate > 0).then_some(song.bit_rate),
-        size: (song.size > 0).then_some(song.size),
-        year: (song.year > 0).then_some(song.year),
-        track: (song.track_number > 0).then_some(song.track_number),
-        path: (!song.path.is_empty()).then_some(song.path),
-        replay_gain,
-    }
-}
-
-/// Fetches all present library songs via Navidrome's native API (`GET /api/song`), which always
-/// returns real library-relative paths regardless of `ReportRealPath`, carries `genre`/`genres`
-/// and `createdAt`, and reports DB errors via HTTP 5xx instead of silent empty Subsonic `search3`
-/// responses.
-pub(crate) async fn fetch_all_songs_native(
-    navi: &NavidromeClient,
-) -> Result<Vec<SubsonicSong>, NavidromeError> {
-    match navi.all_browse_songs(false).await {
-        Ok(page) => Ok(page
-            .songs
-            .into_iter()
-            .filter(|s| !s.song.missing)
-            .map(native_song_to_subsonic)
-            .collect()),
-        #[cfg(test)]
-        Err(NavidromeError::Parse(_)) => navi.get_all_songs_with_ratings().await,
-        Err(e) => Err(e),
-    }
-}
-
-/// Fetches `user_id`'s native Navidrome library snapshot using a 45-second per-user TTL cache so
-/// rapid bootstrap/home/mix calls do not repeatedly scan large libraries.
-pub(crate) async fn fetch_library_snapshot_cached(
-    user_id: &str,
-    navi: &NavidromeClient,
-) -> Result<Arc<Vec<SubsonicSong>>, NavidromeError> {
-    let key = (user_id.to_string(), navi.base_url().as_str().to_string());
-    let now = Instant::now();
-    {
-        let mut cache = LIBRARY_SNAPSHOT_CACHE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = cache.get(&key) {
-            if now.saturating_duration_since(entry.fetched_at) < LIBRARY_SNAPSHOT_TTL {
-                return Ok(Arc::clone(&entry.songs));
-            }
-        }
-        cache.retain(|_, v| now.saturating_duration_since(v.fetched_at) < LIBRARY_SNAPSHOT_TTL);
-    }
-
-    let songs = Arc::new(fetch_all_songs_native(navi).await?);
-    let mut cache = LIBRARY_SNAPSHOT_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= MAX_CACHED_LIBRARY_USERS && !cache.contains_key(&key) {
-        if let Some(oldest_key) = cache
-            .iter()
-            .min_by_key(|(_, v)| v.fetched_at)
-            .map(|(k, _)| k.clone())
-        {
-            cache.remove(&oldest_key);
-        }
-    }
-    cache.insert(
-        key,
-        CachedLibrarySnapshot {
-            songs: Arc::clone(&songs),
-            fetched_at: Instant::now(),
-        },
-    );
-    Ok(songs)
-}
-
-/// Drops any cached Navidrome library snapshot for `user_id` (called after scans, curation,
-/// rating sync, or an explicit mix refresh).
-pub(crate) fn invalidate_library_snapshot_cache(user_id: &str) {
-    let mut cache = LIBRARY_SNAPSHOT_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    cache.retain(|(uid, _), _| uid != user_id);
-    crate::core::endless::invalidate_catalog_cache(user_id);
-}
-
-/// Drops all cached Navidrome library snapshots across all users (called on global broadcasts).
-pub(crate) fn invalidate_all_library_snapshot_caches() {
-    let mut cache = LIBRARY_SNAPSHOT_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    cache.clear();
-    crate::core::endless::invalidate_all_catalog_caches();
 }
 
 /// Clears stale `song_id` values on pending discovery tracks when the stored `song_id` no longer
@@ -841,8 +894,8 @@ pub(crate) async fn maybe_reconcile_discovery_song_ids_in(
             return 0;
         }
     };
-    let library = match fetch_library_snapshot_cached(user_id, &navi).await {
-        Ok(songs) => songs,
+    let catalog = match fetch_user_catalog_cached(user_id, &navi).await {
+        Ok(catalog) => catalog,
         Err(e) => {
             warn!(
                 "Could not fetch Navidrome songs to reconcile discovery song_ids for user {}: {}",
@@ -851,8 +904,8 @@ pub(crate) async fn maybe_reconcile_discovery_song_ids_in(
             return 0;
         }
     };
-    clear_stale_discovery_song_ids_in(db, &library, tracks).await;
-    reconcile_discovery_song_ids_in(db, &library, music_path, tracks).await
+    clear_stale_discovery_song_ids_in(db, &catalog.subsonic, tracks).await;
+    reconcile_discovery_song_ids_in(db, &catalog.subsonic, music_path, tracks).await
 }
 
 /// Reconciles missing `song_id` values on pending `tracks` AND hydrates live `rating` values from
@@ -882,8 +935,8 @@ pub(crate) async fn reconcile_and_hydrate_discovery_tracks_in(
             return;
         }
     };
-    let library = match fetch_library_snapshot_cached(user_id, &navi).await {
-        Ok(songs) => songs,
+    let catalog = match fetch_user_catalog_cached(user_id, &navi).await {
+        Ok(catalog) => catalog,
         Err(e) => {
             warn!(
                 "Could not fetch Navidrome songs to hydrate discovery tracks for user {}: {}",
@@ -892,11 +945,11 @@ pub(crate) async fn reconcile_and_hydrate_discovery_tracks_in(
             return;
         }
     };
-    clear_stale_discovery_song_ids_in(db, &library, tracks).await;
+    clear_stale_discovery_song_ids_in(db, &catalog.subsonic, tracks).await;
     if tracks.iter().any(needs_song_id_reconciliation) {
-        reconcile_discovery_song_ids_in(db, &library, music_path, tracks).await;
+        reconcile_discovery_song_ids_in(db, &catalog.subsonic, music_path, tracks).await;
     }
-    hydrate_discovery_ratings(&library, tracks);
+    hydrate_discovery_ratings(&catalog.subsonic, tracks);
 }
 
 /// Lists all contextual mix definitions visible to `ctx` (built-ins + global + caller's custom mixes),
@@ -1624,16 +1677,9 @@ impl SeasonalMatchers {
 /// Pure-Rust deterministic 64-bit FNV-1a hash with SplitMix64 finalizer so daily track ordering
 /// rotates cleanly across calendar dates while remaining stable within the same day and user.
 fn daily_track_hash(user_id: &str, mix_slug: &str, date_key: &str, song_id: &str) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0100_0000_01b3;
-    let mut hash = FNV_OFFSET;
+    let mut hash = FNV_OFFSET_BASIS;
     for part in [user_id, mix_slug, date_key, song_id] {
-        for &b in part.as_bytes() {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(FNV_PRIME);
+        fnv_write_bytes(&mut hash, part.as_bytes());
     }
     hash ^= hash >> 30;
     hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -1770,6 +1816,7 @@ fn build_contextual_mix_tracks(
     def: &ContextualMixDefinition,
     library: Option<&[SubsonicSong]>,
     pending: &[DiscoveryTrack],
+    recently_deleted: &HashSet<String>,
     now: chrono::DateTime<Utc>,
 ) -> Vec<ContextualMixTrack> {
     let target = def.target_tracks as usize;
@@ -1797,8 +1844,17 @@ fn build_contextual_mix_tracks(
             let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
                 continue;
             };
+            if recently_deleted.contains(song_id) {
+                continue;
+            }
             let nav_song = song_by_id.get(song_id).copied();
             if library.is_some() && nav_song.is_none() {
+                continue;
+            }
+            let effective_rating = nav_song
+                .and_then(|s| normalized_rating(s.user_rating))
+                .or_else(|| normalized_rating(dt.rating));
+            if matches!(effective_rating, Some(1..=2)) {
                 continue;
             }
             let key = CandidateSet::key(&dt.artist, &dt.title);
@@ -1825,9 +1881,7 @@ fn build_contextual_mix_tracks(
                 album: (!dt.album.is_empty()).then(|| dt.album.clone()),
                 duration_s: nav_song.and_then(|s| s.duration.filter(|&d| d > 0)),
                 owned: false,
-                rating: nav_song
-                    .and_then(|s| normalized_rating(s.user_rating))
-                    .or_else(|| normalized_rating(dt.rating)),
+                rating: effective_rating,
                 starred: nav_song.is_some_and(|s| s.starred.is_some()),
                 reason: dt.reason.as_deref().cloned().or_else(|| {
                     Some(CandidateReason::InternationalContextual {
@@ -1863,6 +1917,9 @@ fn build_contextual_mix_tracks(
                 let matchers = SeasonalMatchers::for_definition(def);
                 let mut matched = Vec::new();
                 for song in library {
+                    if recently_deleted.contains(song.id.as_str()) {
+                        continue;
+                    }
                     if matches!(song.user_rating, Some(1..=2)) {
                         continue;
                     }
@@ -1952,6 +2009,9 @@ fn build_contextual_mix_tracks(
                 let mut matched = Vec::new();
                 let mut fallback = Vec::new();
                 for song in library {
+                    if recently_deleted.contains(song.id.as_str()) {
+                        continue;
+                    }
                     if matches!(song.user_rating, Some(1..=2)) {
                         continue;
                     }
@@ -2061,8 +2121,17 @@ fn build_contextual_mix_tracks(
             let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
                 continue;
             };
+            if recently_deleted.contains(song_id) {
+                continue;
+            }
             let nav_song = song_by_id.get(song_id).copied();
             if library.is_some() && nav_song.is_none() {
+                continue;
+            }
+            let effective_rating = nav_song
+                .and_then(|s| normalized_rating(s.user_rating))
+                .or_else(|| normalized_rating(dt.rating));
+            if matches!(effective_rating, Some(1..=2)) {
                 continue;
             }
             let key = CandidateSet::key(&dt.artist, &dt.title);
@@ -2089,9 +2158,7 @@ fn build_contextual_mix_tracks(
                 album: (!dt.album.is_empty()).then(|| dt.album.clone()),
                 duration_s: nav_song.and_then(|s| s.duration.filter(|&d| d > 0)),
                 owned: false,
-                rating: nav_song
-                    .and_then(|s| normalized_rating(s.user_rating))
-                    .or_else(|| normalized_rating(dt.rating)),
+                rating: effective_rating,
                 starred: nav_song.is_some_and(|s| s.starred.is_some()),
                 reason: dt.reason.as_deref().cloned().or_else(|| {
                     Some(CandidateReason::MomentMatch {
@@ -2134,15 +2201,61 @@ fn build_contextual_mix_tracks(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn summarize_definition(
+fn cached_contextual_mix_tracks(
     user_id: &str,
+    def: &ContextualMixDefinition,
+    catalog: Option<&UserCatalog>,
+    pending: &[DiscoveryTrack],
+    pending_fp: u64,
+    recently_deleted: &HashSet<String>,
+    deleted_fp: u64,
+    now: chrono::DateTime<Utc>,
+) -> Arc<Vec<ContextualMixTrack>> {
+    let Some(catalog) = catalog else {
+        return Arc::new(build_contextual_mix_tracks(
+            user_id,
+            def,
+            None,
+            pending,
+            recently_deleted,
+            now,
+        ));
+    };
+
+    let key = MixPlanCacheKey {
+        user_id: user_id.to_string(),
+        slug: def.slug.clone(),
+        date_key: now.format("%Y-%m-%d").to_string(),
+        catalog_generation: catalog.generation,
+        pending_fp,
+        def_fp: fingerprint_definition(def),
+        deleted_fp,
+    };
+    let instant = Instant::now();
+    let token_before = match lookup_cached_mix_plan(&key, instant) {
+        MixPlanLookup::Hit(hit) => return hit,
+        MixPlanLookup::Miss(token) => token,
+    };
+
+    let tracks = Arc::new(build_contextual_mix_tracks(
+        user_id,
+        def,
+        Some(catalog.subsonic.as_slice()),
+        pending,
+        recently_deleted,
+        now,
+    ));
+    store_cached_mix_plan(key, token_before, Arc::clone(&tracks), instant);
+    tracks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn summarize_definition(
     def: &ContextualMixDefinition,
     culture: &UserCultureProfile,
     state: Option<&ContextualMixStateRow>,
-    pending: &[DiscoveryTrack],
-    library: Option<&[SubsonicSong]>,
     now: chrono::DateTime<Utc>,
-    precomputed_track_count: Option<u32>,
+    track_count: u32,
     weather: Option<&WeatherSnapshot>,
 ) -> ContextualMixSummary {
     let steering = state
@@ -2161,8 +2274,6 @@ fn summarize_definition(
         Some((from, until, exp)) => (Some(from), Some(until), Some(exp)),
         None => (None, None, state.and_then(|s| s.expires_at.clone())),
     };
-    let track_count = precomputed_track_count
-        .unwrap_or_else(|| build_contextual_mix_tracks(user_id, def, library, pending, now).len() as u32);
     let weather_badge = if !def.weather_conditions.is_empty() {
         weather
             .filter(|w| def.weather_conditions.contains(&w.condition))
@@ -2314,6 +2425,7 @@ fn build_rolling_mix_tracks(
     profile: DiscoveryProfile,
     library: Option<&[SubsonicSong]>,
     pending: &[DiscoveryTrack],
+    recently_deleted: &HashSet<String>,
 ) -> Vec<ContextualMixTrack> {
     let profile_name = profile.name();
     let song_by_id: HashMap<&str, &SubsonicSong> = library
@@ -2329,8 +2441,17 @@ fn build_rolling_mix_tracks(
         let Some(song_id) = dt.song_id.as_deref().filter(|s| !s.is_empty()) else {
             continue;
         };
+        if recently_deleted.contains(song_id) {
+            continue;
+        }
         let nav_song = song_by_id.get(song_id).copied();
         if library.is_some() && nav_song.is_none() {
+            continue;
+        }
+        let effective_rating = nav_song
+            .and_then(|s| normalized_rating(s.user_rating))
+            .or_else(|| normalized_rating(dt.rating));
+        if matches!(effective_rating, Some(1..=2)) {
             continue;
         }
         let key = CandidateSet::key(&dt.artist, &dt.title);
@@ -2351,9 +2472,7 @@ fn build_rolling_mix_tracks(
             album: (!dt.album.is_empty()).then(|| dt.album.clone()),
             duration_s: nav_song.and_then(|s| s.duration.filter(|&d| d > 0)),
             owned: false,
-            rating: nav_song
-                .and_then(|s| normalized_rating(s.user_rating))
-                .or_else(|| normalized_rating(dt.rating)),
+            rating: effective_rating,
             starred: nav_song.is_some_and(|s| s.starred.is_some()),
             reason: dt.reason.as_deref().cloned(),
             culture_bucket: bucket,
@@ -2364,6 +2483,53 @@ fn build_rolling_mix_tracks(
             ),
         });
     }
+    tracks
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cached_rolling_mix_tracks(
+    user_id: &str,
+    profile: DiscoveryProfile,
+    catalog: Option<&UserCatalog>,
+    pending: &[DiscoveryTrack],
+    pending_fp: u64,
+    recently_deleted: &HashSet<String>,
+    deleted_fp: u64,
+    now: chrono::DateTime<Utc>,
+) -> Arc<Vec<ContextualMixTrack>> {
+    let Some(catalog) = catalog else {
+        return Arc::new(build_rolling_mix_tracks(
+            profile,
+            None,
+            pending,
+            recently_deleted,
+        ));
+    };
+
+    let mut def_fp = FNV_OFFSET_BASIS;
+    fnv_write_bytes(&mut def_fp, profile.name().as_bytes());
+    let key = MixPlanCacheKey {
+        user_id: user_id.to_string(),
+        slug: format!("rolling:{}", profile.name().to_ascii_lowercase()),
+        date_key: now.format("%Y-%m-%d").to_string(),
+        catalog_generation: catalog.generation,
+        pending_fp,
+        def_fp,
+        deleted_fp,
+    };
+    let instant = Instant::now();
+    let token_before = match lookup_cached_mix_plan(&key, instant) {
+        MixPlanLookup::Hit(hit) => return hit,
+        MixPlanLookup::Miss(token) => token,
+    };
+
+    let tracks = Arc::new(build_rolling_mix_tracks(
+        profile,
+        Some(catalog.subsonic.as_slice()),
+        pending,
+        recently_deleted,
+    ));
+    store_cached_mix_plan(key, token_before, Arc::clone(&tracks), instant);
     tracks
 }
 
@@ -2595,6 +2761,7 @@ pub(crate) fn compute_mixes_valid_until_unix_ms(
 /// 2. Active Moment Mixes (always-surfaced + live weather + matching current hour/weekday window,
 ///    hiding empty strict-rule mixes)
 /// 3. Enabled Rolling Discovery profiles (`mix.rolling.conservative` / `balanced` / `adventurous`)
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn list_active_contextual_mixes_in(
     db: &SqlitePool,
@@ -2710,10 +2877,10 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
 
     // Fetch Navidrome library ONCE for the whole listing call, whenever active contextual mixes
     // (Moment or Seasonal owned matching) or pending `song_id` reconciliation need it.
-    let library: Option<Arc<Vec<SubsonicSong>>> = if has_active_contextual || needs_reconcile {
+    let catalog: Option<Arc<UserCatalog>> = if has_active_contextual || needs_reconcile {
         match navidrome.navidrome_of(&ctx.id()).await {
-            Ok(navi) => match fetch_library_snapshot_cached(&ctx.user_id, &navi).await {
-                Ok(songs) => Some(songs),
+            Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
+                Ok(catalog) => Some(catalog),
                 Err(e) => {
                     warn!(
                         "Could not fetch Navidrome songs while listing contextual mixes for user {}: {}",
@@ -2735,12 +2902,16 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
         None
     };
 
-    if let Some(ref songs) = library {
-        let cleared = clear_stale_discovery_song_ids_in(db, songs, &mut pending).await;
+    if let Some(ref cat) = catalog {
+        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
         if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, songs, music_path, &mut pending).await;
+            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
         }
     }
+
+    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let pending_fp = fingerprint_pending(&pending);
+    let deleted_fp = fingerprint_deleted(&recently_deleted);
 
     let live_progress = live_discovery_progress_for(&ctx.user_id).await;
     let queued_profiles = crate::server_fns::discovery::pending_generation_profiles_for(&ctx.user_id);
@@ -2749,15 +2920,22 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     let mut moments: Vec<((u8, u16), ContextualMixSummary)> = Vec::new();
 
     for (def, state) in active_defs {
-        let mut summary = summarize_definition(
+        let tracks = cached_contextual_mix_tracks(
             &ctx.user_id,
+            def,
+            catalog.as_deref(),
+            &pending,
+            pending_fp,
+            &recently_deleted,
+            deleted_fp,
+            now,
+        );
+        let mut summary = summarize_definition(
             def,
             &culture,
             state,
-            &pending,
-            library.as_deref().map(Vec::as_slice),
             now,
-            None,
+            tracks.len() as u32,
             weather.as_ref(),
         );
         match def.kind {
@@ -2819,9 +2997,17 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     // Rolling Personal Mixes (count ONLY reconciled playable pending tracks matching resolve)
     if settings.discovery_enabled {
         for profile in parse_profiles(&settings.discovery_profiles) {
-            let playable_count =
-                build_rolling_mix_tracks(profile, library.as_deref().map(Vec::as_slice), &pending)
-                    .len() as u32;
+            let playable_count = cached_rolling_mix_tracks(
+                &ctx.user_id,
+                profile,
+                catalog.as_deref(),
+                &pending,
+                pending_fp,
+                &recently_deleted,
+                deleted_fp,
+                now,
+            )
+            .len() as u32;
             let mut summary = summarize_rolling_profile(profile, &settings, playable_count);
             apply_rolling_preparation(
                 &mut summary,
@@ -2848,6 +3034,142 @@ pub(crate) async fn list_active_contextual_mixes_with_weather_expiry_in(
     }
 
     Ok(mixes)
+}
+
+/// Fast seasonal-only path for `GET /api/client/bootstrap`: evaluates ONLY active seasonal packs
+/// (skipping Moment, Smart Collection, Decade, and Rolling mixes and avoiding any Navidrome fetch
+/// outside active seasonal windows).
+pub(crate) async fn list_active_seasonal_packs_in(
+    db: &SqlitePool,
+    navidrome: &dyn NavidromeOf,
+    music_path: Option<&Path>,
+    ctx: &UserCtx,
+    now: chrono::DateTime<Utc>,
+) -> Result<Vec<SeasonalPackSummary>, Failure> {
+    let settings = UserSettings::get_in(db, &ctx.user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    if !settings.discovery_seasonal_enabled {
+        return Ok(Vec::new());
+    }
+    let culture = get_culture_profile_in(db, &ctx.user_id).await?;
+    let defs = ContextualMixDefinitionRow::list_visible_for_user_in(db, &ctx.user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    let states = ContextualMixStateRow::list_for_user_in(db, &ctx.user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    let state_by_slug: HashMap<&str, &ContextualMixStateRow> =
+        states.iter().map(|s| (s.slug.as_str(), s)).collect();
+
+    let effective_country = culture.effective_country();
+    let hour = now.hour();
+    let weekday = now.weekday().number_from_monday();
+
+    let active_seasonal: Vec<(&ContextualMixDefinition, Option<&ContextualMixStateRow>)> = defs
+        .iter()
+        .filter(|def| def.kind == ContextualMixKind::Seasonal)
+        .filter_map(|def| {
+            let state = state_by_slug.get(def.slug.as_str()).copied();
+            let enabled_override = state.and_then(|s| s.enabled_override).map(|v| v != 0);
+            if enabled_override == Some(false) {
+                return None;
+            }
+            let explicitly_enabled = enabled_override == Some(true) || !def.built_in;
+            if !def.is_active_at(
+                now.month(),
+                now.day(),
+                hour,
+                Some(weekday),
+                None,
+                effective_country,
+                explicitly_enabled,
+            ) {
+                return None;
+            }
+            Some((def, state))
+        })
+        .collect();
+
+    if active_seasonal.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut pending = DiscoveryTrackRow::pending_for_user_in(db, &ctx.user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    let needs_reconcile = pending.iter().any(needs_song_id_reconciliation);
+
+    let catalog: Option<Arc<UserCatalog>> = match navidrome.navidrome_of(&ctx.id()).await {
+        Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
+            Ok(catalog) => Some(catalog),
+            Err(e) => {
+                warn!(
+                    "Could not fetch Navidrome songs for bootstrap seasonal packs (user {}): {}",
+                    ctx.user_id, e
+                );
+                None
+            }
+        },
+        Err(NavidromeLookupError::NotLinked | NavidromeLookupError::NoServer) => None,
+        Err(e) => {
+            warn!(
+                "Could not resolve Navidrome client for bootstrap seasonal packs (user {}): {}",
+                ctx.user_id, e
+            );
+            None
+        }
+    };
+
+    if let Some(ref cat) = catalog {
+        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
+        if needs_reconcile || cleared > 0 {
+            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
+        }
+    }
+
+    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let pending_fp = fingerprint_pending(&pending);
+    let deleted_fp = fingerprint_deleted(&recently_deleted);
+
+    let mut seasonal: Vec<(u32, ContextualMixSummary)> = Vec::new();
+    for (def, state) in active_seasonal {
+        let tracks = cached_contextual_mix_tracks(
+            &ctx.user_id,
+            def,
+            catalog.as_deref(),
+            &pending,
+            pending_fp,
+            &recently_deleted,
+            deleted_fp,
+            now,
+        );
+        if tracks.is_empty() {
+            continue;
+        }
+        let summary = summarize_definition(def, &culture, state, now, tracks.len() as u32, None);
+        let span_days = def
+            .calendar_window
+            .as_ref()
+            .map(|w| w.span_days())
+            .unwrap_or(u32::MAX);
+        seasonal.push((span_days, summary));
+    }
+
+    seasonal.sort_by(|(span_a, sum_a), (span_b, sum_b)| {
+        span_a.cmp(span_b).then_with(|| sum_a.slug.cmp(&sum_b.slug))
+    });
+
+    Ok(seasonal
+        .into_iter()
+        .map(|(_, m)| SeasonalPackSummary {
+            title: canonical_mix_title(&m.slug, Some(&m.i18n_key), m.custom_name.as_deref()),
+            slug: m.slug,
+            subtitle: m.custom_description.unwrap_or_default(),
+            track_count: m.track_count,
+            local_ratio: m.local_pct.map(|p| f32::from(p) / 100.0).unwrap_or(0.0),
+        })
+        .collect())
 }
 
 /// Updates the user's live culture steering (`MoreLocal`, `Balanced`, `MoreInternational`) for
@@ -2907,9 +3229,9 @@ pub(crate) async fn steer_seasonal_pack_in(
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
     let needs_reconcile = pending.iter().any(needs_song_id_reconciliation);
-    let library: Option<Arc<Vec<SubsonicSong>>> = match navidrome.navidrome_of(&ctx.id()).await {
-        Ok(navi) => match fetch_library_snapshot_cached(&ctx.user_id, &navi).await {
-            Ok(songs) => Some(songs),
+    let catalog: Option<Arc<UserCatalog>> = match navidrome.navidrome_of(&ctx.id()).await {
+        Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
+            Ok(catalog) => Some(catalog),
             Err(e) => {
                 warn!(
                     "Could not fetch Navidrome songs while steering seasonal pack '{}' for user {}: {}",
@@ -2927,23 +3249,26 @@ pub(crate) async fn steer_seasonal_pack_in(
             None
         }
     };
-    if let Some(ref songs) = library {
-        let cleared = clear_stale_discovery_song_ids_in(db, songs, &mut pending).await;
+    if let Some(ref cat) = catalog {
+        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
         if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, songs, music_path, &mut pending).await;
+            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
         }
     }
-    let summary = summarize_definition(
+    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let pending_fp = fingerprint_pending(&pending);
+    let deleted_fp = fingerprint_deleted(&recently_deleted);
+    let tracks = cached_contextual_mix_tracks(
         &ctx.user_id,
         &def,
-        &culture,
-        Some(&state),
+        catalog.as_deref(),
         &pending,
-        library.as_deref().map(Vec::as_slice),
+        pending_fp,
+        &recently_deleted,
+        deleted_fp,
         now,
-        None,
-        None,
     );
+    let summary = summarize_definition(&def, &culture, Some(&state), now, tracks.len() as u32, None);
     crate::events::notify_user(
         &ctx.id(),
         &[shared::events::StateDomain::Mixes],
@@ -3360,10 +3685,10 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
                 let has_rolling = pending.iter().any(|t| {
                     t.profile.eq_ignore_ascii_case(profile.name()) && t.pack_slug.is_none()
                 });
-                let library: Option<Arc<Vec<SubsonicSong>>> = if needs_reconcile || has_rolling {
+                let catalog: Option<Arc<UserCatalog>> = if needs_reconcile || has_rolling {
                     match navidrome.navidrome_of(&ctx.id()).await {
-                        Ok(navi) => match fetch_library_snapshot_cached(&ctx.user_id, &navi).await {
-                            Ok(songs) => Some(songs),
+                        Ok(navi) => match fetch_user_catalog_cached(&ctx.user_id, &navi).await {
+                            Ok(catalog) => Some(catalog),
                             Err(e) => {
                                 warn!(
                                     "Could not fetch Navidrome songs for rolling mix '{}' (user {}): {}",
@@ -3380,17 +3705,33 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
                 } else {
                     None
                 };
-                if let Some(ref songs) = library {
-                    let cleared = clear_stale_discovery_song_ids_in(db, songs, &mut pending).await;
+                if let Some(ref cat) = catalog {
+                    let cleared =
+                        clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
                     if needs_reconcile || cleared > 0 {
-                        reconcile_discovery_song_ids_in(db, songs, music_path, &mut pending).await;
+                        reconcile_discovery_song_ids_in(
+                            db,
+                            &cat.subsonic,
+                            music_path,
+                            &mut pending,
+                        )
+                        .await;
                     }
                 }
-                let tracks = build_rolling_mix_tracks(
+                let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+                let pending_fp = fingerprint_pending(&pending);
+                let deleted_fp = fingerprint_deleted(&recently_deleted);
+                let tracks = (*cached_rolling_mix_tracks(
+                    &ctx.user_id,
                     profile,
-                    library.as_deref().map(Vec::as_slice),
+                    catalog.as_deref(),
                     &pending,
-                );
+                    pending_fp,
+                    &recently_deleted,
+                    deleted_fp,
+                    now,
+                ))
+                .clone();
                 let mut summary =
                     summarize_rolling_profile(profile, &settings, tracks.len() as u32);
                 if settings.discovery_enabled
@@ -3448,14 +3789,14 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         Err(e) => return Err(e.failure(Stage::Playlist, e.to_string())),
     };
 
-    let library: Option<Arc<Vec<SubsonicSong>>> = if owned_target > 0
+    let catalog: Option<Arc<UserCatalog>> = if owned_target > 0
         || def.kind == ContextualMixKind::Seasonal
         || needs_reconcile
         || !pending.is_empty()
     {
         if let Some(ref navi) = navi_opt {
-            match fetch_library_snapshot_cached(&ctx.user_id, navi).await {
-                Ok(songs) => Some(songs),
+            match fetch_user_catalog_cached(&ctx.user_id, navi).await {
+                Ok(catalog) => Some(catalog),
                 Err(e) if owned_target > 0 => {
                     return Err(navidrome_failure(Stage::Playlist, &e));
                 }
@@ -3474,20 +3815,27 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
         None
     };
 
-    if let Some(ref songs) = library {
-        let cleared = clear_stale_discovery_song_ids_in(db, songs, &mut pending).await;
+    if let Some(ref cat) = catalog {
+        let cleared = clear_stale_discovery_song_ids_in(db, &cat.subsonic, &mut pending).await;
         if needs_reconcile || cleared > 0 {
-            reconcile_discovery_song_ids_in(db, songs, music_path, &mut pending).await;
+            reconcile_discovery_song_ids_in(db, &cat.subsonic, music_path, &mut pending).await;
         }
     }
 
-    let tracks = build_contextual_mix_tracks(
+    let recently_deleted = load_recently_deleted_song_ids(Some(db), &ctx.user_id).await;
+    let pending_fp = fingerprint_pending(&pending);
+    let deleted_fp = fingerprint_deleted(&recently_deleted);
+    let tracks = (*cached_contextual_mix_tracks(
         &ctx.user_id,
         &def,
-        library.as_deref().map(Vec::as_slice),
+        catalog.as_deref(),
         &pending,
+        pending_fp,
+        &recently_deleted,
+        deleted_fp,
         now,
-    );
+    ))
+    .clone();
 
     // Optionally materialize as a real static Navidrome playlist (ONLY for Moment mixes and ONLY
     // when the caller explicitly requested `sync_navidrome = true`; Seasonal mixes use smart
@@ -3556,14 +3904,11 @@ pub(crate) async fn resolve_contextual_mix_playlist_in(
     }
 
     let mut summary = summarize_definition(
-        &ctx.user_id,
         &def,
         &culture,
         state.as_ref(),
-        &pending,
-        library.as_deref().map(Vec::as_slice),
         now,
-        Some(tracks.len() as u32),
+        tracks.len() as u32,
         None,
     );
     if def.kind == ContextualMixKind::Seasonal {
@@ -6107,13 +6452,21 @@ mod tests {
         let day1 = Utc.with_ymd_and_hms(2026, 6, 15, 10, 0, 0).unwrap();
         let day1_later = Utc.with_ymd_and_hms(2026, 6, 15, 22, 30, 0).unwrap();
 
-        let tracks_a = build_contextual_mix_tracks("alice", &drive, Some(&library), &[], day1);
+        let no_deleted = HashSet::new();
+        let tracks_a =
+            build_contextual_mix_tracks("alice", &drive, Some(&library), &[], &no_deleted, day1);
         let order_a: Vec<String> = tracks_a.iter().map(|t| t.song_id.clone()).collect();
-        let order_b: Vec<String> =
-            build_contextual_mix_tracks("alice", &drive, Some(&library), &[], day1_later)
-                .into_iter()
-                .map(|t| t.song_id)
-                .collect();
+        let order_b: Vec<String> = build_contextual_mix_tracks(
+            "alice",
+            &drive,
+            Some(&library),
+            &[],
+            &no_deleted,
+            day1_later,
+        )
+        .into_iter()
+        .map(|t| t.song_id)
+        .collect();
 
         // All 6 matched specifically via OpenSubsonic secondary `genres` tag ("synthpop"),
         // NOT via the untagged library fallback!
@@ -6139,11 +6492,17 @@ mod tests {
         let mut saw_different_day_order = false;
         for day_offset in 1..=7 {
             let next_day = day1 + chrono::Duration::days(day_offset);
-            let next_order: Vec<String> =
-                build_contextual_mix_tracks("alice", &drive, Some(&library), &[], next_day)
-                    .into_iter()
-                    .map(|t| t.song_id)
-                    .collect();
+            let next_order: Vec<String> = build_contextual_mix_tracks(
+                "alice",
+                &drive,
+                Some(&library),
+                &[],
+                &no_deleted,
+                next_day,
+            )
+            .into_iter()
+            .map(|t| t.song_id)
+            .collect();
             assert!(next_order[..4]
                 .iter()
                 .all(|id| !matches!(id.as_str(), "song-4" | "song-5")));
@@ -6168,8 +6527,14 @@ mod tests {
             make("c-folk", "Bob Dylan", "Folk", &[], Some(5)),
             make("c-fp", "Patrick Watson", "Indie", &["Chamber Pop"], Some(5)),
         ];
-        let celtic_tracks =
-            build_contextual_mix_tracks("alice", &celtic, Some(&celtic_lib), &[], day1);
+        let celtic_tracks = build_contextual_mix_tracks(
+            "alice",
+            &celtic,
+            Some(&celtic_lib),
+            &[],
+            &no_deleted,
+            day1,
+        );
         let celtic_ids: Vec<&str> = celtic_tracks.iter().map(|t| t.song_id.as_str()).collect();
         assert_eq!(celtic_ids, vec!["c-1"]);
 
@@ -6184,8 +6549,14 @@ mod tests {
             make("v-mcr", "My Chemical Romance", "Emo", &[], Some(5)),
             make("v-ok", "Chet Baker", "Jazz", &["Romance"], Some(5)),
         ];
-        let val_tracks =
-            build_contextual_mix_tracks("alice", &valentines, Some(&val_lib), &[], day1);
+        let val_tracks = build_contextual_mix_tracks(
+            "alice",
+            &valentines,
+            Some(&val_lib),
+            &[],
+            &no_deleted,
+            day1,
+        );
         let val_ids: Vec<&str> = val_tracks.iter().map(|t| t.song_id.as_str()).collect();
         assert_eq!(val_ids, vec!["v-ok"]);
 
@@ -6540,7 +6911,7 @@ mod tests {
         );
 
         // Invalidation forces a fresh `/api/song` fetch.
-        invalidate_library_snapshot_cache(&ctx.user_id);
+        crate::core::catalog::invalidate_user_catalog_cache(&ctx.user_id);
         let _third = resolve_contextual_mix_playlist_in(
             &db,
             &StubNavidrome(stub.client()),
@@ -6694,7 +7065,9 @@ mod tests {
         );
 
         // Also verify fetch_all_songs_native directly preserves genre, genres, and createdAt.
-        let fetched = fetch_all_songs_native(&stub.client()).await.unwrap();
+        let fetched = crate::core::catalog::fetch_all_songs_native(&stub.client())
+            .await
+            .unwrap();
         let waltz = fetched.iter().find(|s| s.id == "nd-recent-jazz").unwrap();
         assert_eq!(waltz.genre.as_deref(), Some("Jazz"));
         let all_genres: Vec<&str> = waltz.all_genres().collect();
@@ -7556,5 +7929,239 @@ mod tests {
             .write()
             .await
             .remove(&uid);
+    }
+
+    #[tokio::test]
+    async fn mix_plan_cache_low_rated_pending_and_recently_deleted_stay_consistent() {
+        let db = test_db::migrated().await;
+        let uid = format!("mix-cache-{}", uuid::Uuid::new_v4());
+        let folder_id = folder_of(&db, &uid).await;
+        let ctx = test_ctx(&uid);
+        UserSettings::upsert_in(
+            &db,
+            &uid,
+            crate::UpdateUserSettings {
+                discovery_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let stub = NavidromeStub::start();
+        let songs = serde_json::json!([
+            {
+                "id": "own-1",
+                "path": "user/Artist One/Album/01.flac",
+                "title": "Good Owned",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-07-01T10:00:00Z",
+                "artist": "Artist One",
+                "album": "Album",
+                "albumArtist": "Artist One",
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 5,
+                "duration": 200.0,
+                "starred": true,
+                "playCount": 10
+            },
+            {
+                "id": "own-del",
+                "path": "user/Artist Two/Album/02.flac",
+                "title": "Soon Deleted",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-07-01T10:00:00Z",
+                "artist": "Artist Two",
+                "album": "Album",
+                "albumArtist": "Artist Two",
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 5,
+                "duration": 210.0,
+                "starred": true,
+                "playCount": 9
+            },
+            {
+                "id": "pend-good",
+                "path": "Discovery/Balanced/Fresh Good/01.flac",
+                "title": "Fresh Good",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-07-01T10:00:00Z",
+                "artist": "Fresh Good",
+                "album": "EP",
+                "albumArtist": "Fresh Good",
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 180.0,
+                "starred": false,
+                "playCount": 0
+            },
+            {
+                "id": "pend-2star",
+                "path": "Discovery/Balanced/Fresh Disliked/01.flac",
+                "title": "Fresh Two Star",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-07-01T10:00:00Z",
+                "artist": "Fresh Disliked",
+                "album": "EP",
+                "albumArtist": "Fresh Disliked",
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 2,
+                "duration": 180.0,
+                "starred": false,
+                "playCount": 0
+            },
+            {
+                "id": "pend-1star-db",
+                "path": "Discovery/Balanced/Fresh One Star/01.flac",
+                "title": "Fresh One Star",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-07-01T10:00:00Z",
+                "artist": "Fresh One Star",
+                "album": "EP",
+                "albumArtist": "Fresh One Star",
+                "genre": "Indie",
+                "genres": [{"id": "g1", "name": "Indie"}],
+                "rating": 0,
+                "duration": 180.0,
+                "starred": false,
+                "playCount": 0
+            }
+        ]);
+        stub.answer("/api/song", &[&songs.to_string()]);
+        stub.header("/api/song", "X-Total-Count", "5");
+
+        for (id, sid, artist, title, rating) in [
+            ("dt-good", "pend-good", "Fresh Good", "Fresh Good", None::<i32>),
+            ("dt-2s", "pend-2star", "Fresh Disliked", "Fresh Two Star", None),
+            ("dt-1s", "pend-1star-db", "Fresh One Star", "Fresh One Star", Some(1)),
+        ] {
+            sqlx::query(
+                "INSERT INTO discovery_tracks \
+                 (id, folder_id, profile, artist, title, album, path, song_id, status, rating) \
+                 VALUES (?, ?, 'Balanced', ?, ?, 'EP', ?, ?, 'Pending', ?)",
+            )
+            .bind(id)
+            .bind(&folder_id)
+            .bind(artist)
+            .bind(title)
+            .bind(format!("Discovery/Balanced/{artist}/01.flac"))
+            .bind(sid)
+            .bind(rating)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+
+        // March 7 lies between Carnival (ends Mar 5) and Celtic Spring (starts Mar 10), so zero
+        // seasonal packs are active and bootstrap must skip Navidrome `/api/song` completely.
+        let quiet_day = Utc.with_ymd_and_hms(2026, 3, 7, 10, 0, 0).unwrap();
+
+        let seasonal_packs = list_active_seasonal_packs_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            Some(Path::new("/music")),
+            &ctx,
+            quiet_day,
+        )
+        .await
+        .unwrap();
+        assert!(seasonal_packs.is_empty());
+        assert_eq!(
+            stub.asked().iter().filter(|p| p.as_str() == "/api/song").count(),
+            0,
+            "bootstrap seasonal check outside seasonal windows should skip /api/song"
+        );
+
+        // Listing active mixes fetches /api/song once and populates MixPlanCache.
+        let summaries = list_active_contextual_mixes_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            Some(Path::new("/music")),
+            &ctx,
+            quiet_day,
+            Some(10),
+            Some(6),
+            None,
+        )
+        .await
+        .unwrap();
+        let drive_summary = summaries.iter().find(|m| m.slug == "drive").unwrap();
+        let balanced_summary = summaries.iter().find(|m| m.slug == "balanced").unwrap();
+        assert_eq!(
+            balanced_summary.track_count, 1,
+            "1-star DB and 2-star Navidrome pending tracks must be excluded from Rolling mix"
+        );
+
+        // Resolving both mixes immediately hits the cache with exact parity and zero extra fetches.
+        let drive_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            Some(Path::new("/music")),
+            &ctx,
+            "drive",
+            false,
+            quiet_day,
+        )
+        .await
+        .unwrap();
+        assert_eq!(drive_pl.tracks.len() as u32, drive_summary.track_count);
+        assert!(drive_pl.tracks.iter().any(|t| t.song_id == "pend-good"));
+        assert!(!drive_pl.tracks.iter().any(|t| t.song_id == "pend-2star"));
+        assert!(!drive_pl.tracks.iter().any(|t| t.song_id == "pend-1star-db"));
+
+        let balanced_pl = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            Some(Path::new("/music")),
+            &ctx,
+            "balanced",
+            false,
+            quiet_day,
+        )
+        .await
+        .unwrap();
+        assert_eq!(balanced_pl.tracks.len(), 1);
+        assert_eq!(balanced_pl.tracks[0].song_id, "pend-good");
+        assert_eq!(
+            stub.asked().iter().filter(|p| p.as_str() == "/api/song").count(),
+            1
+        );
+
+        // Recording a recently deleted song immediately invalidates caches and excludes it from
+        // Drive Mix even while Navidrome's `/api/song` still serves the stale row during scan lag.
+        crate::core::catalog::record_recently_deleted_songs(&uid, &["own-del".into()]);
+        let drive_after_del = resolve_contextual_mix_playlist_in(
+            &db,
+            &StubNavidrome(stub.client()),
+            Some(Path::new("/music")),
+            &ctx,
+            "drive",
+            false,
+            quiet_day,
+        )
+        .await
+        .unwrap();
+        assert!(!drive_after_del.tracks.iter().any(|t| t.song_id == "own-del"));
+        assert!(drive_after_del.tracks.iter().any(|t| t.song_id == "own-1"));
+        crate::core::catalog::clear_recently_deleted_songs(&uid, &[]);
     }
 }

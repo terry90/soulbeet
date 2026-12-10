@@ -102,6 +102,34 @@ impl DiscoveryCandidateRow {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    /// Returns canonical track keys for unused candidates currently stored for `user_id` under
+    /// profiles *other* than `excluding_profiles`, so single-profile inline regeneration preserves
+    /// cross-profile disjointness.
+    pub(crate) async fn unused_keys_for_other_profiles_in(
+        db: &sqlx::SqlitePool,
+        user_id: &str,
+        excluding_profiles: &[&str],
+    ) -> Result<std::collections::HashSet<String>, String> {
+        let rows = sqlx::query_as::<_, (String, String, String)>(
+            "SELECT profile, artist, track FROM discovery_candidates WHERE user_id = ? AND used = 0",
+        )
+        .bind(user_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .filter(|(profile, _, _)| {
+                !excluding_profiles
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(profile))
+            })
+            .map(|(_, artist, track)| {
+                shared::recommendation::CandidateSet::key(&artist, &track)
+            })
+            .collect())
+    }
+
     pub async fn mark_used(
         user_id: &str,
         profile: &str,

@@ -589,7 +589,7 @@ impl Guard<'_> {
             .await;
         crate::navidrome_proxy::invalidate_transcode_song(&record.song_id);
         if reason != DeletionReason::Replaced {
-            crate::core::endless::record_recently_deleted_songs(
+            crate::core::catalog::record_recently_deleted_songs(
                 &record.user_id,
                 std::slice::from_ref(&record.song_id),
             );

@@ -876,7 +876,7 @@ async fn end(
                 rows: rows.clone(),
                 results,
             });
-            crate::core::endless::clear_recently_deleted_songs(user.as_str(), &sonic_ids);
+            crate::core::catalog::clear_recently_deleted_songs(user.as_str(), &sonic_ids);
             crate::core::sonic::SONIC.enqueue_song_ids(sonic_ids);
             crate::events::notify_user(
                 user,

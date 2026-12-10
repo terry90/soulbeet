@@ -1013,6 +1013,7 @@ pub(crate) async fn mark_password_unreadable(
 #[cfg(feature = "server")]
 pub async fn evict_navidrome_client(user_id: &str) {
     NAVIDROME_CLIENTS.write().await.remove(user_id);
+    crate::core::catalog::invalidate_user_catalog_cache(user_id);
 }
 
 #[cfg(feature = "server")]
@@ -1024,6 +1025,7 @@ pub async fn reload_providers() {
     // and dropping one would drop its cached health.
     NAVIDROME_CLIENTS.write().await.clear();
     *NAVIDROME_ADMIN_CLIENT.write().await = None;
+    crate::core::catalog::invalidate_all_user_catalog_caches();
 }
 
 #[cfg(feature = "server")]

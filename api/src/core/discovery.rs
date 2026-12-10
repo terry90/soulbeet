@@ -900,7 +900,7 @@ async fn promote_claimed(
     );
     crate::core::scan::spawn_quick_scan(user.clone());
     if let Some(song_id) = track.song_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        crate::core::endless::clear_recently_deleted_songs(user.as_str(), &[song_id.to_string()]);
+        crate::core::catalog::clear_recently_deleted_songs(user.as_str(), &[song_id.to_string()]);
         crate::core::sonic::SONIC.enqueue_song_ids(vec![song_id.to_string()]);
     }
     crate::events::notify_user(
