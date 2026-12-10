@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use shared::recommendation::{canonical_album_name, without_marks};
 use shared::search_norm::{base_song_title_key, canonical_artist_key, fold_latin_ascii};
 
+use crate::sonic::SonicSemanticMeta;
+
 /// Per-track soft domain membership scores in `[0.0, 1.0]`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DomainScores {
@@ -407,6 +409,25 @@ pub fn score_catalog_domains_with_album_propagation(
     scores
 }
 
+/// Fuses metadata-derived domain scores with acoustically inferred Sonic v2 domain scores
+/// using component-wise maximum, returning `meta` unchanged when `semantic` is absent.
+pub fn fuse_sonic_domains(
+    meta: DomainScores,
+    semantic: Option<&SonicSemanticMeta>,
+) -> DomainScores {
+    let Some(sem) = semantic else {
+        return meta;
+    };
+    let acoustic = sem.acoustic_domains();
+    DomainScores {
+        kids: meta.kids.max(acoustic.kids),
+        musical: meta.musical.max(acoustic.musical),
+        ost: meta.ost.max(acoustic.ost),
+        holiday: meta.holiday.max(acoustic.holiday),
+        spoken: meta.spoken.max(acoustic.spoken),
+    }
+}
+
 /// Counts tracks crossing each domain threshold (`>= 0.55` for kids/musical/ost/holiday,
 /// `>= 0.45` for spoken).
 pub fn count_domains(scores: &[DomainScores]) -> DomainCounts {
@@ -773,5 +794,113 @@ mod tests {
         let kinder_genre = vec!["Kinder".to_string()];
         let de_kinder_tag = track("Lied", "Sänger", "Album", &kinder_genre, &[]);
         assert_eq!(score_track_domains(&de_kinder_tag).kids, 0.90);
+    }
+
+    #[test]
+    fn fuse_sonic_domains_combines_acoustic_heads_with_calibration_guards() {
+        let meta = DomainScores {
+            kids: 0.90,
+            musical: 0.0,
+            ost: 0.0,
+            holiday: 0.0,
+            spoken: 0.0,
+        };
+        assert_eq!(fuse_sonic_domains(meta, None), meta);
+
+        // 1. Kids via Discogs 15..=17 (even when ranked outside top-12!) and MoodTheme 6.
+        let mut many_tags: Vec<(u16, f32)> = (0..12).map(|i| (100 + i, 0.95 - (i as f32) * 0.01)).collect();
+        many_tags.push((16, 0.72)); // 13th tag: Kids domain-pinned outside top-12.
+        let kids_sem = SonicSemanticMeta::from_raw(&many_tags, &[], [None; 10]).unwrap();
+        assert_eq!(kids_sem.discogs_prob(16), 0.0, "13th tag sits outside top-12");
+        let kids_fused = fuse_sonic_domains(DomainScores::default(), Some(&kids_sem));
+        assert!((kids_fused.kids - 0.72).abs() < 1e-3);
+
+        let mt_kids_sem = SonicSemanticMeta::from_raw(&[], &[(6, 0.80)], [None; 10]).unwrap();
+        let mt_kids_fused = fuse_sonic_domains(DomainScores::default(), Some(&mt_kids_sem));
+        assert!((mt_kids_fused.kids - 0.60).abs() < 1e-3);
+
+        // 2. Musical: Discogs 396 (Musical), 289 (Music Hall * 0.85), 27 (Opera * 0.75 * (1 - p_inst)).
+        let vocal_opera = SonicSemanticMeta::from_raw(
+            &[(27, 0.90)],
+            &[],
+            [Some(0.05), None, None, None, None, None, None, None, None, None],
+        )
+        .unwrap();
+        let vocal_opera_fused = fuse_sonic_domains(DomainScores::default(), Some(&vocal_opera));
+        assert!(
+            vocal_opera_fused.musical >= 0.60,
+            "vocal opera should trigger musical, got {}",
+            vocal_opera_fused.musical
+        );
+
+        let inst_opera = SonicSemanticMeta::from_raw(
+            &[(27, 0.90)],
+            &[],
+            [Some(0.90), None, None, None, None, None, None, None, None, None],
+        )
+        .unwrap();
+        let inst_opera_fused = fuse_sonic_domains(DomainScores::default(), Some(&inst_opera));
+        assert!(
+            inst_opera_fused.musical < 0.10,
+            "instrumental opera must be discounted, got {}",
+            inst_opera_fused.musical
+        );
+
+        let music_hall = SonicSemanticMeta::from_raw(&[(289, 0.80)], &[], [None; 10]).unwrap();
+        assert!((fuse_sonic_domains(DomainScores::default(), Some(&music_hall)).musical - 0.68).abs() < 1e-3);
+
+        let broadway = SonicSemanticMeta::from_raw(&[(396, 0.82)], &[], [None; 10]).unwrap();
+        assert!((fuse_sonic_domains(DomainScores::default(), Some(&broadway)).musical - 0.82).abs() < 1e-3);
+
+        // 3. OST via Discogs 397..=399 and MoodTheme 21/24/36/52 * 0.65, component-wise max with meta.
+        let ost_sem = SonicSemanticMeta::from_raw(&[(398, 0.78)], &[(24, 0.90)], [None; 10]).unwrap();
+        let merged = fuse_sonic_domains(meta, Some(&ost_sem));
+        assert!((merged.kids - 0.90).abs() < 1e-3);
+        assert!((merged.ost - 0.78).abs() < 1e-3);
+
+        let mt_ost_sem = SonicSemanticMeta::from_raw(&[], &[(36, 0.90)], [None; 10]).unwrap();
+        assert!((fuse_sonic_domains(DomainScores::default(), Some(&mt_ost_sem)).ost - 0.585).abs() < 1e-3);
+
+        // 4. Spoken: Field Recording (269) must NEVER trigger spoken; high p_inst discounts spoken.
+        let field_rec = SonicSemanticMeta::from_raw(&[(269, 0.95)], &[], [None; 10]).unwrap();
+        assert_eq!(
+            fuse_sonic_domains(DomainScores::default(), Some(&field_rec)).spoken,
+            0.0,
+            "Discogs 269 (Field Recording) must not trigger spoken"
+        );
+
+        let spoken_vocal = SonicSemanticMeta::from_raw(
+            &[(265, 0.85)],
+            &[],
+            [Some(0.10), None, None, None, None, None, None, None, None, None],
+        )
+        .unwrap();
+        assert!((fuse_sonic_domains(DomainScores::default(), Some(&spoken_vocal)).spoken - 0.85).abs() < 1e-3);
+
+        let spoken_inst = SonicSemanticMeta::from_raw(
+            &[(265, 0.85)],
+            &[],
+            [Some(0.75), None, None, None, None, None, None, None, None, None],
+        )
+        .unwrap();
+        assert!(
+            fuse_sonic_domains(DomainScores::default(), Some(&spoken_inst)).spoken < 0.35,
+            "high p_instrumental must discount acoustic spoken score"
+        );
+
+        // 5. Holiday calibrated ramp: 0.25 noise -> 0.0, 0.85 Christmas -> 0.75 (>= 0.55).
+        let holiday_noise = SonicSemanticMeta::from_raw(&[], &[(7, 0.25)], [None; 10]).unwrap();
+        assert_eq!(
+            fuse_sonic_domains(DomainScores::default(), Some(&holiday_noise)).holiday,
+            0.0
+        );
+
+        let holiday_xmas = SonicSemanticMeta::from_raw(&[], &[(7, 0.85)], [None; 10]).unwrap();
+        let xmas_fused = fuse_sonic_domains(DomainScores::default(), Some(&holiday_xmas));
+        assert!(
+            xmas_fused.holiday >= 0.74,
+            "untagged Christmas at 0.85 must hit calibrated ceiling 0.75, got {}",
+            xmas_fused.holiday
+        );
     }
 }

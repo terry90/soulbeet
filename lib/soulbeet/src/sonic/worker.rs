@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::features::l2_normalize;
+use super::index::SonicSemanticMeta;
 
 pub const DEFAULT_SONIC_DIR: &str = "/opt/sonic";
 pub const DEFAULT_SONIC_MODEL_NAME: &str = "discogs-effnet-bsdynamic-1";
@@ -272,6 +273,10 @@ pub struct SonicAnalysisResult {
     pub camelot_key: Option<String>,
     pub energy: Option<f32>,
     pub embedding: Vec<f32>,
+    pub embedding_norm: Option<f32>,
+    pub discogs_tags: Vec<(u16, f32)>,
+    pub moodtheme_tags: Vec<(u8, f32)>,
+    pub semantic: Option<Box<SonicSemanticMeta>>,
 }
 
 #[derive(Serialize)]
@@ -293,7 +298,93 @@ struct WorkerResponse {
     #[serde(default)]
     embedding: Vec<f32>,
     #[serde(default)]
+    embedding_norm: Option<f32>,
+    #[serde(default)]
+    discogs_tags: Vec<(u16, f32)>,
+    #[serde(default)]
+    moodtheme_tags: Vec<(u8, f32)>,
+    #[serde(default)]
+    p_instrumental: Option<f32>,
+    #[serde(default)]
+    p_danceable: Option<f32>,
+    #[serde(default)]
+    p_acoustic: Option<f32>,
+    #[serde(default)]
+    p_aggressive: Option<f32>,
+    #[serde(default)]
+    p_relaxed: Option<f32>,
+    #[serde(default)]
+    p_happy: Option<f32>,
+    #[serde(default)]
+    p_sad: Option<f32>,
+    #[serde(default)]
+    p_party: Option<f32>,
+    #[serde(default)]
+    p_engagement: Option<f32>,
+    #[serde(default)]
+    p_approachability: Option<f32>,
+    #[serde(default)]
     error: Option<String>,
+}
+
+fn parse_worker_response(line: &str) -> Result<SonicAnalysisResult, SonicWorkerError> {
+    let trimmed = line.trim();
+    let resp: WorkerResponse = serde_json::from_str(trimmed)
+        .map_err(|e| SonicWorkerError::Protocol(format!("{e}: {trimmed}")))?;
+
+    if !resp.ok {
+        return Err(SonicWorkerError::AnalysisFailed(
+            resp.error
+                .unwrap_or_else(|| "unknown sonic worker failure".into()),
+        ));
+    }
+
+    let mut embedding = resp.embedding;
+    if embedding.is_empty() || !l2_normalize(&mut embedding) {
+        return Err(SonicWorkerError::Protocol(
+            "worker returned empty or zero-norm embedding".into(),
+        ));
+    }
+
+    let discogs_tags: Vec<(u16, f32)> = resp
+        .discogs_tags
+        .into_iter()
+        .filter(|&(idx, p)| idx < 400 && p.is_finite())
+        .map(|(idx, p)| (idx, p.clamp(0.0, 1.0)))
+        .collect();
+    let moodtheme_tags: Vec<(u8, f32)> = resp
+        .moodtheme_tags
+        .into_iter()
+        .filter(|&(idx, p)| idx < 56 && p.is_finite())
+        .map(|(idx, p)| (idx, p.clamp(0.0, 1.0)))
+        .collect();
+    let heads = [
+        resp.p_instrumental,
+        resp.p_danceable,
+        resp.p_acoustic,
+        resp.p_aggressive,
+        resp.p_relaxed,
+        resp.p_happy,
+        resp.p_sad,
+        resp.p_party,
+        resp.p_engagement,
+        resp.p_approachability,
+    ];
+    let semantic = SonicSemanticMeta::from_raw(&discogs_tags, &moodtheme_tags, heads).map(Box::new);
+
+    Ok(SonicAnalysisResult {
+        bpm: resp.bpm.filter(|v| v.is_finite() && *v > 0.0),
+        camelot_key: resp
+            .camelot_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+        energy: resp.energy.filter(|v| v.is_finite()),
+        embedding,
+        embedding_norm: resp.embedding_norm.filter(|v| v.is_finite() && *v > 0.0),
+        discogs_tags,
+        moodtheme_tags,
+        semantic,
+    })
 }
 
 /// Long-lived isolated Python worker process (`nice -n 15 python3 -I worker.py`) that analyzes
@@ -473,32 +564,7 @@ impl SonicWorkerProcess {
             Ok(Ok(_)) => {}
         }
 
-        let resp: WorkerResponse = serde_json::from_str(line.trim())
-            .map_err(|e| SonicWorkerError::Protocol(format!("{e}: {}", line.trim())))?;
-
-        if !resp.ok {
-            return Err(SonicWorkerError::AnalysisFailed(
-                resp.error
-                    .unwrap_or_else(|| "unknown sonic worker failure".into()),
-            ));
-        }
-
-        let mut embedding = resp.embedding;
-        if embedding.is_empty() || !l2_normalize(&mut embedding) {
-            return Err(SonicWorkerError::Protocol(
-                "worker returned empty or zero-norm embedding".into(),
-            ));
-        }
-
-        Ok(SonicAnalysisResult {
-            bpm: resp.bpm.filter(|v| v.is_finite() && *v > 0.0),
-            camelot_key: resp
-                .camelot_key
-                .map(|k| k.trim().to_string())
-                .filter(|k| !k.is_empty()),
-            energy: resp.energy.filter(|v| v.is_finite()),
-            embedding,
-        })
+        parse_worker_response(&line)
     }
 
     /// Gracefully closes stdin and terminates the worker process (and its process group on Unix).
@@ -650,11 +716,79 @@ for line in sys.stdin:
         assert_eq!(result.energy, Some(0.74));
         assert!((result.embedding[0] - 0.6).abs() < 1e-5);
         assert!((result.embedding[1] - 0.8).abs() < 1e-5);
+        assert_eq!(result.embedding_norm, None);
+        assert!(result.discogs_tags.is_empty());
+        assert!(result.moodtheme_tags.is_empty());
+        assert_eq!(result.semantic, None);
 
         let err = worker.analyze("fail", &headers).await.unwrap_err();
         assert!(matches!(err, SonicWorkerError::AnalysisFailed(msg) if msg == "corrupt stream"));
 
         worker.shutdown().await;
+    }
+
+    #[test]
+    fn parse_worker_response_supports_v1_and_v2_json_payloads() {
+        let v1_json = r#"{
+            "ok": true,
+            "bpm": 118.0,
+            "camelot_key": "7A",
+            "energy": 0.62,
+            "embedding": [3.0, 4.0]
+        }"#;
+        let v1 = parse_worker_response(v1_json).unwrap();
+        assert_eq!(v1.bpm, Some(118.0));
+        assert_eq!(v1.camelot_key.as_deref(), Some("7A"));
+        assert_eq!(v1.energy, Some(0.62));
+        assert_eq!(v1.embedding_norm, None);
+        assert!(v1.discogs_tags.is_empty());
+        assert!(v1.moodtheme_tags.is_empty());
+        assert_eq!(v1.semantic, None);
+
+        let v2_json = r#"{
+            "ok": true,
+            "bpm": 92.5,
+            "camelot_key": "9B",
+            "energy": 0.31,
+            "embedding": [0.6, 0.8],
+            "embedding_norm": 12.4,
+            "discogs_tags": [[397, 0.84], [400, 0.99], [10, 1.5], [12, -0.2]],
+            "moodtheme_tags": [[5, 0.72], [56, 0.90], [21, 0.61]],
+            "p_instrumental": 0.91,
+            "p_danceable": 0.18,
+            "p_acoustic": 0.77,
+            "p_aggressive": 0.04,
+            "p_relaxed": 0.88,
+            "p_happy": 0.42,
+            "p_sad": 0.29,
+            "p_party": 0.05,
+            "p_engagement": 0.49,
+            "p_approachability": 0.66
+        }"#;
+        let v2 = parse_worker_response(v2_json).unwrap();
+        assert_eq!(v2.embedding_norm, Some(12.4));
+        // Out-of-range indices (400 / 56) filtered, out-of-range probs clamped to [0, 1].
+        assert_eq!(v2.discogs_tags, vec![(397, 0.84), (10, 1.0), (12, 0.0)]);
+        assert_eq!(v2.moodtheme_tags, vec![(5, 0.72), (21, 0.61)]);
+        let sem = v2.semantic.as_deref().expect("v2 semantic must be populated");
+        assert!((sem.p_instrumental().unwrap() - 0.91).abs() < 1e-3);
+        assert!((sem.p_danceable().unwrap() - 0.18).abs() < 1e-3);
+        assert!((sem.p_acoustic().unwrap() - 0.77).abs() < 1e-3);
+        assert!((sem.p_aggressive().unwrap() - 0.04).abs() < 1e-3);
+        assert!((sem.p_relaxed().unwrap() - 0.88).abs() < 1e-3);
+        assert!((sem.p_happy().unwrap() - 0.42).abs() < 1e-3);
+        assert!((sem.p_sad().unwrap() - 0.29).abs() < 1e-3);
+        assert!((sem.p_party().unwrap() - 0.05).abs() < 1e-3);
+        assert!((sem.p_engagement().unwrap() - 0.49).abs() < 1e-3);
+        assert!((sem.p_approachability().unwrap() - 0.66).abs() < 1e-3);
+        assert!((sem.discogs_prob(397) - 0.84).abs() < 1e-3);
+        assert!((sem.moodtheme_prob(5) - 0.72).abs() < 1e-3);
+        assert!(sem.acoustic_domains().ost >= 0.83);
+
+        // Non-positive embedding_norm is dropped.
+        let zero_norm_json = r#"{"ok": true, "embedding": [1.0, 0.0], "embedding_norm": 0.0}"#;
+        let zero_norm = parse_worker_response(zero_norm_json).unwrap();
+        assert_eq!(zero_norm.embedding_norm, None);
     }
 
     #[tokio::test]

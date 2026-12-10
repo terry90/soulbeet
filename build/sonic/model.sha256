@@ -4,3 +4,18 @@
 #         "embeddings"     float32 [batch_size, 1280]
 # URL: https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx
 a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c  discogs-effnet-bsdynamic-1.onnx
+
+# MTG-UPF Essentia Discogs-EffNet classification/regression heads.
+# Input:  raw unnormalized Discogs-EffNet embeddings float32 [batch_size, 1280]
+# Base URL: https://essentia.upf.edu/models/classification-heads/
+20155e4c439714b0c45c08644b73c8e12d9dccb173bd4ab9934bf1e5aee837ca  voice_instrumental-discogs-effnet-1.onnx
+9ce9b8c44f1dd5df5ffc124e5d41d67acf254232c1b90c7e057e079ab7cead73  danceability-discogs-effnet-1.onnx
+56b02abf772b9c1cf528e4d6521d6e09515cedccce47895ee5de8de33fbdf848  mood_acoustic-discogs-effnet-1.onnx
+de36550b5d1660791ad732ed6de6ebfdc3e65dcf50b928b2578ddf103dbfb400  mood_aggressive-discogs-effnet-1.onnx
+8ba6515a1e5943a72b3b475e3a25fc7a2ff04142c3eaa6aa0716fca371efdfff  mood_relaxed-discogs-effnet-1.onnx
+0ca322819ef137b4b87e9866bffe7370a630e6f1165184ec106326cef6f81e06  mood_happy-discogs-effnet-1.onnx
+1a50d11c23181bdfdeabc7d6032a2dad829dfc19c3776d2ee57ef1724cb08805  mood_sad-discogs-effnet-1.onnx
+c50ac2106ec2f209dd04ad48756582df0e3f3512235310d1a4a3fcc453745f04  mood_party-discogs-effnet-1.onnx
+9551a6c162c9803aef5ce4e4d29a2e4fae99b5bfdc95dae9dd8fe5335e0fb567  engagement_regression-discogs-effnet-1.onnx
+f783b17ee994394f30f27d05ccd3fb845e589d107802e55e0b9cf1ea041ec894  approachability_regression-discogs-effnet-1.onnx
+7d6270acaa5f4bba4b115a0d6849aca05ed6bd153dcb6d9da4f6ab9f99ef10ff  mtg_jamendo_moodtheme-discogs-effnet-1.onnx

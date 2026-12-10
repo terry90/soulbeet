@@ -3,7 +3,8 @@
 
 Standalone JSON-lines subprocess worker that decodes a 60-second middle crop of
 an audio file or HTTP stream via ffmpeg/ffprobe and computes:
-  - 1280-dim L2-normalized Discogs-EffNet embedding (ONNX Runtime CPU)
+  - 1280-dim L2-normalized Discogs-EffNet embedding + pre-normalization norm
+  - Discogs-400 style activations and Essentia semantic/moodtheme head scores
   - BPM estimate (pure numpy onset flux + harmonic autocorrelation)
   - Camelot key (pure numpy chromagram + Krumhansl-Schmuckler profiles)
   - Energy in [0.0, 1.0] (RMS loudness mapped from dBFS)
@@ -54,6 +55,30 @@ import numpy as np  # noqa: E402
 MODEL_NAME = "discogs-effnet-bsdynamic-1"
 MODEL_FILENAME = "discogs-effnet-bsdynamic-1.onnx"
 EMBEDDING_DIM = 1280
+DISCOGS_ACTIVATIONS_DIM = 400
+
+# Essentia UPF classification/regression heads:
+# (output_field, onnx_filename, positive_class_idx, is_regression)
+# Note: mood_relaxed, mood_sad, and mood_party have reversed class order [non_X, X].
+SCALAR_HEAD_SPECS: list[tuple[str, str, int, bool]] = [
+    ("p_instrumental", "voice_instrumental-discogs-effnet-1.onnx", 0, False),
+    ("p_danceable", "danceability-discogs-effnet-1.onnx", 0, False),
+    ("p_acoustic", "mood_acoustic-discogs-effnet-1.onnx", 0, False),
+    ("p_aggressive", "mood_aggressive-discogs-effnet-1.onnx", 0, False),
+    ("p_relaxed", "mood_relaxed-discogs-effnet-1.onnx", 1, False),
+    ("p_happy", "mood_happy-discogs-effnet-1.onnx", 0, False),
+    ("p_sad", "mood_sad-discogs-effnet-1.onnx", 1, False),
+    ("p_party", "mood_party-discogs-effnet-1.onnx", 1, False),
+    ("p_engagement", "engagement_regression-discogs-effnet-1.onnx", 0, True),
+    ("p_approachability", "approachability_regression-discogs-effnet-1.onnx", 0, True),
+]
+MOODTHEME_HEAD_FILE = "mtg_jamendo_moodtheme-discogs-effnet-1.onnx"
+
+DISCOGS_PINNED_INDICES: set[int] = {
+    15, 16, 17, 27, 265, 266, 267, 268, 270, 271, 272, 273, 274, 275, 276, 277,
+    289, 396, 397, 398, 399,
+}
+MOODTHEME_PINNED_INDICES: set[int] = {6, 7, 21, 24, 28, 36, 52}
 
 SAMPLE_RATE = 16000
 CROP_SECONDS = 60.0
@@ -645,17 +670,50 @@ def decode_audio_middle_crop(source: str, headers: dict[str, Any] | None = None)
                 pass
 
 
+def extract_sparse_tags(
+    probs: np.ndarray,
+    top_k: int,
+    pinned: set[int],
+    min_prob: float = 0.01,
+) -> list[list[int | float]]:
+    """Select top-K tags plus pinned domain indices above min_prob.
+
+    Sorted descending by probability with ascending index tie-breaking.
+    """
+    arr = np.asarray(probs, dtype=np.float64).ravel()
+    eligible: list[tuple[int, float]] = []
+    for idx in range(arr.size):
+        p = float(arr[idx])
+        if math.isfinite(p) and p >= min_prob:
+            eligible.append((idx, p))
+
+    eligible.sort(key=lambda item: (-item[1], item[0]))
+    selected: dict[int, float] = dict(eligible[: max(0, top_k)])
+
+    for idx in pinned:
+        if 0 <= idx < arr.size and idx not in selected:
+            p = float(arr[idx])
+            if math.isfinite(p) and p >= min_prob:
+                selected[idx] = p
+
+    ordered = sorted(selected.items(), key=lambda item: (-item[1], item[0]))
+    return [[int(idx), round(float(p), 4)] for idx, p in ordered]
+
+
 class SonicModel:
-    """Thin wrapper around the Discogs-EffNet ONNX Runtime CPU session."""
+    """Wrapper around Discogs-EffNet and optional Essentia ONNX semantic heads."""
 
     def __init__(self, model_path: Path | str) -> None:
         import onnxruntime as ort
 
         ort.set_default_logger_severity(3)
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 1
-        opts.inter_op_num_threads = 1
-        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+        def _make_session_options() -> Any:
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 1
+            opts.inter_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            return opts
 
         path = Path(model_path)
         if not path.is_file():
@@ -663,7 +721,7 @@ class SonicModel:
 
         self._session = ort.InferenceSession(
             str(path),
-            sess_options=opts,
+            sess_options=_make_session_options(),
             providers=["CPUExecutionProvider"],
         )
         inputs = self._session.get_inputs()
@@ -677,6 +735,146 @@ class SonicModel:
                 outputs[-1].name,
             )
         self.output_name = emb_out
+
+        # Detect optional 400-dim Discogs style activations output.
+        act_out = next((o.name for o in outputs if o.name == "activations"), None)
+        if act_out is None:
+            act_out = next(
+                (
+                    o.name
+                    for o in outputs
+                    if o.name != self.output_name
+                    and o.shape
+                    and o.shape[-1] == DISCOGS_ACTIVATIONS_DIM
+                ),
+                None,
+            )
+        self.activations_name: str | None = act_out
+
+        # Load any available semantic classification/regression heads from model_path.parent.
+        # Missing heads are skipped gracefully so boot never fails if only EffNet is present.
+        model_dir = path.parent
+        self._scalar_heads: list[tuple[str, Any, str, int, bool]] = []
+        for field_name, filename, positive_idx, is_regression in SCALAR_HEAD_SPECS:
+            head_path = model_dir / filename
+            if not head_path.is_file():
+                continue
+            try:
+                sess = ort.InferenceSession(
+                    str(head_path),
+                    sess_options=_make_session_options(),
+                    providers=["CPUExecutionProvider"],
+                )
+                head_input = sess.get_inputs()[0].name
+                self._scalar_heads.append(
+                    (field_name, sess, head_input, positive_idx, is_regression)
+                )
+            except Exception as exc:
+                sys.stderr.write(f"sonic head skipped ({filename}): {exc}\n")
+
+        self._moodtheme_head: tuple[Any, str] | None = None
+        mt_path = model_dir / MOODTHEME_HEAD_FILE
+        if mt_path.is_file():
+            try:
+                mt_sess = ort.InferenceSession(
+                    str(mt_path),
+                    sess_options=_make_session_options(),
+                    providers=["CPUExecutionProvider"],
+                )
+                mt_input = mt_sess.get_inputs()[0].name
+                self._moodtheme_head = (mt_sess, mt_input)
+            except Exception as exc:
+                sys.stderr.write(f"sonic head skipped ({MOODTHEME_HEAD_FILE}): {exc}\n")
+
+        self.heads_loaded: int = len(self._scalar_heads) + (
+            1 if self._moodtheme_head is not None else 0
+        )
+
+    @staticmethod
+    def _run_head_batches(session: Any, input_name: str, raw_embs: np.ndarray) -> np.ndarray:
+        """Run a classification/regression head over raw patch embeddings and average over patches."""
+        chunks: list[np.ndarray] = []
+        total = raw_embs.shape[0]
+        for start in range(0, total, INFERENCE_BATCH_SIZE):
+            batch = np.ascontiguousarray(
+                raw_embs[start : start + INFERENCE_BATCH_SIZE], dtype=np.float32
+            )
+            out = session.run(None, {input_name: batch})[0]
+            chunks.append(np.asarray(out, dtype=np.float64))
+        all_out = np.concatenate(chunks, axis=0)
+        return np.atleast_1d(np.mean(all_out, axis=0))
+
+    def infer_all(self, patches: np.ndarray) -> dict[str, Any]:
+        """Run EffNet once per batch, then evaluate all loaded heads on raw patch embeddings."""
+        emb_chunks: list[np.ndarray] = []
+        act_chunks: list[np.ndarray] = []
+        output_names = [self.output_name]
+        if self.activations_name is not None:
+            output_names.append(self.activations_name)
+
+        n = patches.shape[0]
+        for start in range(0, n, INFERENCE_BATCH_SIZE):
+            batch = np.ascontiguousarray(
+                patches[start : start + INFERENCE_BATCH_SIZE], dtype=np.float32
+            )
+            outs = self._session.run(output_names, {self.input_name: batch})
+            emb_chunks.append(np.asarray(outs[0], dtype=np.float32))
+            if self.activations_name is not None and len(outs) > 1:
+                act_chunks.append(np.asarray(outs[1], dtype=np.float32))
+
+        raw_embs = np.ascontiguousarray(np.concatenate(emb_chunks, axis=0), dtype=np.float32)
+        if raw_embs.ndim != 2 or raw_embs.shape[1] != EMBEDDING_DIM:
+            raise RuntimeError(f"unexpected embedding shape: {raw_embs.shape}")
+        if not np.all(np.isfinite(raw_embs)):
+            raise RuntimeError("model produced non-finite embedding")
+
+        mean_emb = np.mean(raw_embs.astype(np.float64), axis=0)
+        if mean_emb.shape != (EMBEDDING_DIM,):
+            raise RuntimeError(f"unexpected embedding shape: {mean_emb.shape}")
+        if not np.all(np.isfinite(mean_emb)):
+            raise RuntimeError("model produced non-finite embedding")
+
+        embedding_norm = float(np.linalg.norm(mean_emb))
+        if math.isfinite(embedding_norm) and embedding_norm > 0.0:
+            unit_emb = (mean_emb / embedding_norm).astype(np.float32)
+            finite_norm = embedding_norm
+        else:
+            unit_emb = np.zeros(EMBEDDING_DIM, dtype=np.float32)
+            finite_norm = 0.0
+
+        result: dict[str, Any] = {
+            "embedding": unit_emb.tolist(),
+            "embedding_norm": finite_norm,
+        }
+
+        if act_chunks:
+            raw_acts = np.concatenate(act_chunks, axis=0)
+            mean_acts = np.mean(raw_acts.astype(np.float64), axis=0)
+            result["discogs_tags"] = extract_sparse_tags(
+                mean_acts,
+                top_k=16,
+                pinned=DISCOGS_PINNED_INDICES,
+                min_prob=0.01,
+            )
+
+        # Feed raw unnormalized patch embeddings [N_patches, 1280] to every loaded head.
+        for field_name, head_sess, head_input, positive_idx, is_regression in self._scalar_heads:
+            mean_out = self._run_head_batches(head_sess, head_input, raw_embs)
+            idx = 0 if is_regression else positive_idx
+            if idx < mean_out.size and math.isfinite(float(mean_out[idx])):
+                result[field_name] = float(np.clip(mean_out[idx], 0.0, 1.0))
+
+        if self._moodtheme_head is not None:
+            mt_sess, mt_input = self._moodtheme_head
+            mean_mt = self._run_head_batches(mt_sess, mt_input, raw_embs)
+            result["moodtheme_tags"] = extract_sparse_tags(
+                mean_mt,
+                top_k=10,
+                pinned=MOODTHEME_PINNED_INDICES,
+                min_prob=0.01,
+            )
+
+        return result
 
     def infer_embedding(self, patches: np.ndarray) -> np.ndarray:
         """Run inference over (n_patches, 128, 96) patches -> L2-normalized (1280,)."""
@@ -703,17 +901,32 @@ def analyze_audio(audio: np.ndarray, model: Any) -> dict[str, Any]:
     """Run full sonic analysis on a 16 kHz mono float32 waveform."""
     log_mel = compute_log_mel_spectrogram(audio)
     patches = frame_mel_patches(log_mel)
-    embedding = model.infer_embedding(patches)
     bpm = estimate_bpm(log_mel)
     camelot_key = estimate_camelot_key(audio)
     energy = estimate_energy(audio)
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "bpm": bpm,
         "camelot_key": camelot_key,
         "energy": energy,
-        "embedding": [round(float(v), 6) for v in embedding],
     }
+    if hasattr(model, "infer_all"):
+        inferred = model.infer_all(patches)
+        embedding = inferred["embedding"]
+        result["embedding"] = [round(float(v), 6) for v in embedding]
+        if "embedding_norm" in inferred and inferred["embedding_norm"] is not None:
+            result["embedding_norm"] = round(float(inferred["embedding_norm"]), 6)
+        if "discogs_tags" in inferred and inferred["discogs_tags"] is not None:
+            result["discogs_tags"] = inferred["discogs_tags"]
+        if "moodtheme_tags" in inferred and inferred["moodtheme_tags"] is not None:
+            result["moodtheme_tags"] = inferred["moodtheme_tags"]
+        for field_name, _, _, _ in SCALAR_HEAD_SPECS:
+            if field_name in inferred and inferred[field_name] is not None:
+                result[field_name] = round(float(inferred[field_name]), 6)
+    else:
+        embedding = model.infer_embedding(patches)
+        result["embedding"] = [round(float(v), 6) for v in embedding]
+    return result
 
 
 def _synthesize_self_test_audio(duration_sec: float = 5.0) -> np.ndarray:
@@ -747,6 +960,9 @@ def run_self_test(model_path: Path) -> int:
     norm = float(np.linalg.norm(emb))
     if not (0.99 <= norm <= 1.01):
         raise RuntimeError(f"embedding is not unit-norm: {norm}")
+    emb_norm = float(result.get("embedding_norm", 0.0))
+    if not math.isfinite(emb_norm) or emb_norm <= 0.0:
+        raise RuntimeError(f"embedding_norm must be positive: {emb_norm}")
     energy = float(result["energy"])
     if not (0.0 <= energy <= 1.0):
         raise RuntimeError(f"energy out of bounds: {energy}")
@@ -756,6 +972,8 @@ def run_self_test(model_path: Path) -> int:
         "model": MODEL_NAME,
         "dim": EMBEDDING_DIM,
         "norm": round(norm, 6),
+        "embedding_norm": round(emb_norm, 6),
+        "heads_loaded": model.heads_loaded,
         "bpm": result["bpm"],
         "camelot_key": result["camelot_key"],
         "energy": energy,

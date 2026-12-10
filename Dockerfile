@@ -174,7 +174,7 @@ RUN . /tmp/tier.env \
        && pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
             --target "$site" -r /tmp/requirements-sonic.txt \
        && mkdir -p /out/opt/sonic/models \
-       && python3 -c 'import urllib.request; urllib.request.urlretrieve("https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx", "/out/opt/sonic/models/discogs-effnet-bsdynamic-1.onnx")' \
+       && python3 -c 'import os, urllib.request; base = "https://essentia.upf.edu/models"; urls = [base + "/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx"] + [base + "/classification-heads/" + p for p in ("voice_instrumental/voice_instrumental-discogs-effnet-1.onnx", "danceability/danceability-discogs-effnet-1.onnx", "mood_acoustic/mood_acoustic-discogs-effnet-1.onnx", "mood_aggressive/mood_aggressive-discogs-effnet-1.onnx", "mood_relaxed/mood_relaxed-discogs-effnet-1.onnx", "mood_happy/mood_happy-discogs-effnet-1.onnx", "mood_sad/mood_sad-discogs-effnet-1.onnx", "mood_party/mood_party-discogs-effnet-1.onnx", "engagement/engagement_regression-discogs-effnet-1.onnx", "approachability/approachability_regression-discogs-effnet-1.onnx", "mtg_jamendo_moodtheme/mtg_jamendo_moodtheme-discogs-effnet-1.onnx")]; [urllib.request.urlretrieve(u, "/out/opt/sonic/models/" + os.path.basename(u)) for u in urls]' \
        && (cd /out/opt/sonic/models && grep -v '^[[:space:]]*#' /tmp/model.sha256 | grep -v '^[[:space:]]*$' | sha256sum -c -) \
        && cp /tmp/sonic-worker.py /out/opt/sonic/worker.py \
        && chmod 0755 /out/opt/sonic/worker.py \

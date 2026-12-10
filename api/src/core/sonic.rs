@@ -18,8 +18,8 @@ use soulbeet::navidrome::models::NativeSong;
 use soulbeet::navidrome::NavidromeClient;
 use soulbeet::sonic::{
     decode_f16_le, encode_f16_le, file_key, l2_normalize, probe_sonic_runtime,
-    SonicAnalysisResult, SonicIndex, SonicRuntimeInfo, SonicTrackEntry, SonicWorkerError,
-    SonicWorkerProcess, DEFAULT_TOP_NEIGHBORS_K,
+    SonicAnalysisResult, SonicIndex, SonicRuntimeInfo, SonicSemanticMeta, SonicTrackEntry,
+    SonicWorkerError, SonicWorkerProcess, UpsertOutcome, DEFAULT_TOP_NEIGHBORS_K,
 };
 use sqlx::SqlitePool;
 use tokio::sync::Notify;
@@ -37,7 +37,11 @@ use crate::transfer_registry::TransferRegistry;
 
 /// Schema/model version written to `track_audio_features.analyzer_version`.
 /// Bump this whenever the embedding model or feature extraction pipeline changes.
-pub const ANALYZER_VERSION: i64 = 1;
+pub const ANALYZER_VERSION: i64 = 2;
+
+/// Lowest `analyzer_version` whose embedding vector space is compatible with `ANALYZER_VERSION`,
+/// enabling zero-downtime rolling backfills (v1 embeddings stay live while v2 semantics backfill).
+pub const MIN_COMPATIBLE_EMBEDDING_VERSION: i64 = 1;
 
 const MIN_WORKERS: u8 = 1;
 const MAX_WORKERS: u8 = 4;
@@ -64,6 +68,7 @@ struct PendingSong {
     file_key: String,
     song: NativeSong,
     navidrome: Arc<NavidromeClient>,
+    tier: u8,
 }
 
 struct CachedUserNeighbors {
@@ -80,6 +85,8 @@ pub struct SonicManager {
     index: RwLock<SonicIndex>,
     export_epoch: AtomicU64,
     analyzed_since_epoch: AtomicU64,
+    semantic_epoch: AtomicU64,
+    semantic_upgraded_since_epoch: AtomicU64,
     neighbors_cache: Mutex<HashMap<String, CachedUserNeighbors>>,
     paused: AtomicBool,
     workers: AtomicU8,
@@ -116,6 +123,8 @@ impl SonicManager {
             index: RwLock::new(SonicIndex::default()),
             export_epoch: AtomicU64::new(0),
             analyzed_since_epoch: AtomicU64::new(0),
+            semantic_epoch: AtomicU64::new(0),
+            semantic_upgraded_since_epoch: AtomicU64::new(0),
             neighbors_cache: Mutex::new(HashMap::new()),
             paused: AtomicBool::new(false),
             workers: AtomicU8::new(workers.clamp(MIN_WORKERS, MAX_WORKERS)),
@@ -152,10 +161,23 @@ impl SonicManager {
         &self.index
     }
 
-    /// Monotonic export epoch incremented when embeddings are hydrated, evicted, reset, or
-    /// analyzed in batches. Used by mix-plan caches to invalidate stale Sonic-backed plans.
+    /// Monotonic export epoch incremented when embeddings or core features are hydrated, evicted,
+    /// reset, or analyzed in batches. Left untouched by v2 `SemanticOnly` upgrades so client
+    /// `/api/client/sonic-neighbors` graphs never churn.
     pub(crate) fn export_epoch(&self) -> u64 {
         self.export_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Combined epoch for Moment mix-plan caches. Changes whenever either `export_epoch`
+    /// (vectors/core metadata/evictions) or `semantic_epoch` (v2 semantic-only upgrades) advances.
+    pub(crate) fn mix_plan_epoch(&self) -> u64 {
+        let export = self.export_epoch();
+        let semantic = self.semantic_epoch.load(Ordering::SeqCst);
+        let mixed = export.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ semantic
+                .wrapping_mul(0xbf58_476d_1ce4_e5b9)
+                .rotate_left(27);
+        splitmix64(mixed)
     }
 
     /// Current status snapshot for the admin/client Sonic status endpoint.
@@ -267,6 +289,10 @@ impl SonicManager {
         self.export_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
+    fn bump_semantic_epoch(&self) {
+        self.semantic_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn note_track_analyzed(&self) {
         let count = self.analyzed_since_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         if count >= EXPORT_EPOCH_TRACK_STRIDE {
@@ -275,9 +301,27 @@ impl SonicManager {
         }
     }
 
+    fn note_semantic_upgraded(&self) {
+        let count = self
+            .semantic_upgraded_since_epoch
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        if count >= EXPORT_EPOCH_TRACK_STRIDE {
+            self.semantic_upgraded_since_epoch
+                .store(0, Ordering::SeqCst);
+            self.bump_semantic_epoch();
+        }
+    }
+
     fn flush_export_epoch(&self) {
         if self.analyzed_since_epoch.swap(0, Ordering::SeqCst) > 0 {
             self.bump_export_epoch();
+        }
+    }
+
+    fn flush_semantic_epoch(&self) {
+        if self.semantic_upgraded_since_epoch.swap(0, Ordering::SeqCst) > 0 {
+            self.bump_semantic_epoch();
         }
     }
 
@@ -294,7 +338,7 @@ impl SonicManager {
         since_version: Option<u64>,
     ) -> SonicNeighborsResponse {
         let catalog_hash = hash_song_id_set(allowed_song_ids);
-        let epoch = self.export_epoch.load(Ordering::SeqCst);
+        let epoch = self.export_epoch();
 
         {
             let cache = self
@@ -517,8 +561,13 @@ impl SonicManager {
         }
 
         if db_removed > 0 || mem_removed > 0 {
-            if let Ok((analyzed, failed)) =
-                TrackAudioFeatureRow::counts_for_version(db, ANALYZER_VERSION).await
+            if let Ok((analyzed, failed)) = TrackAudioFeatureRow::counts_for_version_range(
+                db,
+                MIN_COMPATIBLE_EMBEDDING_VERSION,
+                ANALYZER_VERSION,
+                ANALYZER_VERSION,
+            )
+            .await
             {
                 self.analyzed_tracks.store(analyzed, Ordering::SeqCst);
                 self.failed_tracks.store(failed, Ordering::SeqCst);
@@ -565,9 +614,17 @@ impl SonicManager {
         *guard = err;
     }
 
-    /// Hydrates `SonicIndex` and counters from SQLite for `ANALYZER_VERSION`.
+    /// Hydrates `SonicIndex` and counters from SQLite for all compatible versions
+    /// (`MIN_COMPATIBLE_EMBEDDING_VERSION..=ANALYZER_VERSION`) so rolling v1->v2 backfills
+    /// preserve zero-downtime live embeddings on boot.
     pub(crate) async fn hydrate_from_db(&self, db: &SqlitePool) {
-        match TrackAudioFeatureRow::list_valid_for_version(db, ANALYZER_VERSION).await {
+        match TrackAudioFeatureRow::list_valid_for_version_range(
+            db,
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
+            ANALYZER_VERSION,
+        )
+        .await
+        {
             Ok(rows) => {
                 let mut loaded = 0u64;
                 {
@@ -579,7 +636,14 @@ impl SonicManager {
                         }
                     }
                 }
-                match TrackAudioFeatureRow::counts_for_version(db, ANALYZER_VERSION).await {
+                match TrackAudioFeatureRow::counts_for_version_range(
+                    db,
+                    MIN_COMPATIBLE_EMBEDDING_VERSION,
+                    ANALYZER_VERSION,
+                    ANALYZER_VERSION,
+                )
+                .await
+                {
                     Ok((analyzed, failed)) => {
                         self.analyzed_tracks.store(analyzed, Ordering::SeqCst);
                         self.failed_tracks.store(failed, Ordering::SeqCst);
@@ -591,7 +655,7 @@ impl SonicManager {
                 if loaded > 0 {
                     self.bump_export_epoch();
                     info!(
-                        "Loaded {loaded} sonic track embeddings into memory (version {ANALYZER_VERSION})"
+                        "Loaded {loaded} sonic track embeddings into memory (versions {MIN_COMPATIBLE_EMBEDDING_VERSION}..={ANALYZER_VERSION})"
                     );
                 }
             }
@@ -668,6 +732,8 @@ impl SonicManager {
                     evicted.clear();
                 }
                 self.analyzed_since_epoch.store(0, Ordering::SeqCst);
+                self.semantic_upgraded_since_epoch
+                    .store(0, Ordering::SeqCst);
                 self.bump_export_epoch();
                 self.analyzed_tracks.store(0, Ordering::SeqCst);
                 self.failed_tracks.store(0, Ordering::SeqCst);
@@ -814,6 +880,7 @@ impl SonicManager {
                     }
                 }
                 self.flush_export_epoch();
+                self.flush_semantic_epoch();
                 if workers.is_empty() {
                     break;
                 }
@@ -984,6 +1051,13 @@ impl SonicManager {
         }
 
         let blob = encode_f16_le(&result.embedding);
+        let discogs_tags_json = (!result.discogs_tags.is_empty())
+            .then(|| serde_json::to_string(&result.discogs_tags).ok())
+            .flatten();
+        let moodtheme_tags_json = (!result.moodtheme_tags.is_empty())
+            .then(|| serde_json::to_string(&result.moodtheme_tags).ok())
+            .flatten();
+        let sem = result.semantic.as_deref();
         let row = TrackAudioFeatureRow {
             file_key: file_key.to_string(),
             song_id: song_id.to_string(),
@@ -995,27 +1069,42 @@ impl SonicManager {
             energy: result.energy.map(f64::from),
             embedding_dim: result.embedding.len() as i64,
             embedding_f16: blob,
+            embedding_norm: result.embedding_norm.map(f64::from),
+            discogs_tags_json,
+            moodtheme_tags_json,
+            p_instrumental: sem.and_then(SonicSemanticMeta::p_instrumental).map(f64::from),
+            p_danceable: sem.and_then(SonicSemanticMeta::p_danceable).map(f64::from),
+            p_acoustic: sem.and_then(SonicSemanticMeta::p_acoustic).map(f64::from),
+            p_aggressive: sem.and_then(SonicSemanticMeta::p_aggressive).map(f64::from),
+            p_relaxed: sem.and_then(SonicSemanticMeta::p_relaxed).map(f64::from),
+            p_happy: sem.and_then(SonicSemanticMeta::p_happy).map(f64::from),
+            p_sad: sem.and_then(SonicSemanticMeta::p_sad).map(f64::from),
+            p_party: sem.and_then(SonicSemanticMeta::p_party).map(f64::from),
+            p_engagement: sem.and_then(SonicSemanticMeta::p_engagement).map(f64::from),
+            p_approachability: sem
+                .and_then(SonicSemanticMeta::p_approachability)
+                .map(f64::from),
             error: None,
             analyzed_at: String::new(),
         };
         match TrackAudioFeatureRow::upsert(db, &row).await {
             Ok(()) => {
-                let evicted_during_write = {
+                let outcome = {
                     let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
                     if self.was_evicted_since(song_id, batch_started_gen) {
-                        true
+                        None
                     } else {
-                        index.upsert(SonicTrackEntry {
+                        Some(index.upsert(SonicTrackEntry {
                             song_id: song_id.to_string(),
                             bpm: result.bpm,
                             camelot_key: result.camelot_key,
                             energy: result.energy,
                             embedding: result.embedding,
-                        });
-                        false
+                            semantic: result.semantic,
+                        }))
                     }
                 };
-                if evicted_during_write {
+                let Some(outcome) = outcome else {
                     debug!(
                         song_id = %song_id,
                         "Rolling back sonic feature upsert for song evicted during DB write"
@@ -1024,9 +1113,33 @@ impl SonicManager {
                         TrackAudioFeatureRow::delete_by_song_ids(db, &[song_id.to_string()]).await;
                     decrement_saturating(&self.pending_tracks);
                     return false;
+                };
+                match outcome {
+                    UpsertOutcome::Inserted => {
+                        self.analyzed_tracks.fetch_add(1, Ordering::SeqCst);
+                        self.note_track_analyzed();
+                    }
+                    UpsertOutcome::VectorOrCoreMetaChanged => {
+                        self.note_track_analyzed();
+                    }
+                    UpsertOutcome::SemanticOnly => {
+                        self.note_semantic_upgraded();
+                    }
+                    UpsertOutcome::Ignored => {}
                 }
-                self.analyzed_tracks.fetch_add(1, Ordering::SeqCst);
-                self.note_track_analyzed();
+                if self.failed_tracks.load(Ordering::Relaxed) > 0 {
+                    if let Ok((analyzed, failed)) = TrackAudioFeatureRow::counts_for_version_range(
+                        db,
+                        MIN_COMPATIBLE_EMBEDDING_VERSION,
+                        ANALYZER_VERSION,
+                        ANALYZER_VERSION,
+                    )
+                    .await
+                    {
+                        self.analyzed_tracks.store(analyzed, Ordering::SeqCst);
+                        self.failed_tracks.store(failed, Ordering::SeqCst);
+                    }
+                }
                 decrement_saturating(&self.pending_tracks);
                 true
             }
@@ -1052,22 +1165,88 @@ impl SonicManager {
         msg: &str,
     ) {
         self.set_last_error(Some(msg.to_string()));
-        if let Err(e) = TrackAudioFeatureRow::mark_failed(
+        match TrackAudioFeatureRow::mark_failed(
             db,
             file_key,
             song_id,
             file_size,
             file_mtime,
             ANALYZER_VERSION,
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
             msg,
         )
         .await
         {
-            warn!(song_id = %song_id, "Failed to record sonic failure in DB: {e}");
-        } else {
-            self.failed_tracks.fetch_add(1, Ordering::SeqCst);
+            Ok(blob_cleared) => {
+                if blob_cleared {
+                    let removed = {
+                        let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+                        index.remove(song_id)
+                    };
+                    if removed {
+                        {
+                            let mut cache = self
+                                .neighbors_cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            cache.clear();
+                        }
+                        self.bump_export_epoch();
+                    }
+                }
+                if let Ok((analyzed, failed)) = TrackAudioFeatureRow::counts_for_version_range(
+                    db,
+                    MIN_COMPATIBLE_EMBEDDING_VERSION,
+                    ANALYZER_VERSION,
+                    ANALYZER_VERSION,
+                )
+                .await
+                {
+                    self.analyzed_tracks.store(analyzed, Ordering::SeqCst);
+                    self.failed_tracks.store(failed, Ordering::SeqCst);
+                }
+            }
+            Err(e) => {
+                warn!(song_id = %song_id, "Failed to record sonic failure in DB: {e}");
+            }
         }
         decrement_saturating(&self.pending_tracks);
+    }
+
+    async fn ensure_row_hydrated_for_song(
+        &self,
+        db: &SqlitePool,
+        file_key: &str,
+        song_id: &str,
+        row: &TrackAudioFeatureRow,
+    ) -> bool {
+        if row.embedding_dim <= 0 || row.embedding_f16.is_empty() {
+            return false;
+        }
+        if row.song_id != song_id {
+            let _ = TrackAudioFeatureRow::update_song_id_for_file_key(db, file_key, song_id).await;
+            let mut renamed = row.clone();
+            renamed.song_id = song_id.to_string();
+            if let Some(entry) = row_to_entry(&renamed) {
+                let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+                index.remove(&row.song_id);
+                index.upsert(entry);
+                return true;
+            }
+            return false;
+        }
+        let missing_in_mem = {
+            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+            index.get_vector(song_id).is_none()
+        };
+        if missing_in_mem {
+            if let Some(entry) = row_to_entry(row) {
+                let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+                index.upsert(entry);
+                return true;
+            }
+        }
+        false
     }
 
     async fn compute_pending(
@@ -1097,9 +1276,9 @@ impl SonicManager {
         let all_keys: Vec<String> = catalog.iter().map(|p| p.file_key.clone()).collect();
         let existing = TrackAudioFeatureRow::get_by_file_keys(db, &all_keys).await?;
 
-        // Look up existing valid embeddings by `song_id` for catalog tracks whose `file_key`
-        // changed (e.g. a promoted Discovery track moved to the permanent library) BEFORE pruning
-        // stale `file_key` rows, so identical audio bytes reuse their embedding in place.
+        // Look up existing valid compatible embeddings by `song_id` for catalog tracks whose
+        // `file_key` changed (e.g. a promoted Discovery track moved to the permanent library)
+        // BEFORE pruning stale `file_key` rows, so identical audio bytes reuse their embedding.
         let missing_song_ids: Vec<String> = {
             let mut seen = HashSet::new();
             catalog
@@ -1110,7 +1289,11 @@ impl SonicManager {
                     !existing.get(&item.file_key).is_some_and(|row| {
                         row.file_size == file_size
                             && row.file_mtime == file_mtime
-                            && row.analyzer_version == ANALYZER_VERSION
+                            && (row.analyzer_version == ANALYZER_VERSION
+                                || ((MIN_COMPATIBLE_EMBEDDING_VERSION..ANALYZER_VERSION)
+                                    .contains(&row.analyzer_version)
+                                    && row.embedding_dim > 0
+                                    && !row.embedding_f16.is_empty()))
                     })
                 })
                 .filter(|item| !item.song.id.trim().is_empty() && seen.insert(item.song.id.as_str()))
@@ -1120,62 +1303,59 @@ impl SonicManager {
         let existing_by_song_id = if missing_song_ids.is_empty() {
             HashMap::new()
         } else {
-            TrackAudioFeatureRow::get_valid_by_song_ids(db, &missing_song_ids, ANALYZER_VERSION)
-                .await?
+            TrackAudioFeatureRow::get_valid_by_song_ids(
+                db,
+                &missing_song_ids,
+                MIN_COMPATIBLE_EMBEDDING_VERSION,
+                ANALYZER_VERSION,
+            )
+            .await?
         };
         let mut rekeyed_old_keys: HashSet<String> = HashSet::new();
 
         let mut pending = Vec::new();
-        for item in catalog {
+        for mut item in catalog {
             let file_size = item.song.size as i64;
             let file_mtime = item.song.updated_at.timestamp();
             if let Some(row) = existing.get(&item.file_key) {
-                if row.file_size == file_size
-                    && row.file_mtime == file_mtime
-                    && row.analyzer_version == ANALYZER_VERSION
-                {
-                    if row.error.is_none() && row.embedding_dim > 0 && !row.embedding_f16.is_empty()
-                    {
-                        if row.song_id != item.song.id {
-                            let _ = TrackAudioFeatureRow::update_song_id_for_file_key(
-                                db,
-                                &item.file_key,
-                                &item.song.id,
-                            )
-                            .await;
-                            let mut renamed = row.clone();
-                            renamed.song_id = item.song.id.clone();
-                            if let Some(entry) = row_to_entry(&renamed) {
-                                let mut index =
-                                    self.index.write().unwrap_or_else(|e| e.into_inner());
-                                index.remove(&row.song_id);
-                                index.upsert(entry);
+                if row.file_size == file_size && row.file_mtime == file_mtime {
+                    if row.analyzer_version == ANALYZER_VERSION {
+                        if row.embedding_dim <= 0 || row.embedding_f16.is_empty() {
+                            let mut index = self.index.write().unwrap_or_else(|e| e.into_inner());
+                            if index.remove(&item.song.id) {
                                 index_changed = true;
                             }
-                        } else {
-                            let missing_in_mem = {
-                                let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-                                index.get_vector(&item.song.id).is_none()
-                            };
-                            if missing_in_mem {
-                                if let Some(entry) = row_to_entry(row) {
-                                    let mut index =
-                                        self.index.write().unwrap_or_else(|e| e.into_inner());
-                                    index.upsert(entry);
-                                    index_changed = true;
-                                }
-                            }
+                        } else if self
+                            .ensure_row_hydrated_for_song(db, &item.file_key, &item.song.id, row)
+                            .await
+                        {
+                            index_changed = true;
                         }
+                        continue;
                     }
-                    continue;
+                    if (MIN_COMPATIBLE_EMBEDDING_VERSION..ANALYZER_VERSION)
+                        .contains(&row.analyzer_version)
+                        && row.embedding_dim > 0
+                        && !row.embedding_f16.is_empty()
+                    {
+                        if self
+                            .ensure_row_hydrated_for_song(db, &item.file_key, &item.song.id, row)
+                            .await
+                        {
+                            index_changed = true;
+                        }
+                        item.tier = 2;
+                        pending.push(item);
+                        continue;
+                    }
                 }
             }
 
             if let Some(reusable) = existing_by_song_id.get(&item.song.id).and_then(|rows| {
                 rows.iter().find(|r| {
                     r.file_size == file_size
-                        && r.analyzer_version == ANALYZER_VERSION
-                        && r.error.is_none()
+                        && (MIN_COMPATIBLE_EMBEDDING_VERSION..=ANALYZER_VERSION)
+                            .contains(&r.analyzer_version)
                         && r.embedding_dim > 0
                         && !r.embedding_f16.is_empty()
                         && r.file_key != item.file_key
@@ -1239,10 +1419,15 @@ impl SonicManager {
                         new_file_key = %item.file_key,
                         "Reused existing sonic embedding after track move/promotion"
                     );
+                    if reusable.analyzer_version < ANALYZER_VERSION {
+                        item.tier = 2;
+                        pending.push(item);
+                    }
                     continue;
                 }
             }
 
+            item.tier = 1;
             pending.push(item);
         }
 
@@ -1292,24 +1477,33 @@ impl SonicManager {
         }
 
         let priority_order = self.drain_priority_ids();
-        if !priority_order.is_empty() {
-            let priority_rank: HashMap<&str, usize> = priority_order
-                .iter()
-                .enumerate()
-                .map(|(idx, id)| (id.as_str(), idx))
-                .collect();
-            pending.sort_by_key(|item| {
-                priority_rank
-                    .get(item.song.id.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX)
-            });
+        let priority_rank: HashMap<&str, usize> = priority_order
+            .iter()
+            .enumerate()
+            .map(|(idx, id)| (id.as_str(), idx))
+            .collect();
+        for item in &mut pending {
+            if priority_rank.contains_key(item.song.id.as_str()) {
+                item.tier = 0;
+            }
         }
+        pending.sort_by_key(|item| {
+            let rank = priority_rank
+                .get(item.song.id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX);
+            (item.tier, rank)
+        });
 
         self.pending_tracks
             .store(pending.len() as u64, Ordering::SeqCst);
-        if let Ok((analyzed, failed)) =
-            TrackAudioFeatureRow::counts_for_version(db, ANALYZER_VERSION).await
+        if let Ok((analyzed, failed)) = TrackAudioFeatureRow::counts_for_version_range(
+            db,
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
+            ANALYZER_VERSION,
+            ANALYZER_VERSION,
+        )
+        .await
         {
             self.analyzed_tracks.store(analyzed, Ordering::SeqCst);
             self.failed_tracks.store(failed, Ordering::SeqCst);
@@ -1389,19 +1583,45 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 fn row_to_entry(row: &TrackAudioFeatureRow) -> Option<SonicTrackEntry> {
-    if row.error.is_some() || row.embedding_dim <= 0 || row.embedding_f16.is_empty() {
+    if row.embedding_dim <= 0 || row.embedding_f16.is_empty() {
         return None;
     }
     let embedding = decode_f16_le(&row.embedding_f16);
     if embedding.len() != row.embedding_dim as usize {
         return None;
     }
+    let discogs_tags: Vec<(u16, f32)> = row
+        .discogs_tags_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let moodtheme_tags: Vec<(u8, f32)> = row
+        .moodtheme_tags_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let heads = [
+        row.p_instrumental.map(|v| v as f32),
+        row.p_danceable.map(|v| v as f32),
+        row.p_acoustic.map(|v| v as f32),
+        row.p_aggressive.map(|v| v as f32),
+        row.p_relaxed.map(|v| v as f32),
+        row.p_happy.map(|v| v as f32),
+        row.p_sad.map(|v| v as f32),
+        row.p_party.map(|v| v as f32),
+        row.p_engagement.map(|v| v as f32),
+        row.p_approachability.map(|v| v as f32),
+    ];
+    let semantic =
+        SonicSemanticMeta::from_raw(&discogs_tags, &moodtheme_tags, heads).map(Box::new);
+
     Some(SonicTrackEntry {
         song_id: row.song_id.clone(),
         bpm: row.bpm.map(|v| v as f32),
         camelot_key: row.camelot_key.clone(),
         energy: row.energy.map(|v| v as f32),
         embedding,
+        semantic,
     })
 }
 
@@ -1472,6 +1692,7 @@ async fn collect_navidrome_catalog(db: &SqlitePool) -> Vec<PendingSong> {
                             file_key: fk,
                             song,
                             navidrome: Arc::clone(&client),
+                            tier: 1,
                         });
                     }
                 }
@@ -1558,8 +1779,7 @@ mod tests {
             energy: Some(0.8),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         let row_b = TrackAudioFeatureRow {
             file_key: "fk-b".into(),
@@ -1572,8 +1792,7 @@ mod tests {
             energy: Some(0.75),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[0.8, 0.6, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         TrackAudioFeatureRow::upsert(&db, &row_a).await.unwrap();
         TrackAudioFeatureRow::upsert(&db, &row_b).await.unwrap();
@@ -1613,6 +1832,7 @@ mod tests {
                 camelot_key: Some("8A".into()),
                 energy: Some(0.8),
                 embedding: vec![1.0, 0.0, 0.0],
+                semantic: None,
             });
             idx.upsert(SonicTrackEntry {
                 song_id: "a2".into(),
@@ -1620,6 +1840,7 @@ mod tests {
                 camelot_key: Some("8A".into()),
                 energy: Some(0.75),
                 embedding: vec![0.6, 0.8, 0.0],
+                semantic: None,
             });
             // User B owns 20 tracks nearly identical to a1. If neighbors were computed globally
             // before filtering, User B's tracks would fill all top-15 slots for a1 and leave a1
@@ -1632,6 +1853,7 @@ mod tests {
                     camelot_key: Some("8A".into()),
                     energy: Some(0.8),
                     embedding: vec![1.0, eps, 0.0],
+                    semantic: None,
                 });
             }
         }
@@ -1746,8 +1968,7 @@ mod tests {
             energy: Some(0.7),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         let stale_row = TrackAudioFeatureRow {
             file_key: stale_key.clone(),
@@ -1760,8 +1981,7 @@ mod tests {
             energy: Some(0.8),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[0.0, 1.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         TrackAudioFeatureRow::upsert(&db, &live_row).await.unwrap();
         TrackAudioFeatureRow::upsert(&db, &stale_row).await.unwrap();
@@ -1790,6 +2010,7 @@ mod tests {
                     file_key: live_key,
                     song: live_song,
                     navidrome: stub.client(),
+                    tier: 1,
                 }],
             )
             .await
@@ -1823,8 +2044,7 @@ mod tests {
             energy: Some(0.8),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         let row_b = TrackAudioFeatureRow {
             file_key: "fk-b".into(),
@@ -1837,8 +2057,7 @@ mod tests {
             energy: Some(0.75),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[0.8, 0.6, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         TrackAudioFeatureRow::upsert(&db, &row_a).await.unwrap();
         TrackAudioFeatureRow::upsert(&db, &row_b).await.unwrap();
@@ -1899,8 +2118,7 @@ mod tests {
             energy: Some(0.84),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[0.6, 0.8, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         let upgraded_row = TrackAudioFeatureRow {
             file_key: replaced_old_fk.clone(),
@@ -1913,8 +2131,7 @@ mod tests {
             energy: Some(0.7),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         TrackAudioFeatureRow::upsert(&db, &promo_row).await.unwrap();
         TrackAudioFeatureRow::upsert(&db, &upgraded_row)
@@ -1960,11 +2177,13 @@ mod tests {
                         file_key: permanent_fk.clone(),
                         song: promoted_song,
                         navidrome: stub.client(),
+                        tier: 1,
                     },
                     PendingSong {
                         file_key: replaced_new_fk,
                         song: upgraded_song,
                         navidrome: stub.client(),
+                        tier: 1,
                     },
                 ],
             )
@@ -2022,8 +2241,7 @@ mod tests {
             energy: Some(0.8),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         TrackAudioFeatureRow::upsert(&lib.db, &disc_row)
             .await
@@ -2037,10 +2255,14 @@ mod tests {
         remove_staged_in(&lib.db, &queue, &track, &folder, StagedOutcome::Removed)
             .await
             .unwrap();
-        let remaining_disc =
-            TrackAudioFeatureRow::get_valid_by_song_ids(&lib.db, &["s-disc-evict".into()], ANALYZER_VERSION)
-                .await
-                .unwrap();
+        let remaining_disc = TrackAudioFeatureRow::get_valid_by_song_ids(
+            &lib.db,
+            &["s-disc-evict".into()],
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
+            ANALYZER_VERSION,
+        )
+        .await
+        .unwrap();
         assert!(
             remaining_disc.is_empty(),
             "remove_staged_in must evict track_audio_features for removed discovery track"
@@ -2058,8 +2280,7 @@ mod tests {
             energy: Some(0.8),
             embedding_dim: 3,
             embedding_f16: encode_f16_le(&[0.0, 1.0, 0.0]),
-            error: None,
-            analyzed_at: String::new(),
+            ..Default::default()
         };
         TrackAudioFeatureRow::upsert(&lib.db, &lib_row)
             .await
@@ -2078,10 +2299,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let remaining_lib =
-            TrackAudioFeatureRow::get_valid_by_song_ids(&lib.db, &["s1".into()], ANALYZER_VERSION)
-                .await
-                .unwrap();
+        let remaining_lib = TrackAudioFeatureRow::get_valid_by_song_ids(
+            &lib.db,
+            &["s1".into()],
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
+            ANALYZER_VERSION,
+        )
+        .await
+        .unwrap();
         assert!(
             remaining_lib.is_empty(),
             "Guard::carry_out must evict track_audio_features for deleted library track"
@@ -2104,6 +2329,10 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.82),
             embedding: vec![0.6, 0.8, 0.0],
+            embedding_norm: Some(10.0),
+            discogs_tags: Vec::new(),
+            moodtheme_tags: Vec::new(),
+            semantic: None,
         };
 
         // In-flight result for evicted song MUST be skipped (not written to SQLite or SonicIndex).
@@ -2126,6 +2355,7 @@ mod tests {
         let db_del = TrackAudioFeatureRow::get_valid_by_song_ids(
             &db,
             &["s-race-del".into()],
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
             ANALYZER_VERSION,
         )
         .await
@@ -2149,6 +2379,7 @@ mod tests {
         let db_keep = TrackAudioFeatureRow::get_valid_by_song_ids(
             &db,
             &["s-race-keep".into()],
+            MIN_COMPATIBLE_EMBEDDING_VERSION,
             ANALYZER_VERSION,
         )
         .await
@@ -2170,5 +2401,553 @@ mod tests {
             .await;
         assert!(reimported);
         assert!(mgr.index.read().unwrap().get_vector("s-race-del").is_some());
+    }
+
+    fn native_song_for_test(id: &str, path: &str, size: u64, updated_at: &str) -> NativeSong {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "path": path,
+            "title": id,
+            "size": size,
+            "libraryId": 1,
+            "libraryPath": "/music",
+            "missing": false,
+            "updatedAt": updated_at,
+            "artist": "Artist",
+            "album": "Album",
+            "albumArtist": "Artist"
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn zero_downtime_v1_to_v2_rolling_upgrade_hydrates_and_exports_live() {
+        let db = test_db::migrated().await;
+
+        let v1_a = TrackAudioFeatureRow {
+            file_key: file_key(1, "Band/LP/a.flac"),
+            song_id: "s-v1-a".into(),
+            file_size: 1000,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.8),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
+            ..Default::default()
+        };
+        let v1_b = TrackAudioFeatureRow {
+            file_key: file_key(1, "Band/LP/b.flac"),
+            song_id: "s-v1-b".into(),
+            file_size: 1100,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.78),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.8, 0.6, 0.0]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v1_a).await.unwrap();
+        TrackAudioFeatureRow::upsert(&db, &v1_b).await.unwrap();
+
+        assert_eq!(ANALYZER_VERSION, 2);
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        mgr.hydrate_from_db(&db).await;
+
+        assert!(mgr.has_embeddings(), "v1 rows must hydrate live at v2 boot");
+        assert_eq!(mgr.status().analyzed_tracks, 2);
+
+        let allowed: HashSet<String> = ["s-v1-a".into(), "s-v1-b".into()].into_iter().collect();
+        let exported = mgr
+            .export_neighbors_for_user("alice", &allowed, None)
+            .await;
+        assert!(exported.available);
+        assert_eq!(exported.entries.len(), 2);
+        let a_entry = exported
+            .entries
+            .iter()
+            .find(|e| e.song_id == "s-v1-a")
+            .expect("v1 track exported");
+        assert_eq!(a_entry.neighbors.len(), 1);
+        assert_eq!(a_entry.neighbors[0].neighbor_song_id, "s-v1-b");
+    }
+
+    #[tokio::test]
+    async fn mark_failed_preserves_v1_embedding_without_retry_loop_and_clears_when_file_changes() {
+        let db = test_db::migrated().await;
+        let fk = file_key(1, "Band/LP/track.flac");
+        let v1_blob = encode_f16_le(&[0.6, 0.8, 0.0]);
+        let v1_row = TrackAudioFeatureRow {
+            file_key: fk.clone(),
+            song_id: "s-v1".into(),
+            file_size: 2048,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(118.0),
+            camelot_key: Some("7A".into()),
+            energy: Some(0.65),
+            embedding_dim: 3,
+            embedding_f16: v1_blob.clone(),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v1_row).await.unwrap();
+
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        mgr.record_track_failure(
+            &db,
+            &fk,
+            "s-v1",
+            2048,
+            1_700_000_000,
+            "transient v2 backfill failure",
+        )
+        .await;
+
+        let persisted = TrackAudioFeatureRow::get_by_file_keys(&db, std::slice::from_ref(&fk))
+            .await
+            .unwrap();
+        let row = &persisted[&fk];
+        assert_eq!(row.analyzer_version, ANALYZER_VERSION);
+        assert_eq!(row.error.as_deref(), Some("transient v2 backfill failure"));
+        assert_eq!(row.embedding_f16, v1_blob);
+        assert_eq!(row.bpm, Some(118.0));
+        assert_eq!(row.energy, Some(0.65));
+
+        // Reboot hydrates the preserved v1 embedding and compute_pending does NOT loop on it.
+        let rebooted = SonicManager::with_runtime(stub_runtime(true), 1);
+        rebooted.hydrate_from_db(&db).await;
+        assert!(rebooted.index.read().unwrap().get_vector("s-v1").is_some());
+
+        let stub = crate::test_navidrome::NavidromeStub::start();
+        let unchanged_song =
+            native_song_for_test("s-v1", "Band/LP/track.flac", 2048, "2023-11-14T22:13:20Z");
+        let pending = rebooted
+            .compute_pending(
+                &db,
+                vec![PendingSong {
+                    file_key: fk.clone(),
+                    song: unchanged_song,
+                    navidrome: stub.client(),
+                    tier: 1,
+                }],
+            )
+            .await
+            .unwrap();
+        assert!(
+            pending.is_empty(),
+            "preserved v1 row after v2 failure must not re-queue infinitely"
+        );
+
+        // When file_size or file_mtime changes, a failure MUST clear the stale v1 blob.
+        rebooted
+            .record_track_failure(
+                &db,
+                &fk,
+                "s-v1",
+                4096,
+                1_700_000_999,
+                "corrupt modified audio",
+            )
+            .await;
+        let cleared = TrackAudioFeatureRow::get_by_file_keys(&db, std::slice::from_ref(&fk))
+            .await
+            .unwrap();
+        assert_eq!(cleared[&fk].embedding_dim, 0);
+        assert!(cleared[&fk].embedding_f16.is_empty());
+        assert_eq!(cleared[&fk].bpm, None);
+        assert_eq!(cleared[&fk].energy, None);
+    }
+
+    #[tokio::test]
+    async fn compute_pending_orders_tier0_priority_before_tier1_unindexed_before_tier2_v1_backfill()
+    {
+        let db = test_db::migrated().await;
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+
+        let v1_fk = file_key(1, "Band/LP/v1_backfill.flac");
+        let v1_row = TrackAudioFeatureRow {
+            file_key: v1_fk.clone(),
+            song_id: "s-v1".into(),
+            file_size: 1000,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.7),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[1.0, 0.0, 0.0]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v1_row).await.unwrap();
+
+        let v2_fk = file_key(1, "Band/LP/v2_done.flac");
+        let v2_row = TrackAudioFeatureRow {
+            file_key: v2_fk.clone(),
+            song_id: "s-v2".into(),
+            file_size: 1000,
+            file_mtime: 1_700_000_000,
+            analyzer_version: ANALYZER_VERSION,
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.75),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.0, 1.0, 0.0]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v2_row).await.unwrap();
+
+        // Priority-enqueue two tracks (one unindexed, one v1 backfill) to verify Tier 0 ordering.
+        mgr.enqueue_song_ids(vec!["s-prio-1".into(), "s-prio-2".into()]);
+
+        let stub = crate::test_navidrome::NavidromeStub::start();
+        let catalog = vec![
+            PendingSong {
+                file_key: v1_fk.clone(),
+                song: native_song_for_test(
+                    "s-v1",
+                    "Band/LP/v1_backfill.flac",
+                    1000,
+                    "2023-11-14T22:13:20Z",
+                ),
+                navidrome: stub.client(),
+                tier: 1,
+            },
+            PendingSong {
+                file_key: file_key(1, "Band/LP/new_track.flac"),
+                song: native_song_for_test(
+                    "s-new",
+                    "Band/LP/new_track.flac",
+                    1000,
+                    "2023-11-14T22:13:20Z",
+                ),
+                navidrome: stub.client(),
+                tier: 1,
+            },
+            PendingSong {
+                file_key: file_key(1, "Band/LP/prio2.flac"),
+                song: native_song_for_test(
+                    "s-prio-2",
+                    "Band/LP/prio2.flac",
+                    1000,
+                    "2023-11-14T22:13:20Z",
+                ),
+                navidrome: stub.client(),
+                tier: 1,
+            },
+            PendingSong {
+                file_key: file_key(1, "Band/LP/prio1.flac"),
+                song: native_song_for_test(
+                    "s-prio-1",
+                    "Band/LP/prio1.flac",
+                    1000,
+                    "2023-11-14T22:13:20Z",
+                ),
+                navidrome: stub.client(),
+                tier: 1,
+            },
+            PendingSong {
+                file_key: v2_fk,
+                song: native_song_for_test(
+                    "s-v2",
+                    "Band/LP/v2_done.flac",
+                    1000,
+                    "2023-11-14T22:13:20Z",
+                ),
+                navidrome: stub.client(),
+                tier: 1,
+            },
+        ];
+
+        let pending = mgr.compute_pending(&db, catalog).await.unwrap();
+        let order: Vec<(&str, u8)> = pending
+            .iter()
+            .map(|p| (p.song.id.as_str(), p.tier))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("s-prio-1", 0),
+                ("s-prio-2", 0),
+                ("s-new", 1),
+                ("s-v1", 2),
+            ]
+        );
+        // The v1 track remains hydrated live in SonicIndex while waiting in Tier 2.
+        assert!(mgr.index.read().unwrap().get_vector("s-v1").is_some());
+    }
+
+    #[tokio::test]
+    async fn semantic_only_v2_commit_has_zero_neighbor_churn_and_advances_mix_plan_epoch() {
+        let db = test_db::migrated().await;
+        let fk_a = file_key(1, "Band/LP/a.flac");
+        let fk_b = file_key(1, "Band/LP/b.flac");
+
+        let v1_a = TrackAudioFeatureRow {
+            file_key: fk_a.clone(),
+            song_id: "s-a".into(),
+            file_size: 1000,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(124.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.80),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.6, 0.8, 0.0]),
+            ..Default::default()
+        };
+        let v1_b = TrackAudioFeatureRow {
+            file_key: fk_b.clone(),
+            song_id: "s-b".into(),
+            file_size: 1000,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.75),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.8, 0.6, 0.0]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v1_a).await.unwrap();
+        TrackAudioFeatureRow::upsert(&db, &v1_b).await.unwrap();
+
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        mgr.hydrate_from_db(&db).await;
+
+        let allowed: HashSet<String> = ["s-a".into(), "s-b".into()].into_iter().collect();
+        let before_neighbors = mgr
+            .export_neighbors_for_user("alice", &allowed, None)
+            .await;
+        let export_epoch_before = mgr.export_epoch();
+        let mix_epoch_before = mgr.mix_plan_epoch();
+        let rev_before = mgr.index.read().unwrap().revision();
+        let analyzed_before = mgr.status().analyzed_tracks;
+        assert_eq!(analyzed_before, 2);
+
+        // Commit a vector-identical v2 result adding semantic heads onto s-a.
+        let discogs_tags = vec![(397u16, 0.88f32)];
+        let moodtheme_tags = vec![(5u8, 0.72f32)];
+        let semantic = SonicSemanticMeta::from_raw(
+            &discogs_tags,
+            &moodtheme_tags,
+            [
+                Some(0.91),
+                Some(0.25),
+                Some(0.70),
+                Some(0.05),
+                Some(0.82),
+                Some(0.40),
+                Some(0.20),
+                Some(0.08),
+                Some(0.55),
+                Some(0.66),
+            ],
+        )
+        .map(Box::new);
+        let v2_result = SonicAnalysisResult {
+            bpm: Some(124.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.80),
+            embedding: vec![0.6, 0.8, 0.0],
+            embedding_norm: Some(12.3),
+            discogs_tags,
+            moodtheme_tags,
+            semantic,
+        };
+
+        let gen = mgr.current_eviction_gen();
+        assert!(
+            mgr.commit_analysis_result(&db, &fk_a, "s-a", 1000, 1_700_000_000, v2_result, gen)
+                .await
+        );
+        mgr.flush_export_epoch();
+        mgr.flush_semantic_epoch();
+
+        // Semantic-only upgrade MUST NOT bump export_epoch, index.revision(), neighbors version,
+        // or double-count analyzed_tracks.
+        assert_eq!(mgr.export_epoch(), export_epoch_before);
+        assert_eq!(mgr.index.read().unwrap().revision(), rev_before);
+        assert_eq!(mgr.status().analyzed_tracks, analyzed_before);
+        let after_neighbors = mgr
+            .export_neighbors_for_user("alice", &allowed, Some(before_neighbors.version))
+            .await;
+        assert_eq!(after_neighbors.version, before_neighbors.version);
+        assert!(after_neighbors.entries.is_empty());
+
+        // Mix-plan epoch MUST advance after flush, and semantic metadata MUST be live in RAM + DB.
+        assert_ne!(mgr.mix_plan_epoch(), mix_epoch_before);
+        {
+            let idx = mgr.index.read().unwrap();
+            let sem = idx
+                .get_meta("s-a")
+                .and_then(|m| m.semantic.as_deref())
+                .expect("s-a semantic metadata live in SonicIndex");
+            assert!((sem.p_instrumental().unwrap() - 0.91).abs() < 1e-3);
+            assert!(sem.acoustic_domains().ost >= 0.85);
+        }
+        let db_rows = TrackAudioFeatureRow::get_by_file_keys(&db, std::slice::from_ref(&fk_a))
+            .await
+            .unwrap();
+        assert_eq!(db_rows[&fk_a].analyzer_version, ANALYZER_VERSION);
+        assert!((db_rows[&fk_a].embedding_norm.unwrap() - 12.3).abs() < 1e-4);
+        assert!(db_rows[&fk_a].discogs_tags_json.is_some());
+        assert!((db_rows[&fk_a].p_instrumental.unwrap() - 0.91).abs() < 1e-3);
+    }
+
+    #[tokio::test]
+    async fn modified_file_failure_evicts_ram_vector_bumps_epoch_and_keeps_counts_accurate() {
+        let db = test_db::migrated().await;
+        let fk = file_key(1, "Band/LP/track.flac");
+        let v1_row = TrackAudioFeatureRow {
+            file_key: fk.clone(),
+            song_id: "s-mod".into(),
+            file_size: 2048,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.70),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.6, 0.8, 0.0]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v1_row).await.unwrap();
+
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        mgr.hydrate_from_db(&db).await;
+        assert!(mgr.index.read().unwrap().get_vector("s-mod").is_some());
+        assert_eq!(mgr.status().analyzed_tracks, 1);
+        assert_eq!(mgr.status().failed_tracks, 0);
+
+        // Failure on the same unchanged file preserves the RAM vector and does not bump export_epoch.
+        let epoch_before_same = mgr.export_epoch();
+        mgr.record_track_failure(&db, &fk, "s-mod", 2048, 1_700_000_000, "transient error")
+            .await;
+        assert!(mgr.index.read().unwrap().get_vector("s-mod").is_some());
+        assert_eq!(mgr.export_epoch(), epoch_before_same);
+        assert_eq!(mgr.status().analyzed_tracks, 1);
+        assert_eq!(mgr.status().failed_tracks, 1);
+
+        // Repeated failure on a modified file evicts the stale vector from RAM, bumps export_epoch,
+        // and updates (analyzed, failed) without double-counting failed_tracks.
+        let epoch_before_mod = mgr.export_epoch();
+        mgr.record_track_failure(&db, &fk, "s-mod", 4096, 1_700_000_999, "corrupt audio 1")
+            .await;
+        assert!(mgr.index.read().unwrap().get_vector("s-mod").is_none());
+        assert_eq!(mgr.export_epoch(), epoch_before_mod + 1);
+        assert_eq!(mgr.status().analyzed_tracks, 0);
+        assert_eq!(mgr.status().failed_tracks, 1);
+
+        // A second failure on the same modified file does not double-count failed_tracks.
+        mgr.record_track_failure(&db, &fk, "s-mod", 4096, 1_700_000_999, "corrupt audio 2")
+            .await;
+        assert_eq!(mgr.status().analyzed_tracks, 0);
+        assert_eq!(mgr.status().failed_tracks, 1);
+
+        // If a stale vector were somehow left in RAM when DB already holds a cleared v2 row,
+        // compute_pending also evicts it and bumps export_epoch.
+        mgr.index.write().unwrap().upsert(SonicTrackEntry {
+            song_id: "s-mod".into(),
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.70),
+            embedding: vec![0.6, 0.8, 0.0],
+            semantic: None,
+        });
+        let epoch_before_pending = mgr.export_epoch();
+        let stub = crate::test_navidrome::NavidromeStub::start();
+        let pending = mgr
+            .compute_pending(
+                &db,
+                vec![PendingSong {
+                    file_key: fk.clone(),
+                    song: native_song_for_test(
+                        "s-mod",
+                        "Band/LP/track.flac",
+                        4096,
+                        "2023-11-14T22:29:59Z",
+                    ),
+                    navidrome: stub.client(),
+                    tier: 1,
+                }],
+            )
+            .await
+            .unwrap();
+        assert!(pending.is_empty());
+        assert!(mgr.index.read().unwrap().get_vector("s-mod").is_none());
+        assert_eq!(mgr.export_epoch(), epoch_before_pending + 1);
+
+        // Subsequent recovery via commit_analysis_result immediately clears failed_tracks.
+        let recovered = SonicAnalysisResult {
+            bpm: Some(122.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.75),
+            embedding: vec![0.8, 0.6, 0.0],
+            embedding_norm: Some(10.0),
+            discogs_tags: vec![],
+            moodtheme_tags: vec![],
+            semantic: None,
+        };
+        let gen = mgr.current_eviction_gen();
+        assert!(
+            mgr.commit_analysis_result(&db, &fk, "s-mod", 4096, 1_700_001_500, recovered, gen)
+                .await
+        );
+        assert!(mgr.index.read().unwrap().get_vector("s-mod").is_some());
+        assert_eq!(mgr.status().analyzed_tracks, 1);
+        assert_eq!(mgr.status().failed_tracks, 0);
+    }
+
+    #[tokio::test]
+    async fn hydrate_from_db_prefers_v2_semantic_meta_over_duplicate_v1_with_later_file_key() {
+        let db = test_db::migrated().await;
+        // Lexicographically earlier file_key holds v2 with semantic heads.
+        let v2_row = TrackAudioFeatureRow {
+            file_key: "1:a/v2_track.flac".into(),
+            song_id: "s-dup".into(),
+            file_size: 2048,
+            file_mtime: 1_700_000_000,
+            analyzer_version: ANALYZER_VERSION,
+            bpm: Some(124.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.80),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.6, 0.8, 0.0]),
+            embedding_norm: Some(12.0),
+            discogs_tags_json: Some("[[397,0.90]]".into()),
+            moodtheme_tags_json: Some("[[5,0.75]]".into()),
+            p_instrumental: Some(0.92),
+            ..Default::default()
+        };
+        // Lexicographically later file_key holds a stale v1 duplicate with no semantic heads.
+        let v1_row = TrackAudioFeatureRow {
+            file_key: "1:z/v1_duplicate.flac".into(),
+            song_id: "s-dup".into(),
+            file_size: 2048,
+            file_mtime: 1_700_000_000,
+            analyzer_version: 1,
+            bpm: Some(124.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.80),
+            embedding_dim: 3,
+            embedding_f16: encode_f16_le(&[0.6, 0.8, 0.0]),
+            ..Default::default()
+        };
+        TrackAudioFeatureRow::upsert(&db, &v2_row).await.unwrap();
+        TrackAudioFeatureRow::upsert(&db, &v1_row).await.unwrap();
+
+        let mgr = SonicManager::with_runtime(stub_runtime(true), 1);
+        mgr.hydrate_from_db(&db).await;
+
+        let idx = mgr.index.read().unwrap();
+        let sem = idx
+            .get_meta("s-dup")
+            .and_then(|m| m.semantic.as_deref())
+            .expect("v2 SonicSemanticMeta must not be overwritten by duplicate v1 row");
+        assert!((sem.p_instrumental().unwrap() - 0.92).abs() < 1e-3);
+        assert!(sem.acoustic_domains().ost >= 0.85);
     }
 }
