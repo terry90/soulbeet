@@ -96,6 +96,13 @@ pub(crate) async fn scan_library_in(
         return err;
     }
     if latest.ended_after(baseline_last_scan) {
+        crate::events::notify_all_users(
+            &[
+                shared::events::StateDomain::Library,
+                shared::events::StateDomain::Mixes,
+            ],
+            None,
+        );
         return Ok(ScanReport {
             started: true,
             full_scan,
@@ -136,6 +143,13 @@ pub(crate) async fn scan_library_in(
             return err;
         }
         if latest.ended_after(baseline_last_scan) {
+            crate::events::notify_all_users(
+                &[
+                    shared::events::StateDomain::Library,
+                    shared::events::StateDomain::Mixes,
+                ],
+                None,
+            );
             return Ok(ScanReport {
                 started: true,
                 full_scan,

@@ -635,9 +635,9 @@ pub(crate) async fn sync_in(
     let user = ctx.id();
     let _claim = deps.runs.claim(&user).ok_or_else(sync_running)?;
     let client = navidrome_for(deps.navidrome, ctx, Stage::LibraryCheck).await?;
-    let songs = (crate::core::contextual::fetch_all_songs_native(&client).await)
+    let songs = (crate::core::catalog::fetch_all_songs_native(&client).await)
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
-    crate::core::contextual::invalidate_library_snapshot_cache(&ctx.user_id);
+    crate::core::catalog::invalidate_user_catalog_cache(&ctx.user_id);
     let unreadable = |e: String| database_failure(Stage::Input, e);
     let settings = (UserSettings::get_in(deps.db, &ctx.user_id).await).map_err(unreadable)?;
     let threshold = settings.discovery_promote_threshold;
@@ -952,7 +952,7 @@ pub(crate) async fn remove_disliked_pending_in(
                         .await;
                     crate::navidrome_proxy::invalidate_transcode_song(&song.id);
                     if let Some(uid) = folder_user_id.as_deref() {
-                        crate::core::endless::record_recently_deleted_songs(
+                        crate::core::catalog::record_recently_deleted_songs(
                             uid,
                             std::slice::from_ref(&song.id),
                         );
@@ -1095,7 +1095,7 @@ async fn auto_delete_songs_with_options(
                             .remove_song_ids_in(guard.db, std::slice::from_ref(&song.id))
                             .await;
                         crate::navidrome_proxy::invalidate_transcode_song(&song.id);
-                        crate::core::endless::record_recently_deleted_songs(
+                        crate::core::catalog::record_recently_deleted_songs(
                             actor.as_str(),
                             std::slice::from_ref(&song.id),
                         );

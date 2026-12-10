@@ -10,6 +10,7 @@ pub mod acquire_play;
 pub mod archival;
 pub mod backends;
 pub mod browse;
+pub(crate) mod catalog;
 pub mod connect;
 pub mod contextual;
 pub mod curation;

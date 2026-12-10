@@ -8,8 +8,8 @@ use std::sync::Arc;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
 use shared::navidrome::LastRun;
 use shared::recommendation::{
-    Candidate, CandidateSet, DiscoveryProfile, EngineReport, EngineState, ProfileConfig,
-    SourceError, SourceErrors, NO_LISTENING_DATA,
+    canonicalize_stored_track_key, Candidate, CandidateSet, DiscoveryProfile, EngineReport,
+    EngineState, ProfileConfig, SourceError, SourceErrors, NO_LISTENING_DATA,
 };
 use soulbeet::deezer::DeezerClient;
 use soulbeet::engine::catalog::CatalogGenerator;
@@ -35,8 +35,11 @@ use crate::core::discovery::parse_profiles;
 use crate::core::index::NavidromeOf;
 use crate::db::DB;
 use crate::models::contextual::DiscoveryRejectionRow;
+use crate::models::deletion_review::DeletionReviewRow;
 use crate::models::discovery_candidate::DiscoveryCandidateRow;
+use crate::models::discovery_history::{DiscoveryHistoryRow, DISCOVERY_HISTORY_COOLDOWN_DAYS};
 use crate::models::discovery_playlist::DiscoveryTrackRow;
+use crate::models::discovery_search_miss;
 use crate::models::engine_report::EngineReportRow;
 use crate::models::knowledge_cache::SqliteKnowledgeCache;
 use crate::models::user::User;
@@ -307,6 +310,98 @@ fn normalize_path_for_matching(path: &str) -> String {
 }
 
 /// Builds the user's profile once, then stores each of `profiles`' candidates and report.
+/// Orders requested profiles as `Balanced -> Conservative -> Adventurous` so core balanced picks
+/// anchor the run, conservative gets remaining safe matches, and adventurous explores fresh edges
+/// without cross-profile cannibalization.
+fn order_profiles_for_generation(profiles: &[DiscoveryProfile]) -> Vec<DiscoveryProfile> {
+    let rank = |p: DiscoveryProfile| match p {
+        DiscoveryProfile::Balanced => 0u8,
+        DiscoveryProfile::Conservative => 1u8,
+        DiscoveryProfile::Adventurous => 2u8,
+    };
+    let mut ordered = Vec::with_capacity(profiles.len());
+    for &p in profiles {
+        if !ordered.contains(&p) {
+            ordered.push(p);
+        }
+    }
+    ordered.sort_by_key(|&p| rank(p));
+    ordered
+}
+
+/// Persistent per-track exclusions split into:
+/// - `hard`: tracks the user has already seen, rejected, disliked, missed repeatedly, or currently
+///   has pending. Never relaxed.
+/// - `other_profile_unused`: unused candidates currently held in other profiles' pools when
+///   regenerating a subset of profiles. Applied as a soft disjointness preference so normal pools
+///   have zero cross-profile overlap while tiny/cold-start pools never starve to zero tracks.
+struct PersistentExclusions {
+    hard: HashSet<String>,
+    other_profile_unused: HashSet<String>,
+}
+
+/// Loads all persistent per-track exclusions (`discovery_history`, `discovery_rejections`,
+/// disliked `deletion_reviews`, repeated search misses, currently pending `discovery_tracks`, and
+/// unused candidates already held by *other* profiles) so candidate generation skips them upfront
+/// instead of wasting candidate slots.
+async fn load_persistent_excluded_track_keys(
+    db: &SqlitePool,
+    user_id: &str,
+    regenerating_profiles: &[DiscoveryProfile],
+) -> Result<PersistentExclusions, Failure> {
+    let mut hard = DiscoveryHistoryRow::active_exclusion_keys_in(
+        db,
+        user_id,
+        DISCOVERY_HISTORY_COOLDOWN_DAYS,
+    )
+    .await
+    .map_err(|e| database_failure(Stage::Input, e))?;
+
+    let rejected = DiscoveryRejectionRow::keys_for_user_in(db, user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    hard.extend(rejected);
+
+    let disliked = DeletionReviewRow::disliked_keys_in(db, user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    hard.extend(disliked);
+
+    let kept_out = discovery_search_miss::kept_out_keys_in(db, user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    for raw in kept_out {
+        for canonical in canonicalize_stored_track_key(&raw) {
+            hard.insert(canonical);
+        }
+    }
+
+    let pending = DiscoveryTrackRow::pending_for_user_in(db, user_id)
+        .await
+        .map_err(|e| database_failure(Stage::Input, e))?;
+    for dt in pending {
+        hard.insert(CandidateSet::key(&dt.artist, &dt.title));
+    }
+
+    let other_profile_unused = if regenerating_profiles.len() < DiscoveryProfile::ALL.len() {
+        let names: Vec<&str> = regenerating_profiles
+            .iter()
+            .copied()
+            .map(DiscoveryProfile::name)
+            .collect();
+        DiscoveryCandidateRow::unused_keys_for_other_profiles_in(db, user_id, &names)
+            .await
+            .map_err(|e| database_failure(Stage::Input, e))?
+    } else {
+        HashSet::new()
+    };
+
+    Ok(PersistentExclusions {
+        hard,
+        other_profile_unused,
+    })
+}
+
 /// Returns how many candidates were stored in all. Fails when the Navidrome library cannot
 /// be read, since without it the user's own music could be recommended back to them, when a
 /// remote client cannot be set up, and when the profile has nothing to start from, each
@@ -325,9 +420,9 @@ pub(crate) async fn generate_in(
     let exclusions = CoreTasteExclusions::load_in(db, &user_id)
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
-    let rejected_keys = DiscoveryRejectionRow::keys_for_user_in(db, &user_id)
-        .await
-        .map_err(|e| database_failure(Stage::Input, e))?;
+    let ordered_profiles = order_profiles_for_generation(profiles);
+    let persistent_exclusions =
+        load_persistent_excluded_track_keys(db, &user_id, &ordered_profiles).await?;
 
     let RunSources {
         histories,
@@ -344,23 +439,82 @@ pub(crate) async fn generate_in(
         }
     };
 
-    let build = build_profile(&histories, knowledge.as_ref()).await;
+    let mut base_build = build_profile(&histories, knowledge.as_ref()).await;
+    for key in &persistent_exclusions.hard {
+        base_build.profile.known.add_excluded_track_key(key.clone());
+    }
+
     let stored = |e: String| database_failure(Stage::Input, e);
+    let mut soft_cross_profile: HashSet<String> = persistent_exclusions.other_profile_unused;
     let mut total = 0u32;
-    for profile in profiles {
-        let config = ProfileConfig::from_profile(*profile);
-        let (mut candidates, mut report) = recommend(
-            &build,
-            &generators,
-            knowledge.as_ref(),
-            &config,
-            CANDIDATES_PER_PROFILE,
-        )
-        .await;
-        if !rejected_keys.is_empty() {
-            candidates
-                .retain(|c| !rejected_keys.contains(&CandidateSet::key(&c.artist, &c.track)));
-            report.final_count = candidates.len();
+    for profile in ordered_profiles {
+        let config = ProfileConfig::from_profile(profile);
+        let (candidates, mut report) = if soft_cross_profile.is_empty() {
+            let (mut cands, mut rep) = recommend(
+                &base_build,
+                &generators,
+                knowledge.as_ref(),
+                &config,
+                CANDIDATES_PER_PROFILE,
+            )
+            .await;
+            if !persistent_exclusions.hard.is_empty() {
+                cands.retain(|c| {
+                    !persistent_exclusions
+                        .hard
+                        .contains(&CandidateSet::key(&c.artist, &c.track))
+                });
+                rep.final_count = cands.len();
+            }
+            (cands, rep)
+        } else {
+            let mut disjoint_build = base_build.clone();
+            for key in &soft_cross_profile {
+                disjoint_build
+                    .profile
+                    .known
+                    .add_excluded_track_key(key.clone());
+            }
+            let (mut cands, mut rep) = recommend(
+                &disjoint_build,
+                &generators,
+                knowledge.as_ref(),
+                &config,
+                CANDIDATES_PER_PROFILE,
+            )
+            .await;
+            cands.retain(|c| {
+                let key = CandidateSet::key(&c.artist, &c.track);
+                !persistent_exclusions.hard.contains(&key) && !soft_cross_profile.contains(&key)
+            });
+            rep.final_count = cands.len();
+            if cands.is_empty() {
+                // Tiny / cold-start candidate pools (where an earlier profile already consumed
+                // every available track) fall back to base_build so this profile is not starved
+                // to zero tracks, while still strictly honoring all hard exclusions.
+                let (mut fallback_cands, mut fallback_rep) = recommend(
+                    &base_build,
+                    &generators,
+                    knowledge.as_ref(),
+                    &config,
+                    CANDIDATES_PER_PROFILE,
+                )
+                .await;
+                if !persistent_exclusions.hard.is_empty() {
+                    fallback_cands.retain(|c| {
+                        !persistent_exclusions
+                            .hard
+                            .contains(&CandidateSet::key(&c.artist, &c.track))
+                    });
+                    fallback_rep.final_count = fallback_cands.len();
+                }
+                (fallback_cands, fallback_rep)
+            } else {
+                (cands, rep)
+            }
+        };
+        for c in &candidates {
+            soft_cross_profile.insert(CandidateSet::key(&c.artist, &c.track));
         }
         // The setup's errors first, so a refused token is the message its source shows.
         let mut all = errors.clone();
@@ -373,8 +527,8 @@ pub(crate) async fn generate_in(
         info!("{name}: {} candidates for {user_id}", candidates.len());
         total += candidates.len() as u32;
     }
-    if !build.profile.has_seeds() {
-        return Err(no_seeds(build.errors.into_vec()));
+    if !base_build.profile.has_seeds() {
+        return Err(no_seeds(base_build.errors.into_vec()));
     }
     Ok(total)
 }
@@ -1341,6 +1495,244 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tracks(stored), ["Maritime"]);
+    }
+
+    #[tokio::test]
+    async fn generate_excludes_discovery_history_and_keeps_profiles_disjoint() {
+        let db = test_db::migrated().await;
+        crate::core::folder_of(&db, "nana").await;
+
+        let seed_mbid = "11111111-1111-4111-8111-111111111111";
+        let n1 = "22222222-2222-4222-8222-222222222221";
+        let n2 = "22222222-2222-4222-8222-222222222222";
+        let n3 = "22222222-2222-4222-8222-222222222223";
+
+        // Seed 6 recordings across 3 similar artists: 2 already in recent discovery_history (1
+        // expired, 1 removed) and 4 unseen tracks so Balanced/Conservative/Adventurous must each
+        // draw exclusively unseen tracks with zero cross-profile duplicates.
+        let rec_hist_expired = "33333333-3333-4333-8333-333333333301";
+        let rec_hist_removed = "33333333-3333-4333-8333-333333333302";
+        let rec_fresh_1 = "33333333-3333-4333-8333-333333333303";
+        let rec_fresh_2 = "33333333-3333-4333-8333-333333333304";
+        let rec_fresh_3 = "33333333-3333-4333-8333-333333333305";
+        let rec_fresh_4 = "33333333-3333-4333-8333-333333333306";
+
+        sqlx::query(
+            "INSERT INTO discovery_history (id, user_id, artist, track, profile, outcome) VALUES \
+             ('dh-1', 'nana', 'Alpha Echo', 'Old Expired', 'Balanced', 'expired'), \
+             ('dh-2', 'nana', 'Beta Echo', 'Hard Removed', 'Conservative', 'removed')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let navi = NavidromeStub::start();
+        let songs = serde_json::json!([
+            {
+                "id": "s-nana-1",
+                "path": "nana/Seed Band/Origin.flac",
+                "title": "Origin",
+                "size": 1000,
+                "libraryId": 1,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-11-10T10:00:00Z",
+                "artist": "Seed Band",
+                "album": "Origin",
+                "albumArtist": "Seed Band",
+                "mbzArtistId": seed_mbid,
+                "playCount": 15,
+                "playDate": "2026-11-18T10:00:00Z",
+                "rating": 5,
+                "starred": true
+            }
+        ]);
+        navi.answer("/api/song", &[&songs.to_string()]);
+        navi.header("/api/song", "X-Total-Count", "1");
+        navi.answer("/api/artist", &["[]"]);
+
+        let meta = NavidromeStub::start();
+        meta.answer(
+            "/similar-artists/json",
+            &[&serde_json::json!([
+                {"artist_mbid": n1, "name": "Alpha Echo", "score": 100},
+                {"artist_mbid": n2, "name": "Beta Echo", "score": 90},
+                {"artist_mbid": n3, "name": "Gamma Echo", "score": 80}
+            ])
+            .to_string()],
+        );
+        meta.answer(
+            &format!("/1/lb-radio/artist/{n1}"),
+            &[&serde_json::json!({
+                n1: [
+                    {"recording_mbid": rec_hist_expired, "total_listen_count": 900},
+                    {"recording_mbid": rec_fresh_1, "total_listen_count": 700},
+                    {"recording_mbid": rec_fresh_2, "total_listen_count": 600}
+                ]
+            })
+            .to_string()],
+        );
+        meta.answer(
+            &format!("/1/lb-radio/artist/{n2}"),
+            &[&serde_json::json!({
+                n2: [
+                    {"recording_mbid": rec_hist_removed, "total_listen_count": 850},
+                    {"recording_mbid": rec_fresh_3, "total_listen_count": 500}
+                ]
+            })
+            .to_string()],
+        );
+        meta.answer(
+            &format!("/1/lb-radio/artist/{n3}"),
+            &[&serde_json::json!({
+                n3: [
+                    {"recording_mbid": rec_fresh_4, "total_listen_count": 450}
+                ]
+            })
+            .to_string()],
+        );
+        meta.answer(
+            "/1/metadata/recording/",
+            &[&serde_json::json!({
+                rec_hist_expired: {
+                    "artist": {"name": "Alpha Echo", "artists": [{"artist_mbid": n1}]},
+                    "recording": {"name": "Old Expired", "first_release_date": "2024-01-01"}
+                },
+                rec_hist_removed: {
+                    "artist": {"name": "Beta Echo", "artists": [{"artist_mbid": n2}]},
+                    "recording": {"name": "Hard Removed", "first_release_date": "2024-01-01"}
+                },
+                rec_fresh_1: {
+                    "artist": {"name": "Alpha Echo", "artists": [{"artist_mbid": n1}]},
+                    "recording": {"name": "Fresh One", "first_release_date": "2024-01-01"}
+                },
+                rec_fresh_2: {
+                    "artist": {"name": "Alpha Echo", "artists": [{"artist_mbid": n1}]},
+                    "recording": {"name": "Fresh Two", "first_release_date": "2024-01-01"}
+                },
+                rec_fresh_3: {
+                    "artist": {"name": "Beta Echo", "artists": [{"artist_mbid": n2}]},
+                    "recording": {"name": "Fresh Three", "first_release_date": "2024-01-01"}
+                },
+                rec_fresh_4: {
+                    "artist": {"name": "Gamma Echo", "artists": [{"artist_mbid": n3}]},
+                    "recording": {"name": "Fresh Four", "first_release_date": "2024-01-01"}
+                }
+            })
+            .to_string()],
+        );
+        meta.answer("/1/metadata/artist/", &["[]"]);
+        meta.answer("/1/popularity/artist", &["[]"]);
+        meta.answer("/1/stats/sitewide/artists", &[r#"{"payload":{"artists":[]}}"#]);
+
+        let mut services = services_at(&db, &meta.url);
+        services.hosts.labs = meta.url.clone();
+
+        // 1. When another profile already holds unused candidates and unseen tracks remain,
+        //    single-profile regeneration stays strictly disjoint from the other profile's pool.
+        let mut conn = db.acquire().await.unwrap();
+        DiscoveryCandidateRow::upsert_batch_in(
+            &mut conn,
+            "nana",
+            "Balanced",
+            &[
+                Candidate {
+                    artist: "Alpha Echo".into(),
+                    track: "Fresh One".into(),
+                    album: None,
+                    mbid: Some(rec_fresh_1.into()),
+                    score: 0.9,
+                    signals: vec!["artist_hop1".into()],
+                    source: "catalog".into(),
+                    artist_listener_count: None,
+                    primary_genre: None,
+                    release_year: Some(2024),
+                    artist_mbid: None,
+                    reason: None,
+                    culture_bucket: None,
+                },
+                Candidate {
+                    artist: "Alpha Echo".into(),
+                    track: "Fresh Two".into(),
+                    album: None,
+                    mbid: Some(rec_fresh_2.into()),
+                    score: 0.85,
+                    signals: vec!["artist_hop1".into()],
+                    source: "catalog".into(),
+                    artist_listener_count: None,
+                    primary_genre: None,
+                    release_year: Some(2024),
+                    artist_mbid: None,
+                    reason: None,
+                    culture_bucket: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        drop(conn);
+
+        generate_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            &services,
+            &UserId::new("nana"),
+            &[DiscoveryProfile::Conservative],
+        )
+        .await
+        .unwrap();
+
+        let conservative_disjoint =
+            DiscoveryCandidateRow::get_unused_in(&db, "nana", "Conservative", 50)
+                .await
+                .unwrap();
+        let conservative_tracks: HashSet<&str> = conservative_disjoint
+            .iter()
+            .map(|c| c.track.as_str())
+            .collect();
+        assert_eq!(
+            conservative_tracks,
+            HashSet::from(["Fresh Three", "Fresh Four"]),
+            "Conservative must stay disjoint from Balanced's unused pool and skip history"
+        );
+
+        // 2. On a tiny 4-track universe where Balanced consumes every available track, later
+        //    profiles fall back instead of starving to 0 while still honoring all hard exclusions.
+        generate_in(
+            &db,
+            &NavidromeFor(Ok(navi.client())),
+            &services,
+            &UserId::new("nana"),
+            &DiscoveryProfile::ALL,
+        )
+        .await
+        .unwrap();
+
+        let balanced = DiscoveryCandidateRow::get_unused_in(&db, "nana", "Balanced", 50)
+            .await
+            .unwrap();
+        let conservative = DiscoveryCandidateRow::get_unused_in(&db, "nana", "Conservative", 50)
+            .await
+            .unwrap();
+        let adventurous = DiscoveryCandidateRow::get_unused_in(&db, "nana", "Adventurous", 50)
+            .await
+            .unwrap();
+
+        for (profile, list) in [
+            ("Balanced", &balanced),
+            ("Conservative", &conservative),
+            ("Adventurous", &adventurous),
+        ] {
+            assert!(
+                !list.is_empty(),
+                "{profile} must not starve to 0 on a tiny candidate universe"
+            );
+            for c in list {
+                assert_ne!(c.track, "Old Expired", "{profile} leaked expired history");
+                assert_ne!(c.track, "Hard Removed", "{profile} leaked removed history");
+            }
+        }
+        assert_eq!(balanced.len(), 4);
     }
 
     #[test]

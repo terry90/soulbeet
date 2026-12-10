@@ -54,17 +54,18 @@ fn dedup_domains(domains: &[StateDomain]) -> Vec<StateDomain> {
     unique
 }
 
-fn should_invalidate_library_snapshot(domains: &[StateDomain]) -> bool {
-    domains.iter().any(|d| {
-        matches!(
-            d,
-            StateDomain::Library | StateDomain::Curation | StateDomain::Mixes
-        )
-    })
+fn should_invalidate_catalog_cache(domains: &[StateDomain]) -> bool {
+    domains
+        .iter()
+        .any(|d| matches!(d, StateDomain::Library | StateDomain::Curation))
 }
 
-/// Atomically bumps `user`'s monotonic revisions for `domains`, invalidates any stale contextual
-/// library snapshot cache when Library/Curation/Mixes changed, and broadcasts
+fn should_invalidate_mix_plan_cache(domains: &[StateDomain]) -> bool {
+    domains.iter().any(|d| matches!(d, StateDomain::Mixes))
+}
+
+/// Atomically bumps `user`'s monotonic revisions for `domains`, invalidates any stale catalog or
+/// mix-plan caches when Library/Curation/Mixes changed, and broadcasts
 /// `DownloadEvent::DomainChanged` to all connected WebSockets for `user`.
 pub fn notify_user(
     user: &UserId,
@@ -77,8 +78,10 @@ pub fn notify_user(
         return;
     }
 
-    if should_invalidate_library_snapshot(&unique) {
-        crate::core::contextual::invalidate_library_snapshot_cache(user.as_str());
+    if should_invalidate_catalog_cache(&unique) {
+        crate::core::catalog::invalidate_user_catalog_cache(user.as_str());
+    } else if should_invalidate_mix_plan_cache(&unique) {
+        crate::core::contextual::invalidate_mix_plan_cache(user.as_str());
     }
 
     let updates: Vec<(StateDomain, u64)> = {
@@ -132,8 +135,10 @@ pub fn notify_all_users(domains: &[StateDomain], resource_id: Option<String>) {
         return;
     }
 
-    if should_invalidate_library_snapshot(&unique) {
-        crate::core::contextual::invalidate_all_library_snapshot_caches();
+    if should_invalidate_catalog_cache(&unique) {
+        crate::core::catalog::invalidate_all_user_catalog_caches();
+    } else if should_invalidate_mix_plan_cache(&unique) {
+        crate::core::contextual::invalidate_all_mix_plan_caches();
     }
 
     let (global_offsets, per_user_snapshot): (DomainRevisions, HashMap<UserId, DomainRevisions>) = {

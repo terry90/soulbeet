@@ -7,10 +7,14 @@
 //! artist/album cooldowns.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::sync::Arc;
+use std::sync::RwLock;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use rand::Rng;
 use shared::endless::{EndlessFeel, EndlessRequest, EndlessResponse, EndlessTrack};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -18,32 +22,27 @@ use shared::recommendation::{
     discovery_name, is_discovery_path, Candidate, CandidateReason, CandidateSet, CultureBucket,
     SeedRadioRequest, SeedRadioResponse, SeedRadioTrack,
 };
-use shared::replaygain::ReplayGainInfo;
 use soulbeet::deezer::DeezerClient;
-use soulbeet::navidrome::models::NativeBrowseSong;
 #[cfg(test)]
-use soulbeet::navidrome::models::SubsonicSong;
 use soulbeet::navidrome::NavidromeClient;
 use soulbeet::sonic::{bpm_compatibility, CamelotKey, SonicIndex};
 use soulbeet::traits::MusicKnowledge;
-use soulbeet::NavidromeError;
 use sqlx::SqlitePool;
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::auth::UserCtx;
+use crate::core::catalog::{
+    fetch_user_catalog_cached, load_recently_deleted_song_ids, CatalogSong,
+};
 use crate::core::index::{NavidromeOf, ServerNavidrome};
 use crate::core::library::{navidrome_failure, navidrome_for};
 use crate::core::recommend::{listenbrainz_for, plan_for, DiscoveryServices};
 use crate::core::sonic::SONIC;
 use crate::db::DB;
-use crate::models::deletion_review::DeletionReviewRow;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 use crate::models::user_settings::UserSettings;
 
-const CATALOG_CACHE_TTL: Duration = Duration::from_secs(45);
-const RECENTLY_DELETED_TTL: Duration = Duration::from_secs(15 * 60);
-const MAX_CACHED_USERS: usize = 32;
 const GRAPH_TIMEOUT: Duration = Duration::from_millis(800);
 const RADIO_RESOLVE_TIMEOUT: Duration = Duration::from_millis(400);
 const RADIO_GRAPH_TIMEOUT: Duration = Duration::from_millis(450);
@@ -55,465 +54,6 @@ const MAX_TAG_SEEDS: usize = 3;
 const ARTIST_COOLDOWN_WINDOW: usize = 4;
 const ALBUM_COOLDOWN_WINDOW: usize = 6;
 const MAX_PREFETCH_CANDIDATES: usize = 5;
-
-struct CachedCatalog {
-    songs: Arc<Vec<CatalogSong>>,
-    fetched_at: Instant,
-}
-
-static CATALOG_CACHE: LazyLock<Mutex<HashMap<(String, String), CachedCatalog>>> =
-    LazyLock::new(Default::default);
-
-type UserSongTimestamps<T> = HashMap<String, HashMap<String, T>>;
-
-static RECENTLY_DELETED_SONG_IDS: LazyLock<RwLock<UserSongTimestamps<Instant>>> =
-    LazyLock::new(Default::default);
-
-static RECENTLY_CLEARED_SONG_IDS: LazyLock<RwLock<UserSongTimestamps<DateTime<Utc>>>> =
-    LazyLock::new(Default::default);
-
-/// Records `song_ids` as recently deleted from disk for `user_id` so Endless, Start Radio, and
-/// offline sonic-neighbor exports immediately exclude them during Navidrome scan lag.
-pub(crate) fn record_recently_deleted_songs(user_id: &str, song_ids: &[String]) {
-    let uid = user_id.trim();
-    if uid.is_empty() || song_ids.is_empty() {
-        return;
-    }
-    let now = Instant::now();
-    {
-        let mut deleted = RECENTLY_DELETED_SONG_IDS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let entries = deleted.entry(uid.to_string()).or_default();
-        entries.retain(|_, ts| now.saturating_duration_since(*ts) < RECENTLY_DELETED_TTL);
-        for sid in song_ids {
-            let clean = sid.trim();
-            if !clean.is_empty() {
-                entries.insert(clean.to_string(), now);
-            }
-        }
-        if entries.is_empty() {
-            deleted.remove(uid);
-        }
-    }
-    {
-        let mut cleared = RECENTLY_CLEARED_SONG_IDS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(entries) = cleared.get_mut(uid) {
-            for sid in song_ids {
-                entries.remove(sid.trim());
-            }
-            if entries.is_empty() {
-                cleared.remove(uid);
-            }
-        }
-    }
-    invalidate_catalog_cache(uid);
-}
-
-/// Clears `song_ids` (or all entries for `user_id` when `song_ids` is empty) from the
-/// recently-deleted exclusion cache (e.g. when a track is re-imported or in tests).
-pub(crate) fn clear_recently_deleted_songs(user_id: &str, song_ids: &[String]) {
-    let uid = user_id.trim();
-    if uid.is_empty() {
-        return;
-    }
-    if song_ids.is_empty() {
-        {
-            let mut deleted = RECENTLY_DELETED_SONG_IDS
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            deleted.remove(uid);
-        }
-        {
-            let mut cleared = RECENTLY_CLEARED_SONG_IDS
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            cleared.remove(uid);
-        }
-        invalidate_catalog_cache(uid);
-        return;
-    }
-
-    let now_utc = Utc::now();
-    let ttl_chrono = chrono::Duration::seconds(RECENTLY_DELETED_TTL.as_secs() as i64);
-    {
-        let mut deleted = RECENTLY_DELETED_SONG_IDS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(entries) = deleted.get_mut(uid) {
-            for sid in song_ids {
-                entries.remove(sid.trim());
-            }
-            if entries.is_empty() {
-                deleted.remove(uid);
-            }
-        }
-    }
-    {
-        let mut cleared = RECENTLY_CLEARED_SONG_IDS
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let entries = cleared.entry(uid.to_string()).or_default();
-        entries.retain(|_, ts| now_utc.signed_duration_since(*ts) < ttl_chrono);
-        for sid in song_ids {
-            let clean = sid.trim();
-            if !clean.is_empty() {
-                entries.insert(clean.to_string(), now_utc);
-            }
-        }
-        if entries.is_empty() {
-            cleared.remove(uid);
-        }
-    }
-    invalidate_catalog_cache(uid);
-}
-
-fn parse_sqlite_utc(raw: &str) -> Option<DateTime<Utc>> {
-    let trimmed = raw.trim();
-    DateTime::parse_from_rfc3339(trimmed)
-        .map(|dt| dt.with_timezone(&Utc))
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S")
-                .map(|naive| naive.and_utc())
-        })
-        .ok()
-}
-
-async fn load_recently_deleted_song_ids(
-    db: Option<&SqlitePool>,
-    user_id: &str,
-) -> HashSet<String> {
-    let now = Instant::now();
-    let mut excluded: HashSet<String> = {
-        let map = RECENTLY_DELETED_SONG_IDS
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        map.get(user_id)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter(|(_, ts)| now.saturating_duration_since(**ts) < RECENTLY_DELETED_TTL)
-                    .map(|(sid, _)| sid.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-
-    if let Some(db) = db {
-        let now_utc = Utc::now();
-        let ttl_chrono = chrono::Duration::seconds(RECENTLY_DELETED_TTL.as_secs() as i64);
-        let cleared: HashMap<String, DateTime<Utc>> = {
-            let map = RECENTLY_CLEARED_SONG_IDS
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            map.get(user_id)
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|(_, ts)| now_utc.signed_duration_since(**ts) < ttl_chrono)
-                        .map(|(sid, ts)| (sid.clone(), *ts))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-
-        match DeletionReviewRow::recent_non_replaced_song_ids_in(
-            db,
-            user_id,
-            RECENTLY_DELETED_TTL.as_secs() as i64,
-        )
-        .await
-        {
-            Ok(rows) => {
-                for (sid, created_at) in rows {
-                    let clean = sid.trim();
-                    if clean.is_empty() {
-                        continue;
-                    }
-                    if let Some(&cleared_at) = cleared.get(clean) {
-                        if parse_sqlite_utc(&created_at).is_some_and(|dt| dt <= cleared_at) {
-                            continue;
-                        }
-                    }
-                    excluded.insert(clean.to_string());
-                }
-            }
-            Err(e) => {
-                warn!("Endless could not load recent deletion_reviews for {user_id}: {e}");
-            }
-        }
-    }
-
-    excluded
-}
-
-/// Drops cached Endless catalog snapshots for `user_id`.
-pub(crate) fn invalidate_catalog_cache(user_id: &str) {
-    let mut cache = CATALOG_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    cache.retain(|(uid, _), _| uid != user_id);
-}
-
-/// Drops all cached Endless catalog snapshots across users.
-pub(crate) fn invalidate_all_catalog_caches() {
-    let mut cache = CATALOG_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    cache.clear();
-}
-
-/// Normalized owned-library song with all native metadata needed by the Endless scorer.
-#[derive(Debug, Clone)]
-pub(crate) struct CatalogSong {
-    pub id: String,
-    pub title: String,
-    pub artist: String,
-    pub artist_key: String,
-    pub album: String,
-    pub album_key: String,
-    pub album_id: Option<String>,
-    pub cover_art_id: Option<String>,
-    pub duration: i64,
-    pub rating: u8,
-    pub starred: bool,
-    pub play_count: u64,
-    pub play_date: Option<DateTime<Utc>>,
-    pub path: String,
-    pub mbz_recording_id: Option<String>,
-    pub mbz_artist_id: Option<String>,
-    pub replay_gain: Option<ReplayGainInfo>,
-    pub rg_track_gain: Option<f32>,
-    pub bpm: Option<f32>,
-    pub camelot_key: Option<CamelotKey>,
-    pub effective_year: u32,
-    pub genres: Vec<String>,
-    pub moods: Vec<String>,
-    pub languages: Vec<String>,
-    pub groupings: Vec<String>,
-    pub track_key: String,
-    pub suffix: Option<String>,
-    pub content_type: Option<String>,
-}
-
-impl CatalogSong {
-    fn from_native_browse(browse: NativeBrowseSong) -> Self {
-        let song = browse.song;
-        let artist = song.artist.clone();
-        let album = song.album.clone();
-        let effective_year = song.effective_year();
-        let replay_gain = song.replay_gain();
-        let camelot_key = song.musical_key().and_then(CamelotKey::parse);
-        let bpm = (song.bpm > 0).then_some(song.bpm as f32);
-
-        let mut genres = Vec::new();
-        if !browse.genre.trim().is_empty() {
-            push_unique_lower(&mut genres, &browse.genre);
-        }
-        for g in &browse.genres {
-            push_unique_lower(&mut genres, &g.name);
-        }
-
-        let mut moods = Vec::new();
-        for m in song.moods() {
-            push_unique_lower(&mut moods, m);
-        }
-
-        let mut languages = Vec::new();
-        for lang in song.languages() {
-            push_unique_lower(&mut languages, lang);
-        }
-
-        let mut groupings = Vec::new();
-        for grp in song.tag_values("grouping") {
-            push_unique_lower(&mut groupings, grp);
-        }
-
-        let mbz_artist_id = song
-            .mbz_artist_id
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                song.mbz_album_artist_id
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-            });
-
-        let artist_key = discovery_name(&artist);
-        let album_key = discovery_name(&album);
-        let track_key = CandidateSet::key(&artist, &song.title);
-        let cover_art_id = (!song.id.is_empty()).then(|| song.id.clone());
-        let album_id = (!song.album_id.is_empty()).then_some(song.album_id);
-        let suffix = {
-            let trimmed = song.suffix.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
-        };
-
-        Self {
-            id: song.id,
-            title: song.title,
-            artist,
-            artist_key,
-            album,
-            album_key,
-            album_id,
-            cover_art_id,
-            duration: song.duration.round().max(0.0) as i64,
-            rating: song.rating,
-            starred: song.starred,
-            play_count: song.play_count,
-            play_date: song.play_date,
-            path: song.path,
-            mbz_recording_id: song.mbz_recording_id.filter(|s| !s.trim().is_empty()),
-            mbz_artist_id,
-            replay_gain,
-            rg_track_gain: song.rg_track_gain,
-            bpm,
-            camelot_key,
-            effective_year,
-            genres,
-            moods,
-            languages,
-            groupings,
-            track_key,
-            suffix,
-            content_type: None,
-        }
-    }
-
-    #[cfg(test)]
-    fn from_subsonic(song: SubsonicSong) -> Self {
-        let artist = song.artist.unwrap_or_default();
-        let album = song.album.unwrap_or_default();
-        let mut genres = Vec::new();
-        if let Some(g) = song.genre.as_deref() {
-            push_unique_lower(&mut genres, g);
-        }
-        for g in &song.genres {
-            push_unique_lower(&mut genres, &g.name);
-        }
-        let play_date = song
-            .played
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-        let rg_track_gain = song.replay_gain.as_ref().and_then(|rg| rg.track_gain);
-        let artist_key = discovery_name(&artist);
-        let album_key = discovery_name(&album);
-        let track_key = CandidateSet::key(&artist, &song.title);
-        let cover_art_id = (!song.id.is_empty()).then(|| song.id.clone());
-        let suffix = song
-            .suffix
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase());
-        let content_type = song
-            .content_type
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned);
-
-        Self {
-            id: song.id,
-            title: song.title,
-            artist,
-            artist_key,
-            album,
-            album_key,
-            album_id: song.album_id.filter(|s| !s.trim().is_empty()),
-            cover_art_id,
-            duration: i64::from(song.duration.unwrap_or(0)),
-            rating: song.user_rating.unwrap_or(0),
-            starred: song.starred.is_some(),
-            play_count: u64::from(song.play_count.unwrap_or(0)),
-            play_date,
-            path: song.path.unwrap_or_default(),
-            mbz_recording_id: song.music_brainz_id.filter(|s| !s.trim().is_empty()),
-            mbz_artist_id: None,
-            replay_gain: song.replay_gain,
-            rg_track_gain,
-            bpm: None,
-            camelot_key: None,
-            effective_year: song.year.unwrap_or(0),
-            genres,
-            moods: Vec::new(),
-            languages: Vec::new(),
-            groupings: Vec::new(),
-            track_key,
-            suffix,
-            content_type,
-        }
-    }
-}
-
-fn push_unique_lower(dest: &mut Vec<String>, raw: &str) {
-    let clean = raw.trim().to_ascii_lowercase();
-    if !clean.is_empty() && !dest.iter().any(|existing| existing == &clean) {
-        dest.push(clean);
-    }
-}
-
-async fn fetch_catalog_native(navi: &NavidromeClient) -> Result<Vec<CatalogSong>, NavidromeError> {
-    match navi.all_browse_songs(false).await {
-        Ok(page) => Ok(page
-            .songs
-            .into_iter()
-            .filter(|s| !s.song.missing)
-            .map(CatalogSong::from_native_browse)
-            .collect()),
-        #[cfg(test)]
-        Err(NavidromeError::Parse(_)) => navi
-            .get_all_songs_with_ratings()
-            .await
-            .map(|songs| songs.into_iter().map(CatalogSong::from_subsonic).collect()),
-        Err(e) => Err(e),
-    }
-}
-
-async fn fetch_catalog_cached(
-    user_id: &str,
-    navi: &NavidromeClient,
-) -> Result<Arc<Vec<CatalogSong>>, NavidromeError> {
-    let key = (user_id.to_string(), navi.base_url().as_str().to_string());
-    let now = Instant::now();
-    {
-        let mut cache = CATALOG_CACHE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = cache.get(&key) {
-            if now.saturating_duration_since(entry.fetched_at) < CATALOG_CACHE_TTL {
-                return Ok(Arc::clone(&entry.songs));
-            }
-        }
-        cache.retain(|_, v| now.saturating_duration_since(v.fetched_at) < CATALOG_CACHE_TTL);
-    }
-
-    let songs = Arc::new(fetch_catalog_native(navi).await?);
-    let mut cache = CATALOG_CACHE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= MAX_CACHED_USERS && !cache.contains_key(&key) {
-        if let Some(oldest_key) = cache
-            .iter()
-            .min_by_key(|(_, v)| v.fetched_at)
-            .map(|(k, _)| k.clone())
-        {
-            cache.remove(&oldest_key);
-        }
-    }
-    cache.insert(
-        key,
-        CachedCatalog {
-            songs: Arc::clone(&songs),
-            fetched_at: Instant::now(),
-        },
-    );
-    Ok(songs)
-}
 
 /// Returns the set of Navidrome song IDs eligible for `ctx`'s Endless and offline sonic
 /// neighbor graph, using the 45-second per-user catalog cache and live SQLite discovery state.
@@ -530,13 +70,14 @@ pub(crate) async fn allowed_song_ids_for_user_in(
         .await
         .map_err(|e| crate::core::database_failure(Stage::Input, e))?;
     let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck).await?;
-    let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
+    let catalog = fetch_user_catalog_cached(&ctx.user_id, &navi)
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
     let filters = load_discovery_filter_sets(Some(db), &ctx.user_id).await;
     let include_discovery = settings.endless_include_discovery;
 
     Ok(catalog
+        .songs
         .iter()
         .filter(|song| {
             if song.rating == 1 {
@@ -1146,10 +687,23 @@ fn score_and_select<'a, R: Rng>(
 ) -> (Vec<ScoredCandidate<'a>>, bool) {
     let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
 
-    let recent_played_set: HashSet<&str> = recent_played_ids.iter().map(String::as_str).collect();
-    let recent_skipped_set: HashSet<&str> = recent_skipped_ids.iter().map(String::as_str).collect();
+    // Defense in depth: only IDs present in this caller's catalog may influence the session
+    // centroid or skip repulsion in the process-wide SonicIndex.
+    let owned_played_ids: Vec<String> = recent_played_ids
+        .iter()
+        .filter(|id| by_id.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    let owned_skipped_ids: Vec<String> = recent_skipped_ids
+        .iter()
+        .filter(|id| by_id.contains_key(id.as_str()))
+        .cloned()
+        .collect();
 
-    let skipped_artists: HashSet<String> = recent_skipped_ids
+    let recent_played_set: HashSet<&str> = owned_played_ids.iter().map(String::as_str).collect();
+    let recent_skipped_set: HashSet<&str> = owned_skipped_ids.iter().map(String::as_str).collect();
+
+    let skipped_artists: HashSet<String> = owned_skipped_ids
         .iter()
         .filter_map(|id| by_id.get(id.as_str()))
         .map(|s| s.artist_key.clone())
@@ -1158,8 +712,8 @@ fn score_and_select<'a, R: Rng>(
 
     let profile = build_seed_profile(
         seed_songs,
-        recent_played_ids,
-        recent_skipped_ids,
+        &owned_played_ids,
+        &owned_skipped_ids,
         extra_seed_artist,
         sonic,
     );
@@ -1703,7 +1257,7 @@ pub(crate) async fn next_tracks_in(
     req: &EndlessRequest,
 ) -> Result<EndlessResponse, Failure> {
     let navi = navidrome_for(navidrome, ctx, Stage::LibraryCheck).await?;
-    let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
+    let user_catalog = fetch_user_catalog_cached(&ctx.user_id, &navi)
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
 
@@ -1720,25 +1274,28 @@ pub(crate) async fn next_tracks_in(
         .include_discovery
         .unwrap_or(settings.endless_include_discovery);
 
+    // Scope client-supplied seed IDs strictly to this user's own catalog so foreign song IDs
+    // can never probe vectors belonging to another household user in the shared SonicIndex.
     let recent_played: Vec<String> = req
         .recent_played_ids
         .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && user_catalog.by_id.contains_key(*s))
         .take(MAX_RECENT_SEEDS)
+        .map(ToOwned::to_owned)
         .collect();
     let recent_skipped: Vec<String> = req
         .recent_skipped_ids
         .iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && user_catalog.by_id.contains_key(*s))
         .take(MAX_RECENT_SEEDS)
+        .map(ToOwned::to_owned)
         .collect();
 
-    let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
     let seed_songs: Vec<&CatalogSong> = recent_played
         .iter()
-        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .filter_map(|id| user_catalog.get(id))
         .collect();
 
     let graph = gather_graph_signals(knowledge, deezer, &seed_songs, None, GRAPH_TIMEOUT).await;
@@ -1754,7 +1311,7 @@ pub(crate) async fn next_tracks_in(
         let sonic_guard = sonic_index.read().unwrap_or_else(|e| e.into_inner());
         let mut rng = rand::rng();
         score_and_select(
-            &catalog,
+            &user_catalog.songs,
             &filters.pending_ids,
             &filters.pending_keys,
             &filters.excluded,
@@ -1840,7 +1397,6 @@ pub(crate) async fn start_radio_in(
             if seed_track.is_none() {
                 seed_track = Some(song.title.clone());
             }
-            seed_song_ids.push(song.id.clone());
             fetched_seed_song = Some(song);
         }
     }
@@ -1865,13 +1421,13 @@ pub(crate) async fn start_radio_in(
         .flatten();
     }
 
-    let catalog = fetch_catalog_cached(&ctx.user_id, &navi)
+    let user_catalog = fetch_user_catalog_cached(&ctx.user_id, &navi)
         .await
         .map_err(|e| navidrome_failure(Stage::LibraryCheck, &e))?;
+    let catalog = &user_catalog.songs;
     let filters = load_discovery_filter_sets(db, &ctx.user_id).await;
 
     let library_keys: HashSet<String> = catalog.iter().map(|s| s.track_key.clone()).collect();
-    let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
     let seed_artist_key = discovery_name(&seed_artist);
     let include_discovery = settings.endless_include_discovery;
 
@@ -1891,21 +1447,28 @@ pub(crate) async fn start_radio_in(
             && (include_discovery || !is_pending_discovery(song))
     };
 
-    // Apply hard rating != 1 and excluded-discovery guardrails to explicit `seed_song_id`
-    // before pushing to `owned_tracks`.
+    // Apply hard rating != 1, ownership (`user_catalog`), and excluded-discovery guardrails to
+    // explicit `seed_song_id` before pushing to `owned_tracks` / `seed_song_ids`. If banned or
+    // missing from the live catalog, leave `seed_song_ids` empty so the `seed_artist` fallback
+    // below can still seed Radio with valid tracks by the same artist.
     if let Some(song) = fetched_seed_song {
         let artist_name = song.artist.clone().unwrap_or_default();
         let song_track_key = CandidateSet::key(&artist_name, &song.title);
         let song_path = song.path.as_deref().unwrap_or("");
-        let catalog_entry = by_id.get(song.id.as_str()).copied();
+        let catalog_entry = user_catalog.get(&song.id);
         let catalog_rating_is_one = catalog_entry.is_some_and(|c| c.rating == 1);
         let is_excluded_seed = filters
             .excluded
             .matches_song(&song.id, &song_track_key, song_path)
             || catalog_entry.is_some_and(is_excluded_discovery);
-        if song.user_rating == Some(1) || catalog_rating_is_one || is_excluded_seed {
+        if song.user_rating == Some(1)
+            || catalog_rating_is_one
+            || is_excluded_seed
+            || catalog_entry.is_none()
+        {
             banned_seed_ids.insert(song.id);
         } else {
+            seed_song_ids.push(song.id.clone());
             owned_keys.insert(song_track_key);
             owned_tracks.push(SeedRadioTrack {
                 song_id: song.id.clone(),
@@ -1983,9 +1546,12 @@ pub(crate) async fn start_radio_in(
         }
     }
 
+    seed_song_ids
+        .retain(|id| user_catalog.by_id.contains_key(id.as_str()) && !banned_seed_ids.contains(id));
+
     let seed_songs: Vec<&CatalogSong> = seed_song_ids
         .iter()
-        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .filter_map(|id| user_catalog.get(id))
         .collect();
 
     // Fetch primary seed artist's similar artists (bounded) in parallel with recording/tag/Deezer
@@ -2038,7 +1604,7 @@ pub(crate) async fn start_radio_in(
             let sonic_guard = sonic_index.read().unwrap_or_else(|e| e.into_inner());
             let mut rng = rand::rng();
             score_and_select(
-                &catalog,
+                catalog,
                 &filters.pending_ids,
                 &filters.pending_keys,
                 &filters.excluded,
@@ -2315,8 +1881,11 @@ mod tests {
             duration: 210,
             rating: 0,
             starred: false,
+            starred_at: None,
             play_count: 0,
             play_date: None,
+            created_at: None,
+            updated_at: None,
             path: format!("{artist}/{album}/{title}.flac"),
             mbz_recording_id: None,
             mbz_artist_id: None,
@@ -2324,8 +1893,13 @@ mod tests {
             rg_track_gain: None,
             bpm: None,
             camelot_key: None,
+            year: 2020,
             effective_year: 2020,
+            bit_rate: 0,
+            size: 0,
+            track_number: 0,
             genres: vec!["electronic".into()],
+            raw_genres: vec!["Electronic".into()],
             moods: vec![],
             languages: vec![],
             groupings: vec![],
@@ -3766,12 +3340,7 @@ mod tests {
 
         // Even if the in-memory cache is wiped (simulated server restart during scan lag),
         // recent deletion_reviews still excludes del_id.
-        {
-            let mut map = RECENTLY_DELETED_SONG_IDS.write().unwrap();
-            if let Some(entries) = map.get_mut("alice") {
-                entries.remove(&del_id);
-            }
-        }
+        crate::core::catalog::clear_in_memory_recently_deleted_for_test("alice", &del_id);
         let allowed_after_restart =
             allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
                 .await
@@ -3780,11 +3349,118 @@ mod tests {
         assert!(allowed_after_restart.contains(&repl_id));
 
         // Simulating re-import via clear_recently_deleted_songs un-excludes del_id.
-        clear_recently_deleted_songs("alice", std::slice::from_ref(&del_id));
+        crate::core::catalog::clear_recently_deleted_songs("alice", std::slice::from_ref(&del_id));
         let allowed_after_reimport =
             allowed_song_ids_for_user_in(&StubNavidrome(stub.client()), &lib.db, &ctx)
                 .await
                 .unwrap();
         assert!(allowed_after_reimport.contains(&del_id));
+    }
+
+    #[tokio::test]
+    async fn foreign_user_song_ids_cannot_probe_shared_sonic_index_in_endless() {
+        let db = crate::db::test_db::migrated().await;
+        crate::core::folder_of(&db, "bob").await;
+
+        let stub = NavidromeStub::start();
+        let bob_songs = serde_json::json!([
+            {
+                "id": "bob-1",
+                "path": "bob/Artist B/Album/01.flac",
+                "title": "Bob Track 1",
+                "size": 1000,
+                "libraryId": 2,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-11-10T10:00:00Z",
+                "artist": "Artist B",
+                "album": "Album",
+                "albumArtist": "Artist B",
+                "rating": 5,
+                "duration": 200.0,
+                "starred": false,
+                "playCount": 3
+            },
+            {
+                "id": "bob-2",
+                "path": "bob/Artist C/Album/02.flac",
+                "title": "Bob Track 2",
+                "size": 1000,
+                "libraryId": 2,
+                "libraryPath": "/music",
+                "missing": false,
+                "updatedAt": "2026-11-10T10:00:00Z",
+                "artist": "Artist C",
+                "album": "Album",
+                "albumArtist": "Artist C",
+                "rating": 5,
+                "duration": 210.0,
+                "starred": false,
+                "playCount": 2
+            }
+        ]);
+        stub.answer("/api/song", &[&bob_songs.to_string()]);
+        stub.header("/api/song", "X-Total-Count", "2");
+
+        // Shared process-wide SonicIndex contains Alice's private song `alice-secret` plus Bob's
+        // songs. Bob attempts to probe Alice's vector by sending `alice-secret` as his seed.
+        let mut idx = SonicIndex::new(2);
+        idx.upsert(soulbeet::sonic::SonicTrackEntry {
+            song_id: "alice-secret".into(),
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.9),
+            embedding: vec![1.0, 0.0],
+        });
+        idx.upsert(soulbeet::sonic::SonicTrackEntry {
+            song_id: "bob-1".into(),
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.9),
+            embedding: vec![0.99, 0.14],
+        });
+        idx.upsert(soulbeet::sonic::SonicTrackEntry {
+            song_id: "bob-2".into(),
+            bpm: Some(120.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.9),
+            embedding: vec![0.0, 1.0],
+        });
+        let sonic = RwLock::new(idx);
+
+        let ctx = UserCtx {
+            user_id: "bob".into(),
+            username: "bob".into(),
+            role: crate::auth::Role::User,
+        };
+        let settings = UserSettings::defaults("bob");
+        let resp = next_tracks_in(
+            &StubNavidrome(stub.client()),
+            &StubKnowledge::empty(),
+            None,
+            &db,
+            &sonic,
+            &ctx,
+            &settings,
+            &EndlessRequest {
+                recent_played_ids: vec!["alice-secret".into()],
+                recent_skipped_ids: vec!["alice-secret".into()],
+                exclude_song_ids: vec![],
+                feel: Some(EndlessFeel::Tight),
+                count: Some(2),
+                include_discovery: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            !resp.used_sonic,
+            "foreign user song_id must be stripped before SONIC.session_centroid"
+        );
+        assert!(resp
+            .tracks
+            .iter()
+            .all(|t| t.song_id == "bob-1" || t.song_id == "bob-2"));
     }
 }

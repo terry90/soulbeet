@@ -363,6 +363,14 @@ impl KnownMusic {
         }
     }
 
+    /// Excludes a pre-canonicalized track key (`canonical_track_key(artist, title)`) without
+    /// marking the artist as known (used for discovery history, rejections, and search misses).
+    pub fn add_excluded_track_key(&mut self, key: String) {
+        if !key.trim().is_empty() {
+            self.track_keys.insert(key);
+        }
+    }
+
     pub fn knows_artist(&self, a: &ArtistRef) -> bool {
         self.artist_names.contains(&discovery_name(&a.name))
             || a.mbid

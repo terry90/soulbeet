@@ -511,6 +511,9 @@ pub(crate) async fn sync_all_user_libraries_in(
                                 )
                                 .await;
                             }
+                            crate::core::catalog::invalidate_user_catalog_cache(
+                                &owned.folder.user_id,
+                            );
                             info!(
                                 "Assigned Navidrome user '{}' to libraries {:?}",
                                 nd_user.user_name, desired_ids
