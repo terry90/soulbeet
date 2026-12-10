@@ -4,6 +4,8 @@ use shared::endless::{SonicNeighborEdge, SonicNeighborsEntry};
 #[cfg(test)]
 use shared::endless::SonicNeighborsResponse;
 
+use crate::engine::content_class::DomainScores;
+
 use super::features::{dot_product_f32, l2_normalize};
 
 /// Default number of nearest neighbors exported per track for offline/client graph sync.
@@ -15,12 +17,312 @@ const SESSION_PLAYED_WEIGHTS: [f32; 5] = [1.0, 0.55, 0.30, 0.15, 0.08];
 /// Repulsion factor applied per recently skipped track vector.
 const SESSION_SKIP_REPULSION: f32 = 0.35;
 
+const SEMANTIC_PROB_SCALE: f32 = 10_000.0;
+const SEMANTIC_HEAD_ABSENT: u16 = u16::MAX;
+const MAX_DISCOGS_TOP: usize = 12;
+const MAX_MOODTHEME_TOP: usize = 8;
+const DISCOGS_CLASS_COUNT: u16 = 400;
+const MOODTHEME_CLASS_COUNT: u8 = 56;
+
+const DISCOGS_KIDS_MIN: u16 = 15;
+const DISCOGS_KIDS_MAX: u16 = 17;
+const DISCOGS_OPERA: u16 = 27;
+const DISCOGS_SPOKEN_MIN: u16 = 265;
+const DISCOGS_FIELD_RECORDING: u16 = 269;
+const DISCOGS_SPOKEN_MAX: u16 = 277;
+const DISCOGS_MUSIC_HALL: u16 = 289;
+const DISCOGS_MUSICAL: u16 = 396;
+const DISCOGS_OST_MIN: u16 = 397;
+const DISCOGS_OST_MAX: u16 = 399;
+
+const MOODTHEME_CHILDREN: u8 = 6;
+const MOODTHEME_CHRISTMAS: u8 = 7;
+const MOODTHEME_FILM: u8 = 21;
+const MOODTHEME_GAME: u8 = 24;
+const MOODTHEME_HOLIDAY: u8 = 28;
+const MOODTHEME_MOVIE: u8 = 36;
+const MOODTHEME_TRAILER: u8 = 52;
+
+const UPSERT_VECTOR_DOT_TOLERANCE: f32 = 0.999;
+const UPSERT_BPM_TOLERANCE: f32 = 0.5;
+const UPSERT_ENERGY_TOLERANCE: f32 = 0.01;
+
+fn sanitize_prob(v: f32) -> Option<f32> {
+    v.is_finite().then(|| v.clamp(0.0, 1.0))
+}
+
+fn encode_prob(p: f32) -> u16 {
+    (p.clamp(0.0, 1.0) * SEMANTIC_PROB_SCALE).round() as u16
+}
+
+fn decode_prob(v: u16) -> f32 {
+    (f32::from(v) / SEMANTIC_PROB_SCALE).clamp(0.0, 1.0)
+}
+
+/// Compact inline representation of Sonic v2 semantic head outputs (~112 bytes, zero inner heap
+/// allocations). Stored behind `Option<Box<SonicSemanticMeta>>` on [`SonicTrackMeta`] so v1
+/// tracks pay only an 8-byte pointer overhead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SonicSemanticMeta {
+    /// Fixed-point probabilities in `0..=10000` (`u16::MAX` = absent):
+    /// `[instrumental, danceable, acoustic, aggressive, relaxed, happy, sad, party, engagement, approachability]`.
+    heads: [u16; 10],
+    /// Top-12 Discogs-400 `(class_idx, prob_10000)` sorted descending by probability.
+    discogs_top: [(u16, u16); MAX_DISCOGS_TOP],
+    discogs_len: u8,
+    /// Top-8 MTG-Jamendo MoodTheme `(class_idx, prob_10000)` sorted descending by probability.
+    moodtheme_top: [(u8, u16); MAX_MOODTHEME_TOP],
+    moodtheme_len: u8,
+    /// Precomputed acoustic domain scores `[kids, musical, ost, holiday, spoken]` in `0..=10000`.
+    acoustic_domains: [u16; 5],
+}
+
+impl SonicSemanticMeta {
+    /// Constructs a compact [`SonicSemanticMeta`] from raw worker probabilities.
+    ///
+    /// Returns `None` if all inputs are empty or absent after sanitizing non-finite / out-of-range
+    /// values. Precomputes `acoustic_domains` over ALL valid `discogs_tags` and `moodtheme_tags`
+    /// before truncating to top-12 / top-8 so domain-pinned indices outside the top ranks are
+    /// never lost.
+    pub fn from_raw(
+        discogs_tags: &[(u16, f32)],
+        moodtheme_tags: &[(u8, f32)],
+        heads: [Option<f32>; 10],
+    ) -> Option<Self> {
+        let mut sanitized_heads = [None; 10];
+        let mut encoded_heads = [SEMANTIC_HEAD_ABSENT; 10];
+        let mut any_head = false;
+        for (i, raw) in heads.into_iter().enumerate() {
+            if let Some(p) = raw.and_then(sanitize_prob) {
+                sanitized_heads[i] = Some(p);
+                encoded_heads[i] = encode_prob(p);
+                any_head = true;
+            }
+        }
+        let p_inst = sanitized_heads[0].unwrap_or(0.0);
+
+        let mut discogs_dedup: HashMap<u16, f32> = HashMap::new();
+        for &(idx, raw_p) in discogs_tags {
+            if idx >= DISCOGS_CLASS_COUNT {
+                continue;
+            }
+            if let Some(p) = sanitize_prob(raw_p) {
+                discogs_dedup
+                    .entry(idx)
+                    .and_modify(|cur| *cur = cur.max(p))
+                    .or_insert(p);
+            }
+        }
+
+        let mut moodtheme_dedup: HashMap<u8, f32> = HashMap::new();
+        for &(idx, raw_p) in moodtheme_tags {
+            if idx >= MOODTHEME_CLASS_COUNT {
+                continue;
+            }
+            if let Some(p) = sanitize_prob(raw_p) {
+                moodtheme_dedup
+                    .entry(idx)
+                    .and_modify(|cur| *cur = cur.max(p))
+                    .or_insert(p);
+            }
+        }
+
+        if !any_head && discogs_dedup.is_empty() && moodtheme_dedup.is_empty() {
+            return None;
+        }
+
+        // Precompute acoustic domains across ALL emitted tags before top-K truncation.
+        let mut d_kids = 0.0f32;
+        let mut d_musical = 0.0f32;
+        let mut d_music_hall = 0.0f32;
+        let mut d_opera = 0.0f32;
+        let mut d_ost = 0.0f32;
+        let mut d_spoken = 0.0f32;
+        for (&idx, &p) in &discogs_dedup {
+            if (DISCOGS_KIDS_MIN..=DISCOGS_KIDS_MAX).contains(&idx) {
+                d_kids = d_kids.max(p);
+            }
+            if idx == DISCOGS_MUSICAL {
+                d_musical = d_musical.max(p);
+            }
+            if idx == DISCOGS_MUSIC_HALL {
+                d_music_hall = d_music_hall.max(p);
+            }
+            if idx == DISCOGS_OPERA {
+                d_opera = d_opera.max(p);
+            }
+            if (DISCOGS_OST_MIN..=DISCOGS_OST_MAX).contains(&idx) {
+                d_ost = d_ost.max(p);
+            }
+            if (DISCOGS_SPOKEN_MIN..=DISCOGS_SPOKEN_MAX).contains(&idx)
+                && idx != DISCOGS_FIELD_RECORDING
+            {
+                d_spoken = d_spoken.max(p);
+            }
+        }
+
+        let mt = |idx: u8| -> f32 { moodtheme_dedup.get(&idx).copied().unwrap_or(0.0) };
+        let mt_children = mt(MOODTHEME_CHILDREN);
+        let mt_ost = mt(MOODTHEME_FILM)
+            .max(mt(MOODTHEME_GAME))
+            .max(mt(MOODTHEME_MOVIE))
+            .max(mt(MOODTHEME_TRAILER));
+        let mt_holiday = mt(MOODTHEME_CHRISTMAS).max(mt(MOODTHEME_HOLIDAY));
+
+        let kids = d_kids.max(0.75 * mt_children);
+        let musical = d_musical
+            .max(0.85 * d_music_hall)
+            .max(0.75 * d_opera * (1.0 - p_inst));
+        let ost = d_ost.max(0.65 * mt_ost);
+        let holiday = ((mt_holiday - 0.30) / 0.40).clamp(0.0, 1.0) * 0.75;
+        let spoken = d_spoken * if p_inst >= 0.70 { 0.35 } else { 1.0 };
+
+        let acoustic_domains = [
+            encode_prob(kids),
+            encode_prob(musical),
+            encode_prob(ost),
+            encode_prob(holiday),
+            encode_prob(spoken),
+        ];
+
+        let mut discogs_sorted: Vec<(u16, u16)> = discogs_dedup
+            .into_iter()
+            .map(|(idx, p)| (idx, encode_prob(p)))
+            .collect();
+        discogs_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut discogs_top = [(0u16, 0u16); MAX_DISCOGS_TOP];
+        let discogs_len = discogs_sorted.len().min(MAX_DISCOGS_TOP);
+        discogs_top[..discogs_len].copy_from_slice(&discogs_sorted[..discogs_len]);
+
+        let mut moodtheme_sorted: Vec<(u8, u16)> = moodtheme_dedup
+            .into_iter()
+            .map(|(idx, p)| (idx, encode_prob(p)))
+            .collect();
+        moodtheme_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut moodtheme_top = [(0u8, 0u16); MAX_MOODTHEME_TOP];
+        let moodtheme_len = moodtheme_sorted.len().min(MAX_MOODTHEME_TOP);
+        moodtheme_top[..moodtheme_len].copy_from_slice(&moodtheme_sorted[..moodtheme_len]);
+
+        Some(Self {
+            heads: encoded_heads,
+            discogs_top,
+            discogs_len: discogs_len as u8,
+            moodtheme_top,
+            moodtheme_len: moodtheme_len as u8,
+            acoustic_domains,
+        })
+    }
+
+    fn head(&self, idx: usize) -> Option<f32> {
+        let raw = self.heads[idx];
+        (raw != SEMANTIC_HEAD_ABSENT).then(|| decode_prob(raw))
+    }
+
+    pub fn p_instrumental(&self) -> Option<f32> {
+        self.head(0)
+    }
+
+    pub fn p_danceable(&self) -> Option<f32> {
+        self.head(1)
+    }
+
+    pub fn p_acoustic(&self) -> Option<f32> {
+        self.head(2)
+    }
+
+    pub fn p_aggressive(&self) -> Option<f32> {
+        self.head(3)
+    }
+
+    pub fn p_relaxed(&self) -> Option<f32> {
+        self.head(4)
+    }
+
+    pub fn p_happy(&self) -> Option<f32> {
+        self.head(5)
+    }
+
+    pub fn p_sad(&self) -> Option<f32> {
+        self.head(6)
+    }
+
+    pub fn p_party(&self) -> Option<f32> {
+        self.head(7)
+    }
+
+    pub fn p_engagement(&self) -> Option<f32> {
+        self.head(8)
+    }
+
+    pub fn p_approachability(&self) -> Option<f32> {
+        self.head(9)
+    }
+
+    pub fn moodtheme_prob(&self, class_idx: u8) -> f32 {
+        let len = usize::from(self.moodtheme_len).min(MAX_MOODTHEME_TOP);
+        for &(idx, prob) in &self.moodtheme_top[..len] {
+            if idx == class_idx {
+                return decode_prob(prob);
+            }
+        }
+        0.0
+    }
+
+    pub fn discogs_prob(&self, class_idx: u16) -> f32 {
+        let len = usize::from(self.discogs_len).min(MAX_DISCOGS_TOP);
+        for &(idx, prob) in &self.discogs_top[..len] {
+            if idx == class_idx {
+                return decode_prob(prob);
+            }
+        }
+        0.0
+    }
+
+    pub(crate) fn has_moodtheme(&self) -> bool {
+        self.moodtheme_len > 0
+    }
+
+    pub fn acoustic_domains(&self) -> DomainScores {
+        DomainScores {
+            kids: decode_prob(self.acoustic_domains[0]),
+            musical: decode_prob(self.acoustic_domains[1]),
+            ost: decode_prob(self.acoustic_domains[2]),
+            holiday: decode_prob(self.acoustic_domains[3]),
+            spoken: decode_prob(self.acoustic_domains[4]),
+        }
+    }
+}
+
+/// Outcome of inserting or updating a track in [`SonicIndex`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpsertOutcome {
+    /// Entry was empty, had mismatched dimension, or had zero norm.
+    Ignored,
+    /// A new `song_id` was inserted; index revision incremented.
+    Inserted,
+    /// An existing `song_id` had its embedding vector or core metadata (BPM, key, energy)
+    /// updated; index revision incremented.
+    VectorOrCoreMetaChanged,
+    /// An existing `song_id` kept its embedding vector and core metadata within tolerance;
+    /// only `semantic` metadata was refreshed, leaving index revision unchanged.
+    SemanticOnly,
+}
+
+fn opt_f32_within(a: Option<f32>, b: Option<f32>, tol: f32) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => (x - y).abs() <= tol,
+        _ => false,
+    }
+}
+
 /// Lightweight per-track sonic attributes stored alongside each embedding vector.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SonicTrackMeta {
     pub bpm: Option<f32>,
     pub camelot_key: Option<String>,
     pub energy: Option<f32>,
+    pub semantic: Option<Box<SonicSemanticMeta>>,
 }
 
 /// Complete sonic entry inserted into [`SonicIndex`].
@@ -32,6 +334,7 @@ pub struct SonicTrackEntry {
     pub energy: Option<f32>,
     /// Embedding vector; normalized to unit L2 length on insertion.
     pub embedding: Vec<f32>,
+    pub semantic: Option<Box<SonicSemanticMeta>>,
 }
 
 /// Owned, lock-free snapshot of a user-scoped subset of indexed songs for off-thread neighbor
@@ -185,9 +488,12 @@ impl SonicIndex {
     /// Inserts or replaces a track's embedding and sonic metadata.
     ///
     /// Empty, mismatched-dimension, or zero-norm vectors are ignored so matrix invariants hold.
-    pub fn upsert(&mut self, mut entry: SonicTrackEntry) {
+    /// When an existing `song_id` keeps its embedding (`dot >= 0.999`) and core metadata (BPM,
+    /// Camelot key, energy) within tolerance, only `semantic` metadata is updated and `revision`
+    /// is left unchanged (`UpsertOutcome::SemanticOnly`).
+    pub fn upsert(&mut self, mut entry: SonicTrackEntry) -> UpsertOutcome {
         if entry.embedding.is_empty() {
-            return;
+            return UpsertOutcome::Ignored;
         }
         if self.dim == 0 {
             self.dim = entry.embedding.len();
@@ -198,7 +504,7 @@ impl SonicIndex {
                 actual_dim = entry.embedding.len(),
                 "ignoring sonic embedding with mismatched dimension"
             );
-            return;
+            return UpsertOutcome::Ignored;
         }
 
         if !l2_normalize(&mut entry.embedding) {
@@ -206,27 +512,45 @@ impl SonicIndex {
                 song_id = %entry.song_id,
                 "ignoring zero-norm sonic embedding"
             );
-            return;
+            return UpsertOutcome::Ignored;
         }
 
         let meta = SonicTrackMeta {
             bpm: entry.bpm.filter(|v| v.is_finite() && *v > 0.0),
             camelot_key: entry.camelot_key.filter(|k| !k.trim().is_empty()),
             energy: entry.energy.filter(|v| v.is_finite()),
+            semantic: entry.semantic,
         };
 
         if let Some(&idx) = self.id_to_idx.get(&entry.song_id) {
             let start = idx * self.dim;
+            let old_vec = &self.vectors[start..start + self.dim];
+            let dot = dot_product_f32(old_vec, &entry.embedding);
+            let old_meta = &self.meta[idx];
+            let core_unchanged = dot.is_finite()
+                && dot >= UPSERT_VECTOR_DOT_TOLERANCE
+                && opt_f32_within(old_meta.bpm, meta.bpm, UPSERT_BPM_TOLERANCE)
+                && old_meta.camelot_key == meta.camelot_key
+                && opt_f32_within(old_meta.energy, meta.energy, UPSERT_ENERGY_TOLERANCE);
+
+            if core_unchanged {
+                self.meta[idx].semantic = meta.semantic;
+                return UpsertOutcome::SemanticOnly;
+            }
+
             self.vectors[start..start + self.dim].copy_from_slice(&entry.embedding);
             self.meta[idx] = meta;
+            self.revision = self.revision.wrapping_add(1);
+            UpsertOutcome::VectorOrCoreMetaChanged
         } else {
             let idx = self.song_ids.len();
             self.song_ids.push(entry.song_id.clone());
             self.id_to_idx.insert(entry.song_id, idx);
             self.vectors.extend_from_slice(&entry.embedding);
             self.meta.push(meta);
+            self.revision = self.revision.wrapping_add(1);
+            UpsertOutcome::Inserted
         }
-        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Removes `song_id` from the index in O(1) via swap-remove.
@@ -467,6 +791,7 @@ mod tests {
             camelot_key: key.map(str::to_string),
             energy: Some(0.7),
             embedding: emb,
+            semantic: None,
         }
     }
 
@@ -621,5 +946,88 @@ mod tests {
         assert_eq!(snap.get_meta("m-mid").unwrap().bpm, Some(125.0));
         assert_eq!(snap.get_meta("z-last").unwrap().camelot_key.as_deref(), Some("9B"));
         assert_eq!(snap.get_meta("missing"), None);
+    }
+
+    #[test]
+    fn upsert_outcome_preserves_revision_on_semantic_only_updates() {
+        assert!(
+            std::mem::size_of::<SonicSemanticMeta>() <= 120,
+            "SonicSemanticMeta should stay compact inline, got {} bytes",
+            std::mem::size_of::<SonicSemanticMeta>()
+        );
+        assert_eq!(SonicSemanticMeta::from_raw(&[], &[], [None; 10]), None);
+
+        let mut idx = SonicIndex::new(3);
+        assert_eq!(
+            idx.upsert(entry("bad", vec![1.0, 0.0], None, None)),
+            UpsertOutcome::Ignored
+        );
+        assert_eq!(idx.revision(), 0);
+
+        // New insert increments revision.
+        assert_eq!(
+            idx.upsert(entry("s1", vec![1.0, 0.0, 0.0], Some(120.0), Some("8A"))),
+            UpsertOutcome::Inserted
+        );
+        assert_eq!(idx.revision(), 1);
+        assert!(idx.get_meta("s1").unwrap().semantic.is_none());
+
+        // Same vector (dot >= 0.999) + core meta within tolerance -> SemanticOnly, revision unchanged!
+        let sem = SonicSemanticMeta::from_raw(
+            &[(397, 0.82), (42, 0.91)],
+            &[(5, 0.64)],
+            [
+                Some(0.88),
+                Some(0.25),
+                Some(0.70),
+                Some(0.05),
+                Some(0.90),
+                Some(0.40),
+                Some(0.30),
+                Some(0.08),
+                Some(0.55),
+                Some(0.75),
+            ],
+        )
+        .map(Box::new);
+        let outcome = idx.upsert(SonicTrackEntry {
+            song_id: "s1".into(),
+            bpm: Some(120.4),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.705),
+            embedding: vec![0.9999, 0.01, 0.0],
+            semantic: sem.clone(),
+        });
+        assert_eq!(outcome, UpsertOutcome::SemanticOnly);
+        assert_eq!(idx.revision(), 1);
+        let stored_sem = idx.get_meta("s1").unwrap().semantic.as_deref().unwrap();
+        assert_eq!(stored_sem, sem.as_deref().unwrap());
+        assert!((stored_sem.p_instrumental().unwrap() - 0.88).abs() < 1e-3);
+        assert!((stored_sem.p_approachability().unwrap() - 0.75).abs() < 1e-3);
+        assert!((stored_sem.discogs_prob(42) - 0.91).abs() < 1e-3);
+        assert!((stored_sem.moodtheme_prob(5) - 0.64).abs() < 1e-3);
+
+        // Changed vector or core meta increments revision.
+        let outcome_vec = idx.upsert(SonicTrackEntry {
+            song_id: "s1".into(),
+            bpm: Some(120.4),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.705),
+            embedding: vec![0.0, 1.0, 0.0],
+            semantic: sem.clone(),
+        });
+        assert_eq!(outcome_vec, UpsertOutcome::VectorOrCoreMetaChanged);
+        assert_eq!(idx.revision(), 2);
+
+        let outcome_bpm = idx.upsert(SonicTrackEntry {
+            song_id: "s1".into(),
+            bpm: Some(125.0),
+            camelot_key: Some("8A".into()),
+            energy: Some(0.705),
+            embedding: vec![0.0, 1.0, 0.0],
+            semantic: sem,
+        });
+        assert_eq!(outcome_bpm, UpsertOutcome::VectorOrCoreMetaChanged);
+        assert_eq!(idx.revision(), 3);
     }
 }

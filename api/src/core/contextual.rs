@@ -72,7 +72,7 @@ struct MixPlanCacheKey {
     pending_fp: u64,
     def_fp: u64,
     deleted_fp: u64,
-    sonic_export_epoch: u64,
+    sonic_mix_plan_epoch: u64,
 }
 
 struct CachedMixPlan {
@@ -2590,8 +2590,8 @@ async fn cached_contextual_mix_tracks(
         ));
     };
 
-    let sonic_export_epoch = if is_vibe_moment {
-        crate::core::sonic::SONIC.export_epoch()
+    let sonic_mix_plan_epoch = if is_vibe_moment {
+        crate::core::sonic::SONIC.mix_plan_epoch()
     } else {
         0
     };
@@ -2604,7 +2604,7 @@ async fn cached_contextual_mix_tracks(
         pending_fp,
         def_fp: fingerprint_definition(def),
         deleted_fp,
-        sonic_export_epoch,
+        sonic_mix_plan_epoch,
     };
     let instant = Instant::now();
     let token_before = match lookup_cached_mix_plan(&key, instant) {
@@ -2614,7 +2614,7 @@ async fn cached_contextual_mix_tracks(
 
     let tracks = if is_vibe_moment {
         let cached_snap = match sonic_snapshot {
-            Some((epoch, snap)) if *epoch == sonic_export_epoch => Some(snap.clone()),
+            Some((epoch, snap)) if *epoch == sonic_mix_plan_epoch => Some(snap.clone()),
             _ => None,
         };
         let user_id_owned = user_id.to_string();
@@ -2639,8 +2639,8 @@ async fn cached_contextual_mix_tracks(
         .await;
         match built {
             Ok((snap, tracks)) => {
-                if !matches!(sonic_snapshot, Some((epoch, _)) if *epoch == sonic_export_epoch) {
-                    *sonic_snapshot = Some((sonic_export_epoch, snap));
+                if !matches!(sonic_snapshot, Some((epoch, _)) if *epoch == sonic_mix_plan_epoch) {
+                    *sonic_snapshot = Some((sonic_mix_plan_epoch, snap));
                 }
                 Arc::new(tracks)
             }
@@ -2914,7 +2914,7 @@ fn cached_rolling_mix_tracks(
         pending_fp,
         def_fp,
         deleted_fp,
-        sonic_export_epoch: 0,
+        sonic_mix_plan_epoch: 0,
     };
     let instant = Instant::now();
     let token_before = match lookup_cached_mix_plan(&key, instant) {
@@ -9098,8 +9098,7 @@ mod tests {
                 energy: Some(if is_high { 0.90 } else { 0.10 }),
                 embedding_dim: 3,
                 embedding_f16: encode_f16_le(&vec),
-                error: None,
-                analyzed_at: String::new(),
+                ..Default::default()
             };
             TrackAudioFeatureRow::upsert(&db, &row).await.unwrap();
         }

@@ -8,7 +8,8 @@ pub use features::{
     F16_MAX_FINITE,
 };
 pub use index::{
-    SonicIndex, SonicSnapshot, SonicTrackEntry, SonicTrackMeta, DEFAULT_TOP_NEIGHBORS_K,
+    SonicIndex, SonicSemanticMeta, SonicSnapshot, SonicTrackEntry, SonicTrackMeta, UpsertOutcome,
+    DEFAULT_TOP_NEIGHBORS_K,
 };
 pub use worker::{
     probe_sonic_runtime, probe_sonic_runtime_with, SonicAnalysisResult, SonicRuntimeInfo,

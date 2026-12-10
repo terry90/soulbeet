@@ -23,9 +23,12 @@ use shared::recommendation::{
     SeedRadioRequest, SeedRadioResponse, SeedRadioTrack,
 };
 use soulbeet::deezer::DeezerClient;
+use soulbeet::engine::content_class::{
+    count_domains, fuse_sonic_domains, DomainCounts, DomainScores,
+};
 #[cfg(test)]
 use soulbeet::navidrome::NavidromeClient;
-use soulbeet::sonic::{bpm_compatibility, CamelotKey, SonicIndex};
+use soulbeet::sonic::{bpm_compatibility, CamelotKey, SonicIndex, SonicSemanticMeta};
 use soulbeet::traits::MusicKnowledge;
 use sqlx::SqlitePool;
 use tracing::warn;
@@ -669,6 +672,7 @@ fn build_seed_profile(
 #[allow(clippy::too_many_arguments)]
 fn score_and_select<'a, R: Rng>(
     catalog: &'a [CatalogSong],
+    catalog_domains: &[DomainScores],
     pending_discovery_ids: &HashSet<String>,
     pending_discovery_keys: &HashSet<String>,
     excluded_discovery: &ExcludedDiscoverySets,
@@ -685,18 +689,73 @@ fn score_and_select<'a, R: Rng>(
     now: DateTime<Utc>,
     rng: &mut R,
 ) -> (Vec<ScoredCandidate<'a>>, bool) {
-    let by_id: HashMap<&str, &CatalogSong> = catalog.iter().map(|s| (s.id.as_str(), s)).collect();
+    let idx_by_id: HashMap<&str, usize> = catalog
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| (s.id.as_str(), idx))
+        .collect();
+
+    // Fuse metadata domain scores with acoustically inferred Sonic v2 domain scores once per
+    // catalog track so specialty boundaries and specialist-library escapes are consistent.
+    let fused_domains: Vec<DomainScores> = catalog
+        .iter()
+        .enumerate()
+        .map(|(idx, song)| {
+            let meta = catalog_domains.get(idx).copied().unwrap_or_default();
+            let semantic = sonic.get_meta(&song.id).and_then(|m| m.semantic.as_deref());
+            fuse_sonic_domains(meta, semantic)
+        })
+        .collect();
+    let domain_counts = count_domains(&fused_domains);
+    let catalog_len = catalog.len();
+
+    const SEED_RECENCY_WEIGHTS: [f32; 5] = [1.0, 0.55, 0.30, 0.15, 0.08];
+    let mut seed_domains = DomainScores::default();
+    let mut domain_w_sum = 0.0f32;
+    let mut inst_num = 0.0f32;
+    let mut inst_den = 0.0f32;
+    for (pos, (idx, s)) in seed_songs
+        .iter()
+        .filter_map(|s| idx_by_id.get(s.id.as_str()).map(|&idx| (idx, *s)))
+        .take(SEED_RECENCY_WEIGHTS.len())
+        .enumerate()
+    {
+        let w = SEED_RECENCY_WEIGHTS[pos];
+        let d = fused_domains[idx];
+        seed_domains.kids += w * d.kids;
+        seed_domains.musical += w * d.musical;
+        seed_domains.ost += w * d.ost;
+        seed_domains.holiday += w * d.holiday;
+        seed_domains.spoken += w * d.spoken;
+        domain_w_sum += w;
+        if let Some(pi) = sonic
+            .get_meta(&s.id)
+            .and_then(|m| m.semantic.as_deref())
+            .and_then(SonicSemanticMeta::p_instrumental)
+        {
+            inst_num += w * pi;
+            inst_den += w;
+        }
+    }
+    if domain_w_sum > 0.0 {
+        seed_domains.kids /= domain_w_sum;
+        seed_domains.musical /= domain_w_sum;
+        seed_domains.ost /= domain_w_sum;
+        seed_domains.holiday /= domain_w_sum;
+        seed_domains.spoken /= domain_w_sum;
+    }
+    let seed_p_instrumental = (inst_den > 0.0).then(|| inst_num / inst_den);
 
     // Defense in depth: only IDs present in this caller's catalog may influence the session
     // centroid or skip repulsion in the process-wide SonicIndex.
     let owned_played_ids: Vec<String> = recent_played_ids
         .iter()
-        .filter(|id| by_id.contains_key(id.as_str()))
+        .filter(|id| idx_by_id.contains_key(id.as_str()))
         .cloned()
         .collect();
     let owned_skipped_ids: Vec<String> = recent_skipped_ids
         .iter()
-        .filter(|id| by_id.contains_key(id.as_str()))
+        .filter(|id| idx_by_id.contains_key(id.as_str()))
         .cloned()
         .collect();
 
@@ -705,7 +764,7 @@ fn score_and_select<'a, R: Rng>(
 
     let skipped_artists: HashSet<String> = owned_skipped_ids
         .iter()
-        .filter_map(|id| by_id.get(id.as_str()))
+        .filter_map(|id| idx_by_id.get(id.as_str()).map(|&idx| &catalog[idx]))
         .map(|s| s.artist_key.clone())
         .filter(|k| !k.is_empty())
         .collect();
@@ -721,7 +780,7 @@ fn score_and_select<'a, R: Rng>(
     let mut used_sonic = false;
     let mut scored: Vec<ScoredCandidate<'a>> = Vec::with_capacity(catalog.len());
 
-    for song in catalog {
+    for (song_idx, song) in catalog.iter().enumerate() {
         // Hard bans (never relaxed).
         if song.rating == 1 {
             continue;
@@ -816,6 +875,20 @@ fn score_and_select<'a, R: Rng>(
         if is_skipped_artist {
             total *= 0.15;
         }
+
+        let cand_p_instrumental = sonic
+            .get_meta(&song.id)
+            .and_then(|m| m.semantic.as_deref())
+            .and_then(SonicSemanticMeta::p_instrumental);
+        total = apply_domain_boundary(
+            total,
+            seed_domains,
+            fused_domains[song_idx],
+            seed_p_instrumental,
+            cand_p_instrumental,
+            &domain_counts,
+            catalog_len,
+        );
 
         let reason_label = pick_reason_label(
             sonic_score,
@@ -939,6 +1012,99 @@ fn score_and_select<'a, R: Rng>(
     }
 
     (chosen, used_sonic)
+}
+
+fn apply_domain_boundary(
+    score: f32,
+    seed: DomainScores,
+    cand: DomainScores,
+    seed_p_instrumental: Option<f32>,
+    cand_p_instrumental: Option<f32>,
+    counts: &DomainCounts,
+    catalog_len: usize,
+) -> f32 {
+    let seed_kids = seed.kids >= 0.55;
+    let seed_musical = seed.musical >= 0.55;
+    let seed_holiday = seed.holiday >= 0.55;
+    let seed_spoken = seed.spoken >= 0.45;
+    let is_specialty_seed = seed_kids || seed_musical || seed_holiday || seed_spoken;
+
+    let mut mult = 1.0f32;
+    let mut matches_seed_specialty = false;
+
+    if is_specialty_seed {
+        // Kids and musical are friendly siblings so Disney / kids sessions stay cohesive.
+        let matches_kids_musical =
+            (seed_kids || seed_musical) && (cand.kids >= 0.55 || cand.musical >= 0.55);
+        let matches_holiday = seed_holiday && cand.holiday >= 0.55;
+        let matches_spoken = seed_spoken && cand.spoken >= 0.45;
+        matches_seed_specialty = matches_kids_musical || matches_holiday || matches_spoken;
+
+        if !matches_seed_specialty {
+            mult = mult.min(0.30);
+        }
+
+        // Still guard against unrelated foreign specialty domains.
+        if !seed_kids && !seed_musical {
+            if seed.kids < 0.45 && cand.kids >= 0.55 {
+                let escape = counts.has_specialist_escape(catalog_len, counts.kids);
+                mult = mult.min(if escape { 0.50 } else { 0.08 });
+            }
+            if seed.musical < 0.45 && cand.musical >= 0.55 {
+                let escape = counts.has_specialist_escape(catalog_len, counts.musical);
+                mult = mult.min(if escape { 0.50 } else { 0.12 });
+            }
+        }
+        if seed.holiday < 0.45 && cand.holiday >= 0.55 {
+            let escape = counts.has_specialist_escape(catalog_len, counts.holiday);
+            mult = mult.min(if escape { 0.50 } else { 0.08 });
+        }
+        if seed.spoken < 0.45 && cand.spoken >= 0.45 {
+            let escape = counts.has_specialist_escape(catalog_len, counts.spoken);
+            mult = mult.min(if escape { 0.50 } else { 0.08 });
+        }
+    } else {
+        // Mainstream seed vs specialty candidates.
+        if seed.kids < 0.45 && cand.kids >= 0.55 {
+            let escape = counts.has_specialist_escape(catalog_len, counts.kids);
+            mult = mult.min(if escape { 0.50 } else { 0.08 });
+        }
+        if seed.holiday < 0.45 && cand.holiday >= 0.55 {
+            let escape = counts.has_specialist_escape(catalog_len, counts.holiday);
+            mult = mult.min(if escape { 0.50 } else { 0.08 });
+        }
+        if seed.spoken < 0.45 && cand.spoken >= 0.45 {
+            let escape = counts.has_specialist_escape(catalog_len, counts.spoken);
+            mult = mult.min(if escape { 0.50 } else { 0.08 });
+        }
+        if seed.musical < 0.45 && cand.musical >= 0.55 {
+            let escape = counts.has_specialist_escape(catalog_len, counts.musical);
+            mult = mult.min(if escape { 0.50 } else { 0.12 });
+        }
+    }
+
+    // OST boundary: allow freely for OST seeds and matching specialty siblings (e.g. Disney OSTs
+    // during a Disney musical session); otherwise relax when both seed and candidate are
+    // instrumental or on specialist OST libraries.
+    if !matches_seed_specialty && seed.ost < 0.45 && cand.ost >= 0.55 {
+        let both_instrumental = seed_p_instrumental.is_some_and(|p| p >= 0.60)
+            && cand_p_instrumental.is_some_and(|p| p >= 0.60);
+        let ost_mult = if both_instrumental {
+            0.85
+        } else if counts.has_specialist_escape(catalog_len, counts.ost) {
+            0.65
+        } else {
+            0.45
+        };
+        mult = mult.min(ost_mult);
+    }
+
+    let boost = if matches_seed_specialty && mult >= 1.0 {
+        0.08
+    } else {
+        0.0
+    };
+    (score * mult + boost).clamp(0.0, 1.0)
 }
 
 fn push_window(window: &mut VecDeque<String>, value: String, max_len: usize) {
@@ -1312,6 +1478,7 @@ pub(crate) async fn next_tracks_in(
         let mut rng = rand::rng();
         score_and_select(
             &user_catalog.songs,
+            &user_catalog.domains,
             &filters.pending_ids,
             &filters.pending_keys,
             &filters.excluded,
@@ -1605,6 +1772,7 @@ pub(crate) async fn start_radio_in(
             let mut rng = rand::rng();
             score_and_select(
                 catalog,
+                &user_catalog.domains,
                 &filters.pending_ids,
                 &filters.pending_keys,
                 &filters.excluded,
@@ -1752,9 +1920,30 @@ mod tests {
     use crate::test_navidrome::{subsonic_ok, NavidromeStub};
     use async_trait::async_trait;
     use shared::recommendation::{ArtistRef, Neighbour, RecordingFacts, TrackRef, WeightedTag};
+    use soulbeet::engine::content_class::{
+        score_catalog_domains_with_album_propagation, DomainTrackRef,
+    };
     use soulbeet::knowledge::KnowledgeError;
     use soulbeet::sonic::SonicTrackEntry;
     use soulbeet::traits::TagOp;
+
+    fn catalog_domains_for(catalog: &[CatalogSong]) -> Vec<DomainScores> {
+        let refs: Vec<DomainTrackRef<'_>> = catalog
+            .iter()
+            .map(|song| DomainTrackRef {
+                title: &song.title,
+                artist: &song.artist,
+                album: &song.album,
+                album_id: song.album_id.as_deref(),
+                genres: &song.genres,
+                moods: &song.moods,
+                groupings: &song.groupings,
+                path: &song.path,
+                pack_slug: None,
+            })
+            .collect();
+        score_catalog_domains_with_album_propagation(&refs)
+    }
 
     struct StubNavidrome(Arc<NavidromeClient>);
 
@@ -1919,8 +2108,10 @@ mod tests {
 
         let mut rng = rand::rng();
         let seed_refs = vec![&catalog[0]];
+        let domains = catalog_domains_for(&catalog);
         let (picked, _) = score_and_select(
             &catalog,
+            &domains,
             &HashSet::new(),
             &HashSet::new(),
             &ExcludedDiscoverySets::default(),
@@ -1955,8 +2146,10 @@ mod tests {
         let seed_refs = vec![&catalog[0]];
         let mut rng = rand::rng();
 
+        let domains = catalog_domains_for(&catalog);
         let (excluded, _) = score_and_select(
             &catalog,
+            &domains,
             &pending_ids,
             &HashSet::new(),
             &ExcludedDiscoverySets::default(),
@@ -1979,6 +2172,7 @@ mod tests {
 
         let (included, _) = score_and_select(
             &catalog,
+            &domains,
             &pending_ids,
             &HashSet::new(),
             &ExcludedDiscoverySets::default(),
@@ -2017,6 +2211,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.75),
             embedding: vec![1.0, 0.0, 0.0],
+            semantic: None,
         });
         idx.upsert(SonicTrackEntry {
             song_id: "s-close".into(),
@@ -2024,6 +2219,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.76),
             embedding: vec![0.98, 0.2, 0.0],
+            semantic: None,
         });
         idx.upsert(SonicTrackEntry {
             song_id: "s-far".into(),
@@ -2031,6 +2227,7 @@ mod tests {
             camelot_key: Some("2B".into()),
             energy: Some(0.15),
             embedding: vec![0.0, 0.0, 1.0],
+            semantic: None,
         });
         idx.upsert(SonicTrackEntry {
             song_id: "s-skip".into(),
@@ -2038,6 +2235,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.75),
             embedding: vec![0.0, 1.0, 0.0],
+            semantic: None,
         });
         idx.upsert(SonicTrackEntry {
             song_id: "s-skip-other".into(),
@@ -2045,12 +2243,15 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.75),
             embedding: vec![0.95, 0.3, 0.0],
+            semantic: None,
         });
 
         let seed_refs = vec![&catalog[0]];
+        let domains = catalog_domains_for(&catalog);
         let mut rng = rand::rng();
         let (picked, used_sonic) = score_and_select(
             &catalog,
+            &domains,
             &HashSet::new(),
             &HashSet::new(),
             &ExcludedDiscoverySets::default(),
@@ -2096,9 +2297,11 @@ mod tests {
         catalog[3].starred = true;
 
         let seed_refs = vec![&catalog[0]];
+        let domains = catalog_domains_for(&catalog);
         let mut rng = rand::rng();
         let (picked, _) = score_and_select(
             &catalog,
+            &domains,
             &HashSet::new(),
             &HashSet::new(),
             &ExcludedDiscoverySets::default(),
@@ -2136,8 +2339,10 @@ mod tests {
             make_song("t-3", "Solo Act", "EP", "Three"),
         ];
         let tiny_seeds = vec![&tiny[0]];
+        let tiny_domains = catalog_domains_for(&tiny);
         let (relaxed, _) = score_and_select(
             &tiny,
+            &tiny_domains,
             &HashSet::new(),
             &HashSet::new(),
             &ExcludedDiscoverySets::default(),
@@ -2168,6 +2373,7 @@ mod tests {
             camelot_key: None,
             energy: None,
             embedding: vec![1.0, 0.0],
+            semantic: None,
         });
 
         for i in 1..=50 {
@@ -2186,10 +2392,12 @@ mod tests {
                 camelot_key: None,
                 energy: None,
                 embedding: vec![angle.cos(), angle.sin()],
+                semantic: None,
             });
         }
 
         let seed_refs = vec![&catalog[0]];
+        let domains = catalog_domains_for(&catalog);
         let exclude = HashSet::from(["s-seed"]);
         let mut rng = rand::rng();
 
@@ -2198,6 +2406,7 @@ mod tests {
         for _ in 0..40 {
             let (t, _) = score_and_select(
                 &catalog,
+                &domains,
                 &HashSet::new(),
                 &HashSet::new(),
                 &ExcludedDiscoverySets::default(),
@@ -2218,6 +2427,7 @@ mod tests {
 
             let (a, _) = score_and_select(
                 &catalog,
+                &domains,
                 &HashSet::new(),
                 &HashSet::new(),
                 &ExcludedDiscoverySets::default(),
@@ -2272,6 +2482,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.8),
             embedding: vec![1.0, 0.0],
+            semantic: None,
         });
         sonic.upsert(SonicTrackEntry {
             song_id: "s-close".into(),
@@ -2279,6 +2490,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.82),
             embedding: vec![0.99, 0.1],
+            semantic: None,
         });
 
         let mut sim = HashMap::new();
@@ -3003,6 +3215,7 @@ mod tests {
                     camelot_key: Some("8A".into()),
                     energy: Some(0.8),
                     embedding: vec,
+                    semantic: None,
                 });
             }
         }
@@ -3411,6 +3624,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.9),
             embedding: vec![1.0, 0.0],
+            semantic: None,
         });
         idx.upsert(soulbeet::sonic::SonicTrackEntry {
             song_id: "bob-1".into(),
@@ -3418,6 +3632,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.9),
             embedding: vec![0.99, 0.14],
+            semantic: None,
         });
         idx.upsert(soulbeet::sonic::SonicTrackEntry {
             song_id: "bob-2".into(),
@@ -3425,6 +3640,7 @@ mod tests {
             camelot_key: Some("8A".into()),
             energy: Some(0.9),
             embedding: vec![0.0, 1.0],
+            semantic: None,
         });
         let sonic = RwLock::new(idx);
 
@@ -3462,5 +3678,376 @@ mod tests {
             .tracks
             .iter()
             .all(|t| t.song_id == "bob-1" || t.song_id == "bob-2"));
+    }
+
+    #[test]
+    fn symmetric_domain_boundary_blocks_specialty_bleed_and_preserves_specialty_sessions() {
+        // 12 mainstream electro/indie tracks + 4 specialty tracks (Disney musical, Holiday,
+        // metadata Kids, and untagged acoustic-only Kids detected via Sonic v2 Discogs-400).
+        let mut catalog: Vec<CatalogSong> = Vec::new();
+        let mut idx = SonicIndex::new(3);
+
+        let mut push_track = |song: CatalogSong, emb: Vec<f32>, semantic: Option<Box<SonicSemanticMeta>>| {
+            idx.upsert(SonicTrackEntry {
+                song_id: song.id.clone(),
+                bpm: Some(120.0),
+                camelot_key: Some("8A".into()),
+                energy: Some(0.75),
+                embedding: emb,
+                semantic,
+            });
+            catalog.push(song);
+        };
+
+        let seed_main = make_song("s-main-seed", "Daft Punk", "Homework", "Alive");
+        push_track(seed_main, vec![1.0, 0.0, 0.0], None);
+
+        for i in 1..=8 {
+            let mut s = make_song(
+                &format!("s-main-{i}"),
+                &format!("Indie Act {i}"),
+                &format!("Synth LP {i}"),
+                &format!("Electro Track {i}"),
+            );
+            s.genres = vec!["electronic".into(), "indie".into()];
+            push_track(s, vec![0.88, 0.47, 0.0], None);
+        }
+
+        // Specialty candidates intentionally have HIGHER raw cosine similarity (0.99+) to the
+        // mainstream seed so only the domain boundary can keep them from bleeding into top picks.
+        let mut disney_1 = make_song(
+            "s-disney-1",
+            "Idina Menzel",
+            "Frozen (Original Motion Picture Soundtrack)",
+            "Let It Go",
+        );
+        disney_1.genres = vec!["electronic".into()];
+        push_track(disney_1, vec![0.995, 0.10, 0.0], None);
+
+        let mut disney_2 = make_song(
+            "s-disney-2",
+            "Disney Cast",
+            "Aladdin",
+            "A Whole New World",
+        );
+        disney_2.genres = vec!["electronic".into()];
+        push_track(disney_2, vec![0.994, 0.11, 0.0], None);
+
+        let mut holiday = make_song(
+            "s-holiday",
+            "Festive Choir",
+            "Christmas Classics",
+            "Jingle Bells",
+        );
+        holiday.genres = vec!["electronic".into()];
+        push_track(holiday, vec![0.996, 0.09, 0.0], None);
+
+        let mut kids_meta = make_song(
+            "s-kids-meta",
+            "Kids Chorus",
+            "Nursery Rhymes",
+            "Twinkle Star",
+        );
+        kids_meta.genres = vec!["electronic".into()];
+        push_track(kids_meta, vec![0.997, 0.08, 0.0], None);
+
+        // Untagged track classified as Kids purely by Sonic v2 acoustic Discogs-400 tag (idx 16).
+        let mut kids_acoustic = make_song(
+            "s-kids-sonic",
+            "Unknown Studio",
+            "Bonus Tape",
+            "Untitled 04",
+        );
+        kids_acoustic.genres = vec!["electronic".into()];
+        let kids_sem = SonicSemanticMeta::from_raw(&[(16, 0.88)], &[], [None; 10]).map(Box::new);
+        push_track(kids_acoustic, vec![0.998, 0.06, 0.0], kids_sem);
+
+        let domains = catalog_domains_for(&catalog);
+        let specialty_ids: HashSet<&str> = [
+            "s-disney-1",
+            "s-disney-2",
+            "s-holiday",
+            "s-kids-meta",
+            "s-kids-sonic",
+        ]
+        .into_iter()
+        .collect();
+
+        // 1. Mainstream Electro/Indie seed -> specialty candidates heavily demoted (zero bleed).
+        let mut rng = rand::rng();
+        let main_seeds = vec![&catalog[0]];
+        for _ in 0..10 {
+            let (picked, used_sonic) = score_and_select(
+                &catalog,
+                &domains,
+                &HashSet::new(),
+                &HashSet::new(),
+                &ExcludedDiscoverySets::default(),
+                &["s-main-seed".into()],
+                &[],
+                &HashSet::from(["s-main-seed"]),
+                &main_seeds,
+                None,
+                &GraphSignals::default(),
+                &idx,
+                EndlessFeel::Tight,
+                4,
+                false,
+                Utc::now(),
+                &mut rng,
+            );
+            assert!(used_sonic);
+            assert_eq!(picked.len(), 4);
+            for cand in &picked {
+                assert!(
+                    !specialty_ids.contains(cand.song.id.as_str()),
+                    "specialty track {} leaked ahead of mainstream tracks (score={})",
+                    cand.song.id,
+                    cand.score
+                );
+            }
+        }
+
+        // 2. Disney / Musical seed -> Disney / Musical / Kids sibling candidates stay top-ranked
+        // ahead of mainstream tracks and Holiday tracks.
+        let disney_seed_idx = catalog
+            .iter()
+            .position(|s| s.id == "s-disney-2")
+            .expect("disney seed");
+        let disney_seeds = vec![&catalog[disney_seed_idx]];
+        let expected_disney_siblings: HashSet<&str> =
+            ["s-disney-1", "s-kids-meta", "s-kids-sonic"]
+                .into_iter()
+                .collect();
+        for _ in 0..10 {
+            let (picked, _) = score_and_select(
+                &catalog,
+                &domains,
+                &HashSet::new(),
+                &HashSet::new(),
+                &ExcludedDiscoverySets::default(),
+                &["s-disney-2".into()],
+                &[],
+                &HashSet::from(["s-disney-2"]),
+                &disney_seeds,
+                None,
+                &GraphSignals::default(),
+                &idx,
+                EndlessFeel::Tight,
+                3,
+                false,
+                Utc::now(),
+                &mut rng,
+            );
+            assert_eq!(picked.len(), 3);
+            let picked_ids: HashSet<&str> = picked.iter().map(|c| c.song.id.as_str()).collect();
+            assert_eq!(
+                picked_ids, expected_disney_siblings,
+                "Disney/Musical seed must rank Disney/Kids siblings ahead of mainstream and holiday"
+            );
+        }
+
+        // 3. Direct OST and specialist escape checks.
+        let mainstream = DomainScores::default();
+        let ost_cand = DomainScores {
+            ost: 0.85,
+            ..Default::default()
+        };
+        let small_counts = DomainCounts {
+            ost: 2,
+            ..Default::default()
+        };
+        let ost_vocal = apply_domain_boundary(
+            0.80,
+            mainstream,
+            ost_cand,
+            Some(0.10),
+            Some(0.85),
+            &small_counts,
+            100,
+        );
+        let ost_both_inst = apply_domain_boundary(
+            0.80,
+            mainstream,
+            ost_cand,
+            Some(0.85),
+            Some(0.85),
+            &small_counts,
+            100,
+        );
+        let ost_seed_score = apply_domain_boundary(
+            0.80,
+            ost_cand,
+            ost_cand,
+            Some(0.10),
+            Some(0.10),
+            &small_counts,
+            100,
+        );
+        assert!((ost_vocal - 0.80 * 0.45).abs() < 1e-4);
+        assert!((ost_both_inst - 0.80 * 0.85).abs() < 1e-4);
+        assert!((ost_seed_score - 0.80).abs() < 1e-4);
+
+        // 4. Spoken-word threshold consistency at 0.45 (no dead zone in [0.45, 0.55)).
+        let spoken_mid = DomainScores {
+            spoken: 0.50,
+            ..Default::default()
+        };
+        let spoken_counts = DomainCounts {
+            spoken: 2,
+            ..Default::default()
+        };
+        let spoken_to_spoken = apply_domain_boundary(
+            0.80,
+            spoken_mid,
+            spoken_mid,
+            None,
+            None,
+            &spoken_counts,
+            100,
+        );
+        let spoken_to_main = apply_domain_boundary(
+            0.80,
+            spoken_mid,
+            mainstream,
+            None,
+            None,
+            &spoken_counts,
+            100,
+        );
+        assert!((spoken_to_spoken - 0.88).abs() < 1e-4);
+        assert!((spoken_to_main - 0.80 * 0.30).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stale_kids_seed_four_tracks_ago_does_not_hijack_rock_session() {
+        let mut idx = SonicIndex::new(3);
+        let mut catalog: Vec<CatalogSong> = Vec::new();
+        let mut push_track =
+            |song: CatalogSong, emb: Vec<f32>, semantic: Option<Box<SonicSemanticMeta>>| {
+                idx.upsert(SonicTrackEntry {
+                    song_id: song.id.clone(),
+                    bpm: Some(128.0),
+                    camelot_key: Some("9A".into()),
+                    energy: Some(0.80),
+                    embedding: emb,
+                    semantic,
+                });
+                catalog.push(song);
+            };
+
+        for (i, id) in ["s-rock-3", "s-rock-2", "s-rock-1"].iter().enumerate() {
+            let mut s = make_song(
+                id,
+                &format!("Rock Band {i}"),
+                &format!("Guitar LP {i}"),
+                &format!("Anthem {i}"),
+            );
+            s.genres = vec!["rock".into(), "alternative".into()];
+            push_track(s, vec![0.98, 0.20, 0.0], None);
+        }
+
+        let mut kids_seed = make_song(
+            "s-kids-old",
+            "Kids Chorus",
+            "Nursery Rhymes",
+            "Wheels on the Bus",
+        );
+        kids_seed.genres = vec!["children".into()];
+        push_track(kids_seed, vec![0.95, 0.31, 0.0], None);
+
+        // Mainstream rock candidates.
+        for i in 1..=6 {
+            let mut s = make_song(
+                &format!("s-rock-cand-{i}"),
+                &format!("Indie Rock {i}"),
+                &format!("Rock Album {i}"),
+                &format!("Rock Song {i}"),
+            );
+            s.genres = vec!["rock".into(), "alternative".into()];
+            push_track(s, vec![0.92, 0.39, 0.0], None);
+        }
+
+        // Kids candidates with deliberately higher raw cosine similarity to the centroid.
+        for i in 1..=3 {
+            let mut s = make_song(
+                &format!("s-kids-cand-{i}"),
+                &format!("Children Singers {i}"),
+                &format!("Lullaby Album {i}"),
+                &format!("Nursery Track {i}"),
+            );
+            s.genres = vec!["rock".into(), "children".into()];
+            push_track(s, vec![0.998, 0.06, 0.0], None);
+        }
+
+        // Foreign song present in SonicIndex with kids acoustic tag, NOT in catalog (L2 guard).
+        let foreign_kids_song = make_song("s-foreign-kids", "Foreign", "Foreign LP", "Foreign");
+        let foreign_kids_sem =
+            SonicSemanticMeta::from_raw(&[(16, 0.95)], &[], [None; 10]).map(Box::new);
+        idx.upsert(SonicTrackEntry {
+            song_id: foreign_kids_song.id.clone(),
+            bpm: Some(128.0),
+            camelot_key: Some("9A".into()),
+            energy: Some(0.80),
+            embedding: vec![1.0, 0.0, 0.0],
+            semantic: foreign_kids_sem,
+        });
+
+        let domains = catalog_domains_for(&catalog);
+        // Most recent first: [Rock3, Rock2, Rock1, Kids1], plus an unowned foreign kids song.
+        let seeds: Vec<&CatalogSong> = vec![
+            &foreign_kids_song,
+            &catalog[0],
+            &catalog[1],
+            &catalog[2],
+            &catalog[3],
+        ];
+        let recent_played = vec![
+            "s-rock-3".into(),
+            "s-rock-2".into(),
+            "s-rock-1".into(),
+            "s-kids-old".into(),
+        ];
+        let exclude = HashSet::from(["s-rock-3", "s-rock-2", "s-rock-1", "s-kids-old"]);
+
+        let mut rng = rand::rng();
+        for _ in 0..10 {
+            let (picked, used_sonic) = score_and_select(
+                &catalog,
+                &domains,
+                &HashSet::new(),
+                &HashSet::new(),
+                &ExcludedDiscoverySets::default(),
+                &recent_played,
+                &[],
+                &exclude,
+                &seeds,
+                None,
+                &GraphSignals::default(),
+                &idx,
+                EndlessFeel::Tight,
+                4,
+                false,
+                Utc::now(),
+                &mut rng,
+            );
+            assert!(used_sonic);
+            assert_eq!(picked.len(), 4);
+            for cand in &picked {
+                assert!(
+                    cand.song.id.starts_with("s-rock-cand-"),
+                    "stale kids track 4 songs ago hijacked mainstream rock session: picked {} (score={})",
+                    cand.song.id,
+                    cand.score
+                );
+                // Rock candidates must NOT be crushed by the 0.30x non-matching specialty penalty.
+                assert!(
+                    cand.score > 0.55,
+                    "rock candidate {} score unexpectedly crushed: {}",
+                    cand.song.id,
+                    cand.score
+                );
+            }
+        }
     }
 }

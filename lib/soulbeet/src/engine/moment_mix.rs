@@ -15,8 +15,13 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use shared::recommendation::canonical_album_name;
 
-use super::content_class::{canonical_work_key, whole_word_tag_match, DomainCounts, DomainScores};
-use crate::sonic::{bpm_compatibility, dot_product_f32, l2_normalize, CamelotKey, SonicSnapshot};
+use super::content_class::{
+    canonical_work_key, count_domains, fuse_sonic_domains, whole_word_tag_match, DomainCounts,
+    DomainScores,
+};
+use crate::sonic::{
+    bpm_compatibility, dot_product_f32, l2_normalize, CamelotKey, SonicSemanticMeta, SonicSnapshot,
+};
 
 const SHORTLIST_LIMIT: usize = 300;
 const MAX_PROTOTYPE_ANCHORS: usize = 512;
@@ -668,14 +673,250 @@ impl DomainIntent {
     }
 }
 
+const MT_BACKGROUND: u8 = 3;
+const MT_CALM: u8 = 5;
+const MT_COOL: u8 = 9;
+const MT_DARK: u8 = 11;
+const MT_DEEP: u8 = 12;
+const MT_DRAMATIC: u8 = 15;
+const MT_DREAM: u8 = 16;
+const MT_ENERGETIC: u8 = 18;
+const MT_GROOVY: u8 = 25;
+const MT_HOPEFUL: u8 = 29;
+const MT_MEDITATIVE: u8 = 32;
+const MT_MELANCHOLIC: u8 = 33;
+const MT_PARTY: u8 = 38;
+const MT_POSITIVE: u8 = 39;
+const MT_RELAXING: u8 = 41;
+const MT_ROMANTIC: u8 = 43;
+const MT_SLOW: u8 = 46;
+const MT_SOFT: u8 = 47;
+const MT_SUMMER: u8 = 51;
+const MT_UPBEAT: u8 = 54;
+const MT_UPLIFTING: u8 = 55;
+
+const NOISY_PRIOR_MAX_SHARE: f64 = 0.15;
+
+struct PriorBuilder {
+    high_sum: f64,
+    high_w: f64,
+    noisy_sum: f64,
+    noisy_w: f64,
+}
+
+impl PriorBuilder {
+    fn new() -> Self {
+        Self {
+            high_sum: 0.0,
+            high_w: 0.0,
+            noisy_sum: 0.0,
+            noisy_w: 0.0,
+        }
+    }
+
+    fn high(&mut self, value: Option<f32>, weight: f64) {
+        if let Some(v) = value {
+            self.high_sum += f64::from(v).clamp(0.0, 1.0) * weight;
+            self.high_w += weight;
+        }
+    }
+
+    fn high_inv(&mut self, value: Option<f32>, weight: f64) {
+        if let Some(v) = value {
+            self.high_sum += (1.0 - f64::from(v).clamp(0.0, 1.0)) * weight;
+            self.high_w += weight;
+        }
+    }
+
+    fn high_target(&mut self, value: Option<f32>, target: f64, weight: f64) {
+        if let Some(v) = value {
+            let x = f64::from(v).clamp(0.0, 1.0);
+            let fit = (1.0 - (x - target).abs() * 1.5).clamp(0.0, 1.0);
+            self.high_sum += fit * weight;
+            self.high_w += weight;
+        }
+    }
+
+    fn noisy(&mut self, value: Option<f32>, weight: f64) {
+        if let Some(v) = value {
+            self.noisy_sum += f64::from(v).clamp(0.0, 1.0) * weight;
+            self.noisy_w += weight;
+        }
+    }
+
+    fn noisy_inv(&mut self, value: Option<f32>, weight: f64) {
+        if let Some(v) = value {
+            self.noisy_sum += (1.0 - f64::from(v).clamp(0.0, 1.0)) * weight;
+            self.noisy_w += weight;
+        }
+    }
+
+    fn moodtheme_max(&mut self, sem: &SonicSemanticMeta, indices: &[u8], weight: f64) {
+        if !sem.has_moodtheme() || indices.is_empty() {
+            return;
+        }
+        let max_p = indices
+            .iter()
+            .map(|&idx| f64::from(sem.moodtheme_prob(idx)))
+            .fold(0.0f64, f64::max);
+        self.noisy_sum += max_p.clamp(0.0, 1.0) * weight;
+        self.noisy_w += weight;
+    }
+
+    fn finish(self) -> Option<f64> {
+        if self.high_w <= 0.0 {
+            return None;
+        }
+        let high_avg = self.high_sum / self.high_w;
+        if self.noisy_w > 0.0 {
+            let noisy_avg = self.noisy_sum / self.noisy_w;
+            let noisy_share =
+                (self.noisy_w / (self.high_w + self.noisy_w)).min(NOISY_PRIOR_MAX_SHARE);
+            Some(((1.0 - noisy_share) * high_avg + noisy_share * noisy_avg).clamp(0.0, 1.0))
+        } else {
+            Some(high_avg.clamp(0.0, 1.0))
+        }
+    }
+}
+
+/// Computes a zero-shot Sonic v2 semantic fit prior in `[0.0, 1.0]` for the 12 built-in Moment
+/// slugs, returning `None` for custom/unknown slugs or when no relevant head values exist.
+///
+/// At least 85% of effective weight always rests on high-accuracy heads (`p_instrumental`,
+/// `p_aggressive`, `p_danceable`, `p_acoustic`, `p_relaxed`, `p_engagement`, `p_approachability`),
+/// with at most 15% reserved for noisier tie-breakers (`p_happy`, `p_sad`, `p_party`, MoodTheme).
+fn semantic_moment_prior(slug: &str, sem: &SonicSemanticMeta) -> Option<f64> {
+    let mut b = PriorBuilder::new();
+    match slug {
+        "focus" => {
+            b.high(sem.p_instrumental(), 0.34);
+            b.high(sem.p_relaxed(), 0.26);
+            b.high_inv(sem.p_aggressive(), 0.20);
+            b.high_inv(sem.p_danceable(), 0.08);
+            b.noisy_inv(sem.p_party(), 0.06);
+            b.moodtheme_max(sem, &[MT_BACKGROUND, MT_CALM, MT_MEDITATIVE], 0.06);
+        }
+        "drive" => {
+            b.high(sem.p_engagement(), 0.30);
+            b.high(sem.p_danceable(), 0.25);
+            b.high(sem.p_approachability(), 0.20);
+            b.high_inv(sem.p_relaxed(), 0.15);
+            b.moodtheme_max(sem, &[MT_ENERGETIC, MT_UPBEAT], 0.10);
+        }
+        "friday_night" => {
+            b.high(sem.p_danceable(), 0.34);
+            b.high(sem.p_engagement(), 0.26);
+            b.high(sem.p_approachability(), 0.18);
+            b.high_inv(sem.p_relaxed(), 0.08);
+            b.noisy(sem.p_party(), 0.08);
+            b.moodtheme_max(sem, &[MT_PARTY, MT_GROOVY], 0.06);
+        }
+        "late_night" => {
+            let ac_or_inst = match (sem.p_acoustic(), sem.p_instrumental()) {
+                (Some(a), Some(i)) => Some(a.max(i)),
+                (Some(a), None) => Some(a),
+                (None, Some(i)) => Some(i),
+                (None, None) => None,
+            };
+            b.high(sem.p_relaxed(), 0.30);
+            b.high_inv(sem.p_aggressive(), 0.26);
+            b.high(ac_or_inst, 0.22);
+            b.high_inv(sem.p_danceable(), 0.10);
+            b.noisy_inv(sem.p_party(), 0.06);
+            b.moodtheme_max(sem, &[MT_DARK, MT_DEEP, MT_DREAM, MT_SLOW], 0.06);
+        }
+        "evening_unwind" => {
+            b.high(sem.p_relaxed(), 0.34);
+            b.high(sem.p_acoustic(), 0.24);
+            b.high_inv(sem.p_aggressive(), 0.22);
+            b.high(sem.p_approachability(), 0.08);
+            b.noisy_inv(sem.p_party(), 0.05);
+            b.moodtheme_max(sem, &[MT_RELAXING, MT_SOFT], 0.07);
+        }
+        "rainy_day" => {
+            b.high(sem.p_relaxed(), 0.30);
+            b.high(sem.p_acoustic(), 0.26);
+            b.high_inv(sem.p_aggressive(), 0.22);
+            b.high(sem.p_instrumental(), 0.10);
+            b.noisy(sem.p_sad(), 0.05);
+            b.moodtheme_max(sem, &[MT_MELANCHOLIC, MT_SOFT, MT_RELAXING], 0.07);
+        }
+        "snow_day" => {
+            b.high(sem.p_relaxed(), 0.30);
+            b.high(sem.p_acoustic(), 0.24);
+            b.high_inv(sem.p_aggressive(), 0.22);
+            b.high(sem.p_instrumental(), 0.12);
+            b.noisy(sem.p_sad(), 0.04);
+            b.moodtheme_max(sem, &[MT_SOFT, MT_CALM, MT_MELANCHOLIC], 0.08);
+        }
+        "sunday_morning" => {
+            b.high(sem.p_relaxed(), 0.28);
+            b.high(sem.p_acoustic(), 0.26);
+            b.high_inv(sem.p_aggressive(), 0.22);
+            b.high(sem.p_approachability(), 0.12);
+            b.noisy(sem.p_happy(), 0.05);
+            b.moodtheme_max(sem, &[MT_HOPEFUL, MT_RELAXING, MT_SOFT], 0.07);
+        }
+        "morning" => {
+            b.high(sem.p_approachability(), 0.26);
+            b.high(sem.p_engagement(), 0.22);
+            b.high(sem.p_danceable(), 0.20);
+            b.high_inv(sem.p_aggressive(), 0.20);
+            b.noisy(sem.p_happy(), 0.06);
+            b.moodtheme_max(sem, &[MT_UPLIFTING, MT_POSITIVE, MT_HOPEFUL], 0.06);
+        }
+        "sunny_day" => {
+            b.high(sem.p_approachability(), 0.24);
+            b.high(sem.p_danceable(), 0.23);
+            b.high(sem.p_engagement(), 0.20);
+            b.high_inv(sem.p_aggressive(), 0.20);
+            b.noisy(sem.p_happy(), 0.05);
+            b.noisy_inv(sem.p_sad(), 0.03);
+            b.moodtheme_max(sem, &[MT_SUMMER, MT_UPLIFTING, MT_POSITIVE], 0.05);
+        }
+        "dinner_groove" => {
+            b.high(sem.p_approachability(), 0.26);
+            b.high(sem.p_danceable(), 0.22);
+            b.high(sem.p_relaxed(), 0.20);
+            b.high_inv(sem.p_aggressive(), 0.20);
+            b.moodtheme_max(sem, &[MT_COOL, MT_GROOVY, MT_ROMANTIC], 0.12);
+        }
+        "storm_night" => {
+            b.high(sem.p_engagement(), 0.32);
+            b.high_target(sem.p_aggressive(), 0.55, 0.24);
+            b.high_inv(sem.p_relaxed(), 0.18);
+            b.high_inv(sem.p_approachability(), 0.14);
+            b.noisy_inv(sem.p_party(), 0.05);
+            b.moodtheme_max(sem, &[MT_DARK, MT_DRAMATIC], 0.07);
+        }
+        _ => return None,
+    }
+    b.finish()
+}
+
+fn blend_sonic_core(
+    proto: Option<f64>,
+    sem_prior: Option<f64>,
+    ep_fit: f64,
+    bpm_fit: f64,
+) -> f64 {
+    match (proto, sem_prior) {
+        (Some(p), Some(sp)) => 0.40 * p + 0.30 * sp + 0.20 * ep_fit + 0.10 * bpm_fit,
+        (None, Some(sp)) => 0.45 * sp + 0.35 * ep_fit + 0.20 * bpm_fit,
+        (Some(p), None) => 0.50 * p + 0.35 * ep_fit + 0.15 * bpm_fit,
+        (None, None) => 0.70 * ep_fit + 0.30 * bpm_fit,
+    }
+}
+
 fn domain_multiplier(
     domains: &DomainScores,
+    p_instrumental: Option<f32>,
     profile: &MomentAudioProfile,
     intent: &DomainIntent,
-    shape: &LibraryShapeProfile,
+    total_tracks: usize,
+    counts: &DomainCounts,
 ) -> f64 {
-    let total = shape.total_tracks;
-    let counts = &shape.domain_counts;
+    let total = total_tracks;
     let mut dm = 1.0f64;
 
     if domains.spoken >= 0.45 && !intent.wants_spoken {
@@ -711,9 +952,20 @@ fn domain_multiplier(
         dm = dm.min(factor);
     }
     if domains.ost >= 0.55 && !intent.wants_ost {
+        let escape_ost = counts.has_specialist_escape(total, counts.ost);
         let factor = if profile.allow_ost_inst {
-            0.75
-        } else if counts.has_specialist_escape(total, counts.ost) {
+            match p_instrumental {
+                Some(p) if p >= 0.60 => 0.95,
+                Some(p) if p < 0.40 => {
+                    if escape_ost {
+                        0.55
+                    } else {
+                        0.35
+                    }
+                }
+                _ => 0.75,
+            }
+        } else if escape_ost {
             0.55
         } else {
             0.25
@@ -1139,6 +1391,7 @@ struct EligibleOwned {
     ep_cal: Option<f64>,
     eff_bpm: Option<f32>,
     eff_camelot: Option<CamelotKey>,
+    sem_prior: Option<f64>,
     sonic_proto: Option<f64>,
     context_fit: f64,
     quantile_calibrated: bool,
@@ -1169,13 +1422,44 @@ pub fn build_moment_mix(
     let profile = MomentAudioProfile::for_slug(req.slug);
     let intent = DomainIntent::from_request(req.slug, req.theme_tags);
     let snap = sonic.filter(|s| !s.is_empty() && s.dim() > 0);
+    let track_semantic = |song_id: &str| -> Option<&SonicSemanticMeta> {
+        snap.and_then(|s| s.get_meta(song_id))
+            .and_then(|m| m.semantic.as_deref())
+    };
+
+    // Fuse metadata domains with Sonic v2 acoustic domains for owned tracks so specialist escape
+    // (>= 45%) reflects acoustically detected domains as well.
+    let fused_owned_domains: Vec<DomainScores> = owned
+        .iter()
+        .map(|t| fuse_sonic_domains(t.domains, track_semantic(t.song_id)))
+        .collect();
+    let effective_total = if owned.is_empty() {
+        shape.total_tracks
+    } else {
+        owned.len()
+    };
+    let effective_domain_counts = if owned.is_empty() {
+        shape.domain_counts
+    } else {
+        count_domains(&fused_owned_domains)
+    };
 
     // Pre-screen pending fresh tracks so owned_target can absorb unused fresh slots.
     let eligible_fresh_preview: Vec<(usize, f64)> = pending_fresh
         .iter()
         .enumerate()
         .filter_map(|(pos, f)| {
-            let dm = domain_multiplier(&f.domains, &profile, &intent, shape);
+            let sem = f.song_id.and_then(track_semantic);
+            let domains = fuse_sonic_domains(f.domains, sem);
+            let p_inst = sem.and_then(SonicSemanticMeta::p_instrumental);
+            let dm = domain_multiplier(
+                &domains,
+                p_inst,
+                &profile,
+                &intent,
+                effective_total,
+                &effective_domain_counts,
+            );
             (dm > 0.05).then_some((pos, dm))
         })
         .collect();
@@ -1201,14 +1485,22 @@ pub fn build_moment_mix(
         req.target_tracks.saturating_sub(fresh_budget)
     };
 
-    // Stage 1: Eligibility + context-scoped domain_mult.
+    // Stage 1: Eligibility + context-scoped domain_mult (fused metadata + Sonic v2 domains).
     let mut non_disliked: Vec<(usize, f64)> = Vec::with_capacity(owned.len());
     let mut kept: Vec<(usize, f64)> = Vec::with_capacity(owned.len());
     for (idx, t) in owned.iter().enumerate() {
         if matches!(t.rating, 1 | 2) {
             continue;
         }
-        let dm = domain_multiplier(&t.domains, &profile, &intent, shape);
+        let p_inst = track_semantic(t.song_id).and_then(SonicSemanticMeta::p_instrumental);
+        let dm = domain_multiplier(
+            &fused_owned_domains[idx],
+            p_inst,
+            &profile,
+            &intent,
+            effective_total,
+            &effective_domain_counts,
+        );
         non_disliked.push((idx, dm));
         if dm > 0.01 {
             kept.push((idx, dm));
@@ -1301,6 +1593,7 @@ pub fn build_moment_mix(
             ep_cal: None,
             eff_bpm,
             eff_camelot,
+            sem_prior: None,
             sonic_proto: None,
             context_fit: context_base,
             quantile_calibrated: false,
@@ -1311,22 +1604,27 @@ pub fn build_moment_mix(
 
     let cal = SonicEnergyCalibration::from_energies(raw_energies);
 
-    // Populate calibrated sonic energy for indexed tracks.
+    // Populate calibrated sonic energy and Sonic v2 semantic priors for indexed tracks.
     let mut indexed_positions: Vec<usize> = Vec::new();
     if let Some(s) = snap {
         for (pos, item) in items.iter_mut().enumerate() {
             if let Some(sidx) = item.sonic_idx {
                 indexed_positions.push(pos);
-                item.ep_cal = s
-                    .meta_at(sidx)
+                let meta = s.meta_at(sidx);
+                item.ep_cal = meta
                     .energy
                     .filter(|v| v.is_finite())
                     .map(|e| cal.ep_cal(e));
+                item.sem_prior = meta
+                    .semantic
+                    .as_deref()
+                    .and_then(|sem| semantic_moment_prior(req.slug, sem));
             }
         }
     }
 
-    // Stage 3b: Few-shot multimodal 1280-dim prototypes.
+    // Stage 3b: 3-tier anchor selection (Tier 1 metadata tags -> Tier 2 zero-shot v2 priors
+    // -> Tier 3 fallback) for few-shot multimodal 1280-dim prototypes.
     let proto_model: Option<PrototypeModel> = if let Some(s) = snap {
         let mut strict_anchors: Vec<(&str, usize)> = Vec::new();
         let mut relaxed_anchors: Vec<(&str, usize)> = Vec::new();
@@ -1343,10 +1641,56 @@ pub fn build_moment_mix(
                 }
             }
         }
-        let mut chosen_anchors = if strict_anchors.len() >= 6 {
+        let tier1_anchors = if strict_anchors.len() >= 6 {
             strict_anchors
         } else {
             relaxed_anchors
+        };
+
+        let mut chosen_anchors = if tier1_anchors.len() >= 6 {
+            tier1_anchors
+        } else {
+            let mut v2_eligible_count = 0usize;
+            let mut v2_scored: Vec<(f64, &str, usize)> = Vec::new();
+            for &pos in &indexed_positions {
+                let item = &items[pos];
+                if item.dm < 0.50 {
+                    continue;
+                }
+                let Some(sp) = item.sem_prior else {
+                    continue;
+                };
+                v2_eligible_count += 1;
+                let ep_fit = item.ep_cal.map_or(0.5, |ep| {
+                    band_fit(ep, profile.ep_lo, profile.ep_hi, profile.ep_sigma)
+                });
+                let score = 0.70 * sp + 0.30 * ep_fit;
+                if score >= 0.55 {
+                    let sidx = item.sonic_idx.unwrap();
+                    let song_id = owned[item.track_index].song_id;
+                    v2_scored.push((score, song_id, sidx));
+                }
+            }
+
+            if v2_eligible_count > 0 && !v2_scored.is_empty() {
+                v2_scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+                let k_top = ((v2_eligible_count as f64 * 0.15).round() as usize).clamp(6, 32);
+                let mut seen_sidx: HashSet<usize> = HashSet::with_capacity(k_top + tier1_anchors.len());
+                let mut union: Vec<(&str, usize)> = Vec::with_capacity(k_top + tier1_anchors.len());
+                for (song_id, sidx) in tier1_anchors {
+                    if seen_sidx.insert(sidx) {
+                        union.push((song_id, sidx));
+                    }
+                }
+                for (_, song_id, sidx) in v2_scored.into_iter().take(k_top) {
+                    if seen_sidx.insert(sidx) {
+                        union.push((song_id, sidx));
+                    }
+                }
+                union
+            } else {
+                tier1_anchors
+            }
         };
 
         if chosen_anchors.len() >= 3 {
@@ -1401,10 +1745,7 @@ pub fn build_moment_mix(
             let bpm_fit = octave_bpm_fit(item.eff_bpm, &profile);
             let proto = proto_model.as_ref().map(|m| m.score(s.vector_at(sidx)));
             item.sonic_proto = proto;
-            let sonic_core = match proto {
-                Some(p) => 0.50 * p + 0.35 * ep_fit + 0.15 * bpm_fit,
-                None => 0.70 * ep_fit + 0.30 * bpm_fit,
-            };
+            let sonic_core = blend_sonic_core(proto, item.sem_prior, ep_fit, bpm_fit);
             let s_raw = sonic_core * item.dm;
             item.context_fit = sonic_core;
             s_raw_vals.push(s_raw);
@@ -1439,32 +1780,38 @@ pub fn build_moment_mix(
 
             let mut b_sorted = b_vals;
             b_sorted.sort_by(f64::total_cmp);
-            let b_span = b_sorted
-                .last()
-                .zip(b_sorted.first())
-                .map_or(0.0, |(hi, lo)| hi - lo);
+            let b_p50 = percentile_sorted_f64(&b_sorted, 0.50);
+            let b_p90 = percentile_sorted_f64(&b_sorted, 0.90);
+            let b_upper_span = (b_p90 - b_p50).max(0.0);
 
             let all_indexed = indexed_positions.len() == items.len();
             let n_idx = ranked.len();
+            let cold_blend = if all_indexed {
+                (1.0 - b_upper_span / 0.10).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             for (rank, &(pos, _, _)) in ranked.iter().enumerate() {
-                let mapped = if b_span > 1e-6 {
-                    b_sorted[rank]
-                } else if all_indexed {
-                    // Pure cold-start (identical B across 100% indexed tracks): preserve sonic rank.
-                    let frac = if n_idx > 1 {
-                        (rank as f64) / ((n_idx - 1) as f64)
-                    } else {
-                        0.5
-                    };
-                    (b_sorted[0] + 0.25 * (frac - 0.5)).clamp(0.0, 1.0)
+                let frac = if n_idx > 1 {
+                    (rank as f64) / ((n_idx - 1) as f64)
                 } else {
-                    // Partially indexed identical B: keep mean anchored at B_sorted[0] for fairness.
-                    let frac = if n_idx > 1 {
-                        (rank as f64) / ((n_idx - 1) as f64)
-                    } else {
-                        0.5
-                    };
-                    (b_sorted[0] + 0.04 * (frac - 0.5)).clamp(0.0, 1.0)
+                    0.5
+                };
+                let mapped = if all_indexed && cold_blend > 0.0 {
+                    // Pure or near-cold-start (flat upper B plateau across 100% indexed tracks,
+                    // e.g. untagged library with OST discounts in the lower tail): preserve true
+                    // sonic separation while keeping affinity, recency cooldown, and domain weight.
+                    let sonic_direct = ((1.0 - w_sonic) * items[pos].aff
+                        + w_sonic * items[pos].context_fit)
+                        * items[pos].rec_m
+                        * items[pos].dm;
+                    (b_sorted[rank] * (1.0 - cold_blend) + sonic_direct * cold_blend)
+                        .clamp(0.0, 1.0)
+                } else if b_upper_span > 1e-6 {
+                    b_sorted[rank]
+                } else {
+                    // Partially indexed flat B plateau: keep mean anchored at B_sorted for fairness.
+                    (b_sorted[rank] + 0.04 * (frac - 0.5)).clamp(0.0, 1.0)
                 };
                 items[pos].final_score = mapped;
                 items[pos].quantile_calibrated = true;
@@ -1819,15 +2166,17 @@ pub fn build_moment_mix(
                 let ep_fit = ep_cal.map_or(0.5, |ep| {
                     band_fit(ep, profile.ep_lo, profile.ep_hi, profile.ep_sigma)
                 });
-                let proto = proto_model.as_ref().map(|m| m.score(s.vector_at(sidx)));
-                let raw_fit = match proto {
-                    Some(p) => 0.55 * p + 0.45 * ep_fit,
-                    None => ep_fit,
-                };
                 let bpm = f
                     .bpm
                     .filter(|v| v.is_finite() && *v > 0.0)
                     .or_else(|| meta.bpm.filter(|v| v.is_finite() && *v > 0.0));
+                let bpm_fit = octave_bpm_fit(bpm, &profile);
+                let proto = proto_model.as_ref().map(|m| m.score(s.vector_at(sidx)));
+                let sem_prior = meta
+                    .semantic
+                    .as_deref()
+                    .and_then(|sem| semantic_moment_prior(req.slug, sem));
+                let raw_fit = blend_sonic_core(proto, sem_prior, ep_fit, bpm_fit);
                 let camelot = f
                     .camelot_key
                     .or_else(|| meta.camelot_key.as_deref().and_then(CamelotKey::parse));
@@ -2280,6 +2629,7 @@ mod tests {
                 camelot_key: Some("8A".into()),
                 energy: Some(energy),
                 embedding: vec![1.0, 0.2, 0.1 * ((i % 5) as f32), 0.1],
+                semantic: None,
             });
             metal_ids.insert(t.song_id.clone());
         }
@@ -2389,6 +2739,7 @@ mod tests {
                     camelot_key: Some("8A".into()),
                     energy: Some(energy),
                     embedding: emb,
+                    semantic: None,
                 });
                 indexed_ids.insert(t.song_id.clone());
             }
@@ -2685,6 +3036,7 @@ mod tests {
                 camelot_key: Some("8A".into()),
                 energy: Some(0.55),
                 embedding: emb,
+                semantic: None,
             });
             h_ids.insert(t.song_id.clone());
         }
@@ -2831,5 +3183,670 @@ mod tests {
             .collect();
         assert!(fresh_ids.contains(&0));
         assert!(fresh_ids.contains(&1));
+    }
+
+    #[test]
+    fn semantic_moment_prior_covers_all_builtin_slugs_and_respects_accuracy_cap() {
+        let calm_inst = SonicSemanticMeta::from_raw(
+            &[],
+            &[(MT_CALM, 0.85), (MT_MEDITATIVE, 0.70)],
+            [
+                Some(0.92), // instrumental
+                Some(0.15), // danceable
+                Some(0.80), // acoustic
+                Some(0.04), // aggressive
+                Some(0.90), // relaxed
+                Some(0.45), // happy
+                Some(0.30), // sad
+                Some(0.05), // party
+                Some(0.35), // engagement
+                Some(0.65), // approachability
+            ],
+        )
+        .unwrap();
+        let upbeat_drive = SonicSemanticMeta::from_raw(
+            &[],
+            &[(MT_ENERGETIC, 0.80), (MT_PARTY, 0.75), (MT_SUMMER, 0.70)],
+            [
+                Some(0.08),
+                Some(0.88),
+                Some(0.12),
+                Some(0.18),
+                Some(0.15),
+                Some(0.82),
+                Some(0.05),
+                Some(0.85),
+                Some(0.90),
+                Some(0.86),
+            ],
+        )
+        .unwrap();
+
+        let builtins = [
+            "drive",
+            "morning",
+            "focus",
+            "evening_unwind",
+            "dinner_groove",
+            "late_night",
+            "friday_night",
+            "rainy_day",
+            "snow_day",
+            "storm_night",
+            "sunny_day",
+            "sunday_morning",
+        ];
+        for slug in builtins {
+            let p1 = semantic_moment_prior(slug, &calm_inst).expect("builtin slug must have prior");
+            let p2 =
+                semantic_moment_prior(slug, &upbeat_drive).expect("builtin slug must have prior");
+            assert!((0.0..=1.0).contains(&p1), "{slug} p1 out of bounds: {p1}");
+            assert!((0.0..=1.0).contains(&p2), "{slug} p2 out of bounds: {p2}");
+        }
+        assert_eq!(semantic_moment_prior("custom_user_slug", &calm_inst), None);
+
+        assert!(
+            semantic_moment_prior("focus", &calm_inst).unwrap()
+                > semantic_moment_prior("focus", &upbeat_drive).unwrap() + 0.40
+        );
+        assert!(
+            semantic_moment_prior("drive", &upbeat_drive).unwrap()
+                > semantic_moment_prior("drive", &calm_inst).unwrap() + 0.35
+        );
+        assert!(
+            semantic_moment_prior("friday_night", &upbeat_drive).unwrap()
+                > semantic_moment_prior("friday_night", &calm_inst).unwrap() + 0.40
+        );
+
+        // Partial heads work gracefully without NaN; no relevant heads returns None.
+        let partial = SonicSemanticMeta::from_raw(
+            &[(10, 0.9)],
+            &[],
+            [Some(0.9), None, None, None, None, None, None, None, None, None],
+        )
+        .unwrap();
+        assert!((semantic_moment_prior("focus", &partial).unwrap() - 0.9).abs() < 1e-3);
+        let discogs_only = SonicSemanticMeta::from_raw(&[(10, 0.9)], &[], [None; 10]).unwrap();
+        assert_eq!(semantic_moment_prior("focus", &discogs_only), None);
+
+        // Noisy-only heads (no high-accuracy head values) must return None.
+        let noisy_only = SonicSemanticMeta::from_raw(
+            &[],
+            &[(MT_CALM, 0.95)],
+            [None, None, None, None, None, Some(0.9), Some(0.1), Some(0.1), None, None],
+        )
+        .unwrap();
+        assert_eq!(semantic_moment_prior("focus", &noisy_only), None);
+    }
+
+    #[test]
+    fn untagged_library_with_v2_semantics_drives_zero_shot_focus_and_drive_mixes() {
+        let dim = 16usize;
+        let mut tracks: Vec<OwnedTrackStorage> = Vec::new();
+        let mut index = SonicIndex::new(dim);
+        let mut ids = HashSet::new();
+
+        let make_emb = |primary_dim: usize, secondary_dim: Option<usize>, i: usize| -> Vec<f32> {
+            let mut e = vec![0.0f32; dim];
+            e[primary_dim] = 0.72;
+            if let Some(sd) = secondary_dim {
+                e[sd] = 0.18;
+            }
+            // Realistic within-vibe diversity across artist/subgenre dimensions so distinct
+            // tracks in the same mood are not 0.96 near-duplicates under MMR.
+            e[4 + (i % 12)] = 0.65;
+            e[4 + ((i * 5 + 3) % 12)] = 0.22;
+            e
+        };
+
+        // Category ranges (100% untagged: zero genres/moods/groupings, neutral titles):
+        // 0..25:  Calm instrumental ambient/piano (focus ideal)
+        // 25..35: Calm instrumental OST (Discogs 397 + p_inst=0.90 -> admitted to focus at 0.95)
+        // 35..45: Vocal OST (Discogs 397 + p_inst=0.10 -> demoted on focus at 0.35)
+        // 45..65: Energetic danceable tracks (drive ideal, zero-shot Tier 2 prototypes)
+        // 65..80: Aggressive vocal metal tracks (excluded/demoted on focus)
+        // 80..90: Untagged vocal musicals (Discogs 396 -> dm = 0.0 on focus & drive)
+        // 90..100: Untagged Christmas tracks (MoodTheme 7 = 0.85 -> dm = 0.0 on focus & drive)
+        for i in 0..100 {
+            let mut t = make_track(i, i, i, None);
+            t.rg_track_gain = None;
+            t.bpm = None;
+            t.camelot_key = None;
+
+            let (emb, bpm, energy, sem) = if i < 25 {
+                (
+                    make_emb(0, None, i),
+                    82.0,
+                    0.22,
+                    SonicSemanticMeta::from_raw(
+                        &[],
+                        &[(MT_CALM, 0.78), (MT_MEDITATIVE, 0.65)],
+                        [
+                            Some(0.92),
+                            Some(0.15),
+                            Some(0.82),
+                            Some(0.04),
+                            Some(0.90),
+                            Some(0.40),
+                            Some(0.25),
+                            Some(0.05),
+                            Some(0.35),
+                            Some(0.65),
+                        ],
+                    ),
+                )
+            } else if i < 35 {
+                (
+                    make_emb(0, Some(1), i),
+                    84.0,
+                    0.25,
+                    SonicSemanticMeta::from_raw(
+                        &[(397, 0.85)],
+                        &[(MT_CALM, 0.72)],
+                        [
+                            Some(0.90),
+                            Some(0.12),
+                            Some(0.75),
+                            Some(0.05),
+                            Some(0.88),
+                            Some(0.35),
+                            Some(0.30),
+                            Some(0.04),
+                            Some(0.40),
+                            Some(0.60),
+                        ],
+                    ),
+                )
+            } else if i < 45 {
+                (
+                    make_emb(1, None, i),
+                    96.0,
+                    0.48,
+                    SonicSemanticMeta::from_raw(
+                        &[(397, 0.85)],
+                        &[],
+                        [
+                            Some(0.10),
+                            Some(0.35),
+                            Some(0.30),
+                            Some(0.30),
+                            Some(0.40),
+                            Some(0.50),
+                            Some(0.30),
+                            Some(0.20),
+                            Some(0.60),
+                            Some(0.70),
+                        ],
+                    ),
+                )
+            } else if i < 65 {
+                (
+                    make_emb(2, None, i),
+                    124.0,
+                    0.78,
+                    SonicSemanticMeta::from_raw(
+                        &[],
+                        &[(MT_ENERGETIC, 0.82), (MT_UPBEAT, 0.76)],
+                        [
+                            Some(0.12),
+                            Some(0.86),
+                            Some(0.14),
+                            Some(0.18),
+                            Some(0.18),
+                            Some(0.78),
+                            Some(0.08),
+                            Some(0.70),
+                            Some(0.90),
+                            Some(0.85),
+                        ],
+                    ),
+                )
+            } else if i < 80 {
+                (
+                    make_emb(3, None, i),
+                    165.0,
+                    0.94,
+                    SonicSemanticMeta::from_raw(
+                        &[],
+                        &[],
+                        [
+                            Some(0.08),
+                            Some(0.25),
+                            Some(0.05),
+                            Some(0.95),
+                            Some(0.05),
+                            Some(0.10),
+                            Some(0.20),
+                            Some(0.25),
+                            Some(0.75),
+                            Some(0.25),
+                        ],
+                    ),
+                )
+            } else if i < 90 {
+                (
+                    make_emb(0, None, i),
+                    84.0,
+                    0.22,
+                    SonicSemanticMeta::from_raw(
+                        &[(396, 0.88)],
+                        &[],
+                        [
+                            Some(0.90),
+                            Some(0.15),
+                            Some(0.80),
+                            Some(0.05),
+                            Some(0.90),
+                            Some(0.50),
+                            Some(0.20),
+                            Some(0.05),
+                            Some(0.40),
+                            Some(0.80),
+                        ],
+                    ),
+                )
+            } else {
+                (
+                    make_emb(0, None, i),
+                    84.0,
+                    0.22,
+                    SonicSemanticMeta::from_raw(
+                        &[],
+                        &[(7, 0.85)],
+                        [
+                            Some(0.90),
+                            Some(0.15),
+                            Some(0.80),
+                            Some(0.05),
+                            Some(0.90),
+                            Some(0.60),
+                            Some(0.15),
+                            Some(0.05),
+                            Some(0.40),
+                            Some(0.80),
+                        ],
+                    ),
+                )
+            };
+
+            index.upsert(SonicTrackEntry {
+                song_id: t.song_id.clone(),
+                bpm: Some(bpm),
+                camelot_key: Some("8A".into()),
+                energy: Some(energy),
+                embedding: emb,
+                semantic: sem.map(Box::new),
+            });
+            ids.insert(t.song_id.clone());
+            tracks.push(t);
+        }
+
+        let snap = index.snapshot_for_songs(&ids);
+
+        // 1. Focus mix on 100%-untagged library: calm instrumental + calm instrumental OST win;
+        // zero musicals, zero Christmas, zero aggressive metal, and calm inst OST beats vocal OST.
+        let focus_tags = vec!["ambient".to_string(), "instrumental".to_string()];
+        let focus_out = run_mix(&tracks, "focus", &focus_tags, "2026-06-15", Some(&snap));
+        assert_valid_output(&focus_out, 25);
+
+        let mut calm_or_inst_ost = 0usize;
+        let mut inst_ost_count = 0usize;
+        let mut vocal_ost_count = 0usize;
+        let mut focus_has_proto = false;
+        for entry in &focus_out.entries {
+            if let SelectedMomentEntry::Owned {
+                track_index,
+                breakdown,
+                ..
+            } = entry
+            {
+                if breakdown.sonic_proto.is_some() {
+                    focus_has_proto = true;
+                }
+                assert!(*track_index < 80, "vocal musical or Christmas leaked into focus: {track_index}");
+                assert!(
+                    !(65..80).contains(track_index),
+                    "aggressive vocal track leaked into focus: {track_index}"
+                );
+                if *track_index < 35 {
+                    calm_or_inst_ost += 1;
+                }
+                if (25..35).contains(track_index) {
+                    inst_ost_count += 1;
+                    assert!(
+                        (breakdown.domain_mult - 0.95).abs() < 1e-6,
+                        "calm instrumental OST should get 0.95 multiplier on focus, got {}",
+                        breakdown.domain_mult
+                    );
+                }
+                if (35..45).contains(track_index) {
+                    vocal_ost_count += 1;
+                }
+            }
+        }
+        assert!(focus_has_proto, "focus must build zero-shot Tier 2 prototypes on untagged v2 library");
+        assert!(
+            calm_or_inst_ost >= 22,
+            "expected >= 22/25 calm instrumental / inst-OST tracks on focus, got {calm_or_inst_ost}"
+        );
+        assert!(
+            inst_ost_count > vocal_ost_count,
+            "instrumental OST ({inst_ost_count}) must beat vocal OST ({vocal_ost_count}) on focus"
+        );
+
+        // 2. Drive mix on 100%-untagged library: zero-shot Tier 2 prototypes lock onto energetic
+        // danceable tracks (45..65) with zero genre tags and zero musical/Christmas leaks.
+        let drive_tags = vec!["electronic".to_string(), "synthpop".to_string()];
+        let drive_out = run_mix(&tracks, "drive", &drive_tags, "2026-06-15", Some(&snap));
+        assert_valid_output(&drive_out, 25);
+
+        let mut drive_ideal = 0usize;
+        let mut drive_has_proto = false;
+        for entry in &drive_out.entries {
+            if let SelectedMomentEntry::Owned {
+                track_index,
+                breakdown,
+                ..
+            } = entry
+            {
+                if breakdown.sonic_proto.is_some() {
+                    drive_has_proto = true;
+                }
+                assert!(*track_index < 80, "vocal musical or Christmas leaked into drive: {track_index}");
+                if (45..65).contains(track_index) {
+                    drive_ideal += 1;
+                }
+            }
+        }
+        assert!(drive_has_proto, "drive must build zero-shot Tier 2 prototypes with zero metadata tags");
+        assert!(
+            drive_ideal >= 15,
+            "expected >= 15/20 energetic danceable tracks selected on drive, got {drive_ideal}"
+        );
+    }
+
+    #[test]
+    fn partial_v2_sonic_fairness_preserves_indexed_share_and_improves_semantic_fit() {
+        let now = test_now();
+        let n = 250usize;
+        let dim = 16usize;
+
+        let mut tracks = Vec::with_capacity(n);
+        let mut index = SonicIndex::new(dim);
+        let mut indexed_ids = HashSet::new();
+
+        for i in 0..n {
+            // 40% (100 tracks) indexed with v2 semantics, independent of vibe/rating/plays.
+            let is_indexed = i % 5 < 2;
+            let is_drive_vibe = i % 2 == 0;
+            let mut t = make_track(i, i, i, None);
+            t.play_count = ((i * 13) % 30) as u64;
+            t.play_date = Some(now - Duration::days(((i * 7) % 120 + 5) as i64));
+            t.rating = if i % 11 == 0 {
+                5
+            } else if i % 11 == 1 {
+                4
+            } else {
+                0
+            };
+
+            if is_indexed {
+                let mut emb = vec![0.0f32; dim];
+                emb[0] = 0.70;
+                if is_drive_vibe {
+                    emb[1] = 0.65;
+                } else {
+                    emb[2] = 0.65;
+                }
+                emb[3 + (i % (dim - 3))] = 0.25;
+                let sem = if is_drive_vibe {
+                    SonicSemanticMeta::from_raw(
+                        &[],
+                        &[(MT_ENERGETIC, 0.80)],
+                        [
+                            Some(0.10),
+                            Some(0.85),
+                            Some(0.15),
+                            Some(0.15),
+                            Some(0.18),
+                            Some(0.75),
+                            Some(0.10),
+                            Some(0.65),
+                            Some(0.88),
+                            Some(0.84),
+                        ],
+                    )
+                } else {
+                    SonicSemanticMeta::from_raw(
+                        &[],
+                        &[(MT_CALM, 0.80)],
+                        [
+                            Some(0.90),
+                            Some(0.15),
+                            Some(0.85),
+                            Some(0.05),
+                            Some(0.90),
+                            Some(0.35),
+                            Some(0.35),
+                            Some(0.05),
+                            Some(0.25),
+                            Some(0.55),
+                        ],
+                    )
+                };
+                index.upsert(SonicTrackEntry {
+                    song_id: t.song_id.clone(),
+                    bpm: Some(if is_drive_vibe { 126.0 } else { 70.0 }),
+                    camelot_key: Some("8A".into()),
+                    energy: Some(if is_drive_vibe { 0.76 } else { 0.20 }),
+                    embedding: emb,
+                    semantic: sem.map(Box::new),
+                });
+                indexed_ids.insert(t.song_id.clone());
+            }
+            tracks.push(t);
+        }
+
+        let snap = index.snapshot_for_songs(&indexed_ids);
+        let overall_indexed_prior: f64 = indexed_ids
+            .iter()
+            .map(|id| {
+                semantic_moment_prior("drive", snap.get_meta(id).unwrap().semantic.as_deref().unwrap())
+                    .unwrap()
+            })
+            .sum::<f64>()
+            / (indexed_ids.len() as f64);
+
+        let shapes: Vec<ShapeTrackInput> = tracks.iter().map(OwnedTrackStorage::as_shape).collect();
+        let shape = LibraryShapeProfile::from_tracks(&shapes);
+        let moment_tracks: Vec<MomentTrack<'_>> =
+            tracks.iter().map(OwnedTrackStorage::as_moment).collect();
+        let theme_tags = vec!["electronic".to_string()];
+
+        let mut total_indexed_selected = 0usize;
+        let mut total_selected = 0usize;
+        let mut selected_prior_sum = 0.0f64;
+
+        for day in 1..=20 {
+            let date_key = format!("2026-07-{day:02}");
+            let req = MomentMixRequest {
+                user_id: "fairness-v2-user",
+                slug: "drive",
+                date_key: &date_key,
+                theme_tags: &theme_tags,
+                target_tracks: 25,
+                owned_ratio: 1.0,
+                now,
+            };
+            let out = build_moment_mix(&req, &moment_tracks, &[], &shape, Some(&snap));
+            assert_eq!(out.entries.len(), 25);
+            assert_eq!(out.quantile_mapped_count, 100);
+
+            for entry in &out.entries {
+                if let SelectedMomentEntry::Owned { track_index, .. } = entry {
+                    total_selected += 1;
+                    let sid = &tracks[*track_index].song_id;
+                    if let Some(sem) = snap.get_meta(sid).and_then(|m| m.semantic.as_deref()) {
+                        total_indexed_selected += 1;
+                        selected_prior_sum += semantic_moment_prior("drive", sem).unwrap();
+                    }
+                }
+            }
+        }
+
+        let mean_indexed_share = (total_indexed_selected as f64) / (total_selected as f64);
+        let mean_selected_prior = selected_prior_sum / (total_indexed_selected as f64);
+
+        assert!(
+            (0.30..=0.50).contains(&mean_indexed_share),
+            "expected mean v2 indexed share in [0.30, 0.50], got {mean_indexed_share:.3}"
+        );
+        assert!(
+            mean_selected_prior > overall_indexed_prior + 0.10,
+            "expected selected v2 semantic prior ({mean_selected_prior:.3}) to strictly beat overall indexed mean ({overall_indexed_prior:.3})"
+        );
+    }
+
+    #[test]
+    fn cold_start_full_indexed_preserves_recency_cooldown_against_similar_unplayed_tracks() {
+        let now = test_now();
+        let dim = 16usize;
+        let mut tracks: Vec<OwnedTrackStorage> = Vec::new();
+        let mut index = SonicIndex::new(dim);
+        let mut ids = HashSet::new();
+
+        // 30 untagged, 100%-indexed tracks: 20 high-fit calm focus tracks + 10 noisy filler tracks.
+        // Track 0 has high sonic fit identical to tracks 1..20, but was played 5 minutes ago
+        // (rec_m ~= 0.15) so it must NEVER outrank unplayed high-fit peers.
+        for i in 0..30 {
+            let mut t = make_track(i, i, i, None);
+            if i == 0 {
+                t.play_count = 1;
+                t.play_date = Some(now - Duration::minutes(5));
+            }
+            let is_focus = i < 20;
+            let mut emb = vec![0.0f32; dim];
+            if is_focus {
+                emb[0] = 0.95;
+                emb[1 + (i % 6)] = 0.12;
+            } else {
+                emb[8] = 0.95;
+                emb[9 + (i % 6)] = 0.12;
+            }
+            let sem = if is_focus {
+                SonicSemanticMeta::from_raw(
+                    &[],
+                    &[(MT_CALM, 0.85)],
+                    [
+                        Some(0.92),
+                        Some(0.12),
+                        Some(0.82),
+                        Some(0.05),
+                        Some(0.90),
+                        Some(0.40),
+                        Some(0.25),
+                        Some(0.05),
+                        Some(0.30),
+                        Some(0.65),
+                    ],
+                )
+            } else {
+                SonicSemanticMeta::from_raw(
+                    &[],
+                    &[(MT_ENERGETIC, 0.85)],
+                    [
+                        Some(0.05),
+                        Some(0.90),
+                        Some(0.05),
+                        Some(0.85),
+                        Some(0.08),
+                        Some(0.75),
+                        Some(0.10),
+                        Some(0.90),
+                        Some(0.92),
+                        Some(0.80),
+                    ],
+                )
+            };
+            index.upsert(SonicTrackEntry {
+                song_id: t.song_id.clone(),
+                bpm: Some(if is_focus { 74.0 } else { 142.0 }),
+                camelot_key: Some("8A".into()),
+                energy: Some(if is_focus { 0.18 } else { 0.92 }),
+                embedding: emb,
+                semantic: sem.map(Box::new),
+            });
+            ids.insert(t.song_id.clone());
+            tracks.push(t);
+        }
+
+        let snap = index.snapshot_for_songs(&ids);
+        let shapes: Vec<ShapeTrackInput> = tracks.iter().map(OwnedTrackStorage::as_shape).collect();
+        let shape = LibraryShapeProfile::from_tracks(&shapes);
+        let moment_tracks: Vec<MomentTrack<'_>> =
+            tracks.iter().map(OwnedTrackStorage::as_moment).collect();
+        let focus_tags = vec!["ambient".to_string(), "instrumental".to_string()];
+
+        let req = MomentMixRequest {
+            user_id: "cold-recency-user",
+            slug: "focus",
+            date_key: "2026-06-15",
+            theme_tags: &focus_tags,
+            target_tracks: 25,
+            owned_ratio: 1.0,
+            now,
+        };
+        let out = build_moment_mix(&req, &moment_tracks, &[], &shape, Some(&snap));
+
+        let mut recent_score = None;
+        let mut min_unplayed_focus_score = f64::INFINITY;
+        let mut unplayed_focus_seen = 0usize;
+        for entry in &out.entries {
+            if let SelectedMomentEntry::Owned {
+                track_index,
+                breakdown,
+                ..
+            } = entry
+            {
+                if *track_index == 0 {
+                    recent_score = Some(breakdown.final_score);
+                } else if (1..20).contains(track_index) {
+                    unplayed_focus_seen += 1;
+                    min_unplayed_focus_score = min_unplayed_focus_score.min(breakdown.final_score);
+                }
+            }
+        }
+        assert!(
+            unplayed_focus_seen >= 18,
+            "expected >= 18 unplayed focus tracks selected, got {unplayed_focus_seen}"
+        );
+        if let Some(rs) = recent_score {
+            assert!(
+                rs < min_unplayed_focus_score * 0.40,
+                "track played 5 minutes ago (score={rs:.4}) must stay far below unplayed peers (min={min_unplayed_focus_score:.4})"
+            );
+        }
+        // Even across 15 deterministic daily seeds, track 0 must never rank above unplayed focus
+        // peers when requesting top 15 tracks (all 19 unplayed focus peers must win).
+        for day in 1..=15 {
+            let dk = format!("2026-08-{day:02}");
+            let r = MomentMixRequest {
+                user_id: "cold-recency-user",
+                slug: "focus",
+                date_key: &dk,
+                theme_tags: &focus_tags,
+                target_tracks: 15,
+                owned_ratio: 1.0,
+                now,
+            };
+            let o = build_moment_mix(&r, &moment_tracks, &[], &shape, Some(&snap));
+            let picked_recent = o.entries.iter().any(|e| {
+                matches!(e, SelectedMomentEntry::Owned { track_index: 0, .. })
+            });
+            assert!(
+                !picked_recent,
+                "track played 5 minutes ago outranked unplayed focus peers on {dk}"
+            );
+        }
     }
 }
