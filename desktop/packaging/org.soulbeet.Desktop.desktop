@@ -9,4 +9,4 @@ Terminal=false
 Categories=AudioVideo;Audio;Music;Player;
 Keywords=Music;Audio;FLAC;Navidrome;Subsonic;Discovery;Soulbeet;
 StartupNotify=true
-StartupWMClass=Soulbeet
+StartupWMClass=soulbeet-desktop

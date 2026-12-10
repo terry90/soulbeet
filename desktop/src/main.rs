@@ -11,6 +11,7 @@ mod desktop_state;
 mod media_controls;
 mod mini_player;
 mod views;
+mod window_chrome;
 
 use std::collections::HashSet;
 
@@ -35,6 +36,7 @@ use crate::desktop_state::{
 use crate::views::{
     ActivityView, DiscoverView, HomeView, LibraryView, SearchView, SettingsView, SetupView,
 };
+use crate::window_chrome::DesktopWindowFrame;
 
 fn main() {
     ensure_c_numeric_locale();
@@ -43,11 +45,13 @@ fn main() {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 
     let cfg = Config::new()
+        .with_menu(None)
         .with_window(
             WindowBuilder::new()
-                .with_title("Soulbeet Studio")
+                .with_title("Soulbeet")
                 .with_inner_size(LogicalSize::new(1360.0, 860.0))
-                .with_min_inner_size(LogicalSize::new(960.0, 640.0)),
+                .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+                .with_decorations(false),
         )
         .with_background_color((15, 5, 24, 255));
 
@@ -69,12 +73,19 @@ fn App() -> Element {
 #[component]
 fn DesktopRoot() -> Element {
     let studio = use_desktop_studio();
-    let is_configured = studio.config.read().is_configured();
+    let cfg = studio.config.read();
+    let is_configured = cfg.is_configured();
+    let oled_mode = cfg.oled_mode;
+    drop(cfg);
 
-    if !is_configured {
-        rsx! { SetupView {} }
-    } else {
-        rsx! { DesktopShell {} }
+    rsx! {
+        DesktopWindowFrame { oled_mode, show_brand_logo: !is_configured,
+            if !is_configured {
+                SetupView {}
+            } else {
+                DesktopShell {}
+            }
+        }
     }
 }
 
@@ -305,8 +316,7 @@ fn DesktopShell() -> Element {
 
     rsx! {
         div {
-            "data-oled": if cfg.oled_mode { "true" } else { "false" },
-            class: "h-screen w-screen bg-beet-canvas text-beet-text-primary flex flex-col overflow-hidden",
+            class: "flex-1 min-h-0 w-full bg-beet-canvas text-beet-text-primary flex flex-col overflow-hidden",
 
             // Main 3-Pane Studio Area
             div { class: "flex-1 flex min-h-0 overflow-hidden",

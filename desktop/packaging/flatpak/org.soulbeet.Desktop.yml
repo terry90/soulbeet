@@ -1,0 +1,189 @@
+id: org.soulbeet.Desktop
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: soulbeet-desktop
+
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network
+  - --own-name=org.mpris.MediaPlayer2.org.soulbeet.Desktop
+  - --talk-name=org.kde.StatusNotifierWatcher
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/audio-mpv-static
+  - /share/man
+  - /share/doc
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: libxdo
+    buildsystem: simple
+    build-commands:
+      - make PREFIX=/app libxdo.so libxdo.pc
+      - make PREFIX=/app installlib installheader installpc
+    sources:
+      - type: archive
+        url: https://github.com/jordansissel/xdotool/releases/download/v3.20211022.1/xdotool-3.20211022.1.tar.gz
+        sha256: 96f0facfde6d78eacad35b91b0f46fecd0b35e474c03e00e30da3fdd345f9ada
+
+  - name: ffmpeg-audio-static
+    buildsystem: simple
+    build-commands:
+      - |
+        ASM_FLAGS=""
+        if ! command -v nasm >/dev/null 2>&1 && ! command -v yasm >/dev/null 2>&1; then
+          ASM_FLAGS="--disable-x86asm"
+        fi
+        ./configure \
+          --prefix=/app/lib/audio-mpv-static \
+          --libdir=/app/lib/audio-mpv-static/lib \
+          --enable-static \
+          --disable-shared \
+          --enable-pic \
+          --enable-version3 \
+          --enable-openssl \
+          --enable-zlib \
+          --enable-pthreads \
+          --enable-network \
+          --disable-programs \
+          --disable-doc \
+          --disable-debug \
+          --disable-autodetect \
+          --disable-avdevice \
+          --disable-encoders \
+          --disable-muxers \
+          --disable-devices \
+          --disable-hwaccels \
+          --disable-bsfs \
+          --disable-protocols \
+          --disable-demuxers \
+          --disable-decoders \
+          --disable-parsers \
+          --disable-filters \
+          --enable-protocol="file,http,https,httpproxy,tls,tcp,crypto,async,cache,data,pipe,subfile" \
+          --enable-demuxer="aac,ac3,aiff,ape,asf,au,caf,dsf,dts,eac3,flac,hls,iff,matroska,mlp,mov,mp3,mpc,mpc8,mpegts,ogg,pcm_*,shn,tak,truehd,tta,wav,wv" \
+          --enable-decoder="aac,aac_fixed,aac_latm,ac3,ac3_fixed,adpcm_*,alac,ape,dca,dsd_*,eac3,flac,mlp,mp1,mp1float,mp2,mp2float,mp3,mp3adu,mp3adufloat,mp3float,mp3on4,mp3on4float,mpc7,mpc8,opus,pcm_*,shorten,speex,tak,truehd,tta,vorbis,wavpack,wmalossless,wmapro,wmav1,wmav2,wmavoice" \
+          --enable-parser="aac,aac_latm,ac3,dca,flac,mlp,mpegaudio,opus,tak,vorbis" \
+          --enable-filter="abuffer,abuffersink,aformat,anull,aresample,atempo,volume,loudnorm,equalizer,firequalizer,pan,channelmap,asplit,amix,acompressor,alimiter,dynaudnorm" \
+          --extra-cflags="-O2 -fPIC -ffunction-sections -fdata-sections" \
+          $ASM_FLAGS
+      - make -j${FLATPAK_BUILDER_N_JOBS}
+      - make install
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+        sha256: 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+
+  - name: libplacebo-stub-static
+    buildsystem: simple
+    build-commands:
+      - |
+        meson setup build . \
+          --prefix=/app/lib/audio-mpv-static \
+          --libdir=lib \
+          --buildtype=release \
+          --default-library=static \
+          -Dc_args="-O2 -fPIC -ffunction-sections -fdata-sections" \
+          -Dcpp_args="-O2 -fPIC -ffunction-sections -fdata-sections" \
+          -Dvulkan=disabled \
+          -Dvk-proc-addr=disabled \
+          -Dopengl=disabled \
+          -Dgl-proc-addr=disabled \
+          -Dd3d11=disabled \
+          -Dglslang=disabled \
+          -Dshaderc=disabled \
+          -Dlcms=disabled \
+          -Ddovi=disabled \
+          -Dlibdovi=disabled \
+          -Dxxhash=disabled \
+          -Dunwind=disabled \
+          -Ddemos=false \
+          -Dtests=false \
+          -Dbench=false \
+          -Dfuzz=false
+      - meson compile -C build -j ${FLATPAK_BUILDER_N_JOBS}
+      - meson install -C build
+    sources:
+      - type: archive
+        url: https://code.videolan.org/videolan/libplacebo/-/archive/v7.349.0/libplacebo-v7.349.0.tar.gz
+        sha256: 79120e685a1836344b51b13b6a5661622486a84e4d4a35f6c8d01679a20fbc86
+      - type: archive
+        url: https://github.com/fastfloat/fast_float/archive/refs/tags/v6.1.6.tar.gz
+        sha256: 4458aae4b0eb55717968edda42987cabf5f7fc737aee8fede87a70035dba9ab0
+        dest: 3rdparty/fast_float
+
+  - name: libass-minimal-static
+    buildsystem: simple
+    build-commands:
+      - |
+        CFLAGS="-O2 -fPIC -ffunction-sections -fdata-sections" \
+        ./configure \
+          --prefix=/app/lib/audio-mpv-static \
+          --libdir=/app/lib/audio-mpv-static/lib \
+          --enable-static \
+          --disable-shared \
+          --with-pic \
+          --disable-asm \
+          --disable-fontconfig \
+          --disable-libunibreak \
+          --disable-require-system-font-provider
+      - make -j${FLATPAK_BUILDER_N_JOBS}
+      - make install
+    sources:
+      - type: archive
+        url: https://github.com/libass/libass/releases/download/0.17.3/libass-0.17.3.tar.xz
+        sha256: eae425da50f0015c21f7b3a9c7262a910f0218af469e22e2931462fed3c50959
+
+  - name: mpv-audio-only
+    buildsystem: meson
+    build-options:
+      prepend-pkg-config-path: /app/lib/audio-mpv-static/lib/pkgconfig
+    config-opts:
+      - --libdir=lib
+      - --buildtype=release
+      - --default-library=shared
+      - --auto-features=disabled
+      - -Dgpl=false
+      - -Dcplayer=false
+      - -Dlibmpv=true
+      - -Dbuild-date=false
+      - -Dc_args=-O2 -ffunction-sections -fdata-sections
+      - -Dc_link_args=-Wl,--exclude-libs,ALL -Wl,--gc-sections
+      - -Dgl=disabled
+      - -Dlua=disabled
+      - -Dpulse=enabled
+      - -Dalsa=enabled
+      - -Diconv=enabled
+      - -Dzlib=enabled
+    sources:
+      - type: archive
+        url: https://github.com/mpv-player/mpv/archive/refs/tags/v0.39.0.tar.gz
+        sha256: 2ca92437affb62c2b559b4419ea4785c70d023590500e8a52e95ea3ab4554683
+
+  - name: soulbeet-desktop
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      append-ld-library-path: /usr/lib/sdk/rust-stable/lib
+      env:
+        CARGO_HOME: /run/build/soulbeet-desktop/cargo
+        RUSTFLAGS: -L native=/app/lib -C link-arg=-Wl,-rpath,/app/lib
+    build-commands:
+      - cargo build --release --offline --locked -p desktop
+      - install -Dm755 target/release/desktop /app/bin/soulbeet-desktop
+      - install -Dm644 desktop/packaging/org.soulbeet.Desktop.desktop /app/share/applications/org.soulbeet.Desktop.desktop
+      - install -Dm644 desktop/packaging/org.soulbeet.Desktop.svg /app/share/icons/hicolor/scalable/apps/org.soulbeet.Desktop.svg
+      - install -Dm644 desktop/packaging/flatpak/org.soulbeet.Desktop.metainfo.xml /app/share/metainfo/org.soulbeet.Desktop.metainfo.xml
+    sources:
+      - type: dir
+        path: src

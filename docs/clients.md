@@ -95,13 +95,13 @@ The Setup view accepts either:
 
 Credentials are saved in the desktop app config directory with `0600` permissions on Unix. Tracks can be pinned explicitly for offline listening; unpinned cached tracks are evicted LRU when the configured cache budget is exceeded. Toggling Offline Only mode restricts playback and browsing to locally cached tracks.
 
-### System dependencies (Linux)
+### System dependencies (Linux development)
 
-Building and running the desktop app on Linux requires development headers for `libmpv`, WebKitGTK 4.1, GTK 3, and D-Bus (`pkg-config` names: `mpv`, `webkit2gtk-4.1`, `gtk+-3.0`, `dbus-1`):
+Running `cargo run -p desktop` locally during development requires development headers for `libmpv`, `libxdo`, WebKitGTK 4.1, GTK 3, D-Bus, and OpenSSL:
 
-- **Debian / Ubuntu**: `libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev`
-- **Fedora**: `mpv-libs-devel webkit2gtk4.1-devel gtk3-devel dbus-devel`
-- **Arch Linux**: `mpv webkit2gtk-4.1 gtk3 dbus`
+- **Debian / Ubuntu**: `libmpv-dev libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libssl-dev`
+- **Fedora**: `mpv-libs-devel libxdo-devel webkit2gtk4.1-devel gtk3-devel dbus-devel openssl-devel`
+- **Arch Linux**: `mpv xdotool webkit2gtk-4.1 gtk3 dbus openssl`
 
 ### Running and packaging
 
@@ -117,13 +117,22 @@ Run desktop unit tests:
 cargo test -p desktop
 ```
 
-Package a Linux AppImage (builds with `dx bundle --package desktop --platform desktop --release` if `dx` is installed, or falls back to `cargo build --release --locked -p desktop`, assembles `target/AppDir`, and invokes `appimagetool` if available to produce `target/Soulbeet-x86_64.AppImage`):
+Package a fully self-contained Linux AppImage (builds a lean audio-only `libmpv.so.2` with static audio FFmpeg + HTTPS/TLS, bundles `libmpv.so.2`, `libxdo.so.3`, GTK 3, WebKitGTK 4.1, and WebKit helper processes via `linuxdeploy` + `linuxdeploy-plugin-gtk.sh` while excluding host display/Mesa drivers, verifies ELF linkage, and invokes `appimagetool` to produce `target/Soulbeet-x86_64.AppImage`):
 
 ```bash
 ./desktop/packaging/build-linux-appimage.sh
 ```
 
-Prebuilt Linux (`soulbeet-<tag>-linux-x86_64.AppImage`) and Windows (`soulbeet-<tag>-windows-x86_64.zip`, bundled with `libmpv-2.dll`) binaries are attached to every GitHub Release alongside `SHA256SUMS.txt`. The Linux AppImage expects host `libmpv` (`libmpv.so.2`), `webkit2gtk-4.1`, and `glibc >= 2.39` at runtime.
+Package a self-contained single-file Linux Flatpak bundle (uses `org.gnome.Platform//50` for WebKitGTK 4.1 + GTK 3 + Wayland/Mesa drivers, and bundles audio-only `libmpv.so.2` + `libxdo.so.3` inside `/app/lib`):
+
+```bash
+./desktop/packaging/build-linux-flatpak.sh
+```
+
+Prebuilt Linux AppImage (`soulbeet-<tag>-linux-x86_64.AppImage`), Linux Flatpak bundle (`soulbeet-<tag>-linux-x86_64.flatpak`), Android APK, and Windows (`soulbeet-<tag>-windows-x86_64.zip`, bundled with `libmpv-2.dll`) binaries are attached to every GitHub Release alongside `SHA256SUMS.txt`.
+
+- **Linux AppImage**: fully self-contained (bundles audio-only `libmpv.so.2`, `libxdo.so.3`, GTK 3, and WebKitGTK 4.1; built against `glibc 2.35` for Ubuntu 22.04+, Debian 12+, Fedora GNOME/KDE, and Arch).
+- **Linux Flatpak**: `flatpak install --user soulbeet-<tag>-linux-x86_64.flatpak` (sandboxed GNOME 50 runtime with native portal and Wayland/Mesa integration).
 
 ## Android & Android Auto
 

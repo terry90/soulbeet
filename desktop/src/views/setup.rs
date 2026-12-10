@@ -64,7 +64,7 @@ pub fn SetupView() -> Element {
     let core_err = studio.core_error.read().clone();
 
     rsx! {
-        div { class: "h-screen w-screen bg-beet-canvas text-beet-text-primary flex items-start justify-center p-6 overflow-y-auto studio-scrollbar",
+        div { class: "flex-1 min-h-0 w-full bg-beet-canvas text-beet-text-primary flex items-start justify-center p-6 overflow-y-auto studio-scrollbar",
             div { class: "w-full max-w-xl my-auto rounded-[16px] bg-beet-surface border border-beet-border-default p-6 sm:p-8 space-y-6",
                 // Header
                 div { class: "flex items-center gap-3.5",
