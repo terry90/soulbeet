@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.soulbeet.Desktop</id>
+  <name>Soulbeet</name>
+  <summary>Music studio, library manager, and offline-first desktop player</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="org.soulbeet">
+    <name>Soulbeet Contributors</name>
+  </developer>
+  <description>
+    <p>
+      Soulbeet is a native desktop music player and library workbench for self-hosted
+      music collections. Stream lossless and lossy audio from your server with gapless
+      playback and ReplayGain, download tracks and albums for offline listening, explore
+      Daily Mixes and tailored recommendations, and manage your library from one window.
+    </p>
+    <ul>
+      <li>Gapless audio playback with ReplayGain and lossless codec support</li>
+      <li>Offline library caching with background sync</li>
+      <li>Floating always-on-top mini-player and system media key controls</li>
+      <li>Personalized mixes, playlists, and library discovery</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.soulbeet.Desktop.desktop</launchable>
+  <url type="homepage">https://github.com/terry90/soulbeet</url>
+  <url type="bugtracker">https://github.com/terry90/soulbeet/issues</url>
+  <url type="vcs-browser">https://github.com/terry90/soulbeet</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <keywords>
+    <keyword>music</keyword>
+    <keyword>audio</keyword>
+    <keyword>player</keyword>
+    <keyword>flac</keyword>
+    <keyword>navidrome</keyword>
+    <keyword>subsonic</keyword>
+  </keywords>
+  <provides>
+    <binary>soulbeet-desktop</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+</component>

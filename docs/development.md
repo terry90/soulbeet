@@ -67,11 +67,11 @@ By default it binds `0.0.0.0:9766` (trusted LAN only) so you can open `http://12
 
 ## Native desktop app (`desktop/`)
 
-On Linux, install the development packages checked by `pkg-config` (`mpv`, `webkit2gtk-4.1`, `gtk+-3.0`, `dbus-1`):
+On Linux, install the development packages needed for `cargo run -p desktop`:
 
-- **Debian / Ubuntu**: `libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev`
-- **Fedora**: `mpv-libs-devel webkit2gtk4.1-devel gtk3-devel dbus-devel`
-- **Arch Linux**: `mpv webkit2gtk-4.1 gtk3 dbus`
+- **Debian / Ubuntu**: `libmpv-dev libxdo-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libssl-dev`
+- **Fedora**: `mpv-libs-devel libxdo-devel webkit2gtk4.1-devel gtk3-devel dbus-devel openssl-devel`
+- **Arch Linux**: `mpv xdotool webkit2gtk-4.1 gtk3 dbus openssl`
 
 Run and test from the repository root:
 
@@ -80,10 +80,16 @@ cargo test -p desktop
 cargo run -p desktop
 ```
 
-Build a release Linux bundle and AppDir (and `.AppImage` when `appimagetool` is on `PATH`):
+Build a self-contained Linux AppImage (bundles audio-only `libmpv.so.2` and `libxdo.so.3` with `RPATH=$ORIGIN/../lib`):
 
 ```bash
 ./desktop/packaging/build-linux-appimage.sh
+```
+
+Build a self-contained single-file Linux Flatpak bundle (includes WebKitGTK 4.1 via `org.gnome.Platform//50` plus bundled audio-only `libmpv.so.2` and `libxdo.so.3`):
+
+```bash
+./desktop/packaging/build-linux-flatpak.sh
 ```
 
 ## Android and Android Auto (`android/`)
